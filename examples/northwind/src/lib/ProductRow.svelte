@@ -2,26 +2,19 @@
   /**
    * Product row — inline edit of price / stock, plus discontinued and delete.
    *
-   * Local edit state is seeded from the row and resynced via `$effect` whenever
-   * the underlying product changes (after a save round-trips, or a rebase).
+   * Local edit state is a writable `$derived` of the row: the inputs edit it,
+   * and it resyncs whenever the underlying product changes (after a save
+   * round-trips, or a rebase).
    */
-  import { untrack } from "svelte";
   import { getActions } from "./actions";
   import type { ProductView } from "./data";
 
   const { view }: { view: ProductView } = $props();
   const actions = getActions();
 
-  // Seed local edit state from the row; the `$effect` below keeps it in sync.
-  let price = $state(untrack(() => String(view.product.unitPrice)));
-  let stock = $state(untrack(() => String(view.product.unitsInStock)));
+  let price = $derived(String(view.product.unitPrice));
+  let stock = $derived(String(view.product.unitsInStock));
   let editing = $state(false);
-
-  // Resync local edit state when the row changes underneath us.
-  $effect(() => {
-    price = String(view.product.unitPrice);
-    stock = String(view.product.unitsInStock);
-  });
 
   const save = (): void => {
     void actions.updateProduct({

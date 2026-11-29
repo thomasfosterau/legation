@@ -333,6 +333,7 @@ export const useConnection = <const R extends Query.Read>(
   // `undefined` also covers the opted-out state.
   let baseKey: string | undefined;
 
+  // oxlint-disable-next-line eslint/no-restricted-globals -- re-bases only when the read's key changes, which a `$derived` of `read()` can't tell from any other re-run.
   $effect(() => {
     const value = read();
     const key = value === undefined ? undefined : connectionKey(value);
@@ -562,6 +563,7 @@ const edge = ManagedRuntime.make(Layer.empty);
 /** Drain a boolean stream into `$state`, interrupting on teardown. */
 const useFlag = (changes: Stream.Stream<boolean>) => {
   let value = $state(false);
+  // oxlint-disable-next-line eslint/no-restricted-globals -- drains an Effect stream into state, interrupted on teardown.
   $effect(() => {
     // The manager's streams close over the engine (no `R`), so they run on the
     // default runtime — `useUndo` needs no Client in context.

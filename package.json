@@ -35,6 +35,7 @@
     "@vitest/coverage-v8": "catalog:",
     "alchemy": "catalog:",
     "effect": "catalog:",
+    "eslint-plugin-svelte": "catalog:",
     "fallow": "catalog:",
     "jsdom": "catalog:",
     "playwright-core": "catalog:",

@@ -43,6 +43,7 @@
 
   let offline = $state<boolean | undefined>(undefined);
 
+  // oxlint-disable-next-line eslint/no-restricted-globals -- drains the client's offline stream into state, interrupted on teardown.
   $effect(() => {
     if (core.offline === undefined) return;
     const fiber = edge.runFork(
