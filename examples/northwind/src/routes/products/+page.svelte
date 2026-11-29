@@ -37,12 +37,15 @@
   const pages = $derived(Math.ceil(views.length / PAGE_SIZE));
   const pageViews = $derived(views.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE));
 
-  // Reset to the first page whenever the filter changes.
-  $effect(() => {
-    search;
-    categoryId;
+  // Changing the filter returns to the first page, from the inputs that change it.
+  const setSearch = (next: string): void => {
+    search = next;
     page = 0;
-  });
+  };
+  const setCategory = (next: string | null): void => {
+    categoryId = next;
+    page = 0;
+  };
 
   // New-product form.
   let name = $state("");
@@ -70,11 +73,11 @@
 
 <div>
   <div class="toolbar">
-    <input class="input grow" placeholder="Search products…" bind:value={search} />
+    <input class="input grow" placeholder="Search products…" bind:value={() => search, setSearch} />
     <select
       class="select"
       value={categoryId ?? ""}
-      onchange={(e) => (categoryId = e.currentTarget.value === "" ? null : e.currentTarget.value)}
+      onchange={(e) => setCategory(e.currentTarget.value === "" ? null : e.currentTarget.value)}
     >
       <option value="">All categories</option>
       {#each categories as c (c.id)}

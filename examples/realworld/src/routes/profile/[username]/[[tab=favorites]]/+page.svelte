@@ -34,7 +34,13 @@
   const followRows = useQuery(() => allFollows);
   const favoriteRows = useQuery(() => allFavorites);
 
-  let page = $state(0);
+  // A writable `$derived`: the pager sets it, and changing the profile or tab
+  // returns it to the first page.
+  let page = $derived.by(() => {
+    void username;
+    void favorites;
+    return 0;
+  });
 
   const isSelf = $derived(session.username === username);
   const profile = $derived(
@@ -55,13 +61,6 @@
       values(AsyncResult.getOrElse(favoriteRows.current, () => []))
     )
   );
-
-  // Reset to the first page whenever the profile or tab changes.
-  $effect(() => {
-    void username;
-    void favorites;
-    page = 0;
-  });
 </script>
 
 <div class="profile-page">

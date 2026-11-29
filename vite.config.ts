@@ -12,6 +12,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { recommended } from "@effect/tsgo/oxlint-presets";
 import effect from "@enfect/oxlint";
 import { defineConfig } from "vite-plus";
+import eslintPluginSvelte from "eslint-plugin-svelte";
 
 /** The published packages, by directory; each has a `build` task. */
 const packages = [
@@ -159,6 +160,15 @@ const alias = {
  */
 const cacheInputs = [{ auto: true }, "!node_modules/**", "!coverage/**", "pnpm-lock.yaml"];
 
+// eslint-plugin-svelte's `recommended` rules. oxlint lints only the `<script>`
+// blocks, so its template rules never fire.
+const svelteRecommended = Object.assign(
+  {},
+  ...eslintPluginSvelte.configs.recommended.flatMap((c) =>
+    c.name === "svelte:recommended:rules" ? [c.rules] : []
+  )
+);
+
 export default defineConfig({
   // Format with fixes, lint without, so a type-aware autofix never lands
   // unverified. Oxfmt can't format `.svelte`.
@@ -203,6 +213,7 @@ export default defineConfig({
       "eslint/no-underscore-dangle": ["warn", { allow: ["_tag"] }],
       "typescript/no-explicit-any": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
+      ...svelteRecommended,
       // Every `postMessage` here is a `BroadcastChannel` / `MessagePort` /
       // worker post, none of which takes a `targetOrigin` (that argument
       // exists only on `Window.postMessage`, which nothing here calls).
@@ -486,7 +497,10 @@ export default defineConfig({
       typeAware: true,
       typeCheck: true,
     },
-    jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
+    jsPlugins: [
+      { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
+      { name: "svelte", specifier: "eslint-plugin-svelte" },
+    ],
   },
   run: {
     tasks: {
