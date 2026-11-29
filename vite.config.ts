@@ -12,6 +12,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { recommended } from "@effect/tsgo/oxlint-presets";
 import effect from "@enfect/oxlint";
 import { defineConfig } from "vite-plus";
+import eslintPluginSvelte from "eslint-plugin-svelte";
 
 /** The published packages, by directory; each has a `build` task. */
 const packages = [
@@ -159,6 +160,15 @@ const alias = {
  */
 const cacheInputs = [{ auto: true }, "!node_modules/**", "!coverage/**", "pnpm-lock.yaml"];
 
+// eslint-plugin-svelte's `recommended` rules. oxlint lints only the `<script>`
+// blocks, so its template rules never fire.
+const svelteRecommended = Object.assign(
+  {},
+  ...eslintPluginSvelte.configs.recommended.flatMap((c) =>
+    c.name === "svelte:recommended:rules" ? [c.rules] : []
+  )
+);
+
 export default defineConfig({
   // Format with fixes, lint without, so a type-aware autofix never lands
   // unverified. Oxfmt can't format `.svelte`.
@@ -203,22 +213,7 @@ export default defineConfig({
       "eslint/no-underscore-dangle": ["warn", { allow: ["_tag"] }],
       "typescript/no-explicit-any": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
-      "eslint/no-restricted-globals": [
-        "error",
-        {
-          name: "$effect",
-          message:
-            "Derive values with `$derived`, react to input in its event handler, and touch the DOM from an attachment or `onMount`. Where an effect really is the tool (syncing with a non-Svelte API), disable this with the reason.",
-        },
-        {
-          name: "$bindable",
-          message:
-            "Take the value as a prop and report changes through a callback prop (`onchange`), or let the caller pass a function binding. Where two-way binding is the API, disable this with the reason.",
-        },
-      ],
-      // eslint-plugin-svelte's script-level rules; its template rules need
-      // svelte-eslint-parser, which oxlint doesn't run.
-      "svelte/prefer-writable-derived": "error",
+      ...svelteRecommended,
       // Every `postMessage` here is a `BroadcastChannel` / `MessagePort` /
       // worker post, none of which takes a `targetOrigin` (that argument
       // exists only on `Window.postMessage`, which nothing here calls).
