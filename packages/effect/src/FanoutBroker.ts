@@ -85,7 +85,7 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
       return hub;
     });
 
-    return {
+    return FanoutBroker.of({
       register: Effect.fnUntraced(function* (roomId, topics, ttl) {
         const now = yield* Clock.currentTimeMillis;
         yield* Ref.update(
@@ -118,6 +118,6 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
         const hub = yield* hubFor(roomId);
         return Stream.fromSubscription(yield* PubSub.subscribe(hub));
       }),
-    };
+    });
   }
-);
+).pipe(Effect.withSpan("legation/FanoutBroker.makeInProcess"));

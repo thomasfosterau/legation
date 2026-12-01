@@ -86,7 +86,7 @@ export const makeMemoryStore: Effect.Effect<CvrStore> = Effect.gen(function* () 
     set: (cookie, cvr) => Ref.update(state, HashMap.set(cookie, cvr)),
     remove: (cookie) => Ref.update(state, HashMap.remove(cookie)),
   });
-});
+}).pipe(Effect.withSpan("legation/Cvr.makeMemoryStore"));
 
 /** A layer providing {@link makeMemoryStore}. */
 export const layerMemoryStore: Layer.Layer<CvrStore> = Layer.effect(CvrStore)(makeMemoryStore);

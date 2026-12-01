@@ -76,5 +76,5 @@ export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(funct
       hubFor(clientGroupId).pipe(Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, poke)))),
     subscribe: (clientGroupId) =>
       Stream.unwrap(hubFor(clientGroupId).pipe(Effect.map((hub) => Stream.fromPubSub(hub)))),
-  };
-});
+  } satisfies PokeHub;
+}).pipe(Effect.withSpan("legation/PokeHub.make"));

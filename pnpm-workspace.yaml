@@ -105,6 +105,9 @@ overrides:
   "@effect/sql-d1": 4.1.5
   # `@effect/sql-d1` pins an exact release; one copy keeps `DurableObjectState` assignable.
   "@cloudflare/workers-types": "catalog:"
+  # Transitive (of `eslint`, via `eslint-plugin-svelte`): 7.0.x has a critical
+  # advisory (GHSA-ghv9-86vm-4v8m), and `pnpm audit` gates CI.
+  cross-spawn: 7.1.2
   # Vite+'s managed overrides.
   vite@*: "catalog:"
   vitest@*: "catalog:"

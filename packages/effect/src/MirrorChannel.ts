@@ -60,4 +60,4 @@ export const makeLoopbackPair: Effect.Effect<
     subscribe: Effect.map(PubSub.subscribe(inbound), Stream.fromSubscription),
   });
   return { host: side(toMirror, toHost), mirror: side(toHost, toMirror) };
-});
+}).pipe(Effect.withSpan("legation/MirrorChannel.makeLoopbackPair"));
