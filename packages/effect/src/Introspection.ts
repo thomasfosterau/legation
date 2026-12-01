@@ -91,7 +91,7 @@ export const fromServices: Effect.Effect<EngineIntrospection, never, ClientEngin
     const engine = yield* ClientEngine;
     const store = yield* ClientStore;
     return make(engine, store);
-  });
+  }).pipe(Effect.withSpan("legation/Introspection.fromServices"));
 
 /** Layer providing {@link EngineIntrospection} from the engine + store services. */
 export const layer: Layer.Layer<EngineIntrospection, never, ClientEngine | ClientStore> =

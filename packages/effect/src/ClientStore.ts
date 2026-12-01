@@ -948,7 +948,7 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
         })
       ),
   });
-});
+}).pipe(Effect.withSpan("legation/ClientStore.makeMemory"));
 
 /** Layer providing the in-memory store. */
 export const layerMemory: Layer.Layer<ClientStore> = Layer.effect(ClientStore)(makeMemory);

@@ -239,4 +239,4 @@ export const start: Effect.Effect<void, never, ClientEngine.ClientEngine | Scope
   Effect.gen(function* () {
     const engine = yield* ClientEngine.ClientEngine;
     yield* engine.runSync;
-  });
+  }).pipe(Effect.withSpan("legation-jsonapi/JsonApiSync.start"));

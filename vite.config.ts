@@ -232,11 +232,7 @@ export default defineConfig({
       // encoded args, a caught failure. Parsing them earlier would decode
       // twice or change the wire shape.
       "effect/no-unknown-parameters": "warn",
-      // Its last sites are exported `Effect` values, not functions
-      // (`ClientStore.makeMemory`, `PokeHub.make`, `JsonApiSync.start`, …):
-      // a thunk would only make callers write `make()`. A new function
-      // returning `Effect.gen` is still a finding.
-      "effect/prefer-effect-fn": "warn",
+      "effect/prefer-effect-fn": "error",
       "effect/no-unknown-returns": "error",
       "effect/no-unsafe-dictionary-type": "warn",
       "effect/no-runtime-typeof": "error",
