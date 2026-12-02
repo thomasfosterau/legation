@@ -76,7 +76,7 @@ updates:
         patterns:
           - "*"
 
-  # Dependabot regenerates .github/workflows/actions.lock in the same PR.
+  # Actions are pinned to commit SHAs with a version comment; Dependabot updates both.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

@@ -46,7 +46,7 @@ Two suites need more than Node: the commerce façade's browser test needs Chromi
 
 Run `vp run ci`, which runs, in order and stopping at the first failure: `vp check`, `build`, `pack:check`, `check`, `check:examples`, `ci:chromium`, `test:coverage`, `pnpm audit --audit-level high` and `fallow audit`. Say in the PR body which gates couldn't run.
 
-CI ([ci.yml](../.github/workflows/ci.yml)) runs `vp run ci` on Node `lts` and `latest` with a PostgreSQL service, holding no secrets. Workflows pin actions by exact tag, locked to commits by `.github/workflows/actions.lock`: run `gh actions-lock` after changing a `uses:`. `uvx zizmor --offline .github` audits the workflows.
+CI ([ci.yml](../.github/workflows/ci.yml)) runs `vp run ci` on Node `lts` and `latest` with a PostgreSQL service, holding no secrets. Workflows pin each action to a full commit SHA with its version in a comment (`uses: actions/checkout@<sha> # v7.0.1`); Dependabot updates both. `uvx zizmor --offline .github` audits the workflows.
 
 ## Changesets
 

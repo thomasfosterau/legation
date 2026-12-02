@@ -4,8 +4,8 @@ rules:
     config:
       # Matches pnpm's 24-hour `minimumReleaseAge`.
       days: 1
+  # Every action is pinned to a full commit SHA, with its version in a comment.
   unpinned-uses:
     config:
-      # Actions are pinned to exact tags; .github/workflows/actions.lock pins their commits.
       policies:
-        "*": ref-pin
+        "*": hash-pin
