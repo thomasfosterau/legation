@@ -5,7 +5,10 @@
  * object — protocol handler plus `broadcast`, with in-memory CVR storage and an
  * in-process fan-out bus by default) over a `MemoryBackend`, reached through a
  * loopback transport that can be taken offline, with a durable
- * `localStorage` client store.
+ * `localStorage` client store. The backend logs its pushes to `localStorage`
+ * too and replays them on boot, so a reload resumes the same journal against
+ * the same ledger; one tab at a time holds that storage (a Web Lock), and a
+ * second tab waits until the first closes.
  *
  * The client is `Client.make` — the zero-wiring entry point. It resolves its
  * store and transport from **context**, so both are supplied as layers here and
@@ -39,6 +42,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import * as Stream from "effect/Stream";
+import { KeyValueStore } from "effect/persistence";
 import { BrowserKeyValueStore } from "@effect/platform-browser";
 import {
   Authorization,
@@ -78,6 +82,7 @@ import {
   updateArticle,
   updateUser,
 } from "./domain";
+import * as DurableBackend from "./durable";
 
 /** What `createWorld` resolves to. */
 export interface World {
@@ -196,22 +201,51 @@ const seed = (backend: Backend.Backend): Effect.Effect<void> =>
       { slug: "welcome-to-conduit", title: "Welcome to Conduit", description: "What this demo shows", body: "This is the RealWorld example driving the **legation** engine.\n\nEverything you do — posting, favoriting, following — is an optimistic mutation that syncs to an in-page backend and rebases.", tagList: ["intro", "effect"], authorId: "emma", createdAt: now, updatedAt: now },
       { slug: "offline-first-writes", title: "Offline-first writes", description: "Queue writes, then converge", body: "Go offline and keep posting. Your mutations pile up in the durable journal and flush on reconnect.", tagList: ["sync", "offline"], authorId: "liang", createdAt: now + 1, updatedAt: now + 1 },
     ];
+    // One push per author, since a push runs as one identity; each is one log entry.
     let seq = 0;
-    const applyAs = (identity: string, mutator: string, args: unknown) =>
-      Effect.gen(function* () {
-        seq += 1;
-        yield* backend.applyMutations({ clientGroupId: Client.ClientGroupId.make("seed"), identity }, [
-          { clientId: "seed", mutationId: Client.MutationId.make(seq), mutator, args, createdAt: Date.now() },
-        ]);
-      });
-    for (const person of people) yield* applyAs(person.username, "user/register", person);
-    for (const post of posts)
-      yield* applyAs(post.authorId, "article/create", Schema.encodeSync(ArticleInput)(post));
+    const pushAs = (identity: string, writes: ReadonlyArray<readonly [mutator: string, args: unknown]>) =>
+      backend.applyMutations(
+        { clientGroupId: Client.ClientGroupId.make("seed"), identity },
+        writes.map(([mutator, args]) => ({
+          clientId: "seed",
+          mutationId: Client.MutationId.make((seq += 1)),
+          mutator,
+          args,
+          createdAt: now,
+        }))
+      );
+    for (const person of people) {
+      yield* pushAs(person.username, [
+        ["user/register", person],
+        ...posts
+          .filter((post) => post.authorId === person.username)
+          .map((post) => ["article/create", Schema.encodeSync(ArticleInput)(post)] as const),
+      ]);
+    }
+    // The seed's writes are each by their own author, so it cannot fail: a failure is a defect.
   }).pipe(Effect.orDie);
+
+/** Where the world keeps its durable state, and how it claims it; tests swap both. */
+export interface WorldOptions {
+  /** The durable storage. Defaults to `localStorage`. */
+  readonly storage?: Layer.Layer<KeyValueStore.KeyValueStore>;
+  /** The Web Locks that keep the storage to one tab. Defaults to `navigator.locks`. */
+  readonly locks?: LockManager;
+}
+
+const worldLayer = (options: WorldOptions) =>
+  Layer.mergeAll(
+    options.storage ?? BrowserKeyValueStore.layerLocalStorage,
+    options.locks === undefined
+      ? Layer.empty
+      : Layer.succeed(DurableBackend.TabLocks, options.locks)
+  );
 
 // ─── The rig: the demo server and the knobs the shell drives ─────────────────
 
 interface Rig {
+  /** The example's durable storage, which the client store shares with the backend's log. */
+  readonly storage: KeyValueStore.KeyValueStore;
   /** The loopback transport: offline, its calls fail as a real network's would. */
   readonly transport: Transport.ClientTransport;
   readonly setOnline: (online: boolean) => Effect.Effect<void>;
@@ -225,16 +259,26 @@ const rigLayer = Layer.effect(Rig)(
     // The server's view of "who is this client" — the resolver reads it on
     // every request, so login/logout takes effect without a rebuild.
     const identity = yield* Ref.make<string | undefined>(undefined);
-    const backend = yield* MemoryBackend.make(backendHandlers);
+    // One tab at a time owns the durable state: a second tab waits here.
+    yield* DurableBackend.holdTab("legation-example/realworld");
+    const storage = KeyValueStore.prefix(yield* KeyValueStore.KeyValueStore, "realworld/");
+    // The backend replays its logged pushes on boot. CVR storage and the
+    // fan-out bus stay in memory: a cookie the new server doesn't know
+    // degrades to a full pull.
+    const { backend } = yield* DurableBackend.make({ handlers: backendHandlers, seed }).pipe(
+      Effect.provideService(KeyValueStore.KeyValueStore, storage),
+      // The demo cannot run without its storage: a failure here is a boot defect.
+      Effect.orDie
+    );
     const server = yield* Server.make({
       backend,
       auth: { policy: authPolicy, identity: { resolve: () => Ref.get(identity) } },
     });
-    yield* seed(backend);
 
     const transport = yield* Transport.makeInMemory(server.handler, CLIENT_GROUP_ID);
 
     return {
+      storage,
       transport,
       setOnline: transport.setOnline,
       setIdentity: (username) => Ref.set(identity, username ?? undefined),
@@ -250,8 +294,10 @@ const rigLayer = Layer.effect(Rig)(
 // layers and the Client call itself stays declarative.
 
 const storeLayer = Layer.effect(ClientStore.ClientStore)(
-  ClientStore.makeKeyValue({ prefix: "realworld/" }).pipe(
-    Effect.provide(BrowserKeyValueStore.layerLocalStorage)
+  Effect.flatMap(Rig, (rig) =>
+    ClientStore.makeKeyValue({ prefix: "client/" }).pipe(
+      Effect.provideService(KeyValueStore.KeyValueStore, rig.storage)
+    )
   )
 );
 
@@ -259,32 +305,41 @@ const transportLayer = Layer.effect(Transport.ClientTransport)(
   Effect.map(Rig, (rig) => rig.transport)
 );
 
-const appLayer = Layer.effect(Client.Client)(
-  Effect.gen(function* () {
-    const { client } = yield* Client.make({
-      nodes,
-      mutations,
-      clientId: CLIENT_ID,
-      clientGroupId: CLIENT_GROUP_ID,
-      // Both legs are opt-in: without `pushDebounce` a journaled mutation
-      // waits for a reconnect, a poke, or an explicit push, so an online
-      // client would sit on unflushed writes. `pullInterval` is the
-      // correctness backstop for when no poke arrives.
-      syncLoop: { pushDebounce: "300 millis", pullInterval: "15 seconds" },
-    });
-    // Pin the working set for the tab's lifetime: the feed filters are set
-    // operations over whole join collections, and an `include` only resolves
-    // against rows this client has synced.
-    yield* Effect.forEach(shellReads, (read) => client.subscribe(read), { discard: true }).pipe(
-      Effect.orDie
-    );
-    return client;
-  })
-).pipe(Layer.provide(storeLayer), Layer.provide(transportLayer), Layer.provideMerge(rigLayer));
+const appLayer = (options: WorldOptions) =>
+  Layer.effect(Client.Client)(
+    Effect.gen(function* () {
+      const { client } = yield* Client.make({
+        nodes,
+        mutations,
+        clientId: CLIENT_ID,
+        clientGroupId: CLIENT_GROUP_ID,
+        // Both legs are opt-in: without `pushDebounce` a journaled mutation
+        // waits for a reconnect, a poke, or an explicit push, so an online
+        // client would sit on unflushed writes. `pullInterval` is the
+        // correctness backstop for when no poke arrives.
+        syncLoop: { pushDebounce: "300 millis", pullInterval: "15 seconds" },
+      });
+      // Pin the working set for the tab's lifetime: the feed filters are set
+      // operations over whole join collections, and an `include` only resolves
+      // against rows this client has synced.
+      yield* Effect.forEach(shellReads, (read) => client.subscribe(read), { discard: true }).pipe(
+        Effect.orDie
+      );
+      return client;
+    })
+  ).pipe(
+    Layer.provide(storeLayer),
+    Layer.provide(transportLayer),
+    Layer.provideMerge(rigLayer),
+    Layer.provide(worldLayer(options))
+  );
 
-/** Build the world. The `ManagedRuntime` owns the scope for the app's life. */
-export const createWorld = async (): Promise<World> => {
-  const runtime = ManagedRuntime.make(appLayer);
+/**
+ * Build the world. The `ManagedRuntime` owns the scope for the app's life, and
+ * disposing it (or closing the tab) releases the storage to the next tab.
+ */
+export const createWorld = async (options: WorldOptions = {}): Promise<World> => {
+  const runtime = ManagedRuntime.make(appLayer(options));
   const rig = await runtime.runPromise(Rig);
   return {
     runtime,

@@ -14,9 +14,10 @@ import { getContext, setContext } from "svelte";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
-import type { Connection, Demo, PendingEntry } from "./sync";
+import type { Connection, Demo, PendingEntry, World } from "./sync";
 
 const DEMO_KEY = Symbol("todo/demo");
+const UNDO_KEY = Symbol("todo/undo");
 
 export const setDemo = (demo: Demo): void => {
   setContext(DEMO_KEY, demo);
@@ -26,6 +27,16 @@ export const getDemo = (): Demo => {
   const demo = getContext<Demo | undefined>(DEMO_KEY);
   if (demo === undefined) throw new Error("setDemo(demo) must be called higher in the tree");
   return demo;
+};
+
+export const setUndo = (undo: World["undo"]): void => {
+  setContext(UNDO_KEY, undo);
+};
+
+export const getUndo = (): World["undo"] => {
+  const undo = getContext<World["undo"] | undefined>(UNDO_KEY);
+  if (undo === undefined) throw new Error("setUndo(undo) must be called higher in the tree");
+  return undo;
 };
 
 /** Live transport connection status (emitted now and on every change). */

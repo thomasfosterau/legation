@@ -659,7 +659,10 @@ export default defineConfig({
         test: {
           name: "node",
           environment: "node",
-          include: ["packages/*/src/**/*.test.ts", "examples/realworld/tests/**/*.test.ts"],
+          include: [
+            "packages/*/src/**/*.test.ts",
+            "examples/{todo,northwind,realworld}/tests/**/*.test.ts",
+          ],
           // The binding tests mount components and need the `svelte`
           // project below; the /kit tests are plain node. The packages with
           // an `effect` floor of their own have projects of their own below.

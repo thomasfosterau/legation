@@ -6,13 +6,17 @@
  *
  *   Client ──(offline-aware loopback transport)──▶ Server
  *      │                                             │
- *   durable ClientStore (localStorage)          MemoryBackend
- *      │                                        + CVR diffing
- *   optimistic overlay + journal                + hint fan-out
+ *   durable ClientStore (localStorage)          MemoryBackend, its pushes
+ *      │                                          logged to localStorage
+ *   optimistic overlay + journal                + CVR diffing, hint fan-out
  *
  * It is assembled as a `Layer` and run by a `ManagedRuntime`: the runtime owns
  * the scope, so the forked sync loop and the server's fan-out live exactly as
  * long as the app does, and nothing has to be kept alive by hand.
+ *
+ * Both halves are durable, so a reload resumes the same journal against the
+ * same ledger, and one tab at a time holds them (a Web Lock): a second tab
+ * waits until the first closes.
  *
  * Two things come out of it:
  *   - `runtime` — provides the `Client` (ADR-0022's one-per-thread object) to
@@ -33,6 +37,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Schema from "effect/Schema";
 
 import * as Stream from "effect/Stream";
+import { KeyValueStore } from "effect/persistence";
 import { BrowserKeyValueStore } from "@effect/platform-browser";
 import {
   Authorization,
@@ -60,6 +65,7 @@ import {
   removeTodo,
   setTodo,
 } from "./domain";
+import * as DurableBackend from "./durable";
 
 /** One unconfirmed journal entry, summarised for display. */
 export interface PendingEntry {
@@ -114,7 +120,7 @@ const authPolicy = Authorization.policy(
   { collections: nodes.collections }
 );
 
-/** Seed the backend so a fresh page always has something to sync. */
+/** Seed a new backend so a fresh page has something to sync: one push, so one log entry. */
 const seed = (backend: Backend.Backend): Effect.Effect<void> => {
   const now = Date.now();
   const seeds: ReadonlyArray<Todo> = [
@@ -122,21 +128,38 @@ const seed = (backend: Backend.Backend): Effect.Effect<void> => {
     { id: "seed-offline", title: "Go offline, add todos: they queue in the journal", done: false, createdAt: now + 1 },
     { id: "seed-live", title: 'Hit "Remote edit" to watch a live pull + rebase', done: true, createdAt: now + 2 },
   ];
-  return Effect.forEach(
-    seeds,
-    (todo, index) =>
-      backend.applyMutations({ clientGroupId: Client.ClientGroupId.make("seed") }, [
-        {
-          clientId: "seed",
-          mutationId: Client.MutationId.make(index + 1),
-          mutator: "todo/set",
-          args: Schema.encodeSync(Todo)(todo),
-          createdAt: Date.now(),
-        },
-      ]),
-    { discard: true }
-  ).pipe(Effect.orDie);
+  return backend
+    .applyMutations(
+      { clientGroupId: Client.ClientGroupId.make("seed") },
+      seeds.map((todo, index) => ({
+        clientId: "seed",
+        mutationId: Client.MutationId.make(index + 1),
+        mutator: "todo/set",
+        args: Schema.encodeSync(Todo)(todo),
+        createdAt: now,
+      }))
+    )
+    // The seed's handlers only put rows, so it cannot fail: a failure is a defect.
+    .pipe(Effect.orDie);
 };
+
+/** Where the world keeps its durable state, and how it claims it; tests swap both. */
+export interface WorldOptions {
+  /** The durable storage. Defaults to `localStorage`. */
+  readonly storage?: Layer.Layer<KeyValueStore.KeyValueStore>;
+  /** The Web Locks that keep the storage to one tab. Defaults to `navigator.locks`. */
+  readonly locks?: LockManager;
+}
+
+const worldLayer = (options: WorldOptions) =>
+  Layer.mergeAll(
+    options.storage ?? BrowserKeyValueStore.layerLocalStorage,
+    options.locks === undefined
+      ? Layer.empty
+      : Layer.succeed(DurableBackend.TabLocks, options.locks)
+  );
+
+const REMOTE_GROUP = Client.ClientGroupId.make("remote-agent");
 
 // ─── The rig: everything the demo knobs reach for ────────────────────────────
 
@@ -163,19 +186,27 @@ const Rig = Context.Service<Rig>("todo/Rig");
  */
 const rigLayer = Layer.effect(Rig)(
   Effect.gen(function* () {
-    // Server side: the one server-side object over the demo backend. CVR
-    // storage and the fan-out bus default to in-memory/in-process.
-    const backend = yield* MemoryBackend.make(backendHandlers);
+    // One tab at a time owns the durable state: a second tab waits here.
+    yield* DurableBackend.holdTab("legation-example/todo");
+    const storage = KeyValueStore.prefix(yield* KeyValueStore.KeyValueStore, "todo/");
+
+    // Server side: the one server-side object over the demo backend, which
+    // replays its logged pushes on boot. CVR storage and the fan-out bus stay
+    // in memory: a cookie the new server doesn't know degrades to a full pull.
+    const { backend } = yield* DurableBackend.make({ handlers: backendHandlers, seed }).pipe(
+      Effect.provideService(KeyValueStore.KeyValueStore, storage),
+      // The demo cannot run without its storage: a failure here is a boot defect.
+      Effect.orDie
+    );
     const server = yield* Server.make({ backend, auth: { policy: authPolicy } });
-    yield* seed(backend);
 
     // Client side: durable store (localStorage) + a loopback transport. Both
     // are library substrate: `makeInMemory` binds the transport straight to
     // the Server's handler, and its `setOnline(false)` makes push/pull *fail*
     // (as a real network would), so writes pile up in the journal and the
     // sync loop flushes them on reconnect.
-    const store = yield* ClientStore.makeKeyValue({ prefix: "todo/" }).pipe(
-      Effect.provide(BrowserKeyValueStore.layerLocalStorage)
+    const store = yield* ClientStore.makeKeyValue({ prefix: "client/" }).pipe(
+      Effect.provideService(KeyValueStore.KeyValueStore, storage)
     );
     const transport = yield* Transport.makeInMemory(server.handler, CLIENT_GROUP_ID);
 
@@ -198,8 +229,10 @@ const rigLayer = Layer.effect(Rig)(
     yield* client.subscribe(allTodos).pipe(Effect.orDie);
 
     // Authoritative writes from a "remote" client share the backend; their
-    // mutation ids must stay gap-free per client.
-    let remoteSeq = 0;
+    // mutation ids must stay gap-free per client, so they continue from the
+    // restored ledger (a memory backend's ledger read cannot fail).
+    const restored = yield* Effect.orDie(backend.lastMutationIds({ clientGroupId: REMOTE_GROUP }));
+    let remoteSeq: number = restored["remote-agent"] ?? 0;
 
     return {
       client,
@@ -223,7 +256,7 @@ const rigLayer = Layer.effect(Rig)(
           done: false,
           createdAt: Date.now(),
         };
-        yield* backend.applyMutations({ clientGroupId: Client.ClientGroupId.make("remote-agent") }, [
+        yield* backend.applyMutations({ clientGroupId: REMOTE_GROUP }, [
           {
             clientId: "remote-agent",
             mutationId: Client.MutationId.make(remoteSeq),
@@ -244,13 +277,18 @@ const rigLayer = Layer.effect(Rig)(
  * The app layer: the rig, plus the `Client` the rune hooks resolve from
  * context. `provideMerge` keeps both services on one build of the rig.
  */
-const appLayer = Layer.effect(Client.Client)(Effect.map(Rig, (rig) => rig.client)).pipe(
-  Layer.provideMerge(rigLayer)
-);
+const appLayer = (options: WorldOptions) =>
+  Layer.effect(Client.Client)(Effect.map(Rig, (rig) => rig.client)).pipe(
+    Layer.provideMerge(rigLayer),
+    Layer.provide(worldLayer(options))
+  );
 
-/** Build the world. The `ManagedRuntime` owns the scope for the app's life. */
-export const createWorld = async (): Promise<World> => {
-  const runtime = ManagedRuntime.make(appLayer);
+/**
+ * Build the world. The `ManagedRuntime` owns the scope for the app's life, and
+ * disposing it (or closing the tab) releases the storage to the next tab.
+ */
+export const createWorld = async (options: WorldOptions = {}): Promise<World> => {
+  const runtime = ManagedRuntime.make(appLayer(options));
   const rig = await runtime.runPromise(Rig);
   return {
     runtime,

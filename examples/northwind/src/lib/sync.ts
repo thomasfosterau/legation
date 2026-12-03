@@ -5,7 +5,10 @@
  * object: the protocol handler plus `broadcast`, with in-memory CVR storage
  * and an in-process fan-out bus by default) over a `MemoryBackend`, reached
  * through a loopback transport that can be taken offline, with a durable
- * `localStorage` client store. Reads are public (an internal admin tool), so
+ * `localStorage` client store. The backend logs its pushes to `localStorage`
+ * too and replays them on boot, so a reload resumes the same journal against
+ * the same ledger; one tab at a time holds that storage (a Web Lock), and a
+ * second tab waits until the first closes. Reads are public (an internal admin tool), so
  * there's no identity/auth layer — the focus is multi-collection relational
  * sync and optimistic edits.
  *
@@ -29,6 +32,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Schema from "effect/Schema";
 
 import * as Stream from "effect/Stream";
+import { KeyValueStore } from "effect/persistence";
 import { BrowserKeyValueStore } from "@effect/platform-browser";
 import {
   Authorization,
@@ -67,6 +71,7 @@ import {
   shipOrder,
   updateProduct,
 } from "./domain";
+import * as DurableBackend from "./durable";
 import * as seed from "./seed";
 
 export interface World {
@@ -158,25 +163,48 @@ const authPolicy = Authorization.policy(
 
 // ─── Seed ────────────────────────────────────────────────────────────────────
 
-const seedBackend = (backend: Backend.Backend): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    let seq = 0;
-    const apply = (mutator: string, args: unknown) =>
-      Effect.gen(function* () {
-        seq += 1;
-        yield* backend.applyMutations({ clientGroupId: Client.ClientGroupId.make("seed") }, [
-          { clientId: "seed", mutationId: Client.MutationId.make(seq), mutator, args, createdAt: Date.now() },
-        ]);
-      });
-    for (const row of seed.categories) yield* apply("category/create", Schema.encodeSync(Category)(row));
-    for (const row of seed.suppliers) yield* apply("supplier/create", Schema.encodeSync(Supplier)(row));
-    for (const row of seed.products) yield* apply("product/create", Schema.encodeSync(Product)(row));
-    for (const row of seed.customers) yield* apply("customer/create", Schema.encodeSync(Customer)(row));
-    for (const row of seed.employees) yield* apply("employee/create", Schema.encodeSync(Employee)(row));
-    for (const row of seed.orders) yield* apply("order/create", Schema.encodeSync(Order)(row));
-    for (const row of seed.orderDetails)
-      yield* apply("orderDetail/create", Schema.encodeSync(OrderDetail)(row));
-  }).pipe(Effect.orDie);
+/** Seed a new backend in one push, so it is one log entry. */
+const seedBackend = (backend: Backend.Backend): Effect.Effect<void> => {
+  const rows: Array<readonly [mutator: string, args: unknown]> = [
+    ...seed.categories.map((row) => ["category/create", Schema.encodeSync(Category)(row)] as const),
+    ...seed.suppliers.map((row) => ["supplier/create", Schema.encodeSync(Supplier)(row)] as const),
+    ...seed.products.map((row) => ["product/create", Schema.encodeSync(Product)(row)] as const),
+    ...seed.customers.map((row) => ["customer/create", Schema.encodeSync(Customer)(row)] as const),
+    ...seed.employees.map((row) => ["employee/create", Schema.encodeSync(Employee)(row)] as const),
+    ...seed.orders.map((row) => ["order/create", Schema.encodeSync(Order)(row)] as const),
+    ...seed.orderDetails.map((row) => ["orderDetail/create", Schema.encodeSync(OrderDetail)(row)] as const),
+  ];
+  const now = Date.now();
+  return backend
+    .applyMutations(
+      { clientGroupId: Client.ClientGroupId.make("seed") },
+      rows.map(([mutator, args], index) => ({
+        clientId: "seed",
+        mutationId: Client.MutationId.make(index + 1),
+        mutator,
+        args,
+        createdAt: now,
+      }))
+    )
+    // The seed's handlers only put rows, so it cannot fail: a failure is a defect.
+    .pipe(Effect.orDie);
+};
+
+/** Where the world keeps its durable state, and how it claims it; tests swap both. */
+export interface WorldOptions {
+  /** The durable storage. Defaults to `localStorage`. */
+  readonly storage?: Layer.Layer<KeyValueStore.KeyValueStore>;
+  /** The Web Locks that keep the storage to one tab. Defaults to `navigator.locks`. */
+  readonly locks?: LockManager;
+}
+
+const worldLayer = (options: WorldOptions) =>
+  Layer.mergeAll(
+    options.storage ?? BrowserKeyValueStore.layerLocalStorage,
+    options.locks === undefined
+      ? Layer.empty
+      : Layer.succeed(DurableBackend.TabLocks, options.locks)
+  );
 
 // ─── The rig: the Client, plus what the shell's own controls reach for ───────
 
@@ -190,17 +218,28 @@ const Rig = Context.Service<Rig>("northwind/Rig");
 
 const rigLayer = Layer.effect(Rig)(
   Effect.gen(function* () {
-    // Server side: the one server-side object over the demo backend. CVR
-    // storage and the fan-out bus default to in-memory/in-process.
-    const backend = yield* MemoryBackend.make(backendHandlers);
+    // One tab at a time owns the durable state: a second tab waits here.
+    yield* DurableBackend.holdTab("legation-example/northwind");
+    const storage = KeyValueStore.prefix(yield* KeyValueStore.KeyValueStore, "northwind/");
+
+    // Server side: the one server-side object over the demo backend, which
+    // replays its logged pushes on boot. CVR storage and the fan-out bus stay
+    // in memory: a cookie the new server doesn't know degrades to a full pull.
+    const { backend } = yield* DurableBackend.make({
+      handlers: backendHandlers,
+      seed: seedBackend,
+    }).pipe(
+      Effect.provideService(KeyValueStore.KeyValueStore, storage),
+      // The demo cannot run without its storage: a failure here is a boot defect.
+      Effect.orDie
+    );
     const server = yield* Server.make({ backend, auth: { policy: authPolicy } });
-    yield* seedBackend(backend);
 
     // A loopback transport that can be taken offline (the devtools' offline
     // action drives the same toggle) + a durable store.
     const transport = yield* Transport.makeInMemory(server.handler, CLIENT_GROUP_ID);
-    const store = yield* ClientStore.makeKeyValue({ prefix: "northwind/" }).pipe(
-      Effect.provide(BrowserKeyValueStore.layerLocalStorage)
+    const store = yield* ClientStore.makeKeyValue({ prefix: "client/" }).pipe(
+      Effect.provideService(KeyValueStore.KeyValueStore, storage)
     );
 
     // `Client.make` builds the engine and forks its sync loop, and hands the
@@ -245,13 +284,18 @@ const rigLayer = Layer.effect(Rig)(
  * The app layer: the rig, plus the `Client` the rune hooks resolve from
  * context. `provideMerge` keeps both services on one build of the rig.
  */
-const appLayer = Layer.effect(Client.Client)(Effect.map(Rig, (rig) => rig.client)).pipe(
-  Layer.provideMerge(rigLayer)
-);
+const appLayer = (options: WorldOptions) =>
+  Layer.effect(Client.Client)(Effect.map(Rig, (rig) => rig.client)).pipe(
+    Layer.provideMerge(rigLayer),
+    Layer.provide(worldLayer(options))
+  );
 
-/** Build the world. The `ManagedRuntime` owns the scope for the app's life. */
-export const createWorld = async (): Promise<World> => {
-  const runtime = ManagedRuntime.make(appLayer);
+/**
+ * Build the world. The `ManagedRuntime` owns the scope for the app's life, and
+ * disposing it (or closing the tab) releases the storage to the next tab.
+ */
+export const createWorld = async (options: WorldOptions = {}): Promise<World> => {
+  const runtime = ManagedRuntime.make(appLayer(options));
   const rig = await runtime.runPromise(Rig);
   return {
     runtime,
