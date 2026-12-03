@@ -355,6 +355,36 @@ describe("ElectedHost", () => {
       )
   );
 
+  it.effect("a tab still mirroring when its scope closes releases its mirror channel", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const locks = makeFakeLockManager();
+        const clientGroupId = Protocol.ClientGroupId.make(`group-close-${crypto.randomUUID()}`);
+        const handler = yield* makeServer();
+        const store = yield* ClientStoreModule.makeMemory;
+        const options = {
+          clientGroupId,
+          nodes,
+          mutations,
+          channelName: `legation-elected-close-${crypto.randomUUID()}`,
+          locks,
+          dependencies: dependenciesOf(handler, store, clientGroupId),
+        };
+        const host = yield* ElectedHost.run(options);
+        yield* eventually(currentRole(host.role), (role) => role === "host");
+
+        const close = vi.spyOn(BroadcastChannel.prototype, "close");
+        yield* Effect.addFinalizer(() => Effect.sync(() => close.mockRestore()));
+        const mirrorScope = yield* Scope.make();
+        const mirror = yield* ElectedHost.run(options).pipe(Scope.provide(mirrorScope));
+        expect(yield* currentRole(mirror.role)).toBe("mirror");
+        const before = close.mock.calls.length;
+        yield* Scope.close(mirrorScope, Exit.void);
+        expect(close.mock.calls.length).toBeGreaterThan(before);
+      })
+    )
+  );
+
   it.effect("kill-leader-mid-mutation: a mirror-forwarded mutation is never silently lost", () =>
     Effect.scoped(
       Effect.gen(function* () {

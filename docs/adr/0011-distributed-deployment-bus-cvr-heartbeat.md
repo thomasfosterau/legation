@@ -23,3 +23,10 @@ ADR-0009 made the invalidation bus and CVR storage pluggable seams "for distribu
 - The broker interface is deliberately tiny, so a Durable Object, Redis, Postgres LISTEN/NOTIFY, or NATS becomes a distributed bus by implementing one method pair. The trade-off is that the broker is best-effort by contract (no delivery guarantee) — acceptable because the poke is only a latency optimisation over pull.
 - Redis Streams replay from `"$"` means a reconnecting subscriber sees only future hints; `"0"` replays the stream (bounded only by the app's stream trimming). Pub/sub-style "only new" is the default.
 - The heartbeat adds steady tab→host chatter (one tiny message per interval per tab) in exchange for bounded reclamation of crashed tabs' subscriptions; the interval/timeout are tunable. Crash reclamation is eventual (within `tabTimeout + sweepInterval`), never immediate.
+
+## Amendment: the server bounds CVRs, and the Redis broker trims its stream
+
+Neither store eviction nor app-side trimming existed, so both grew without bound.
+
+- **CVRs.** Each stored CVR names the cookie it was diffed against (`previous`). When a pull stores its new CVR, the server removes the presented CVR's own `previous`, so a lineage keeps its two newest CVRs: the latest, and the one before it for a client whose pull response was lost. A failed removal is logged, never fails the pull. CVR stores need no TTL or eviction. A client that re-presents an older cookie than that degrades to a reset, as an unknown cookie always has.
+- **Redis Streams.** `makeRedisBroker` publishes with `XADD <stream> MAXLEN ~ <maxLen>` (default 10,000), so `"0"` replays at most about `maxLen` hints.

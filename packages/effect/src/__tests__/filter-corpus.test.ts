@@ -68,6 +68,9 @@ const Seed = Schema.Int.check(Schema.isInt32());
 const small = (seed: number, options?: FilterCorpus.CorpusOptions) =>
   generate({ seed, predicates: 40, orderBys: 20, ...options });
 
+/** A seed other than `seed`, still an int32 (`-seed` folds int32 min onto itself). */
+const otherSeed = (seed: number) => (seed + 1) | 0;
+
 /** Runs per seed property: each builds at least one corpus. */
 const seedRuns = { arbitrary: { runs: 25 } };
 
@@ -99,10 +102,23 @@ base.describe("FilterCorpus over generated seeds", () => {
       Effect.gen(function* () {
         const corpus = yield* small(seed);
         expect(yield* small(seed)).toEqual(corpus);
-        const other = yield* small(seed === 0 ? 1 : -seed);
+        const other = yield* small(otherSeed(seed));
         expect(other.predicates).not.toEqual(corpus.predicates);
       }),
     seedRuns
+  );
+
+  base.effect("int32's boundary seeds have a distinct other seed", () =>
+    Effect.forEach(
+      [-2147483648, 2147483647, 0],
+      (seed) =>
+        Effect.gen(function* () {
+          const corpus = yield* small(seed);
+          const other = yield* small(otherSeed(seed));
+          expect(other.predicates).not.toEqual(corpus.predicates);
+        }),
+      { concurrency: 1 }
+    )
   );
 
   base.effect.prop(

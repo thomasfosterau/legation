@@ -112,6 +112,21 @@ describe("DurableCvrStore", () => {
     })
   );
 
+  it.effect("keeps a CVR's previous cookie, and reads a CVR stored as a bare row map", () =>
+    Effect.gen(function* () {
+      const storage = makeStorage();
+      const store = yield* inRuntime(DurableCvrStore.make(storage));
+      const rows = new Map([["products", new Map([[Protocol.RowId.make("p-1"), 3]])]]);
+      yield* inRuntime(store.set("cookie-2", { rows, previous: "cookie-1" }));
+      expect((yield* inRuntime(store.get("cookie-2")))?.previous).toBe("cookie-1");
+      // The form stored before CVRs named their predecessor.
+      yield* inRuntime(storage.put("legation:cvr:cookie-0", rows));
+      const legacy = yield* inRuntime(store.get("cookie-0"));
+      expect(legacy?.rows.get("products")?.get(Protocol.RowId.make("p-1"))).toBe(3);
+      expect(legacy?.previous).toBeUndefined();
+    })
+  );
+
   it.effect("surfaces a failed storage call as a StoreError", () =>
     Effect.gen(function* () {
       const raw = makeRawStorage();

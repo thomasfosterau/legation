@@ -18,11 +18,19 @@ import { Subset } from "./Subset.js";
 // ─── Ids ─────────────────────────────────────────────────────────────────────
 
 /**
- * A mutation's per-client sequence number: a number on the wire, branded so
- * it cannot be confused with a version, a count or a cookie. Build one from a
- * literal with `MutationId.make(1)`.
+ * A mutation's per-client sequence number: a non-negative integer on the
+ * wire, branded so it cannot be confused with a version, a count or a cookie.
+ * Build one from a literal with `MutationId.make(1)`.
  */
-export const MutationId = Schema.Number.pipe(Schema.brand("legation/MutationId"));
+export const MutationId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
+  Schema.brand("legation/MutationId")
+);
+
+/**
+ * A row version on the wire: a string, or a finite number (JSON cannot carry
+ * `NaN` or the infinities).
+ */
+const RowVersion = Schema.Union([Schema.String, Schema.Finite]);
 
 /** The type {@link MutationId} decodes to. */
 export type MutationId = typeof MutationId.Type;
@@ -67,8 +75,8 @@ export const Mutation = Schema.Struct({
   mutationId: MutationId,
   mutator: Schema.String,
   args: Schema.Unknown,
-  /** Client wall-clock at creation; informational only. */
-  createdAt: Schema.Number,
+  /** Client wall-clock at creation (finite milliseconds); informational only. */
+  createdAt: Schema.Finite,
 });
 
 /** The type {@link Mutation} decodes to. */
@@ -133,7 +141,7 @@ export const PatchOp = Schema.Union([
     _tag: Schema.tag("Put"),
     collection: Schema.String,
     id: RowId,
-    version: Schema.Union([Schema.String, Schema.Number]),
+    version: RowVersion,
     value: Schema.Unknown,
   }),
   Schema.Struct({ _tag: Schema.tag("Del"), collection: Schema.String, id: RowId }),
@@ -226,7 +234,7 @@ export const ReadResponse = Schema.Struct({
     Schema.Struct({
       collection: Schema.String,
       id: RowId,
-      version: Schema.Union([Schema.String, Schema.Number]),
+      version: RowVersion,
       value: Schema.Unknown,
     })
   ),

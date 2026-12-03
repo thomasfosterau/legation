@@ -835,6 +835,22 @@ export const makeWithIntrospectionWith: (
   // patch, then the watermark again. `consistent` is true when the two
   // watermarks agree. Writes nothing: the CVR is recorded once, by the caller,
   // for the view it returns.
+  // Removes the CVR two steps behind a pull's new one (the presented CVR's own
+  // predecessor). Best-effort: a CVR left behind costs storage, never
+  // correctness, so a failed removal is logged and the pull carries on.
+  const dropSuperseded = (previous: Option.Option<Cvr.Cvr>): Effect.Effect<void> => {
+    const stale = Option.flatMapNullishOr(previous, (cvr) => cvr.previous);
+    return Option.isNone(stale)
+      ? Effect.void
+      : cvrStore
+          .remove(stale.value)
+          .pipe(
+            Effect.catchTag("StoreError", (error) =>
+              Effect.logWarning("SyncServer: failed to remove a superseded CVR", error)
+            )
+          );
+  };
+
   const readPullOnce = Effect.fn("legation/SyncServer.readPullOnce")(function* (
     backend: Backend,
     context: SyncContext,
@@ -861,6 +877,7 @@ export const makeWithIntrospectionWith: (
       totals,
       patch,
       lastMutationIds: after,
+      previous,
       consistent: sameWatermark(before, after),
     };
   });
@@ -947,7 +964,7 @@ export const makeWithIntrospectionWith: (
           // The pull's one acquisition: every pass over its view, and the
           // rejections read after, go through it.
           const backend = yield* forRequest(configured);
-          const { next, totals, patch, lastMutationIds } = yield* readPullView(
+          const { next, totals, patch, lastMutationIds, previous } = yield* readPullView(
             backend,
             context,
             authorized,
@@ -967,7 +984,15 @@ export const makeWithIntrospectionWith: (
 
           const minted = yield* freshCookie();
           const cookie = epoch === "" ? minted : `${minted}${COOKIE_EPOCH_SEP}${epoch}`;
-          yield* cvrStore.set(cookie, { rows: next.rows });
+          // The new CVR names the cookie this pull diffed against, so the next pull
+          // can drop that one's own predecessor: each lineage keeps its two newest
+          // CVRs, the presented one surviving for a client whose response is lost.
+          const presented = Option.isSome(previous) ? checked.cookie : undefined;
+          yield* cvrStore.set(cookie, {
+            rows: next.rows,
+            ...Defined.fields({ previous: presented }),
+          });
+          yield* dropSuperseded(previous);
           // Track this group's latest view so fan-out can match a delete against
           // the rows the group actually holds (CVR-precise deletes).
           yield* Ref.update(activeCvrs, (m) =>

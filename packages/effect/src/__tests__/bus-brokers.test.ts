@@ -126,8 +126,10 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
   let down = false;
   let hung = false;
   let xreadHung = false;
+  // Every XADD's arguments, in order.
+  const xaddArgs: Array<ReadonlyArray<string>> = [];
 
-  // XADD <stream> * p <payload>
+  // XADD <stream> [MAXLEN ~ <n>] * p <payload>
   const xadd = (payload: string): Effect.Effect<unknown> => {
     seq += 1;
     const id = `${seq}-0`;
@@ -209,8 +211,9 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
           )
         );
       }
+      if (command === "XADD") xaddArgs.push(args);
       return command === "XADD"
-        ? xadd(defined(args[3]))
+        ? xadd(defined(args.at(-1)))
         : command === "XREVRANGE"
           ? xrevrange()
           : command === "XREAD"
@@ -242,6 +245,7 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
     setDown,
     setHung,
     setXreadHung,
+    xaddArgs,
   };
 });
 
@@ -261,6 +265,20 @@ describe("makeRedisBroker (Redis Streams)", () => {
       yield* Deferred.await(readerParked);
       yield* busA.publish([hint]);
       expect(yield* subscription.take).toEqual([hint]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("every publish trims the stream to about maxLen entries", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeRedis();
+      const make = (options: BusBrokers.RedisBrokerOptions) =>
+        BusBrokers.makeRedisBroker(options).pipe(Effect.provideService(Redis.Redis, fake.redis));
+      yield* (yield* make({ stream: "test:hints" })).publish("a");
+      yield* (yield* make({ stream: "test:hints", maxLen: 50 })).publish("b");
+      expect(fake.xaddArgs).toEqual([
+        ["test:hints", "MAXLEN", "~", String(BusBrokers.DEFAULT_MAX_LEN), "*", "p", "a"],
+        ["test:hints", "MAXLEN", "~", "50", "*", "p", "b"],
+      ]);
     }).pipe(Effect.scoped)
   );
 

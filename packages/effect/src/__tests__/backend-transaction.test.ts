@@ -161,7 +161,9 @@ describe("Backend.transaction", () => {
         ...defaults,
         handlers: { ok },
       });
-      yield* store.applyMutations(context, [mutation(0), mutation(-1)]);
+      // The wire rejects a negative id; a caller that skips decoding can still pass one.
+      const negative = { ...mutation(0), mutationId: MutationId.make(-1, { disableChecks: true }) };
+      yield* store.applyMutations(context, [mutation(0), negative]);
       expect(store.steps.filter((step) => step.startsWith("open"))).toEqual([]);
     })
   );

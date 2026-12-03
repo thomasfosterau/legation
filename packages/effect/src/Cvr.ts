@@ -22,12 +22,19 @@ import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
 import type { RowId, RowVersion } from "./Collection.js";
 import { StoreError } from "./Errors.js";
+import * as Defined from "./Defined.js";
 import * as Json from "./internal/Json.js";
 import { RowId as RowIdSchema } from "./Protocol.js";
 
 /** What one client group holds: collection → row id → row version. */
 export interface Cvr {
   readonly rows: ReadonlyMap<string, ReadonlyMap<RowId, RowVersion>>;
+  /**
+   * The cookie whose CVR this one was diffed against, when the pull found one.
+   * The server removes that CVR's own `previous` when it stores this one, so a
+   * lineage keeps only its two newest CVRs. Absent on CVRs stored before it existed.
+   */
+  readonly previous?: string;
 }
 
 /** The CVR of a group that holds nothing yet. */
@@ -70,7 +77,10 @@ export const diff = (previous: Cvr, next: NextView): CvrDiff => {
 export interface CvrStore {
   readonly get: (cookie: string) => Effect.Effect<Cvr | undefined, StoreError>;
   readonly set: (cookie: string, cvr: Cvr) => Effect.Effect<void, StoreError>;
-  /** Forget CVRs for cookies no longer presentable (optional hygiene). */
+  /**
+   * Forget a CVR the server no longer needs. The server calls it after each
+   * pull for the CVR two steps behind, so a store holds about two per lineage.
+   */
   readonly remove: (cookie: string) => Effect.Effect<void, StoreError>;
 }
 
@@ -106,6 +116,8 @@ const WireCvr = Schema.fromJsonString(
         Schema.Array(Schema.Tuple([RowIdSchema, Schema.Union([Schema.String, Schema.Number])])),
       ])
     ),
+    /** Added later; a CVR stored before it decodes without it. */
+    previous: Schema.optional(Schema.String),
   })
 );
 
@@ -115,10 +127,12 @@ const decodeCvr = Schema.decodeUnknownEffect(WireCvr);
 
 const toWire = (cvr: Cvr): WireCvr => ({
   rows: [...cvr.rows].map(([collection, versions]) => [collection, [...versions]] as const),
+  ...Defined.fields({ previous: cvr.previous }),
 });
 
 const fromWire = (wire: WireCvr): Cvr => ({
   rows: new Map(wire.rows.map(([collection, versions]) => [collection, new Map(versions)])),
+  ...Defined.fields({ previous: wire.previous }),
 });
 
 /**
@@ -136,8 +150,8 @@ const storeError = (message: string) => (cause: unknown) => new StoreError({ mes
  * back it with a *shared* KVS — Redis, SQL, a Durable Object's storage — and
  * every server instance reads the same client view records, so a client can
  * present a cookie minted by one instance and pull a minimal patch from
- * another. CVR storage may be ephemeral (an unrecognized cookie degrades to
- * a reset), so eviction/TTL is the backing store's concern.
+ * another. The server removes superseded CVRs itself (two per lineage are
+ * kept), so the backing store needs no TTL.
  */
 export const makeKeyValueStore: (
   options?: KeyValueCvrOptions

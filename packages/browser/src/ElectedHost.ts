@@ -307,7 +307,9 @@ export const run: <Graph extends Node.NodeRegistry>(
   const channelName = options.channelName ?? ServiceWorkerHost.defaultChannelName;
   const locks = options.locks ?? globalLocks();
 
-  const mirrorScope = yield* Scope.make();
+  // A child of the caller's scope, so a tab still mirroring at shutdown
+  // releases its channel and heartbeat; becoming host closes it earlier.
+  const mirrorScope = yield* Scope.fork(yield* Effect.scope);
   const mirrorChannel = yield* BroadcastMirrorChannel.make(channelName).pipe(
     Scope.provide(mirrorScope)
   );
