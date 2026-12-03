@@ -33,3 +33,12 @@ The Decision says the journal design "follows `effect/unstable/eventlog`'s journ
 - **Multi-tab.** EventLog's browser journal serializes tabs with Web Locks around one IndexedDB database. ADR-0010's single host with tab mirrors already covers this, and `ElectedHost` uses the same Web Locks.
 
 What remains open is a separate, optional use: an end-to-end-encrypted EventLog for data private to one person across their devices (drafts, preferences), projected into a client-local collection beside the synced ones. It is not planned, and needs its own ADR if an app asks for it.
+
+## Amendment (2026-12-03): the Atom surface is an alternative, and reads re-emit from engine streams
+
+The modules this ADR names under `effect/unstable/*` have moved to top-level entries (`effect/reactivity`, `effect/rpc`, `effect/http`, …), and the engine imports them from there. Their APIs are still marked unstable.
+
+The Decision lists `Reactivity` key invalidation as the read-side integration and Atom bindings as the UI surface. Neither holds as written.
+
+- **Reads re-emit from engine streams.** Every live read (`ClientEngine.observe`, named queries, aggregates, mutation states) is a stream the engine pushes on each local change: a patch applied, the overlay changed. Nothing invalidates `Reactivity` keys and nothing refetches, because the local view is the one source of truth and the engine already knows what changed.
+- **The Atom surface is one integration among several.** `EngineAtoms`, `LiveQuery` and `Derive.atom` wrap those streams as Atoms for apps that use Effect's own Atom bindings, and for future bindings. The framework packages do not build on them: `@thomasfosterau/legation-svelte` runs the Client's streams through a `ManagedRuntime` and uses only `AsyncResult`. The Atom surface is kept and tested on its own (`engine-atoms.test.ts`) so it doesn't drift while no binding exercises it: the engine lives as long as the registry, overlapping mutations all complete, and atoms are memoised with `Atom.family` so an unused one can be collected.

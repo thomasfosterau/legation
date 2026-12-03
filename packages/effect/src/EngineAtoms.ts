@@ -1,19 +1,12 @@
 /**
  * EngineAtoms
  *
- * The engine's `effect/reactivity` Atom surface (ADR-0007): live
- * query and named-query atoms whose value re-emits on every local change,
- * plus a mutation atom for optimistic writes. Built over an `Atom.runtime`
- * from the engine layer, so the registry owns the engine's scope.
- *
- * Atoms are the UI surface. Framework packages (e.g. @thomasfosterau/legation-svelte) are
- * thin bindings over these — they mount an atom against an `AtomRegistry`,
- * they do not re-implement reactivity.
- *
- * For binding against a *resolved* observe-source instance (a `ClientEngine`
- * value, or a browser `Mirror`) rather than the engine layer, see
- * `LiveQuery`, which wraps `source.observe(subset)` with the registry's
- * default runtime.
+ * The engine's `effect/reactivity` Atom surface (ADR-0007), for apps that
+ * use Effect's own Atom bindings: live query, named-query and aggregate
+ * atoms that re-emit from the engine's streams, and mutation atoms. An
+ * alternative to the framework hooks (`@thomasfosterau/legation-svelte`),
+ * which run the Client's streams directly. `LiveQuery` binds a resolved
+ * observe source (a `ClientEngine` or a `Mirror`) instead of the layer.
  */
 
 import type * as Cause from "effect/Cause";
@@ -22,8 +15,6 @@ import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 import * as Arr from "effect/Array";
 import * as HashMap from "effect/HashMap";
-import * as MutableHashMap from "effect/MutableHashMap";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { Atom } from "effect/reactivity";
 import type { AsyncResult, AtomRegistry, Reactivity } from "effect/reactivity";
@@ -36,6 +27,7 @@ import {
 import * as Aggregate from "./Aggregate.js";
 import type { MutatorError, QueryError, StoreError } from "./Errors.js";
 import * as Hash from "./Hash.js";
+import * as AtomFamily from "./internal/AtomFamily.js";
 import * as MutationState from "./MutationState.js";
 import * as Subset from "./Subset.js";
 
@@ -99,12 +91,17 @@ export type MutationsForResult = AsyncResult.AsyncResult<
 
 /** The engine's reactive surface, built from its layer. */
 export interface EngineAtoms {
-  /** The runtime backing every engine atom; the registry owns its scope. */
+  /**
+   * The runtime backing every engine atom. It is kept alive, so the engine is
+   * built once per registry, survives every atom unmounting, and is released
+   * when the registry is disposed.
+   */
   readonly runtime: Atom.AtomRuntime<ClientEngine>;
   /**
    * The Atom for a subset's live results. Stable per subset identity
    * (`Subset.hash`): the same subset yields the same Atom, so mounting it
-   * from many components shares one subscription. A {@link Subset.TypedSubset}
+   * from many components shares one subscription, and an Atom nothing holds
+   * can be collected. A {@link Subset.TypedSubset}
    * refines the Atom's rows to its row type.
    */
   readonly liveQuery: {
@@ -128,7 +125,12 @@ export interface EngineAtoms {
     agg: Aggregate.Aggregate,
     groupBy: string
   ) => Atom.Atom<GroupedAggregateResult>;
-  /** Write a {@link MutationArg} to run a mutator; its result is an `AsyncResult`. */
+  /**
+   * Write a {@link MutationArg} to run a mutator; its result is an
+   * `AsyncResult`. Shared by every caller and concurrent: a write never
+   * interrupts one still running, and the value settles once every
+   * overlapping call has.
+   */
   readonly mutation: Atom.AtomResultFn<MutationArg, void, MutatorError | StoreError>;
   /**
    * The Atom for the engine's whole keyed mutation-state map —
@@ -145,91 +147,105 @@ export interface EngineAtoms {
   /**
    * Like {@link mutation}, but its result resolves with the mutation's
    * authoritative outcome (applied or permanently rejected) once the backend
-   * settles it — the atom stays `Waiting` until then. Backs `useMutationWithAck`.
+   * settles it; the atom stays `Waiting` until then. Shared and concurrent
+   * like {@link mutation}, so overlapping calls all run, but the shared value
+   * holds one outcome for all of them: a caller that needs its own uses
+   * {@link mutationWithAckFor}.
    */
   readonly mutationWithAck: Atom.AtomResultFn<
     MutationArg,
     MutationOutcome,
     MutatorError | StoreError
   >;
+  /**
+   * A {@link mutationWithAck} of the caller's own, stable per `key` (for
+   * example a component's id) while the caller holds it, so its value is the
+   * outcome of that caller's latest call.
+   */
+  readonly mutationWithAckFor: (
+    key: string
+  ) => Atom.AtomResultFn<MutationArg, MutationOutcome, MutatorError | StoreError>;
 }
 
-/** The cached value under `key`, made and cached on first use. */
-const memo = <A>(cache: MutableHashMap.MutableHashMap<string, A>, key: string, make: () => A): A =>
-  Option.getOrElse(MutableHashMap.get(cache, key), () => {
-    const made = make();
-    MutableHashMap.set(cache, key, made);
-    return made;
-  });
+/** Run a mutator and wait for its authoritative outcome. */
+const mutateWithAck = (arg: MutationArg) =>
+  Effect.flatMap(ClientEngine, (engine) =>
+    engine
+      .mutateWithAck(arg.mutator, arg.args)
+      .pipe(Effect.flatMap((handle) => handle.acknowledged))
+  );
 
 /**
  * Build the engine's reactive surface from its layer. The layer must provide
  * `ClientEngine` with all of its own dependencies already satisfied —
- * `Atom.runtime` supplies only `AtomRegistry`/`Reactivity` and manages the
- * engine's scope for the registry's lifetime.
+ * `Atom.runtime` supplies only `AtomRegistry`/`Reactivity`. The engine is
+ * built on first use and released when the registry is disposed.
  */
 export const fromLayer = (
   engineLayer: Layer.Layer<ClientEngine, never, AtomRegistry.AtomRegistry | Reactivity.Reactivity>
 ): EngineAtoms => {
-  const runtime = Atom.runtime(engineLayer);
+  // Kept alive: a plain runtime atom closes the engine's scope when its last
+  // atom unmounts, and the next mount builds a fresh engine.
+  const runtime = Atom.keepAlive(Atom.runtime(engineLayer));
 
-  const liveQueries = MutableHashMap.empty<string, Atom.Atom<LiveQueryResult>>();
-  const liveQuery = (subset: Subset.Subset): Atom.Atom<LiveQueryResult> => {
-    const key = Subset.hash(subset);
-    return memo(liveQueries, key, () =>
+  const liveQuery = AtomFamily.keyed(
+    Subset.hash,
+    (subset: Subset.Subset): Atom.Atom<LiveQueryResult> =>
       runtime.atom(Stream.unwrap(Effect.map(ClientEngine, (engine) => engine.observe(subset))))
-    );
-  };
+  );
 
-  const namedQueries = MutableHashMap.empty<string, Atom.Atom<NamedQueryResult>>();
-  const namedQuery = (name: string, args: unknown): Atom.Atom<NamedQueryResult> => {
-    const key = `${name}:${Hash.canonicalJson(args)}`;
-    return memo(namedQueries, key, () =>
+  const namedQueryFamily = AtomFamily.keyed(
+    (query: { readonly name: string; readonly args: unknown }) =>
+      `${query.name}:${Hash.canonicalJson(query.args)}`,
+    ({ name, args }): Atom.Atom<NamedQueryResult> =>
       runtime.atom(
         Stream.unwrap(Effect.map(ClientEngine, (engine) => engine.observeNamed(name, args)))
       )
-    );
-  };
+  );
+  const namedQuery = (name: string, args: unknown): Atom.Atom<NamedQueryResult> =>
+    namedQueryFamily({ name, args });
 
-  const aggregates = MutableHashMap.empty<string, Atom.Atom<AggregateResult>>();
-  const aggregate = (
-    subset: Subset.Subset,
-    agg: Aggregate.Aggregate
-  ): Atom.Atom<AggregateResult> => {
-    const key = `${Subset.hash(subset)}:${Hash.canonicalJson(agg)}`;
-    return memo(aggregates, key, () =>
+  const aggregateFamily = AtomFamily.keyed(
+    (query: { readonly subset: Subset.Subset; readonly agg: Aggregate.Aggregate }) =>
+      `${Subset.hash(query.subset)}:${Hash.canonicalJson(query.agg)}`,
+    ({ subset, agg }): Atom.Atom<AggregateResult> =>
       runtime.atom(
         Stream.unwrap(Effect.map(ClientEngine, (engine) => engine.observeAggregate(subset, agg)))
       )
-    );
-  };
+  );
+  const aggregate = (subset: Subset.Subset, agg: Aggregate.Aggregate): Atom.Atom<AggregateResult> =>
+    aggregateFamily({ subset, agg });
 
-  const groupedAggregates = MutableHashMap.empty<string, Atom.Atom<GroupedAggregateResult>>();
-  const aggregateGrouped = (
-    subset: Subset.Subset,
-    agg: Aggregate.Aggregate,
-    groupBy: string
-  ): Atom.Atom<GroupedAggregateResult> => {
-    const key = `${Subset.hash(subset)}:${Hash.canonicalJson(agg)}:${groupBy}`;
-    return memo(groupedAggregates, key, () =>
+  const groupedFamily = AtomFamily.keyed(
+    (query: {
+      readonly subset: Subset.Subset;
+      readonly agg: Aggregate.Aggregate;
+      readonly groupBy: string;
+    }) => `${Subset.hash(query.subset)}:${Hash.canonicalJson(query.agg)}:${query.groupBy}`,
+    ({ subset, agg, groupBy }): Atom.Atom<GroupedAggregateResult> =>
       runtime.atom(
         Stream.unwrap(
           Effect.map(ClientEngine, (engine) => engine.observeAggregateGrouped(subset, agg, groupBy))
         )
       )
-    );
-  };
+  );
+  const aggregateGrouped = (
+    subset: Subset.Subset,
+    agg: Aggregate.Aggregate,
+    groupBy: string
+  ): Atom.Atom<GroupedAggregateResult> => groupedFamily({ subset, agg, groupBy });
 
-  const mutation = runtime.fn((arg: MutationArg) =>
-    Effect.flatMap(ClientEngine, (engine) => engine.mutate(arg.mutator, arg.args))
+  // Concurrent: without it a write recomputes the shared atom and interrupts
+  // the call still running, so one caller's mutation cancels another's.
+  const mutation = runtime.fn(
+    (arg: MutationArg) =>
+      Effect.flatMap(ClientEngine, (engine) => engine.mutate(arg.mutator, arg.args)),
+    { concurrent: true }
   );
 
-  const mutationWithAck = runtime.fn((arg: MutationArg) =>
-    Effect.flatMap(ClientEngine, (engine) =>
-      engine
-        .mutateWithAck(arg.mutator, arg.args)
-        .pipe(Effect.flatMap((handle) => handle.acknowledged))
-    )
+  const mutationWithAck = runtime.fn(mutateWithAck, { concurrent: true });
+  const mutationWithAckFor = Atom.family((_key: string) =>
+    runtime.fn(mutateWithAck, { concurrent: true })
   );
 
   // A single shared atom for the whole map; `mutationsFor` derives from it
@@ -238,18 +254,15 @@ export const fromLayer = (
     Stream.unwrap(Effect.map(ClientEngine, (engine) => engine.mutationStates))
   );
 
-  const mutationsForCache = MutableHashMap.empty<string, Atom.Atom<MutationsForResult>>();
-  const mutationsFor = (mutator: string): Atom.Atom<MutationsForResult> => {
-    return memo(mutationsForCache, mutator, () =>
-      Atom.mapResult(mutationStates, (states) =>
-        Arr.sortWith(
-          Arr.filter(HashMap.values(states), (state) => state.mutator === mutator),
-          (state) => state.mutationId,
-          Order.Number
-        )
+  const mutationsFor = Atom.family((mutator: string): Atom.Atom<MutationsForResult> =>
+    Atom.mapResult(mutationStates, (states) =>
+      Arr.sortWith(
+        Arr.filter(HashMap.values(states), (state) => state.mutator === mutator),
+        (state) => state.mutationId,
+        Order.Number
       )
-    );
-  };
+    )
+  );
 
   return {
     runtime,
@@ -259,6 +272,7 @@ export const fromLayer = (
     aggregateGrouped,
     mutation,
     mutationWithAck,
+    mutationWithAckFor,
     mutationStates,
     mutationsFor,
   };

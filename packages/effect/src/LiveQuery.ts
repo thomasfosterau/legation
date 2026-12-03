@@ -1,24 +1,18 @@
 /**
  * LiveQuery
  *
- * Read-side integration with `effect/reactivity` (ADR-0007): turn
- * a live query — a subset observed against the local view — into an Atom
- * whose value re-emits on every local change (patch applied, overlay
- * changed). Atoms are the UI surface; the engine's own change stream is the
- * reactive source, so this is just a binding, not a second cache.
- *
- * The binding is host-agnostic: anything exposing `observe(subset) ->
- * Stream<rows>` qualifies — the in-process `ClientEngine` and the browser
- * `Mirror` both do — so the same `LiveQuery.make(source).atom(subset)`
- * works on the main thread, in a worker, or against a mirror.
+ * A live query as an `effect/reactivity` Atom (ADR-0007), for apps on
+ * Effect's own Atom bindings rather than the framework hooks: the Atom
+ * re-emits from the source's `observe` stream, so it is a binding, not a
+ * second cache. Any `observe(subset)` source qualifies: a `ClientEngine` in
+ * the same thread or worker, or a browser `Mirror`.
  */
 
 import type * as Cause from "effect/Cause";
-import * as MutableHashMap from "effect/MutableHashMap";
-import * as Option from "effect/Option";
 import type * as Stream from "effect/Stream";
 import { Atom, type AsyncResult } from "effect/reactivity";
 import type { LocalRow } from "./ClientEngine.js";
+import * as AtomFamily from "./internal/AtomFamily.js";
 import * as Subset from "./Subset.js";
 
 /** Anything that observes a subset as a stream of materialized rows. */
@@ -42,22 +36,15 @@ export interface LiveQueries<E> {
   /**
    * The Atom for a subset's live results. Stable per subset identity
    * (`Subset.hash`): the same subset yields the same Atom, so mounting it
-   * from many components shares one subscription.
+   * from many components shares one subscription, and an Atom nothing holds
+   * can be collected.
    */
   readonly atom: (subset: Subset.Subset) => Atom.Atom<LiveQueryResult<E>>;
 }
 
 /** Build the Atom factory for a source's live queries. */
-export const make = <E>(source: LiveQuerySource<E>): LiveQueries<E> => {
-  const cache = MutableHashMap.empty<string, Atom.Atom<LiveQueryResult<E>>>();
-  return {
-    atom: (subset) => {
-      const key = Subset.hash(subset);
-      return Option.getOrElse(MutableHashMap.get(cache, key), () => {
-        const created = Atom.make(source.observe(subset));
-        MutableHashMap.set(cache, key, created);
-        return created;
-      });
-    },
-  };
-};
+export const make = <E>(source: LiveQuerySource<E>): LiveQueries<E> => ({
+  atom: AtomFamily.keyed(Subset.hash, (subset: Subset.Subset): Atom.Atom<LiveQueryResult<E>> =>
+    Atom.make(source.observe(subset))
+  ),
+});
