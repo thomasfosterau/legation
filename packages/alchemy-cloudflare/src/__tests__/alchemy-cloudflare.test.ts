@@ -76,6 +76,7 @@ import {
   construct,
   fakeBinding,
   fetchOf,
+  type FakeSocket,
   type Instance,
   makeNamespace,
   makeRawStorage,
@@ -1099,6 +1100,70 @@ describe("Room HTTP routes", () => {
         )).status
       ).toBe(200);
       expect(seen).toEqual([session, session, Option.none()]);
+    }).pipe(Effect.scoped)
+  );
+});
+
+/** A raw socket whose `send` or `close` throws, as workerd's can once its outgoing side is closed. */
+const throwingSocket = (): FakeSocket => ({
+  sent: [],
+  send() {
+    throw new TestFailure({ message: "socket already closed" });
+  },
+  close() {
+    throw new TestFailure({ message: "socket already closed" });
+  },
+});
+
+/** Alchemy's socket service over a raw fake. */
+const socketOf = (raw: FakeSocket): Workers.WebSocket =>
+  Workers.fromWebSocket(fakeBinding<Workers.RawWebSocket>(raw));
+
+describe("Room poke sockets", () => {
+  it.effect("a socket whose send throws doesn't stop the poke reaching the others", () =>
+    Effect.gen(function* () {
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+      const room = yield* hungRoom("room-sockets", clock, (yield* makeHungShards()).namespace, {});
+      const first = makeSocket();
+      const last = makeSocket();
+      room.sockets.push(first, throwingSocket(), last);
+      yield* room.run(room.object.poke(["reviews"]));
+      expect(first.sent).toEqual([encodeJson({ type: "poke" })]);
+      expect(last.sent).toEqual([encodeJson({ type: "poke" })]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("reciprocates a client's close, and tolerates a close that throws", () =>
+    Effect.gen(function* () {
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+      const room = yield* hungRoom("room-close", clock, (yield* makeHungShards()).namespace, {});
+      const socket = makeSocket();
+      yield* room.object.webSocketClose(socketOf(socket), 1001, "going away", true);
+      // 1006 is reported, never sent: the reply is a normal closure.
+      yield* room.object.webSocketClose(socketOf(socket), 1006, "", false);
+      expect(socket.closes).toEqual([
+        { code: 1001, reason: "going away" },
+        { code: 1000, reason: "" },
+      ]);
+      yield* room.object.webSocketClose(socketOf(throwingSocket()), 1000, "", true);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("registers ping/pong as the WebSocket auto-response where the runtime has one", () =>
+    Effect.gen(function* () {
+      class Pair {
+        constructor(
+          readonly request: string,
+          readonly response: string
+        ) {}
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => Reflect.set(globalThis, "WebSocketRequestResponsePair", Pair)),
+        () => Effect.sync(() => Reflect.deleteProperty(globalThis, "WebSocketRequestResponsePair"))
+      );
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+      const room = yield* hungRoom("room-auto", clock, (yield* makeHungShards()).namespace, {});
+      expect(room.autoResponses).toEqual([new Pair("ping", "pong")]);
     }).pipe(Effect.scoped)
   );
 });

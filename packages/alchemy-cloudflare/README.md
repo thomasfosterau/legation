@@ -14,7 +14,8 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   CVRs in the object's transactional storage (`DurableCvrStore`, co-located
   with the user), a `FanoutBus` over the topic shards, and WebSockets accepted
   under the hibernation API (`Cloudflare.upgrade`) that carry only contentless
-  poke frames. **A room does not hibernate**: the bus renews its shard leases
+  poke frames (and the client's `ping`, which the runtime answers `pong`
+  without running room code). **A room does not hibernate**: the bus renews its shard leases
   on a heartbeat (`heartbeat`, default 30 seconds), and a Durable Object with a
   pending timer cannot hibernate, so a room stays in memory and is billed for
   duration from its first request until the platform evicts it. Staying
@@ -46,6 +47,9 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   alone — a dead socket only delays pokes, and the pull interval is the safety
   net — and its `status` follows the socket (`connecting` while it dials or
   re-dials, `connected` while open), so a UI can show live updates as degraded.
+  It pings the room every `pingInterval` (default 5 seconds) and drops a socket
+  silent past `pingTimeout`, so a half-open connection re-dials rather than
+  reading `connected`.
 - **`BindingTransport`** — the same protocol over a **service binding**
   (`env.API.fetch`), for the two-Worker shape where the Worker rendering the
   page is not the Worker holding the backend. It forwards the inbound cookie
