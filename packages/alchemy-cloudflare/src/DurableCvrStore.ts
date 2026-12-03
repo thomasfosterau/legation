@@ -21,8 +21,14 @@ import type { Cvr } from "@thomasfosterau/legation/internal";
 
 const KEY_PREFIX = "legation:cvr:";
 
-/** The stored form of one CVR: its nested row map. */
-type StoredRows = Cvr.Cvr["rows"];
+/**
+ * The stored form of one CVR: the CVR itself, or (written before CVRs named
+ * their predecessor) its bare nested row map.
+ */
+type Stored = Cvr.Cvr | Cvr.Cvr["rows"];
+
+/** Reads either stored form back as a CVR. */
+const fromStored = (stored: Stored): Cvr.Cvr => ("rows" in stored ? stored : { rows: stored });
 
 /** Build the store over the room's `state.storage`, in the room's runtime context. */
 export const make = (
@@ -41,10 +47,19 @@ export const make = (
       );
     return {
       get: (cookie) =>
-        execute("get", storage.get<StoredRows>(`${KEY_PREFIX}${cookie}`)).pipe(
-          Effect.map((rows) => (rows === undefined ? undefined : { rows }))
+        execute("get", storage.get<Stored>(`${KEY_PREFIX}${cookie}`)).pipe(
+          Effect.map((stored) => (stored === undefined ? undefined : fromStored(stored)))
         ),
-      set: (cookie, cvr) => execute("put", storage.put(`${KEY_PREFIX}${cookie}`, cvr.rows)),
+      set: (cookie, cvr) =>
+        execute(
+          "put",
+          storage.put<Stored>(
+            `${KEY_PREFIX}${cookie}`,
+            cvr.previous === undefined
+              ? { rows: cvr.rows }
+              : { rows: cvr.rows, previous: cvr.previous }
+          )
+        ),
       remove: (cookie) =>
         execute("delete", storage.delete(`${KEY_PREFIX}${cookie}`)).pipe(Effect.asVoid),
     };

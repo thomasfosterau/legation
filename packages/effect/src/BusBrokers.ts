@@ -45,9 +45,16 @@ export interface RedisBrokerOptions {
   /**
    * Where a new subscriber starts reading. `"$"` (default) delivers only
    * messages published after it connects — pub/sub semantics; `"0"` replays
-   * the whole stream (harmless for a bus, but unbounded without trimming).
+   * what the stream still holds, at most about {@link RedisBrokerOptions.maxLen} entries.
    */
   readonly from?: "$" | "0";
+  /**
+   * Approximate cap on the stream's length, passed on every publish as
+   * `XADD <stream> MAXLEN ~ <maxLen>`, so Redis trims old hints as it goes. A positive
+   * integer; defaults to {@link DEFAULT_MAX_LEN}. The bus is best-effort (ADR-0011), so
+   * a subscriber never needs entries older than its own start.
+   */
+  readonly maxLen?: number;
   /**
    * Bound on one XADD. A publish that exceeds it is logged and dropped: the bus publishes inside
    * the sync server's uninterruptible commit-and-publish region, so a hung Redis must not hold
@@ -55,6 +62,9 @@ export interface RedisBrokerOptions {
    */
   readonly timeout?: Duration.Input;
 }
+
+/** The default {@link RedisBrokerOptions.maxLen}: the stream keeps about this many hints. */
+export const DEFAULT_MAX_LEN = 10_000;
 
 /** One stream entry: `[id, [field0, value0, ...]]`. */
 type StreamEntry = readonly [string, ReadonlyArray<string>];
@@ -180,6 +190,7 @@ export const makeRedisBroker: (
   const blockMs = String(blockMillis);
   const from = options?.from ?? "$";
   const timeout = options?.timeout ?? "5 seconds";
+  const maxLen = String(options?.maxLen ?? DEFAULT_MAX_LEN);
 
   // Bounds one reader XREAD (see XREAD_MARGIN_MS). BLOCK 0 parks until an entry
   // arrives, so no bound can tell a dead read from a quiet stream and none applies.
@@ -209,7 +220,7 @@ export const makeRedisBroker: (
     // Best-effort: a failed or timed-out publish only delays the next pull
     // (ADR-0009), and BusBroker.publish has no error channel.
     publish: (payload) =>
-      redis.send("XADD", stream, "*", PAYLOAD_FIELD, payload).pipe(
+      redis.send("XADD", stream, "MAXLEN", "~", maxLen, "*", PAYLOAD_FIELD, payload).pipe(
         Effect.timeoutOrElse({
           duration: timeout,
           orElse: () => Effect.logWarning("Redis broker: XADD timed out; publish dropped"),

@@ -6,7 +6,10 @@
  */
 import * as P from "effect/Predicate";
 import { expect, layer, describe } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as MutableHashSet from "effect/MutableHashSet";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import { KeyValueStore } from "effect/persistence";
 import * as Authorization from "../Authorization.js";
@@ -120,6 +123,104 @@ describe("shared CVR store across instances", () => {
         });
         expect(second.patch.some((op: PatchOp) => P.isTagged(op, "Clear"))).toBe(false);
         expect(second.patch).toEqual([]);
+      })
+    );
+  });
+});
+
+/** A memory CVR store that also reports which cookies it holds. */
+const makeCountingStore = Effect.fn("makeCountingStore")(function* () {
+  const inner = yield* Cvr.makeMemoryStore;
+  const held = MutableHashSet.empty<string>();
+  const store = Cvr.CvrStore.of({
+    get: inner.get,
+    set: (cookie, cvr) =>
+      inner
+        .set(cookie, cvr)
+        .pipe(Effect.tap(() => Effect.sync(() => MutableHashSet.add(held, cookie)))),
+    remove: (cookie) =>
+      inner
+        .remove(cookie)
+        .pipe(Effect.tap(() => Effect.sync(() => MutableHashSet.remove(held, cookie)))),
+  });
+  return { store, held };
+});
+
+const serverOver = Effect.fn("serverOver")(function* (cvrStore: Cvr.CvrStore) {
+  const backend = yield* MemoryBackend.make(
+    MemoryBackend.validatedHandlers([
+      MemoryBackend.handler(todoSet, (args, w) =>
+        w.put("todos", RowId.make(args.id), { id: args.id })
+      ),
+    ])
+  );
+  return yield* SyncServer.make.pipe(
+    Effect.provideService(Backend, backend),
+    Effect.provideService(
+      Authorization.AuthPolicy,
+      Authorization.policy({ todos: Authorization.allowAll })
+    ),
+    Effect.provideService(Cvr.CvrStore, cvrStore),
+    Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)
+  );
+});
+
+const push = (server: ServerHandler, id: number) =>
+  server.handlePush({
+    clientGroupId: ClientGroupId.make("g"),
+    mutations: [
+      {
+        clientId: "c",
+        mutationId: MutationId.make(id),
+        mutator: "todo/set",
+        args: { id: String(id) },
+        createdAt: 0,
+      },
+    ],
+  });
+
+const pull = (server: ServerHandler, cookie: Option.Option<string>) =>
+  server.handlePull({
+    clientGroupId: ClientGroupId.make("g"),
+    cookie: Option.getOrUndefined(cookie),
+    subscriptions: [allTodos],
+  });
+
+describe("superseded CVRs", () => {
+  layer(KeyValueStore.layerMemory)((scoped) => {
+    scoped.effect("a run of pulls keeps at most two CVRs per lineage", () =>
+      Effect.gen(function* () {
+        const { store, held } = yield* makeCountingStore();
+        const server = yield* serverOver(store);
+        const first = (yield* pull(server, Option.none())).cookie;
+        const last = yield* Effect.reduce(
+          Arr.range(1, 6),
+          () => first,
+          (cookie, i) =>
+            push(server, i).pipe(
+              Effect.andThen(pull(server, Option.some(cookie))),
+              Effect.map((response) => response.cookie),
+              Effect.tap(() =>
+                Effect.sync(() => expect(MutableHashSet.size(held)).toBeLessThanOrEqual(2))
+              )
+            )
+        );
+        expect(MutableHashSet.has(held, last)).toBe(true);
+      })
+    );
+
+    scoped.effect("re-presenting the previous cookie after a lost response is incremental", () =>
+      Effect.gen(function* () {
+        const { store } = yield* makeCountingStore();
+        const server = yield* serverOver(store);
+        yield* push(server, 1);
+        const first = yield* pull(server, Option.none());
+        yield* push(server, 2);
+        yield* pull(server, Option.some(first.cookie)); // its response is lost
+        yield* push(server, 3);
+        const retried = yield* pull(server, Option.some(first.cookie));
+        expect(retried.patch.some((op: PatchOp) => P.isTagged(op, "Clear"))).toBe(false);
+        expect(retried.patch.filter((op: PatchOp) => P.isTagged(op, "Put"))).toHaveLength(2);
       })
     );
   });

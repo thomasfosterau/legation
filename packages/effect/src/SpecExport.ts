@@ -166,10 +166,10 @@ const specialize = (api: SyncApi) => {
             id(
               Schema.Struct({
                 clientId: Schema.String,
-                mutationId: Schema.Number,
+                mutationId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
                 mutator: Schema.Literal(def.name),
                 args: id(def.args, schema),
-                createdAt: Schema.Number,
+                createdAt: Schema.Finite,
               }),
               `Mutation_${sanitize(def.name)}`
             )
@@ -189,7 +189,7 @@ const specialize = (api: SyncApi) => {
                 _tag: Schema.tag("Put"),
                 collection: Schema.Literal(def.name),
                 id: Schema.String,
-                version: Schema.Union([Schema.String, Schema.Number]),
+                version: Schema.Union([Schema.String, Schema.Finite]),
                 value: id(def.schema, schema),
               }),
               `Put_${sanitize(def.name)}`
@@ -237,7 +237,10 @@ const specialize = (api: SyncApi) => {
     Schema.Struct({
       cookie: Schema.String,
       patch: Schema.Array(patchOp),
-      lastMutationIds: Schema.Record(Schema.String, Schema.Number),
+      lastMutationIds: Schema.Record(
+        Schema.String,
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+      ),
       rejected: Schema.optional(Schema.Array(RejectedMutation)),
     }),
     "PullResponse"
