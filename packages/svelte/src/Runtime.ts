@@ -156,11 +156,8 @@ const connectRuntime = (
             ? Option.none<Hydration.HydrateOutcome>()
             : yield* offerSnapshot(mirror, snapshot, hydrateTimeout ?? Duration.seconds(5));
         settle(outcome);
-        const client = Client.fromView(
-          connect.nodes,
-          mirror,
-          connect.urls === undefined ? {} : { urls: connect.urls }
-        );
+        // The connect options carry the view options (`urls`, `idleTimeToLive`).
+        const client = yield* Client.fromViewScoped(connect.nodes, mirror, connect);
         if (subscribe !== undefined) {
           yield* Effect.forEach(subscribe, (read) => client.subscribe(read), {
             concurrency: 1,

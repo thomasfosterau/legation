@@ -299,6 +299,19 @@ const orders = useQuery(Subset.make({ collection: "orders", where, first, after 
 // page's rows while the new page loads.
 ```
 
+## Effect UI's Query (`effect/ui`)
+
+Effect UI's `Query` is a TanStack-shaped request cache built on Effect, so most of this guide's mapping applies to it too. Four of its words are also Legation words with other meanings (the same table is in [CONTEXT.md](../CONTEXT.md#effect-ui-terms)):
+
+| Effect UI                   | What it is there                                                        | The Legation term of the same name                                  |
+| --------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| **Query** (`Query.Service`) | A keyed fetch cache class                                               | A declarative read compiled to a plan of sync windows               |
+| **Subscription**            | A keyed `Stream` a component runs while it asks for it                  | A server-synced window the Client holds, by an observer or a pin    |
+| **Patch**                   | An optimistic function over a cached value, live while a `Command` runs | The row puts and deletes a pull carries from one cookie to the next |
+| **Tag** (`Query.Tag`)       | A query invalidation label                                              | An HTTP cache label (`collection:{name}`, `collection:{name}:{id}`) |
+
+Where Effect UI's ideas map onto Legation's: its `idleTimeToLive` is the Client's **time to live** for a released window; its invalidation by `reactivityKeys` is fed from the replica by `ReplicaReactivity`, keyed `{ [collection]: [rowIds] }`; and an optimistic `Patch` is what a Legation **mutation**'s local handler does to the overlay, rebased rather than rolled back.
+
 ## Shipped as real APIs
 
 These are capabilities the reference libraries expose as options; in legation they

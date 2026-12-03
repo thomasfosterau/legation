@@ -101,6 +101,10 @@
       "types": "./dist/Hydration.d.ts",
       "import": "./dist/Hydration.js"
     },
+    "./ReplicaReactivity": {
+      "types": "./dist/ReplicaReactivity.d.ts",
+      "import": "./dist/ReplicaReactivity.js"
+    },
     "./Server": {
       "types": "./dist/Server.d.ts",
       "import": "./dist/Server.js"

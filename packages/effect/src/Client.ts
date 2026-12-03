@@ -50,6 +50,7 @@
 import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HashMap from "effect/HashMap";
@@ -69,6 +70,7 @@ import * as RpcTransport from "./RpcTransport.js";
 import * as Transport from "./Transport.js";
 import * as ClientView from "./ClientView.js";
 import * as Coverage from "./Coverage.js";
+import * as Grace from "./internal/Grace.js";
 import { QueryError, StoreError, TransportError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as Ids from "./internal/Ids.js";
@@ -197,11 +199,26 @@ export type QueryOf<Graph extends Node.NodeRegistry> =
 export type ObserveOf<Graph extends Node.NodeRegistry> =
   Node.IsTyped<Graph> extends false
     ? (
-        read: QueryModule.Read
+        read: QueryModule.Read,
+        options?: ReadOptions
       ) => Stream.Stream<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError>
     : <const R extends QueryModule.Read>(
-        read: R & QueryModule.Validate<Graph, R>
+        read: R & QueryModule.Validate<Graph, R>,
+        options?: ReadOptions
       ) => Stream.Stream<ReadonlyArray<ResolvedRow<R, Graph>>, ClientView.ClientViewError>;
+
+/**
+ * Per-read options for {@link Client.observe}, {@link Client.observeAnswers}
+ * and {@link Client.unsubscribe}.
+ */
+export interface ReadOptions {
+  /**
+   * How long the read's windows are held once this read was the last to
+   * release them, overriding the Client's {@link ViewOptions.idleTimeToLive}.
+   * Zero releases them at once.
+   */
+  readonly idleTimeToLive?: Duration.Input;
+}
 
 /**
  * How completely an answer holds the rows its read selects: `"complete"` when
@@ -251,10 +268,12 @@ export type AnswerOf<Graph extends Node.NodeRegistry> =
 export type ObserveAnswersOf<Graph extends Node.NodeRegistry> =
   Node.IsTyped<Graph> extends false
     ? (
-        read: QueryModule.Read
+        read: QueryModule.Read,
+        options?: ReadOptions
       ) => Stream.Stream<Answer<QueryModule.Read, Graph>, ClientView.ClientViewError>
     : <const R extends QueryModule.Read>(
-        read: R & QueryModule.Validate<Graph, R>
+        read: R & QueryModule.Validate<Graph, R>,
+        options?: ReadOptions
       ) => Stream.Stream<Answer<R, Graph>, ClientView.ClientViewError>;
 
 /**
@@ -279,9 +298,11 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
   /**
    * Observe a read: current rows now, re-emitting as they change. The
    * read's windows are registered for the stream's lifetime — observing
-   * IS subscribing. Checked and typed as {@link Client.query} is. A
-   * registration the view refuses, or a read of it that fails, ends the
-   * stream with that {@link ClientView.ClientViewError}.
+   * IS subscribing — and held for the idle time to live after it ends
+   * ({@link ReadOptions.idleTimeToLive}), so observing the read again
+   * inside that time reuses the synced rows. Checked and typed as
+   * {@link Client.query} is. A registration the view refuses, or a read of
+   * it that fails, ends the stream with that {@link ClientView.ClientViewError}.
    */
   readonly observe: ObserveOf<Graph>;
   /**
@@ -320,8 +341,14 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
   readonly subscribe: (
     read: QueryModule.Read | string
   ) => Effect.Effect<void, ClientView.ClientViewError>;
+  /**
+   * Release one pin of a read. When nothing else holds its windows, they are
+   * held for the idle time to live ({@link ReadOptions.idleTimeToLive}) and
+   * then unsubscribed, unless the read is observed or pinned again first.
+   */
   readonly unsubscribe: (
-    read: QueryModule.Read | string
+    read: QueryModule.Read | string,
+    options?: ReadOptions
   ) => Effect.Effect<void, ClientView.ClientViewError>;
   /**
    * The canonical URLs of this Client's explicit pins, in registration
@@ -409,7 +436,8 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    *   discarding here would be a pointless cold start on the commonest
    *   first-sign-in path.
    * - **Reset** — every other change, sign-out included: confirmed rows, the
-   *   pull cookie and every subscription this Client holds are dropped, and
+   *   pull cookie and every subscription this Client holds, those held for
+   *   their idle time to live included, are dropped at once, and
    *   unpushed journal entries are **quarantined** under the superseded
    *   fingerprint — never discarded (that is the user's data) and never
    *   inherited by the new session (that is a forged write). They become
@@ -485,7 +513,20 @@ export interface UrlReads {
 export interface ViewOptions {
   /** URL-keyed reads; without them `subscribe(url)` fails with a `QueryError`. */
   readonly urls?: UrlReads;
+  /**
+   * How long a read's windows are held once nothing observes or pins them,
+   * before they are unsubscribed and the next pull drops their rows (time to
+   * live; Effect UI's `idleTimeToLive`). Observing or pinning the read again
+   * inside this time keeps them, so moving away from a page and straight back
+   * neither re-registers nor re-downloads its rows. Timed on the `Clock`.
+   * A read can override it ({@link ReadOptions}). Defaults to 5 minutes; zero
+   * releases at once.
+   */
+  readonly idleTimeToLive?: Duration.Input;
 }
+
+/** The default {@link ViewOptions.idleTimeToLive}, as Effect UI's. */
+const defaultIdleTimeToLive = Duration.minutes(5);
 
 /** One ledger entry: who holds a registration, and what it covers (with its URL identity when known). */
 interface Interest extends Coverage.Subscription {
@@ -619,14 +660,54 @@ const noBoundary = <A>(): Effect.Effect<A, StoreError> =>
  * Build a Client over any view. The window ledger lives here, so however
  * many observers a window has — and however the view refcounts — the
  * Client speaks with one voice per window: subscribe on first interest,
- * unsubscribe when the last observer ends and no explicit pin remains.
+ * and unsubscribe once the last observer has ended and no explicit pin has
+ * remained for the idle time to live ({@link ViewOptions.idleTimeToLive}).
+ * The idle timers run detached; {@link make} and {@link connect} cancel them
+ * when their scope closes.
  */
 export const fromView = <Graph extends Node.NodeRegistry>(
   nodes: Graph,
   view: ClientView.ClientView,
   options: ViewOptions = {}
-): Client<Graph> => {
+): Client<Graph> => build(nodes, view, options).client;
+
+/** A Client and the idle timers of its held windows. */
+interface Built<Graph extends Node.NodeRegistry> {
+  readonly client: Client<Graph>;
+  readonly idle: Grace.Grace;
+}
+
+/**
+ * {@link fromView} in a scope: the idle timers of the Client's held windows
+ * are cancelled when the scope closes, so nothing releases through the view
+ * after it. Use it over a view whose lifetime is that scope.
+ */
+export const fromViewScoped = <Graph extends Node.NodeRegistry>(
+  nodes: Graph,
+  view: ClientView.ClientView,
+  options: ViewOptions = {}
+): Effect.Effect<Client<Graph>, never, Scope.Scope> =>
+  Effect.sync(() => build(nodes, view, options)).pipe(
+    Effect.tap(({ idle }) => Effect.addFinalizer(() => idle.cancelAll)),
+    Effect.map(({ client }) => client)
+  );
+
+const build = <Graph extends Node.NodeRegistry>(
+  nodes: Graph,
+  view: ClientView.ClientView,
+  options: ViewOptions
+): Built<Graph> => {
   const urls = options.urls;
+  const defaultTtl =
+    options.idleTimeToLive === undefined
+      ? defaultIdleTimeToLive
+      : Duration.fromInputUnsafe(options.idleTimeToLive);
+  const ttlOf = (readOptions: ReadOptions | undefined): Duration.Duration =>
+    readOptions?.idleTimeToLive === undefined
+      ? defaultTtl
+      : Duration.fromInputUnsafe(readOptions.idleTimeToLive);
+  // The idle timer of each held ledger entry, by its key.
+  const idle = Grace.make();
   // One ledger per Client: registrations keyed by `keyOf`, each holding one
   // unit on its root window, whose view registration is made once however
   // many registrations share it. Edge windows are held per registration in
@@ -721,7 +802,16 @@ export const fromView = <Graph extends Node.NodeRegistry>(
   ): Effect.Effect<void, ClientView.ClientViewError> =>
     Semaphore.withPermit(lock, acquireUnlocked(registration, kind, url));
 
+  // An entry held for its idle time is taken back as it stands: its timer is
+  // cancelled, and its registration is still in place.
   const acquireUnlocked = (
+    registration: Coverage.Registration,
+    kind: Kind,
+    url: Option.Option<string>
+  ): Effect.Effect<void, ClientView.ClientViewError> =>
+    idle.cancel(keyOf(registration)).pipe(Effect.andThen(acquireEntry(registration, kind, url)));
+
+  const acquireEntry = (
     registration: Coverage.Registration,
     kind: Kind,
     url: Option.Option<string>
@@ -752,16 +842,54 @@ export const fromView = <Graph extends Node.NodeRegistry>(
       )
     );
 
-  /** Drop one unit of interest; releases from the view when it was the last. */
-  const release = (registration: Coverage.Registration, kind: Kind): Effect.Effect<void> =>
-    Semaphore.withPermit(lock, releaseUnlocked(registration, kind));
+  /**
+   * Drop one unit of interest. When it was the last, the entry stays in the
+   * ledger, registered, for `ttl`, and is then released from the view unless
+   * something took it back.
+   */
+  const release = (
+    registration: Coverage.Registration,
+    kind: Kind,
+    ttl: Duration.Duration
+  ): Effect.Effect<void> => Semaphore.withPermit(lock, releaseUnlocked(registration, kind, ttl));
 
-  const releaseUnlocked = (registration: Coverage.Registration, kind: Kind): Effect.Effect<void> =>
-    Ref.modify(ledger, (map) => oneFewerIn(map, registration, kind)).pipe(
+  const releaseUnlocked = (
+    registration: Coverage.Registration,
+    kind: Kind,
+    ttl: Duration.Duration
+  ): Effect.Effect<void> =>
+    Ref.modify(ledger, (map) => {
+      const key = keyOf(registration);
+      const current = map.get(key);
+      if (current === undefined) return [Option.none<string>(), map] as const;
+      const updated = oneFewerOn(current, kind);
+      return [
+        unheld(updated) && !unheld(current) ? Option.some(key) : Option.none<string>(),
+        new Map(map).set(key, updated),
+      ] as const;
+    }).pipe(
       Effect.flatMap(
-        Option.match({ onNone: () => Effect.void, onSome: (key) => unregister(key, registration) })
+        Option.match({
+          onNone: () => Effect.void,
+          // A zero ttl expires inline, under the lock this release holds; a
+          // timer takes the lock when it fires.
+          onSome: (key) =>
+            Duration.isZero(ttl)
+              ? expireUnlocked(key, registration)
+              : idle.hold(key, ttl, Semaphore.withPermit(lock, expireUnlocked(key, registration))),
+        })
       )
     );
+
+  /** Release a held entry from the view, unless it was taken back meanwhile. */
+  const expireUnlocked = (key: string, registration: Coverage.Registration): Effect.Effect<void> =>
+    Ref.modify(ledger, (map) => {
+      const current = map.get(key);
+      if (current === undefined || !unheld(current)) return [false, map] as const;
+      const next = new Map(map);
+      next.delete(key);
+      return [true, next] as const;
+    }).pipe(Effect.flatMap((expired) => (expired ? unregister(key, registration) : Effect.void)));
 
   // ─── The identity boundary ───────────────────────────────────────────────
 
@@ -777,6 +905,8 @@ export const fromView = <Graph extends Node.NodeRegistry>(
   const clearLedger: Effect.Effect<void> = Semaphore.withPermit(
     lock,
     Effect.gen(function* () {
+      // Held entries are in the ledger, so they are released below with the rest.
+      yield* idle.cancelAll;
       const entries = yield* Ref.getAndSet(ledger, new Map<string, Interest>());
       yield* Ref.set(roots, HashMap.empty<string, number>());
       const released = MutableHashSet.empty<string>();
@@ -1018,16 +1148,18 @@ export const fromView = <Graph extends Node.NodeRegistry>(
   // its `ClientViewError` (`ObserveOf`).
   const live = <A>(
     read: QueryModule.Read,
+    readOptions: ReadOptions | undefined,
     finish: (
       rows: Stream.Stream<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError>,
       covered: Effect.Effect<Option.Option<ReadonlyArray<Related.RelatedRow>>>
     ) => Stream.Stream<A, ClientView.ClientViewError>
   ): Stream.Stream<A, ClientView.ClientViewError> =>
-    Stream.suspend(() => liveOf(read, Query.plan(nodes, read), finish));
+    Stream.suspend(() => liveOf(read, Query.plan(nodes, read), ttlOf(readOptions), finish));
 
   const liveOf = <A>(
     read: QueryModule.Read,
     compiled: Query.Plan,
+    ttl: Duration.Duration,
     finish: (
       rows: Stream.Stream<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError>,
       covered: Effect.Effect<Option.Option<ReadonlyArray<Related.RelatedRow>>>
@@ -1040,7 +1172,7 @@ export const fromView = <Graph extends Node.NodeRegistry>(
           // A refused registration fails the stream, the ledger already
           // rolled back.
           acquire(registration, "observer"),
-          () => release(registration, "observer")
+          () => release(registration, "observer", ttl)
         ).pipe(
           Effect.as(
             finish(
@@ -1061,17 +1193,26 @@ export const fromView = <Graph extends Node.NodeRegistry>(
     // The view's relational read auto-subscribes root + narrowed foreign
     // windows itself (host-side on a connected engine), scoped to the stream.
     // A fresh answer is the relational read's current rows, read where the
-    // view holds them (a mirror's are the host's), or joined locally.
+    // view holds them (a mirror's are the host's), or joined locally. The
+    // ledger holds the same windows as an observer beside it, so they outlive
+    // the stream for the idle time to live; with none, nothing is held.
     const edges = Query.edgeSelects(compiled);
     const relatedNow =
       view.queryRelated?.(nodes.collections, read.collection, compiled.root, edges) ??
       Related.query(view, nodes.collections, read.collection, compiled.root, edges);
+    const registration = Coverage.ofPlan(compiled);
+    const held = Duration.isZero(ttl)
+      ? Effect.void
+      : Effect.acquireRelease(acquire(registration, "observer"), () =>
+          release(registration, "observer", ttl)
+        );
     return Stream.unwrap(
-      view.related(nodes.collections, read.collection, compiled.root, edges).pipe(
+      held.pipe(
+        Effect.andThen(view.related(nodes.collections, read.collection, compiled.root, edges)),
         Effect.map((stream) =>
           finish(
             stream.pipe(Stream.map((rows) => Query.applyWindows(compiled, rows))),
-            coveredAnswer(compiled, Option.some(Coverage.ofPlan(compiled)), relatedNow, (rows) =>
+            coveredAnswer(compiled, Option.some(registration), relatedNow, (rows) =>
               Effect.succeed(Query.applyWindows(compiled, rows))
             )
           )
@@ -1081,15 +1222,17 @@ export const fromView = <Graph extends Node.NodeRegistry>(
   };
 
   const observe = (
-    read: QueryModule.Read
+    read: QueryModule.Read,
+    readOptions?: ReadOptions
   ): Stream.Stream<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError> =>
-    live(read, (rows) => rows);
+    live(read, readOptions, (rows) => rows);
 
   const observeAnswers = (
-    read: QueryModule.Read
-  ): Stream.Stream<UntypedAnswer, ClientView.ClientViewError> => live(read, answersOf);
+    read: QueryModule.Read,
+    readOptions?: ReadOptions
+  ): Stream.Stream<UntypedAnswer, ClientView.ClientViewError> => live(read, readOptions, answersOf);
 
-  return {
+  const client: Client<Graph> = {
     nodes,
     // SAFETY: the rows are typed by the graph the reads are planned against,
     // which is this Client's own `nodes`: the trust the engine's typed reads
@@ -1104,8 +1247,10 @@ export const fromView = <Graph extends Node.NodeRegistry>(
       targetOf(input).pipe(
         Effect.flatMap(({ registration, url }) => acquire(registration, "explicit", url))
       ),
-    unsubscribe: (input) =>
-      targetOf(input).pipe(Effect.flatMap(({ registration }) => release(registration, "explicit"))),
+    unsubscribe: (input, readOptions) =>
+      targetOf(input).pipe(
+        Effect.flatMap(({ registration }) => release(registration, "explicit", ttlOf(readOptions)))
+      ),
     subscriptions: Ref.get(ledger).pipe(
       Effect.map((interests) =>
         [...interests.values()].flatMap((entry) =>
@@ -1144,6 +1289,7 @@ export const fromView = <Graph extends Node.NodeRegistry>(
     mutationStates: view.mutationStates,
     view,
   };
+  return { client, idle };
 };
 
 /**
@@ -1222,7 +1368,7 @@ export interface MakeOptions<
 
 /** The view options of a larger option set, absent keys left absent. */
 const viewOptions = (options: ViewOptions): ViewOptions =>
-  options.urls === undefined ? {} : { urls: options.urls };
+  Defined.fields({ urls: options.urls, idleTimeToLive: options.idleTimeToLive });
 
 /** The `indexes` declared on each of `nodes`' collections, by collection name. */
 const declaredIndexes = (nodes: Node.NodeRegistry) => {
@@ -1304,7 +1450,11 @@ export const make: <Graph extends Node.NodeRegistry>(
   if (options.identity !== undefined) yield* engine.reset(options.identity).pipe(Effect.orDie);
   if (sync) yield* engine.runSync;
   return {
-    client: fromView(options.nodes, ClientView.fromEngine(engine), viewOptions(options)),
+    client: yield* fromViewScoped(
+      options.nodes,
+      ClientView.fromEngine(engine),
+      viewOptions(options)
+    ),
     engine,
     store,
   };
@@ -1329,6 +1479,6 @@ export const connect: <Graph extends Node.NodeRegistry>(
 ) => Effect.Effect<Client<Graph>, never, Scope.Scope> = Effect.fn("legation/Client.connect")(
   function* <Graph extends Node.NodeRegistry>(options: ConnectOptions<Graph>) {
     const mirror = yield* Mirror.make({ channel: options.channel, mutators: options.mutations });
-    return fromView(options.nodes, mirror, viewOptions(options));
+    return yield* fromViewScoped(options.nodes, mirror, viewOptions(options));
   }
 );

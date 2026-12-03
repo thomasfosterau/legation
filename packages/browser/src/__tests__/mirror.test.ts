@@ -593,6 +593,8 @@ describe("URL-keyed subscriptions over the mirror channel", () => {
             mutations: mutators,
             channel,
             urls: stubUrls,
+            // Released windows go at once: the test reads release as it happens.
+            idleTimeToLive: 0,
           });
           yield* client.mutate("todo/set", {
             id: "1",
@@ -660,6 +662,8 @@ describe("EngineHost.Host.registrations", () => {
             mutations: mutators,
             channel,
             urls: stubUrls,
+            // Released windows go at once: the test reads release as it happens.
+            idleTimeToLive: 0,
           });
           const withAuthor = { collection: "todos", include: { author: true } } as const;
 
