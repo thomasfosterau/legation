@@ -55,6 +55,7 @@ export * as ClientStore from "./ClientStore.js";
 export * as Identity from "./Identity.js";
 export * as Transport from "./Transport.js";
 export * as Hydration from "./Hydration.js";
+export * as ReplicaReactivity from "./ReplicaReactivity.js";
 
 // ─── Server ──────────────────────────────────────────────────────────────────
 export * as Server from "./Server.js";

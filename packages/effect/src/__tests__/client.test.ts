@@ -169,7 +169,7 @@ describe("Client over an owned engine", () => {
     Effect.scoped(
       Effect.gen(function* () {
         const { engine } = yield* makeEngine();
-        const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+        const client = Client.fromView(nodes, ClientView.fromEngine(engine), { idleTimeToLive: 0 });
         const read = { collection: "products" };
 
         yield* client.subscribe(read);
@@ -390,7 +390,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
     Effect.scoped(
       Effect.gen(function* () {
         const { engine } = yield* makeCountingEngine();
-        const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+        const client = Client.fromView(nodes, ClientView.fromEngine(engine), { idleTimeToLive: 0 });
         yield* client.mutate("product/set", { id: "p-1", name: "Desk" });
         yield* client.mutate("product/set", { id: "p-2", name: "Lamp" });
 
@@ -459,7 +459,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
     Effect.scoped(
       Effect.gen(function* () {
         const { engine } = yield* makeCountingEngine();
-        const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+        const client = Client.fromView(nodes, ClientView.fromEngine(engine), { idleTimeToLive: 0 });
         yield* client.mutate("product/set", { id: "p-1", name: "Desk" });
         const plain = { collection: "products" };
         const withInclude: Query.Read = { collection: "products", include: { reviews: true } };
@@ -510,7 +510,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
               Effect.andThen(view.pinEdges(registry, collection, subset, edges))
             ),
         };
-        const client = Client.fromView(nodes, slow);
+        const client = Client.fromView(nodes, slow, { idleTimeToLive: 0 });
         const pinned: Query.Read = { collection: "products", include: { reviews: true } };
 
         const subscribing = yield* Effect.forkScoped(client.subscribe(pinned));
@@ -548,7 +548,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
               )
             ),
         };
-        const client = Client.fromView(nodes, flaky);
+        const client = Client.fromView(nodes, flaky, { idleTimeToLive: 0 });
         const pinned = { collection: "products" };
 
         const error = yield* Effect.flip(client.subscribe(pinned));
@@ -633,7 +633,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
     Effect.scoped(
       Effect.gen(function* () {
         const { engine } = yield* makeCountingEngine();
-        const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+        const client = Client.fromView(nodes, ClientView.fromEngine(engine), { idleTimeToLive: 0 });
         const plain = { collection: "products" };
         const withInclude: Query.Read = { collection: "products", include: { reviews: true } };
         const root = Query.plan(nodes, plain).root;
@@ -731,7 +731,10 @@ describe("Client.subscribe(url) (ADR-0029 section 2: URL-keyed subscriptions)", 
     Effect.scoped(
       Effect.gen(function* () {
         const { engine } = yield* makeCountingEngine();
-        const client = Client.fromView(nodes, ClientView.fromEngine(engine), { urls: stubUrls });
+        const client = Client.fromView(nodes, ClientView.fromEngine(engine), {
+          urls: stubUrls,
+          idleTimeToLive: 0,
+        });
         const read: Query.Read = {
           collection: "products",
           where: { categoryId: "c-audio" },
@@ -1155,3 +1158,120 @@ it.effect("a snapshot of another subset is not judged over", () =>
     })
   )
 );
+
+/** Observe `read` until its first emission, then end the observer. */
+const observeOnce = (client: Client.Client, read: Query.Read, options?: Client.ReadOptions) =>
+  Effect.asVoid(Stream.runHead(client.observe(read, options)));
+
+describe("Client idle time to live", () => {
+  /** A view over `engine` that counts its root subscribes and unsubscribes. */
+  const countingView = Effect.fnUntraced(function* (engine: ClientEngine.ClientEngine) {
+    const subscribes = yield* Ref.make(0);
+    const unsubscribes = yield* Ref.make(0);
+    const view = ClientView.fromEngine(engine);
+    const counted: ClientView.ClientView = {
+      ...view,
+      subscribe: (subset) =>
+        Ref.update(subscribes, (n) => n + 1).pipe(Effect.andThen(view.subscribe(subset))),
+      unsubscribe: (subset) =>
+        Ref.update(unsubscribes, (n) => n + 1).pipe(Effect.andThen(view.unsubscribe(subset))),
+    };
+    return { view: counted, subscribes, unsubscribes };
+  });
+
+  const products: Query.Read = { collection: "products" };
+
+  it.effect(
+    "a read observed again inside the time to live is neither released nor re-registered",
+    () =>
+      Effect.gen(function* () {
+        const { engine } = yield* makeEngine();
+        const { view, subscribes, unsubscribes } = yield* countingView(engine);
+        const client = Client.fromView(nodes, view, { idleTimeToLive: "1 minute" });
+        yield* observeOnce(client, products);
+        yield* settle(59_000);
+        expect(yield* Ref.get(unsubscribes)).toBe(0);
+        yield* observeOnce(client, products);
+        // The re-observe cancelled the first release; the second starts afresh.
+        yield* settle(59_000);
+        expect(yield* Ref.get(subscribes)).toBe(1);
+        expect(yield* Ref.get(unsubscribes)).toBe(0);
+        expect(yield* engine.activeSubscriptions).toHaveLength(1);
+        // The held window still covers the read once pulled.
+        yield* engine.pull;
+        expect((yield* client.coverageOf(products))._tag).not.toBe("Uncovered");
+      })
+  );
+
+  it.effect("a held read is unsubscribed once the time to live passes", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* makeEngine();
+      const { view, unsubscribes } = yield* countingView(engine);
+      const client = Client.fromView(nodes, view, { idleTimeToLive: "1 minute" });
+      yield* observeOnce(client, products);
+      yield* settle(60_000);
+      expect(yield* Ref.get(unsubscribes)).toBe(1);
+      expect(yield* engine.activeSubscriptions).toEqual([]);
+    })
+  );
+
+  it.effect("defaults to five minutes, and an unpinned read is held too", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* makeEngine();
+      const { view, unsubscribes } = yield* countingView(engine);
+      const client = Client.fromView(nodes, view);
+      yield* client.subscribe(products);
+      yield* client.unsubscribe(products);
+      yield* settle(299_999);
+      expect(yield* Ref.get(unsubscribes)).toBe(0);
+      yield* settle(1);
+      expect(yield* Ref.get(unsubscribes)).toBe(1);
+    })
+  );
+
+  it.effect("a read's own time to live overrides the Client's", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* makeEngine();
+      const { view, unsubscribes } = yield* countingView(engine);
+      const client = Client.fromView(nodes, view, { idleTimeToLive: "1 hour" });
+      yield* observeOnce(client, products, { idleTimeToLive: "10 seconds" });
+      yield* settle(10_000);
+      expect(yield* Ref.get(unsubscribes)).toBe(1);
+      yield* observeOnce(client, products, { idleTimeToLive: 0 });
+      expect(yield* Ref.get(unsubscribes)).toBe(2);
+    })
+  );
+
+  it.effect("a read with include holds its edge windows too", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* makeEngine();
+      const client = Client.fromView(nodes, ClientView.fromEngine(engine), {
+        idleTimeToLive: "1 minute",
+      });
+      const read: Query.Read = { collection: "products", include: { reviews: true } };
+      yield* observeOnce(client, read);
+      yield* settle(1_000);
+      expect((yield* engine.activeSubscriptions).map((subset) => subset.collection)).toContain(
+        "products"
+      );
+      yield* settle(60_000);
+      yield* eventually(engine.activeSubscriptions, Arr.isReadonlyArrayEmpty);
+    })
+  );
+
+  it.effect("a reset releases held windows at once", () =>
+    Effect.gen(function* () {
+      const { client, engine } = yield* Client.make({
+        nodes,
+        mutations,
+        identity: "alice",
+        idleTimeToLive: "1 hour",
+      });
+      yield* observeOnce(client, products);
+      expect(yield* engine.activeSubscriptions).toHaveLength(1);
+      yield* client.reset("bob");
+      expect(yield* engine.activeSubscriptions).toEqual([]);
+      expect((yield* client.coverageOf(products))._tag).toBe("Uncovered");
+    })
+  );
+});

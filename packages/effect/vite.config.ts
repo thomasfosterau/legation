@@ -20,6 +20,7 @@ export default packageConfig({
     Identity: "src/Identity.ts",
     Transport: "src/Transport.ts",
     Hydration: "src/Hydration.ts",
+    ReplicaReactivity: "src/ReplicaReactivity.ts",
     Server: "src/Server.ts",
     Backend: "src/Backend.ts",
     MemoryBackend: "src/MemoryBackend.ts",

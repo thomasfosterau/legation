@@ -329,6 +329,23 @@ export type EngineEvent =
     };
 
 /**
+ * One change the engine revealed to its readers, on
+ * {@link ClientEngine.revealedChanges}: a pull's patch, a rebase, or a
+ * mutation's optimistic effects (or their reversal). `rows` names each row a
+ * change put or deleted when the engine knows them; a rebuild knows only its
+ * `collections`, in which any row may have moved. `collections` lists every
+ * collection the change touched, including those of `rows`, and is absent
+ * when the change may have touched any collection (a reset, or a mutation
+ * whose effects could not be scoped).
+ */
+export interface RevealedChange {
+  /** Every collection the change touched; absent when it may have touched any. */
+  readonly collections?: ReadonlyArray<string>;
+  /** The rows the change put or deleted, when it names them. */
+  readonly rows: ReadonlyArray<{ readonly collection: string; readonly id: RowId }>;
+}
+
+/**
  * Tag helpers for {@link EngineEvent}: `EngineEvent.$is("PullCompleted")`
  * narrows an event, `EngineEvent.$match(event, { … })` matches every tag.
  */
@@ -745,6 +762,16 @@ export interface ClientEngine {
    * projection of this stream. Consumed read-only by `EngineIntrospection`.
    */
   readonly engineEvents: Stream.Stream<EngineEvent>;
+  /**
+   * Subscribe, in the caller's scope, to every change the engine reveals to
+   * its readers, once each, after it is revealed: a pull, a rebase, an
+   * optimistic write or its reversal ({@link RevealedChange}). The returned
+   * stream holds every change revealed after this effect completes, however
+   * late it is run, until the scope closes; it is unbounded, so a reader that
+   * falls behind holds every change until it catches up.
+   * `ReplicaReactivity` publishes these to `effect/reactivity`.
+   */
+  readonly revealedChanges: Effect.Effect<Stream.Stream<RevealedChange>, never, Scope.Scope>;
   /**
    * A read-only snapshot of the engine's active subsets — the raw subscriptions
    * plus every named subscription resolved through its local subset factory.
@@ -1351,10 +1378,37 @@ export const make: (
         }),
       }),
   });
+  // Every revealed change, for `revealedChanges`. Unbounded so no subscriber
+  // misses a change; with none subscribed, a publish is dropped at once.
+  const revealedHub = yield* Effect.acquireRelease(PubSub.unbounded<RevealedChange>(), (hub) =>
+    PubSub.shutdown(hub)
+  );
+  // A change's rows and collections, computed and published in one
+  // synchronous step so the reveal it follows keeps its scheduling.
+  const revealedOf: (change: ViewChange) => RevealedChange = ViewChange.$match({
+    Patch: ({ ops }): RevealedChange => {
+      const rows = Arr.flatMap(ops, (op) =>
+        isClear(op) ? [] : [{ collection: op.collection, id: op.id }]
+      );
+      return { collections: Arr.dedupe(Arr.map(rows, (row) => row.collection)), rows };
+    },
+    Rebuild: ({ collections }): RevealedChange => ({
+      ...Defined.fields({ collections: collections === undefined ? undefined : [...collections] }),
+      rows: [],
+    }),
+  });
+  const publishRevealed = (change: ViewChange): Effect.Effect<void> =>
+    Effect.sync(() => {
+      const revealed = revealedOf(change);
+      if (revealed.collections === undefined || Arr.isReadonlyArrayNonEmpty(revealed.collections)) {
+        PubSub.publishUnsafe(revealedHub, revealed);
+      }
+    });
   const publishChange = (change: ViewChange): Effect.Effect<void> =>
     Ref.updateAndGet(changeSeq, (n) => n + 1).pipe(
       Effect.flatMap((seq) => PubSub.publish(changes, { seq, change })),
       Effect.andThen(viewRebuiltEvent(change)),
+      Effect.andThen(publishRevealed(change)),
       Effect.asVoid
     );
 
@@ -2551,7 +2605,7 @@ export const make: (
       (pending) =>
         Arr.isReadonlyArrayEmpty(pending) ? Effect.void : Ref.update(pushInFlight, (n) => n - 1)
     )
-  ).pipe(Effect.withSpan(Telemetry.span.clientPush));
+  ).pipe(Telemetry.withTriggerSpan(Telemetry.span.clientPush));
 
   // The distinct collections and individual rows a pulled patch touches,
   // computed before the patch is applied so a `Clear` can stand for every
@@ -2780,7 +2834,7 @@ export const make: (
         yield* pullOnce(number);
       })
     );
-  }).pipe(Effect.withSpan(Telemetry.span.clientPull));
+  }).pipe(Telemetry.withTriggerSpan(Telemetry.span.clientPull));
 
   const totalOf: ClientEngine["totalOf"] = (subset) =>
     Effect.map(
@@ -2940,7 +2994,7 @@ export const make: (
     >();
     const { deferred, owner } = yield* claimPull(hash, own);
     if (!owner) return yield* Deferred.await(deferred);
-    const exit = yield* Effect.exit(pull);
+    const exit = yield* Effect.exit(pull.pipe(Telemetry.withTrigger("subscribe")));
     yield* releasePull(hash);
     yield* Deferred.done(own, exit);
     return yield* Deferred.await(own);
@@ -3010,6 +3064,7 @@ export const make: (
     Effect.flatMap((claimed) =>
       claimed
         ? attemptPull.pipe(
+            Telemetry.withTrigger("push"),
             Effect.ensuring(Ref.set(pullAheadPending, false)),
             Effect.forkIn(pullAheadScope),
             Effect.asVoid
@@ -3025,6 +3080,7 @@ export const make: (
   // both fail the push as a TransportError. Stopping is the only safe choice: sending on over a tail
   // that no pull has released would take it past the bound.
   const pullBetweenChunks: Effect.Effect<void, TransportError | StoreError> = pull.pipe(
+    Telemetry.withTrigger("push"),
     Effect.retry(pullPolicy),
     Effect.catchTags({
       VersionNotSupportedError: (error) =>
@@ -3068,7 +3124,11 @@ export const make: (
               ...Defined.fields({ reason: poke.reason }),
             }).pipe(
               Effect.andThen(Metric.update(Telemetry.pokesReceivedTotal, 1)),
-              Effect.andThen(Clock.currentTimeMillis)
+              Effect.andThen(Clock.currentTimeMillis),
+              Effect.map((receivedAt) => ({
+                receivedAt,
+                trigger: Telemetry.triggerOfPoke(poke),
+              }))
             )
           ),
           // While a pull is in flight the consumer below does not take the next poke, so pokes
@@ -3078,8 +3138,9 @@ export const make: (
           // Nothing is forked per poke.
           Stream.buffer({ capacity: 1, strategy: "sliding" })
         ),
-        (receivedAt) =>
+        ({ receivedAt, trigger }) =>
           attemptPull.pipe(
+            Telemetry.withTrigger(trigger),
             Effect.andThen(Clock.currentTimeMillis),
             Effect.flatMap((now) => Metric.update(Telemetry.pokeLatencyMs, now - receivedAt))
           )
@@ -3091,7 +3152,9 @@ export const make: (
     // Push + pull on (re)connect.
     yield* Effect.forkScoped(
       Stream.runForEach(transport.statusChanges, (status) =>
-        status === "connected" ? attemptPush.pipe(Effect.andThen(attemptPull)) : Effect.void
+        status === "connected"
+          ? attemptPush.pipe(Effect.andThen(attemptPull), Telemetry.withTrigger("reconnect"))
+          : Effect.void
       ).pipe(Background.reported("ClientEngine: the sync loop's reconnect leg"))
     );
     // Auto-push after mutations, debounced so a burst coalesces into one push.
@@ -3099,7 +3162,7 @@ export const make: (
       yield* Effect.forkScoped(
         Stream.fromSubscription(pushTriggers).pipe(
           Stream.debounce(pushDebounce),
-          Stream.runForEach(() => attemptPush),
+          Stream.runForEach(() => attemptPush.pipe(Telemetry.withTrigger("mutation"))),
           Background.reported("ClientEngine: the sync loop's push leg")
         )
       );
@@ -3110,6 +3173,7 @@ export const make: (
       yield* Effect.forkScoped(
         attemptPull.pipe(
           Effect.repeat(Schedule.spaced(pullInterval)),
+          Telemetry.withTrigger("interval"),
           Background.reported("ClientEngine: the sync loop's interval leg")
         )
       );
@@ -3602,7 +3666,10 @@ export const make: (
   // past the bound. A pull that covers the form client releases it from the
   // tail as it releases a pushed mutation (`acknowledgeLocked`).
   const engineScope = yield* Effect.scope;
-  const signalPull = Effect.forkIn(pull.pipe(Effect.ignore), engineScope).pipe(Effect.asVoid);
+  const signalPull = Effect.forkIn(
+    pull.pipe(Effect.ignore, Telemetry.withTrigger("push")),
+    engineScope
+  ).pipe(Effect.asVoid);
   // `args.encoded` is what the tail persists; `args.decoded` is what the
   // local handler runs on.
   const beginForm = Effect.fn("legation/ClientEngine.beginForm")(function* (
@@ -3772,6 +3839,7 @@ export const make: (
     syncFailures: Stream.fromPubSub(failures),
     recentSyncFailures: Ref.get(recentFailures),
     engineEvents: Stream.fromPubSub(engineEventsHub),
+    revealedChanges: Effect.map(PubSub.subscribe(revealedHub), Stream.fromSubscription),
     activeSubscriptions: activeSubscriptions(),
     // mutation stream, now a filtered projection of the one hub.
     mutationEvents: Stream.fromPubSub(engineEventsHub).pipe(

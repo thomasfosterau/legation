@@ -299,7 +299,9 @@ describe("switching identities on a shared device", () => {
             expect(bodies(yield* alice.query(allSecrets))).toEqual(["alice's private row"]);
 
             // B signs in on the same device, in the same session.
-            const client = Client.fromView(nodes, ClientView.fromEngine(alice));
+            const client = Client.fromView(nodes, ClientView.fromEngine(alice), {
+              idleTimeToLive: 0,
+            });
             yield* client.subscribe({ collection: "secrets" });
             const outcome = yield* client.reset(BOB);
             expect(outcome.transition).toBe("Reset");

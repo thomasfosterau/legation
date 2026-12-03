@@ -17,7 +17,6 @@
 import * as Defined from "./Defined.js";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FiberMap from "effect/FiberMap";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -25,6 +24,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import type { ClientEngine, WindowObservation } from "./ClientEngine.js";
 import type { MutatorError, QueryError, StoreError } from "./Errors.js";
+import * as Grace from "./internal/Grace.js";
 import * as Json from "./internal/Json.js";
 import * as Subset from "./Subset.js";
 
@@ -179,29 +179,24 @@ export const make = (
     const ttl = options?.ttl ?? Duration.minutes(5);
     const lock = yield* Semaphore.make(1);
     const entries = MutableHashMap.empty<string, Entry>();
-    // The grace timer of each released entry, by key; the scope's close interrupts them.
-    const expiries = yield* FiberMap.make<string, void>();
+    // The grace timer of each released entry, by key; the scope's close cancels them.
+    const expiries = Grace.make();
+    yield* Effect.addFinalizer(() => expiries.cancelAll);
     const withLock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Semaphore.withPermit(lock, effect);
 
+    // Runs under the lock when the release that started it holds it (a zero
+    // ttl expires inline), so the expiry takes the lock only on its timer.
+    const expire = (key: string) =>
+      Effect.gen(function* () {
+        const entry = MutableHashMap.get(entries, key);
+        if (Option.isSome(entry) && entry.value.count === 0) {
+          yield* entry.value.unsubscribe;
+          MutableHashMap.remove(entries, key);
+        }
+      });
     const dropAfterTtl = (key: string) =>
-      FiberMap.run(
-        expiries,
-        key,
-        Effect.sleep(ttl).pipe(
-          Effect.andThen(
-            withLock(
-              Effect.gen(function* () {
-                const entry = MutableHashMap.get(entries, key);
-                if (Option.isSome(entry) && entry.value.count === 0) {
-                  yield* entry.value.unsubscribe;
-                  MutableHashMap.remove(entries, key);
-                }
-              })
-            )
-          )
-        )
-      );
+      Duration.isZero(ttl) ? expire(key) : expiries.hold(key, ttl, withLock(expire(key)));
 
     const releaseKey = (key: string) =>
       withLock(
@@ -236,7 +231,7 @@ export const make = (
           const found = MutableHashMap.get(entries, key);
           if (Option.isSome(found)) {
             // A re-acquire inside the grace period cancels its expiry.
-            yield* FiberMap.remove(expiries, key);
+            yield* expiries.cancel(key);
             found.value.count += 1;
           } else {
             yield* subscribe;

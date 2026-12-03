@@ -25,6 +25,7 @@
  */
 import { useLiveStream } from "@thomasfosterau/effect-svelte";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as HashMap from "effect/HashMap";
@@ -95,6 +96,20 @@ export interface LiveOptions<A> {
    * flash). Compute it from the rows the page's load already fetched.
    */
   readonly initial?: A;
+  /**
+   * Drop the previous result while new inputs load: `current` is a waiting
+   * `Initial` until the new inputs' first emission, rather than the previous
+   * rows kept as a waiting `Success`. For reads whose old rows would mislead,
+   * such as another customer's orders (Effect UI's `dropPrevious`).
+   */
+  readonly dropPrevious?: boolean;
+  /**
+   * Wait this long after the inputs change before subscribing with them, so
+   * a search box typing a character at a time subscribes once it settles. A
+   * change inside the wait restarts it; the previous result stays meanwhile.
+   * The first subscription is not delayed.
+   */
+  readonly debounce?: Duration.Input;
 }
 
 /**
@@ -134,11 +149,33 @@ const live = <A, E>(
   options?: LiveOptions<A>
 ): Live<A, E> => {
   let optedOut = $state(false);
+  // Which subscription (one per input change) is current, and which last
+  // emitted: they differ while new inputs load, which `dropPrevious` reads.
+  let subscribed = $state(0);
+  let emitted = $state(0);
+  // Non-reactive: the count `subscribed` is set from, read where `$effect`
+  // must not track it.
+  let generation = 0;
+  const debounce =
+    options?.debounce === undefined ? undefined : Duration.fromInputUnsafe(options.debounce);
   // The thunk, read inside `$effect` for its reactive inputs; `undefined` opts out.
   const pick = () => {
     const toStream = makeStream();
     optedOut = toStream === undefined;
-    return toStream;
+    if (toStream === undefined) return undefined;
+    generation += 1;
+    const current = generation;
+    subscribed = current;
+    return (client: Client.Client): Stream.Stream<A, E> => {
+      const stream = toStream(client).pipe(
+        Stream.tap(() => Effect.sync(() => (emitted = current)))
+      );
+      // An input change interrupts this stream and subscribes afresh, so a
+      // wait at its start is a debounce: only the last change gets past it.
+      return debounce === undefined || current === 1
+        ? stream
+        : Stream.unwrap(Effect.as(Effect.sleep(debounce), stream));
+    };
   };
   const seed = options?.initial === undefined ? {} : { initial: options.initial };
   // With no Client set, a read that is not opted out fails at once with
@@ -160,7 +197,14 @@ const live = <A, E>(
       );
   return {
     get current() {
-      return optedOut ? AsyncResult.initial() : result.current;
+      if (optedOut) return AsyncResult.initial();
+      const current = result.current;
+      return options?.dropPrevious === true &&
+        emitted !== subscribed &&
+        AsyncResult.isSuccess(current) &&
+        current.waiting
+        ? AsyncResult.initial(true)
+        : current;
     },
     get promise() {
       // During SSR (no `$effect`, so no live stream) a seeded hook exposes
@@ -241,6 +285,25 @@ export const useAnswer = <const R extends Query.Read>(
     options
   );
 
+/**
+ * A connection's paging state, shaped like Effect UI's `Query.More`:
+ *
+ * - `Available`: another page may exist; `loadMore` fetches it.
+ * - `Loading`: a page (the first or a widen) is resolving.
+ * - `End`: every row is held.
+ * - `Failed`: the last `loadMore` failed with `error`. The pages held before
+ *   it stay on screen; the next `loadMore` or `reset` clears it.
+ */
+export type More<E = ReadError> =
+  | { readonly _tag: "Available" }
+  | { readonly _tag: "Loading" }
+  | { readonly _tag: "End" }
+  | { readonly _tag: "Failed"; readonly error: E };
+
+const AVAILABLE: More<never> = { _tag: "Available" };
+const LOADING: More<never> = { _tag: "Loading" };
+const END: More<never> = { _tag: "End" };
+
 /** A live, growing connection over a read's root window (ADR-0024). */
 export interface Connection<R extends Query.Read = Query.Read> extends Live<
   ResolvedRows<R>,
@@ -248,15 +311,25 @@ export interface Connection<R extends Query.Read = Query.Read> extends Live<
 > {
   /**
    * Widen the window by one page. A no-op while a widen is still resolving
-   * or once {@link hasMore} is false — call it freely from a click handler.
+   * or at the {@link More | End} — call it freely from a click handler. After
+   * a failed widen it clears the failure and tries again.
    */
   readonly loadMore: () => void;
   /**
+   * The rows held so far, every page's in order: `current`'s rows, or none
+   * before the first page arrives (Effect UI's `items`). Reactive.
+   */
+  readonly items: ResolvedRows<R>;
+  /** How many pages the window asks for: 1, plus one per successful `loadMore` (Effect UI's `pages`). Reactive. */
+  readonly pages: number;
+  /** The paging state ({@link More}). Reactive. */
+  readonly more: More;
+  /**
    * Whether another page may exist: `true` while the current window is
-   * saturated (it holds as many rows as it asked for). Reactive. At a dataset
-   * whose size is an exact multiple of the page size this stays `true` for one
-   * more `loadMore`, which then resolves empty and flips it `false` — the
-   * standard cost of limit-based paging without a separate total count.
+   * saturated (it holds as many rows as it asked for), unless it holds exactly
+   * the subscription's total, when the last pull reported one. Without a total, a dataset whose size is an exact multiple of the
+   * page size keeps this `true` for one more `loadMore`, which then resolves
+   * empty and flips it `false`. Reactive; derived from {@link more}'s inputs.
    */
   readonly hasMore: boolean;
   /** Whether a page (the first or a widen) is currently resolving. Reactive. */
@@ -328,6 +401,10 @@ export const useConnection = <const R extends Query.Read>(
   const pageSize = options?.pageSize ?? 20;
   const runtime = getClientRuntime();
   let pages = $state(1);
+  // The last widen's failure, kept until the next `loadMore` or `reset`.
+  let failure = $state<{ readonly error: ReadError } | undefined>(undefined);
+  // The subscription's total as the last pull reported it, when it did.
+  let total = $state<number | undefined>(undefined);
   // Non-reactive: tracks the base read so a reused hook re-bases to page 1
   // when its inputs change (a per-parent instance never trips this).
   // `undefined` also covers the opted-out state.
@@ -339,8 +416,17 @@ export const useConnection = <const R extends Query.Read>(
     if (key !== baseKey) {
       baseKey = key;
       pages = 1;
+      failure = undefined;
+      total = undefined;
     }
   });
+
+  // A widen to `failedPages` failed: record it, and fall back to the pages
+  // held before it.
+  const widenFailed = (failedPages: number, error: ReadError) => {
+    failure = { error };
+    pages = Math.max(1, failedPages - 1);
+  };
 
   // The current base's retarget handle, set once per base change from inside
   // the stream thunk below. `loadMore`/`reset` widen/shrink through it
@@ -353,11 +439,16 @@ export const useConnection = <const R extends Query.Read>(
   let retargetHandle:
     | { readonly baseKey: string; readonly retarget: (limit: number) => void }
     | undefined;
+  // Bumped to resubscribe where no engine-level retarget exists (a joined
+  // read, a mirror): the thunk reads it, so a bump re-runs it at the new
+  // `pages`.
+  let resubscribes = $state(0);
 
   const windowed = live(
     runtime,
     () => {
       const value: Query.Read | undefined = read();
+      void resubscribes;
       if (value === undefined) {
         retargetHandle = undefined;
         return undefined;
@@ -369,11 +460,37 @@ export const useConnection = <const R extends Query.Read>(
           Effect.gen(function* () {
             const observeWindow = client.view.observeWindow;
             const hasEdges = !R.isEmptyReadonlyRecord(base.include ?? {});
-            if (hasEdges || observeWindow === undefined) {
-              retargetHandle = undefined;
-              return client.observe({ ...base, first: pages * pageSize });
-            }
             const compiled = Query.plan(client.nodes, { ...base, first: pageSize });
+            // The total covers the read's `where` whatever its window, so the
+            // first page's subset asks for it.
+            const withTotal = <A, E>(stream: Stream.Stream<A, E>) =>
+              stream.pipe(
+                Stream.tap(() =>
+                  client.totalOf(compiled.root).pipe(Effect.map((reported) => (total = reported)))
+                )
+              );
+            if (hasEdges || observeWindow === undefined) {
+              retargetHandle = {
+                baseKey: key,
+                retarget: () => {
+                  resubscribes += 1;
+                },
+              };
+              const asked = pages;
+              const window = client.observe({ ...base, first: asked * pageSize });
+              // A widened window that fails falls back to the pages held
+              // before it, so the failure is the widen's, not the read's.
+              return withTotal(
+                asked === 1
+                  ? window
+                  : window.pipe(
+                      Stream.catch((error) => {
+                        widenFailed(asked, error);
+                        return client.observe({ ...base, first: (asked - 1) * pageSize });
+                      })
+                    )
+              );
+            }
             const opened = yield* observeWindow(compiled.root);
             retargetHandle = {
               baseKey: key,
@@ -385,8 +502,8 @@ export const useConnection = <const R extends Query.Read>(
             // effect above before this thunk re-runs, but this keeps the
             // observation correct even if that ordering ever changes.
             if (pages > 1) retargetHandle.retarget(pages * pageSize);
-            return opened.rows.pipe(
-              Stream.map((rows) => rows.map((row) => ({ ...row, related: {} })))
+            return withTotal(
+              opened.rows.pipe(Stream.map((rows) => rows.map((row) => ({ ...row, related: {} }))))
             );
           })
         );
@@ -397,9 +514,24 @@ export const useConnection = <const R extends Query.Read>(
   const rows = (): ResolvedRows<R> => AsyncResult.getOrElse(windowed.current, () => EMPTY_ROWS);
 
   const widenTo = (nextPages: number) => {
+    failure = undefined;
     pages = nextPages;
     const handle = retargetHandle;
     if (handle !== undefined && handle.baseKey === baseKey) handle.retarget(pages * pageSize);
+  };
+
+  // Whether another page may exist: the window is saturated, and does not
+  // hold exactly the reported total. More rows than the total means rows the
+  // server has not confirmed yet, which says nothing about the end.
+  const hasMore = () => {
+    const held = rows().length;
+    return held >= pages * pageSize && held !== total;
+  };
+
+  const more = (): More => {
+    if (failure !== undefined) return { _tag: "Failed", error: failure.error };
+    if (AsyncResult.isWaiting(windowed.current)) return LOADING;
+    return hasMore() ? AVAILABLE : END;
   };
 
   return {
@@ -409,14 +541,23 @@ export const useConnection = <const R extends Query.Read>(
     get promise() {
       return windowed.promise;
     },
+    get items() {
+      return rows();
+    },
+    get pages() {
+      return pages;
+    },
+    get more() {
+      return more();
+    },
     get hasMore() {
-      return rows().length >= pages * pageSize;
+      return hasMore();
     },
     get loading() {
       return AsyncResult.isWaiting(windowed.current);
     },
     loadMore: () => {
-      if (!AsyncResult.isWaiting(windowed.current) && rows().length >= pages * pageSize) {
+      if (failure !== undefined || (!AsyncResult.isWaiting(windowed.current) && hasMore())) {
         widenTo(pages + 1);
       }
     },

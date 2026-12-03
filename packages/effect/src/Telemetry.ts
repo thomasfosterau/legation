@@ -11,8 +11,11 @@
  * `legation.*` convention.
  */
 
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
+import type { Poke } from "./Protocol.js";
 
 /** Pulls completed by a client (a patch applied + rebase). */
 export const pullsTotal = Metric.counter("legation_client_pulls_total", { incremental: true });
@@ -197,3 +200,68 @@ export const span = {
   serverPush: "legation.server.push",
   serverRead: "legation.server.read",
 } as const;
+
+/**
+ * What started a client pull or push, set as the `trigger` attribute on its
+ * span ({@link span}`.clientPull`, `.clientPush`), so a trace answers "why did
+ * this run?". Names Effect UI shares mean the same thing there:
+ *
+ * - `poke`: the server poked the client (a poke with no more specific reason).
+ * - `visibility`: the page became visible (a `visibilitychange` poke).
+ * - `connectivity`: the network came back (an `online` or `connectivity` poke).
+ * - `reconnect`: the transport reported `connected`, so the loop pushes and pulls.
+ * - `interval`: the sync loop's `pullInterval`.
+ * - `mutation`: the debounced auto-push after a mutation (`pushDebounce`).
+ * - `push`: a pull a push needed (between chunks, ahead of the tail's bound),
+ *   or the pull an enhanced form submit signals once it settles.
+ * - `subscribe`: the first pull for a newly registered window (`ensureSubset`).
+ * - `manual`: anything else, such as an app or devtools calling `pull` or `push`.
+ *
+ * Pulls coalesce (a caller waiting on a pull already in flight runs none of
+ * its own), and the pull that runs keeps the trigger of whoever started it.
+ */
+export type Trigger =
+  | "poke"
+  | "visibility"
+  | "connectivity"
+  | "reconnect"
+  | "interval"
+  | "mutation"
+  | "push"
+  | "subscribe"
+  | "manual";
+
+/**
+ * The {@link Trigger} the current client pull or push runs under: `manual`
+ * unless the sync loop, or a caller with {@link withTrigger}, set one.
+ */
+export const CurrentTrigger: Context.Reference<Trigger> = Context.Reference<Trigger>(
+  "@thomasfosterau/legation/Telemetry/CurrentTrigger",
+  { defaultValue: () => "manual" }
+);
+
+/** Run `effect` with the client pulls and pushes it starts recorded as started by `trigger`. */
+export const withTrigger =
+  (trigger: Trigger) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.provideService(effect, CurrentTrigger, trigger);
+
+/** The trigger a poke stands for: its `reason` when it names one, `poke` otherwise. */
+export const triggerOfPoke = (poke: Poke): Trigger =>
+  Match.value(poke.reason).pipe(
+    Match.withReturnType<Trigger>(),
+    Match.when("visibilitychange", () => "visibility"),
+    Match.whenOr("online", "connectivity", () => "connectivity"),
+    Match.orElse(() => "poke")
+  );
+
+/**
+ * Wrap `effect` in the span `name` with a `trigger` attribute read from
+ * {@link CurrentTrigger} when it runs.
+ */
+export const withTriggerSpan =
+  (name: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.flatMap(Effect.service(CurrentTrigger), (trigger) =>
+      Effect.withSpan(effect, name, { attributes: { trigger } })
+    );

@@ -156,7 +156,8 @@ export const makeClientRuntime = (): ClientWorldRuntime =>
   ManagedRuntime.make(
     Layer.effect(Client.Client)(
       Effect.map(ClientEngine.ClientEngine, (engine) =>
-        Client.fromView(nodes, ClientView.fromEngine(engine))
+        // Released windows go at once: these tests read registration as it changes.
+        Client.fromView(nodes, ClientView.fromEngine(engine), { idleTimeToLive: 0 })
       )
     ).pipe(Layer.provideMerge(engineLayer))
   );
@@ -227,7 +228,8 @@ export const makeCountingClientRuntime = (): CountingClientRuntime => {
   const runtime = ManagedRuntime.make(
     Layer.effect(Client.Client)(
       Effect.map(ClientEngine.ClientEngine, (engine) =>
-        Client.fromView(nodes, ClientView.fromEngine(engine))
+        // Released windows go at once: these tests read registration as it changes.
+        Client.fromView(nodes, ClientView.fromEngine(engine), { idleTimeToLive: 0 })
       )
     ).pipe(Layer.provideMerge(countingEngineLayer(pulls)))
   );

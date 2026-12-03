@@ -156,7 +156,7 @@ describe("pulled registrations", () => {
         const { engine, gated } = yield* makeEngine();
         yield* Deferred.succeed(gated.release, empty);
         const view = ClientView.fromEngine(engine);
-        const client = Client.fromView(nodes, view);
+        const client = Client.fromView(nodes, view, { idleTimeToLive: 0 });
         const root = Subset.make(products);
         yield* client.subscribe(products);
         yield* engine.pull;
