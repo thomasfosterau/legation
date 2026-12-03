@@ -10,6 +10,7 @@
  * and interruption are Effect's RPC machinery.
  */
 
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type * as Headers from "effect/http/Headers";
 import * as Layer from "effect/Layer";
@@ -22,7 +23,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Authorization from "./Authorization.js";
-import { TransportError } from "./Errors.js";
+import { TransportError, VersionNotSupportedError } from "./Errors.js";
 import {
   ClientGroupId,
   Poke,
@@ -45,6 +46,13 @@ export class SyncRpcError extends Schema.TaggedError<
 }) {}
 
 /**
+ * What a push, pull or read can fail with on the wire: a carrier-level
+ * {@link SyncRpcError}, or the server's {@link VersionNotSupportedError}
+ * verdict, which crosses as itself so the client's `onUpdateNeeded` fires.
+ */
+const SyncCallError = Schema.Union([SyncRpcError, VersionNotSupportedError]);
+
+/**
  * The sync protocol as a typed RPC group. Apps embedding it next to their
  * own RPCs can namespace it with `SyncRpcs.prefix("sync.")`.
  */
@@ -52,21 +60,22 @@ export const SyncRpcs = RpcGroup.make(
   Rpc.make("push", {
     payload: PushRequest,
     success: PushResponse,
-    error: SyncRpcError,
+    error: SyncCallError,
   }),
   Rpc.make("pull", {
     payload: PullRequest,
     success: PullResponse,
-    error: SyncRpcError,
+    error: SyncCallError,
   }),
   Rpc.make("read", {
     payload: ReadRequest,
     success: ReadResponse,
-    error: SyncRpcError,
+    error: SyncCallError,
   }),
   Rpc.make("pokes", {
     payload: { clientGroupId: ClientGroupId },
     success: Poke,
+    error: SyncRpcError,
     stream: true,
   })
 );
@@ -74,16 +83,36 @@ export const SyncRpcs = RpcGroup.make(
 /** The sync RPCs ({@link SyncRpcs}) as a union of their definitions. */
 export type SyncRpc = RpcGroup.Rpcs<typeof SyncRpcs>;
 
-// The RPC carrier's wire error schema carries only a message (SyncRpcError), so
-// a typed `VersionNotSupportedError` cannot survive it — it is mapped
-// best-effort to a SyncRpcError and reaches the client as a `TransportError`
-// (the tag is lost). Carriers that can carry the tag — notably the in-memory
-// `ServerHandler`/`ClientTransport` seam — preserve it, so `onUpdateNeeded`
-// fires there; over RPC the version rejection degrades to a transport failure.
-//Preserving the tag over RPC would mean adding a schema-typed variant to
-// this group's error union — deferred.
-const toRpcError = (error: { readonly message: string }): SyncRpcError =>
-  new SyncRpcError({ message: error.message });
+const isVersionNotSupported = Schema.is(VersionNotSupportedError);
+
+const toRpcError = (
+  error: TransportError | VersionNotSupportedError
+): SyncRpcError | VersionNotSupportedError =>
+  isVersionNotSupported(error) ? error : new SyncRpcError({ message: error.message });
+
+/** The message a client sees when a handler dies: the defect itself stays in the server's log. */
+const internalErrorMessage = "the sync server failed to handle the request";
+
+const died = (rpc: string, cause: Cause.Cause<unknown>): Effect.Effect<SyncRpcError> =>
+  Effect.logError(`legation/RpcTransport: the ${rpc} handler died`, cause).pipe(
+    Effect.as(new SyncRpcError({ message: internalErrorMessage }))
+  );
+
+/**
+ * A handler's failure as the wire carries it. A defect is logged here and
+ * answered with a generic {@link SyncRpcError}, so its message stays off the
+ * wire and the RPC server never sees a die, which it would otherwise
+ * broadcast to every call on that client's connection, pokes included.
+ */
+const served =
+  (rpc: string) =>
+  <A>(
+    effect: Effect.Effect<A, TransportError | VersionNotSupportedError>
+  ): Effect.Effect<A, SyncRpcError | VersionNotSupportedError> =>
+    effect.pipe(
+      Effect.mapError(toRpcError),
+      Effect.catchCauseIf(Cause.hasDies, (cause) => Effect.flatMap(died(rpc, cause), Effect.fail))
+    );
 
 /**
  * The credentials an RPC call presents (ADR-0035): the headers `effect/rpc`
@@ -103,6 +132,13 @@ const rpcCredentials = (headers: Headers.Headers): Transport.HandleOptions => ({
  * push, pull and read passes the call's headers to the handler as its
  * credentials, so the `IdentityResolver` sees the session cookie or API key the
  * request carried; see `Authorization.RequestCredentials`.
+ *
+ * A handler that dies (push, pull, read or the poke stream) is logged here
+ * and fails only its own call, with a generic `SyncRpcError`: the defect's
+ * message never reaches the client. Serve the group with
+ * `RpcServer.layer(SyncRpcs, { disableFatalDefects: true })` as well, so a
+ * defect raised outside these handlers (in middleware, say) also fails only
+ * its own call rather than every call on the connection.
  */
 export const layerHandlers: Layer.Layer<
   Rpc.ToHandler<SyncRpc>,
@@ -113,18 +149,41 @@ export const layerHandlers: Layer.Layer<
     const handler = yield* ServerHandler;
     return SyncRpcs.of({
       push: (request, { headers }) =>
-        handler.handlePush(request, rpcCredentials(headers)).pipe(Effect.mapError(toRpcError)),
+        handler.handlePush(request, rpcCredentials(headers)).pipe(served("push")),
       pull: (request, { headers }) =>
-        handler.handlePull(request, rpcCredentials(headers)).pipe(Effect.mapError(toRpcError)),
+        handler.handlePull(request, rpcCredentials(headers)).pipe(served("pull")),
       read: (request, { headers }) =>
-        handler.handleRead(request, rpcCredentials(headers)).pipe(Effect.mapError(toRpcError)),
-      pokes: ({ clientGroupId }) => handler.pokes(clientGroupId),
+        handler.handleRead(request, rpcCredentials(headers)).pipe(served("read")),
+      pokes: ({ clientGroupId }) =>
+        handler
+          .pokes(clientGroupId)
+          .pipe(
+            Stream.catchCauseIf(Cause.hasDies, (cause) =>
+              Stream.fromEffect(Effect.flatMap(died("pokes", cause), Effect.fail))
+            )
+          ),
     });
   })
 );
 
 const asTransportError = (cause: { readonly message: string }): TransportError =>
   new TransportError({ message: cause.message, cause });
+
+/**
+ * A call's failure as the engine sees it: a version rejection as itself,
+ * anything else (a `SyncRpcError`, an `RpcClientError`, a defect such as an
+ * answer this build cannot decode) as a `TransportError`, carrier trouble that
+ * `withFallback` and the engine's retry handle.
+ */
+const fromCall = <A, E extends { readonly message: string }>(
+  effect: Effect.Effect<A, E>
+): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+  effect.pipe(
+    Effect.mapError((error) => (isVersionNotSupported(error) ? error : asTransportError(error))),
+    Effect.catchDefect((defect) =>
+      Effect.fail(new TransportError({ message: "the sync RPC call died", cause: defect }))
+    )
+  );
 
 /** Options for the RPC client transport. */
 export interface RpcTransportOptions {
@@ -138,17 +197,24 @@ export interface RpcTransportOptions {
  * result with `Transport.withInferredStatus` for behaviour-derived status
  * (and `Transport.withFallback` to degrade to a second carrier); in browsers
  * add `BrowserConnectivity.withBrowserConnectivity` on top.
+ *
+ * A `VersionNotSupportedError` reaches the engine as itself; every other
+ * failure of a call or of the poke stream, defects included, is a
+ * `TransportError`.
  */
 export const fromRpcClient = <E extends { readonly message: string }>(
   client: RpcClient.RpcClient<SyncRpc, E>,
   options: RpcTransportOptions
 ): ClientTransport => ({
-  push: (request) => client.push(request).pipe(Effect.mapError(asTransportError)),
-  pull: (request) => client.pull(request).pipe(Effect.mapError(asTransportError)),
-  read: (request) => client.read(request).pipe(Effect.mapError(asTransportError)),
-  pokes: client
-    .pokes({ clientGroupId: options.clientGroupId })
-    .pipe(Stream.mapError(asTransportError)),
+  push: (request) => fromCall(client.push(request)),
+  pull: (request) => fromCall(client.pull(request)),
+  read: (request) => fromCall(client.read(request)),
+  pokes: client.pokes({ clientGroupId: options.clientGroupId }).pipe(
+    Stream.mapError(asTransportError),
+    Stream.catchDefect((defect) =>
+      Stream.fail(new TransportError({ message: "the sync RPC poke stream died", cause: defect }))
+    )
+  ),
   status: Effect.succeed("connected"),
   statusChanges: Stream.succeed("connected"),
 });

@@ -44,10 +44,7 @@ ADR-0014.
   with a typed `VersionNotSupportedError` **before** applying mutations or
   computing a patch, so the journal is never poisoned. The error is raised
   outside the `TransportError` mapping, so it is distinguishable from a transport
-  failure across the in-memory `ServerHandler`/`ClientTransport` seam. The RPC
-  carrier's wire error schema carries only a message, so over RPC the tag is lost
-  and the rejection degrades to a `TransportError` — a documented best-effort
-  limitation (RpcTransport.ts).
+  failure on every carrier (see the amendment below for the RPC carrier).
 
 - **Client sends its version and reacts once.** `ClientEngineOptions` gains
   `schemaVersion?` (sent on every push/pull) and `onUpdateNeeded?`. On a
@@ -82,7 +79,28 @@ ADR-0014.
   DSL, leaning on the reset-on-unknown-cookie path that already exists.
 - The version tag is advisory to the acceptor: the server decides the policy
   (accept-all, allow-list, min-version). The engine ships only the mechanism.
-- Over the default RPC carrier the version error currently degrades to a
-  `TransportError`, so `onUpdateNeeded` fires only over carriers that preserve the
-  tag (the in-memory seam). Carrying the tag over RPC is a schema-typed error
-  variant away and can layer on without changing this model.
+- `onUpdateNeeded` fires over every shipped carrier, the default RPC carrier
+  included (amendment below).
+
+## Amendment (#846): the RPC carrier carries the version error
+
+Decided 2026-12-03. As first accepted, the RPC carrier's wire error schema
+carried only a message (`SyncRpcError`), so over RPC a `VersionNotSupportedError`
+reached the client as a `TransportError`: `onUpdateNeeded` never fired for the
+standard setup (`Client.make({ transport: { url } })`, `RpcTransport.fromOrigin`),
+the rejection was retried as a transient failure, and `Transport.withFallback`
+sidelined a healthy WebSocket for it.
+
+- **The sync RPCs' error is a union.** `push`, `pull` and `read` declare
+  `Schema.Union([SyncRpcError, VersionNotSupportedError])`. `layerHandlers` maps
+  only a `TransportError` to a `SyncRpcError` and passes the version error
+  through; `RpcTransport.fromRpcClient` passes it through too, so the engine's
+  latch fires `onUpdateNeeded` and `withFallback` does not fall back on it.
+  `SpecExport`'s `SyncRpcError` component lists both variants.
+- **This is a wire change.** A client built before it can't decode the new
+  variant: `effect/rpc` turns an undecodable answer into a defect on that one
+  call, not on the connection. Such a client is obsolete by definition (the
+  server is refusing its build), and it syncs no further either way; it
+  recovers on reload. This build's `fromRpcClient` maps any defect on a call
+  to a `TransportError`, so a later variant it can't decode reaches the
+  engine as carrier trouble.

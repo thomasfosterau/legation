@@ -136,11 +136,22 @@ const id = <S extends Schema.Top>(schema: S, identifier: string): S =>
   // type is `S`'s rebuild type, which TypeScript cannot relate to a generic `S`.
   schema.annotate({ identifier }) as S;
 
-/** The serializable failure carried on sync operations (RpcTransport's). */
-const SyncError = Schema.Struct({
-  _tag: Schema.tag("SyncRpcError"),
-  message: Schema.String,
-});
+/**
+ * The serializable failure carried on sync operations (RpcTransport's): a
+ * carrier-level `SyncRpcError`, or the server's refusal of the client's
+ * `schemaVersion` (ADR-0018).
+ */
+const SyncError = Schema.Union([
+  Schema.Struct({
+    _tag: Schema.tag("SyncRpcError"),
+    message: Schema.String,
+  }),
+  Schema.Struct({
+    _tag: Schema.tag("VersionNotSupportedError"),
+    schemaVersion: Schema.optional(Schema.String),
+    message: Schema.String,
+  }),
+]);
 
 /**
  * Build the specialized message schemas, each tagged with a stable component
