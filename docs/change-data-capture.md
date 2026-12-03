@@ -53,18 +53,22 @@ provide to `SqlBackend` — no extra dependency.
 
 ```ts
 import { HintSource } from "@thomasfosterau/legation/internal";
-import { PollingHintSource } from "@thomasfosterau/legation/sql";
+import { PollingHintSource, Sql } from "@thomasfosterau/legation/sql";
 
 const source = PollingHintSource.make({
   executor, // the same SqlExecutor your SqlBackend uses
   tables: { todos: { table: "todos", versionColumn: "version" } },
   interval: "5 seconds",
+  dialect: Sql.postgres, // your SqlBackend's dialect; defaults to Sql.sqlite
 });
 
 // Fork it alongside the SyncServer / SyncRoom, in the same scope.
 yield * HintSource.run(source);
 ```
 
+- **A failing poll is logged.** A detector query that fails (a dropped table,
+  missing grants) skips that table for the poll and logs a warning, once, until a
+  later poll of it succeeds.
 - **Bounded staleness = the interval.** An out-of-band write is delivered within
   one poll of when it lands.
 - **Extra DB load.** Each poll runs one detector query per configured table

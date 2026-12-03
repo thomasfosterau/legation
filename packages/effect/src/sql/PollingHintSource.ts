@@ -24,17 +24,24 @@
  * `versionColumn` can only detect row-count changes: an in-place update that
  * keeps the row count and has no version column is missed. Map a `versionColumn`
  * (or an `updated_at`) for full coverage.
+ *
+ * A failed detector query skips that collection for the tick and is logged at
+ * `Warning` once, until a later poll of it succeeds.
  */
 
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import type * as Duration from "effect/Duration";
 import { Backend, BackendError } from "../index.js";
 import { HintSource, InvalidationBus } from "../internal.js";
+import * as Background from "../internal/Background.js";
 import * as Sql from "./Sql.js";
 import type * as SqlBackend from "./SqlBackend.js";
 
@@ -47,17 +54,29 @@ export interface PollingHintSourceConfig {
   readonly interval: Duration.Input;
   /** Collections to poll. Defaults to every key of `tables`. */
   readonly collections?: ReadonlyArray<string>;
+  /**
+   * The SQL dialect, whose identifier quoting the detector query uses. Defaults
+   * to SQLite (`Sql.sqlite`), as `SqlBackend` does; pass the backend's own.
+   */
+  readonly dialect?: Sql.Dialect;
 }
 
-// Identifier quoting only (no placeholders in the detector), and both dialects
-// quote identically, so the sqlite dialect's quoter suffices.
-const quote = Sql.sqlite.quote;
+/** What one run remembers between polls. */
+interface PollState {
+  /** Each polled collection's last detector signature. */
+  readonly signatures: HashMap.HashMap<string, string>;
+  /** Collections whose last poll failed, already logged. */
+  readonly failing: HashSet.HashSet<string>;
+}
 
 /**
  * The cheap change-detector query for a table: count plus (if a version column
- * is mapped) its running maximum.
+ * is mapped) its running maximum. Identifier quoting only: it binds nothing.
  */
-const detectorQuery = (mapping: SqlBackend.TableMapping): Sql.SqlFragment => {
+const detectorQuery = (
+  mapping: SqlBackend.TableMapping,
+  quote: (identifier: string) => string
+): Sql.SqlFragment => {
   const table = quote(mapping.table);
   return mapping.versionColumn !== undefined
     ? {
@@ -80,6 +99,7 @@ const signatureOf = (rows: ReadonlyArray<SqlBackend.SqlRow>): string => {
  */
 export const make = (config: PollingHintSourceConfig): HintSource.HintSource => {
   const collections = config.collections ?? R.keys(config.tables);
+  const { quote } = config.dialect ?? Sql.sqlite;
 
   // Current detector signature for a collection, or `None` when it has no
   // table mapping (nothing to poll).
@@ -87,37 +107,50 @@ export const make = (config: PollingHintSourceConfig): HintSource.HintSource => 
     const mapping = config.tables[collection];
     if (mapping === undefined) return Effect.succeedNone;
     return config.executor
-      .query(detectorQuery(mapping))
+      .query(detectorQuery(mapping, quote))
       .pipe(Effect.map((rows) => Option.some(signatureOf(rows))));
   };
 
   // One poll: read every collection's detector, publish a value-less hint for
   // each whose signature moved since the last poll (batched into one publish),
   // and remember the new signatures. The first poll only establishes the
-  // baseline — a collection not yet in `state` never emits a hint.
+  // baseline — a collection not yet in `signatures` never emits a hint. A
+  // failed read skips its collection (the next poll, and the interval pull,
+  // recover; poke is never a correctness path) and is logged once until a
+  // later read of it succeeds, so a detector that can never run is visible.
   const tick = Effect.fnUntraced(function* (
     bus: InvalidationBus.InvalidationBus,
-    state: Ref.Ref<HashMap.HashMap<string, string>>
-  ): Effect.fn.Return<void, BackendError> {
+    state: Ref.Ref<PollState>
+  ): Effect.fn.Return<void> {
     const previous = yield* Ref.get(state);
-    let next = previous;
+    let { signatures, failing } = previous;
     const changed: Array<Backend.ChangeHint> = [];
     yield* Effect.forEach(
       collections,
       (collection) =>
         Effect.gen(function* () {
-          const current = yield* signatureFor(collection);
-          if (Option.isNone(current)) return;
-          const signature = current.value;
-          const before = HashMap.get(previous, collection);
+          const read = yield* Effect.result(signatureFor(collection));
+          if (Result.isFailure(read)) {
+            if (HashSet.has(failing, collection)) return;
+            failing = HashSet.add(failing, collection);
+            yield* Effect.logWarning(
+              `PollingHintSource: polling "${collection}" failed; its out-of-band writes poke no client until a poll succeeds`,
+              Cause.fail(read.failure)
+            );
+            return;
+          }
+          failing = HashSet.remove(failing, collection);
+          if (Option.isNone(read.success)) return;
+          const signature = read.success.value;
+          const before = HashMap.get(previous.signatures, collection);
           if (Option.isSome(before) && before.value !== signature) {
             changed.push({ collection, ids: [] });
           }
-          next = HashMap.set(next, collection, signature);
+          signatures = HashMap.set(signatures, collection, signature);
         }),
       { concurrency: 1, discard: true }
     );
-    yield* Ref.set(state, next);
+    yield* Ref.set(state, { signatures, failing });
     yield* bus.publish(changed);
   });
 
@@ -126,11 +159,15 @@ export const make = (config: PollingHintSourceConfig): HintSource.HintSource => 
       Effect.gen(function* () {
         // Per-run baseline: each fork starts fresh, so no spurious hint fires
         // for the state a previous run already saw.
-        const state = yield* Ref.make(HashMap.empty<string, string>());
+        const state = yield* Ref.make<PollState>({
+          signatures: HashMap.empty(),
+          failing: HashSet.empty(),
+        });
         yield* Effect.forkScoped(
-          // A transient query error just skips this tick — the next poll (and
-          // the interval pull) recovers; poke is never a correctness path.
-          tick(bus, state).pipe(Effect.ignore, Effect.repeat(Schedule.spaced(config.interval)))
+          tick(bus, state).pipe(
+            Effect.repeat(Schedule.spaced(config.interval)),
+            Background.reported("PollingHintSource: the poll loop")
+          )
         );
       })
     ),

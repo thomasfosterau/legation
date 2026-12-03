@@ -12,8 +12,11 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 import * as Metric from "effect/Metric";
-import { Authorization, Backend, MemoryBackend } from "@thomasfosterau/legation";
+import * as MutableHashSet from "effect/MutableHashSet";
+import * as TestClock from "effect/testing/TestClock";
+import { Authorization, Backend, BackendError, MemoryBackend } from "@thomasfosterau/legation";
 import {
   Cvr,
   HintSource,
@@ -23,6 +26,7 @@ import {
   Telemetry,
 } from "@thomasfosterau/legation/internal";
 import * as PollingHintSource from "../../sql/PollingHintSource.js";
+import * as Sql from "../../sql/Sql.js";
 import type * as SqlBackend from "../../sql/SqlBackend.js";
 import { ClientGroupId } from "../../Protocol.js";
 import { takes } from "../takes.js";
@@ -149,4 +153,77 @@ describe("PollingHintSource", () => {
       expect(after - before).toBeGreaterThanOrEqual(1);
     }).pipe(Effect.scoped)
   );
+
+  it.effect("quotes the detector query with the configured dialect", () =>
+    Effect.gen(function* () {
+      const bus = yield* InvalidationBus.makeInProcess;
+      const queries: Array<string> = [];
+      const executor: SqlBackend.SqlExecutor = {
+        ...makeExecutor(() => ({ n: 1, v: "a" })),
+        query: (fragment) =>
+          Effect.sync((): ReadonlyArray<SqlBackend.SqlRow> => {
+            queries.push(fragment.text);
+            return [{ n: 1, v: "a" }];
+          }),
+      };
+      const source = PollingHintSource.make({
+        executor,
+        tables: todos,
+        interval: "10 millis",
+        dialect: { ...Sql.sqlite, quote: (identifier) => `\`${identifier}\`` },
+      });
+      yield* HintSource.run(source).pipe(
+        Effect.provideService(InvalidationBus.InvalidationBus, bus)
+      );
+      yield* TestClock.adjust("10 millis");
+
+      expect(queries[0]).toBe("SELECT COUNT(*) AS n, MAX(`version`) AS v FROM `todos`");
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("logs a failing collection once until a poll of it succeeds", () => {
+    const warnings: Array<string> = [];
+    const collector = Logger.make((options) => {
+      if (options.logLevel !== "Warn") return;
+      const parts: ReadonlyArray<unknown> = Array.isArray(options.message)
+        ? options.message
+        : [options.message];
+      warnings.push(parts.map(String).join(" "));
+    });
+    // Which tables' detectors fail; the rest read an unchanged detector.
+    const broken = MutableHashSet.make("todos", "notes");
+    const executor: SqlBackend.SqlExecutor = {
+      ...makeExecutor(() => ({ n: 1, v: "a" })),
+      query: (fragment) => {
+        const table = fragment.text.match(/FROM "([^"]+)"/)?.[1] ?? "";
+        return MutableHashSet.has(broken, table)
+          ? Effect.fail(new BackendError({ message: `no such table: ${table}` }))
+          : Effect.succeed([{ n: 1, v: "a" }]);
+      },
+    };
+    const warnedFor = (collection: string) =>
+      warnings.filter((warning) => warning.includes(`"${collection}"`)).length;
+
+    return Effect.gen(function* () {
+      const bus = yield* InvalidationBus.makeInProcess;
+      const source = PollingHintSource.make({
+        executor,
+        tables: { ...todos, notes: { table: "notes" } },
+        interval: "10 millis",
+      });
+      yield* HintSource.run(source).pipe(
+        Effect.provideService(InvalidationBus.InvalidationBus, bus)
+      );
+      yield* TestClock.adjust("50 millis");
+      // Several failed polls, one warning per collection.
+      expect([warnedFor("todos"), warnedFor("notes")]).toEqual([1, 1]);
+
+      // "todos" recovers for a poll, then fails again: a second warning.
+      MutableHashSet.remove(broken, "todos");
+      yield* TestClock.adjust("20 millis");
+      MutableHashSet.add(broken, "todos");
+      yield* TestClock.adjust("30 millis");
+      expect([warnedFor("todos"), warnedFor("notes")]).toEqual([2, 1]);
+    }).pipe(Effect.scoped, Effect.withLogger(collector));
+  });
 });

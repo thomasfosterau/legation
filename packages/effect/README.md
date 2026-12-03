@@ -440,9 +440,32 @@ from cache, without invalidating them on a write, and `evaluate` and `getRows`
 run outside one. Use a Hyperdrive configuration with caching disabled for the
 sync backend. The details are in the repository's `docs/alchemy-postgres.md`.
 
+### The ledger's migrations
+
+`SqlBackend.ledgerMigrations()` is the ledger's schema as an `effect/sql`
+`Migrator` loader. Run it with the `SqlClient` the backend's executor wraps, in
+a migrations table of its own so its ids don't collide with the app's:
+
+```ts
+import * as Migrator from "effect/sql/Migrator";
+
+yield *
+  Migrator.make({})({
+    loader: SqlBackend.ledgerMigrations(), // { mutationsTable } if you configured one
+    table: "legation_migrations",
+  });
+```
+
+Each step is idempotent: it creates the ledger if it is missing and adds the
+`rejections` column if a ledger created by hand lacks it, so a database set up
+from the DDL below adopts the migrations without error. An app that doesn't use
+the migrator runs the DDL below instead. D1 has no transactions for the migrator,
+so create its ledger from the DDL.
+
 ### Ledger without the `rejections` column
 
-**Action required before upgrading.** `SqlBackend` remembers each permanent
+**Action required before upgrading**, unless you run the ledger's migrations
+(above). `SqlBackend` remembers each permanent
 rejection in the client's ledger row, in a `rejections` column, so a replayed
 copy of a rejected mutation reports the committed rejection and its reason. A
 ledger created without that column fails each push with a `BackendError` that

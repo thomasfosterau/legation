@@ -26,6 +26,7 @@ import * as Ref from "effect/Ref";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
 import { Backend, BackendError, MutationRejected, Mutator } from "@thomasfosterau/legation";
 import * as PgExecutor from "../../sql/PgExecutor.js";
@@ -725,6 +726,58 @@ describePostgres("SqlBackend on PostgreSQL: rejection memory", () => {
           }),
         DDL_WITHOUT_REJECTIONS
       ),
+    60_000
+  );
+});
+
+const migrateLedger = (sql: SqlClient) =>
+  Migrator.make({})({
+    loader: SqlBackend.ledgerMigrations(),
+    table: "legation_migrations",
+  }).pipe(Effect.provideService(SqlClient, sql));
+const ledgerColumns = (sql: SqlClient) =>
+  sql<{ readonly column_name: string; readonly data_type: string }>`
+    SELECT column_name, data_type FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'sync_mutations'
+    ORDER BY ordinal_position`;
+const dropMigrations = (sql: SqlClient) =>
+  sql.unsafe(`DROP TABLE IF EXISTS legation_migrations`).unprepared;
+
+describePostgres("SqlBackend.ledgerMigrations on PostgreSQL", () => {
+  const url = databaseUrl ?? "";
+  const APP_TABLES = DDL.slice(0, 3);
+  it.live.each([
+    ["an empty database", APP_TABLES],
+    ["a ledger created from the README", DDL],
+    ["a README ledger without the rejections column", DDL_WITHOUT_REJECTIONS],
+  ] as const)(
+    "adopts %s and ends with the README's schema",
+    ([, schema]) =>
+      Effect.gen(function* () {
+        const expected = yield* withDatabase(url, ledgerColumns);
+        yield* withDatabase(
+          url,
+          (sql) =>
+            Effect.gen(function* () {
+              yield* dropMigrations(sql);
+              yield* migrateLedger(sql);
+              // A second run finds nothing to do.
+              expect(yield* migrateLedger(sql)).toEqual([]);
+              expect(yield* ledgerColumns(sql)).toEqual(expected);
+
+              const backend = SqlBackend.make({
+                executor: executorOver(sql),
+                tables: { todos: { table: "todos" } },
+                mutators: new Map<string, Mutator.AnyMutator>([[setTodo.name, setTodo]]),
+                handlers: { "todo/set": (raw, tx) => applyWrite(tx, asArgs(raw)) },
+                dialect: Sql.postgres,
+              });
+              const result = yield* backend.applyMutations(context, [mutation(1, "todo/set")]);
+              expect(result.lastMutationIds).toEqual({ [CLIENT]: 1 });
+            }).pipe(Effect.ensuring(dropMigrations(sql).pipe(Effect.ignore))),
+          schema
+        );
+      }),
     60_000
   );
 });

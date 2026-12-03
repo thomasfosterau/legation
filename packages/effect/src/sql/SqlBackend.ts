@@ -70,9 +70,10 @@
  *   handler's writes commit before the bump, so a pull between the two carries
  *   the effect without the watermark; a crash after the writes and before the
  *   bump makes the retry run the handler again; and a transient failure leaves
- *   the writes committed for the retry to repeat. A rejection recorded before a
- *   failed bump is forgotten when the retry applies the id. Nothing
- *   isolates a handler's reads from another group's writes, so a lost update is
+ *   the writes committed for the retry to repeat. No savepoint is sent, so a
+ *   rejected mutation's writes stay committed: a handler should reject before it
+ *   writes. A rejection recorded before a failed bump is forgotten when the
+ *   retry applies the id. Nothing isolates a handler's reads from another group's writes, so a lost update is
  *   possible. The claim order is not used on D1 because a claim committed on its
  *   own would leave a crash between the claim and the handler's commit claimed
  *   and unapplied, so a retry would skip the mutation.
@@ -116,6 +117,9 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
+import * as Migrator from "effect/sql/Migrator";
+import { SqlClient } from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import {
   Backend,
   BackendError,
@@ -308,7 +312,9 @@ export const fromCollection = (
  * An app-authored write, running its own SQL inside the push transaction. Fail
  * with `BackendError` for a transient error (aborts the whole push) or
  * `MutationRejected` for a permanent one (this mutation's writes are rolled back
- * to a savepoint, its id still bumped, the batch continues).
+ * to a savepoint, its id still bumped, the batch continues). Without
+ * transactions (D1) there is no savepoint, so a rejected mutation's writes stay
+ * committed: reject before writing.
  */
 export type SqlHandler = (
   args: unknown,
@@ -1090,9 +1096,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       })
       .pipe(Effect.ignore);
 
-  // Run one mutation's handler inside a savepoint, so a permanent rejection
-  // drops its writes (at commit) while the id's ledger write (the claim, or the
-  // bump after it) stays. A transient BackendError propagates and aborts the batch.
+  // A savepoint statement, sent only to an executor with transactions. Without
+  // one (D1) there is no transaction to nest in: a bare SAVEPOINT would open one
+  // the backend doesn't control, or be refused, so a rejected mutation's writes
+  // stay committed instead.
+  const savepointStatement = (text: string): Effect.Effect<void, BackendError> =>
+    transactional ? executor.run({ text, params: [] }) : Effect.void;
+
+  // Run one mutation's handler inside a savepoint (with transactions), so a
+  // permanent rejection drops its writes (at commit) while the id's ledger write
+  // (the claim, or the bump after it) stays. A transient BackendError propagates
+  // and aborts the batch.
   const runHandler = Effect.fnUntraced(function* (
     unit: SqlUnit,
     handler: SqlHandler,
@@ -1101,12 +1115,13 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const definition = config.mutators.get(mutation.mutator);
     if (definition === undefined) return yield* UnknownMutator.make(mutation.mutator);
     const args = yield* decodeArgs(definition, mutation.args, mutation.mutator);
-    yield* executor.run({ text: `SAVEPOINT ${unit.savepoint}`, params: [] });
+    yield* savepointStatement(`SAVEPOINT ${unit.savepoint}`);
     return yield* handler(args, executor, unit.context);
   });
 
   // Commit one mutation's outcome with its ledger write. An applied mutation
-  // keeps its savepoint's writes; a rejected one rolls them back, and its
+  // keeps its savepoint's writes; a rejected one rolls them back (with
+  // transactions; without them its writes stay), and its
   // rejection is remembered in the same transaction as the claim, or,
   // without transactions, before the bump, so a copy that sees the id as covered
   // also sees its rejection. Without transactions the bump comes last and takes
@@ -1118,11 +1133,11 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const { clientGroupId } = unit.context;
     const { clientId, mutationId } = unit.mutation;
     if (P.isTagged(outcome, "Rejected")) {
-      yield* executor.run({ text: `ROLLBACK TO SAVEPOINT ${unit.savepoint}`, params: [] });
-      yield* executor.run({ text: `RELEASE SAVEPOINT ${unit.savepoint}`, params: [] });
+      yield* savepointStatement(`ROLLBACK TO SAVEPOINT ${unit.savepoint}`);
+      yield* savepointStatement(`RELEASE SAVEPOINT ${unit.savepoint}`);
       yield* recordRejection(clientGroupId, clientId, mutationId, outcome.reason);
     } else {
-      yield* executor.run({ text: `RELEASE SAVEPOINT ${unit.savepoint}`, params: [] });
+      yield* savepointStatement(`RELEASE SAVEPOINT ${unit.savepoint}`);
       if (!transactional && unit.staleRejection) {
         // An earlier copy was rejected and recorded it, but its bump failed, so
         // the id was never acknowledged and this copy applies it. The stale
@@ -1239,5 +1254,66 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         ? (_context, subsets) => Effect.forEach(subsets, evaluateOne, { concurrency: 1 })
         : evaluateCounted(dialect.unionRows),
     getRows,
+  });
+};
+
+/** Ledger migration 1: create the table, with the `rejections` column, unless it exists. */
+const createLedger = Effect.fn("legation/SqlBackend.createLedger")(function* (name: string) {
+  const sql = yield* SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS ${sql(name)} (
+  client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
+  rejections TEXT,
+  PRIMARY KEY (client_group_id, client_id)
+)`;
+});
+
+/** Ledger migration 2: add the `rejections` column to a ledger created without it. */
+const addRejections = Effect.fn("legation/SqlBackend.addRejections")(function* (name: string) {
+  const sql = yield* SqlClient;
+  const add = Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN rejections TEXT`);
+  const whenMissing = (check: Effect.Effect<ReadonlyArray<unknown>, SqlError>) =>
+    Effect.flatMap(check, (rows) => (Arr.isReadonlyArrayNonEmpty(rows) ? Effect.void : add));
+  yield* sql.onDialectOrElse({
+    pg: () => Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN IF NOT EXISTS rejections TEXT`),
+    sqlite: () =>
+      whenMissing(sql`SELECT 1 FROM pragma_table_info(${name}) WHERE name = 'rejections'`),
+    orElse: () =>
+      whenMissing(
+        sql`SELECT 1 FROM information_schema.columns WHERE table_name = ${name} AND column_name = 'rejections'`
+      ),
+  });
+});
+
+/**
+ * The mutation ledger's schema as `effect/sql` migrations: a loader for
+ * `Migrator.make`, run on the same database as the backend. Step 1 creates the
+ * ledger (`CREATE TABLE IF NOT EXISTS`, with the `rejections` column) and step 2
+ * adds `rejections` only when it is missing, so a ledger created by hand from
+ * the sql README, with or without that column, adopts the migrations cleanly.
+ * The client's own dialect quotes the table and picks the column check
+ * (PostgreSQL's `ADD COLUMN IF NOT EXISTS`, SQLite's `pragma_table_info`,
+ * `information_schema` elsewhere). Give the run its own migrations `table`, so
+ * the ids don't collide with the app's:
+ *
+ * ```ts
+ * yield* Migrator.make({})({
+ *   loader: SqlBackend.ledgerMigrations(),
+ *   table: "legation_migrations",
+ * });
+ * ```
+ *
+ * D1 has no transactions for the migrator to run in: create its ledger from the
+ * README's DDL.
+ */
+export const ledgerMigrations = (
+  options: {
+    /** The ledger table; the backend's `mutationsTable`. Defaults to `"sync_mutations"`. */
+    readonly mutationsTable?: string;
+  } = {}
+): Migrator.Loader => {
+  const name = options.mutationsTable ?? "sync_mutations";
+  return Migrator.fromRecord({
+    "1_create_ledger": createLedger(name),
+    "2_add_rejections": addRejections(name),
   });
 };

@@ -39,9 +39,10 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   `Cloudflare.D1.QueryDatabase`. D1 has no interactive transactions, so a
   mutation's writes and its mutation-id bump commit separately, and D1 isolates
   no handler's reads from another client group's writes: SqlBackend on D1 does
-  not meet Backend guarantee 1. For apps that need it, use Durable
+  not meet Backend guarantee 1. No savepoint is sent either, so a rejected
+  mutation's writes stay committed. For apps that need it, use Durable
   Object storage or Postgres via Hyperdrive; on D1, prefer single-statement,
-  idempotent handlers.
+  idempotent handlers that reject before they write.
 - **`RoomTransport`** — the browser-side `ClientTransport`: push/pull/read as
   HTTP POSTs plus one reconnecting poke socket. Sync stays correct over HTTP
   alone — a dead socket only delays pokes, and the pull interval is the safety
