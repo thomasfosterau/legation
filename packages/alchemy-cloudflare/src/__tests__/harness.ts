@@ -80,10 +80,12 @@ export const makeRawStorage = (): cf.DurableObjectStorage => {
 export const makeStorage = (): Workers.DurableObjectStorage =>
   Workers.fromDurableObjectStorage(makeRawStorage());
 
-/** A raw socket that records the frames it was sent. */
+/** A raw socket that records the frames it was sent, and the closes when it records them. */
 export interface FakeSocket {
   readonly sent: Array<string>;
   send: (data: string) => void;
+  readonly closes?: Array<{ readonly code: number; readonly reason: string }>;
+  close?: (code: number, reason: string) => void;
 }
 
 export const makeSocket = (): FakeSocket => ({
@@ -91,19 +93,25 @@ export const makeSocket = (): FakeSocket => ({
   send(data) {
     this.sent.push(data);
   },
+  closes: [],
+  close(code, reason) {
+    this.closes?.push({ code, reason });
+  },
 });
 
 /** A raw workerd state named `name`, with its accepted sockets. */
 export const makeRawState = (name: string) => {
   const sockets: Array<FakeSocket> = [];
+  const autoResponses: Array<cf.WebSocketRequestResponsePair> = [];
   const state = fakeBinding<cf.DurableObjectState>({
     id: { name, toString: () => name },
     storage: makeRawStorage(),
     acceptWebSocket: (socket: FakeSocket) => sockets.push(socket),
     getWebSockets: () => sockets,
+    setWebSocketAutoResponse: (pair: cf.WebSocketRequestResponsePair) => autoResponses.push(pair),
     waitUntil: () => undefined,
   });
-  return { state, sockets };
+  return { state, sockets, autoResponses };
 };
 
 /** A Durable Object implementation, as `SomeClass.make(...)` takes it (its init needs only the object's own services). */
@@ -117,6 +125,8 @@ export type Implementation<Surface> = Effect.Effect<
 export interface Instance<Surface> {
   readonly object: Surface;
   readonly sockets: Array<FakeSocket>;
+  /** Each WebSocket auto-response pair the instance registered, in order. */
+  readonly autoResponses: Array<cf.WebSocketRequestResponsePair>;
   /** Run one of the instance's effects as the bridge runs a call: with its state and context. */
   readonly run: <A, E>(
     effect: Effect.Effect<A, E, Workers.DurableObjectState | RuntimeContext | Scope.Scope>
@@ -150,7 +160,7 @@ export const construct = <Surface>(
       Effect.provideService(Workers.DurableObjectScope, fakeBinding<Workers.DurableObject>(self))
     );
     const object = yield* run(inner);
-    return { object, sockets: raw.sockets, run };
+    return { object, sockets: raw.sockets, autoResponses: raw.autoResponses, run };
   });
 
 /** An RPC method of a Durable Object's surface, as the bridge calls it. */

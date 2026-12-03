@@ -53,6 +53,16 @@ export interface PokeFrame {
 /** The single poke frame a room socket sends, as a value to serialize. */
 export const pokeFrame: PokeFrame = { type: "poke" };
 
+/**
+ * The liveness frame a client writes on the poke socket. The room registers it
+ * as its WebSocket auto-response, so the runtime answers {@link pongFrame}
+ * without running the room's code.
+ */
+export const pingFrame = "ping";
+
+/** The room runtime's answer to {@link pingFrame}: liveness, not a poke. */
+export const pongFrame = "pong";
+
 /** Re-exported request decoders — the room's HTTP bodies are the protocol's. */
 export const decodePushRequest: Decoder<Protocol.PushRequest> = Protocol.decodePushRequest;
 /** The protocol's pull-request decoder. */

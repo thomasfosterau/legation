@@ -6,7 +6,8 @@
  * stateless HTTP, CVRs in the object's transactional storage (co-located with
  * the user), a `FanoutBus` over the topic shards for cross-room fan-out, and
  * WebSockets that carry exactly one thing: contentless poke frames, sent when
- * a publish matches the room's leases.
+ * a publish matches the room's leases. A client's liveness `ping` is answered
+ * `pong` by the object's WebSocket auto-response, never by room code.
  *
  * **A room instance does not hibernate.** The bus renews the room's shard
  * leases on a heartbeat, a timer that is always pending, and a Durable Object
@@ -48,12 +49,14 @@
 import * as Workers from "@alchemy.run/cloudflare/Workers";
 import type { HttpEffect } from "alchemy/Http";
 import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
@@ -82,7 +85,9 @@ import {
   decodePullRequest,
   decodePushRequest,
   decodeReadRequest,
+  pingFrame,
   pokeFrame,
+  pongFrame,
   routeOf,
   routes,
 } from "./RoomProtocol.js";
@@ -99,12 +104,18 @@ export interface RoomObject extends DurableFanoutBroker.PokeSurface {
    * to the room's bus, and every socket gets a contentless poke frame.
    */
   readonly poke: (topics: ReadonlyArray<string>) => Effect.Effect<void, never, RuntimeContext>;
-  /** The poke channel is one-way; inbound frames are ignored. */
+  /**
+   * The poke channel is one-way; inbound frames are ignored. A client's
+   * liveness `ping` never reaches it: the runtime answers it (see {@link make}).
+   */
   readonly webSocketMessage: (
     socket: Workers.WebSocket,
     message: string | ArrayBuffer
   ) => Effect.Effect<void>;
-  /** A closed poke socket needs no cleanup: the room keeps no per-socket state. */
+  /**
+   * A client closed its poke socket: the room reciprocates the close, so the
+   * socket isn't left half-closed, and keeps no per-socket state to clean up.
+   */
   readonly webSocketClose: (
     socket: Workers.WebSocket,
     code: number,
@@ -218,6 +229,56 @@ const answer = (handle: Effect.Effect<unknown, AnswerError>) =>
 
 const notFound = HttpServerResponse.text("not found", { status: 404 });
 
+/** workerd's `WebSocketRequestResponsePair`, typed from the state method that takes one. */
+type AutoResponsePair = NonNullable<
+  Parameters<Workers.DurableObjectState["Service"]["setWebSocketAutoResponse"]>[0]
+>;
+
+/** The pair's constructor: a workerd global, so any function found under its name is it. */
+const isPairConstructor = (
+  value: unknown
+): value is new (request: string, response: string) => AutoResponsePair => P.isFunction(value);
+
+/**
+ * Register `ping` → `pong` as the object's WebSocket auto-response, so a
+ * client's liveness check is answered by the runtime without waking the room.
+ * Outside workerd there is no pair constructor, and nothing is registered.
+ */
+const registerAutoResponse = (state: Workers.DurableObjectState["Service"]) =>
+  Effect.suspend(() => {
+    const runtime: unknown = globalThis;
+    if (!P.hasProperty(runtime, "WebSocketRequestResponsePair")) return Effect.void;
+    const Pair = runtime.WebSocketRequestResponsePair;
+    return isPairConstructor(Pair)
+      ? state.setWebSocketAutoResponse(new Pair(pingFrame, pongFrame))
+      : Effect.void;
+  });
+
+/**
+ * Close codes a peer reports but an endpoint may not send (RFC 6455 §7.4.1):
+ * a close reciprocating one of them sends a normal closure instead.
+ */
+const reservedCloseCodes: ReadonlyArray<number> = [1005, 1006, 1015];
+
+/**
+ * Reciprocate a client's close. Best-effort: the runtime may have already
+ * answered it, and a throwing `close` is logged at debug, never raised.
+ */
+const reciprocateClose = (socket: Workers.WebSocket, code: number, reason: string) =>
+  socket
+    .close(Arr.contains(reservedCloseCodes, code) ? 1000 : code, reason)
+    .pipe(Effect.ignoreCause({ log: "Debug", message: "room: poke socket close failed" }));
+
+/**
+ * Send one socket its poke frame. Each send stands alone: a socket whose `send`
+ * throws (its outgoing side already closed) is logged at debug and skipped, so
+ * it can't take the poke from the room's other sockets.
+ */
+const sendPoke = (socket: Workers.WebSocket) =>
+  socket
+    .send(encodeJson(pokeFrame))
+    .pipe(Effect.ignoreCause({ log: "Debug", message: "room: poke socket send failed" }));
+
 /**
  * The room's Durable Object implementation, for `LegationRoom.make(...)`. Init
  * resolves the object's state, its own namespace (to poke sibling rooms) and
@@ -257,11 +318,9 @@ export const make = <R>(
 
           /** Every poke socket gets one contentless frame. */
           const nudgeSockets = Effect.flatMap(state.getWebSockets(), (sockets) =>
-            Effect.forEach(sockets, (socket) => socket.send(encodeJson(pokeFrame)), {
-              concurrency: "unbounded",
-              discard: true,
-            })
+            Effect.forEach(sockets, sendPoke, { concurrency: "unbounded", discard: true })
           );
+          yield* registerAutoResponse(state);
 
           return yield* Effect.gen(function* () {
             // Both bounds apply: FanoutBus wraps every broker call (lease registration included)
@@ -372,7 +431,7 @@ export const make = <R>(
                   deliver(topics).pipe(Effect.provideService(RuntimeContext, runtime))
                 ),
               webSocketMessage: () => Effect.void,
-              webSocketClose: () => Effect.void,
+              webSocketClose: (socket, code, reason) => reciprocateClose(socket, code, reason),
             } satisfies RoomObject;
           }).pipe(Scope.provide(instanceScope));
         })

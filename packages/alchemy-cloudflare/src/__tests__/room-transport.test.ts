@@ -118,7 +118,10 @@ class FakeSocket implements Socket.WebSocketLike {
   removeEventListener(type: string, listener: Listener) {
     this.listeners = Arr.filter(this.listeners, ([t, l]) => t !== type || l !== listener);
   }
-  send() {}
+  readonly sent: Array<string> = [];
+  send(data: string) {
+    this.sent.push(data);
+  }
   close(code = 1000) {
     if (this.readyState === 3) return;
     this.readyState = 3;
@@ -128,8 +131,8 @@ class FakeSocket implements Socket.WebSocketLike {
     this.readyState = 1;
     this.emit("open", {});
   }
-  message() {
-    this.emit("message", { data: "poke" });
+  message(data = "poke") {
+    this.emit("message", { data });
   }
   drop() {
     this.close(1006);
@@ -192,7 +195,7 @@ describe("RoomTransport poke socket", () => {
     })
   );
 
-  it.effect("re-dials with linear backoff that restarts once a frame arrives", () =>
+  it.effect("re-dials with linear backoff that restarts once a socket opens", () =>
     Effect.gen(function* () {
       const run = yield* runPokes();
       run.last().open();
@@ -208,7 +211,7 @@ describe("RoomTransport poke socket", () => {
       expect(run.sockets).toHaveLength(2);
       yield* advance(1);
       expect(run.sockets).toHaveLength(3);
-      // A frame on the third socket restarts the backoff at one second.
+      // The third socket opens: the backoff restarts at one second.
       run.last().open();
       yield* settle;
       run.last().message();
@@ -217,6 +220,78 @@ describe("RoomTransport poke socket", () => {
       yield* advance(1000);
       expect(run.sockets).toHaveLength(4);
       expect(yield* Ref.get(run.pokes)).toBe(1);
+      yield* Fiber.interrupt(run.fiber);
+    })
+  );
+
+  it.effect("a socket that opens and closes before any poke re-dials at the initial delay", () =>
+    Effect.gen(function* () {
+      const run = yield* runPokes();
+      run.last().drop();
+      yield* advance(1000);
+      run.last().drop();
+      yield* advance(2000);
+      expect(run.sockets).toHaveLength(3);
+      // A quiet room: the socket opens, then closes with no frame.
+      run.last().open();
+      yield* settle;
+      run.last().drop();
+      yield* advance(999);
+      expect(run.sockets).toHaveLength(3);
+      yield* advance(1);
+      expect(run.sockets).toHaveLength(4);
+      yield* Fiber.interrupt(run.fiber);
+    })
+  );
+
+  it.effect("drops and re-dials a socket that answers no ping within the timeout", () =>
+    Effect.gen(function* () {
+      const run = yield* runPokes();
+      run.last().open();
+      yield* settle;
+      yield* advance(5000);
+      expect(run.last().sent).toEqual(["ping"]);
+      expect(yield* run.room.status).toBe("connected");
+      // No pong: the next ping tick finds the socket silent and drops it.
+      yield* advance(5000);
+      expect(run.sockets[0]?.readyState).toBe(3);
+      expect(yield* run.room.status).toBe("connecting");
+      yield* advance(1000);
+      expect(run.sockets).toHaveLength(2);
+      yield* Fiber.interrupt(run.fiber);
+    })
+  );
+
+  it.effect("a socket answering pongs stays connected, and a pong is not a poke", () =>
+    Effect.gen(function* () {
+      const run = yield* runPokes({ pingInterval: 2000, pingTimeout: 3000 });
+      run.last().open();
+      yield* settle;
+      yield* Effect.forEach(
+        Arr.range(1, 30),
+        () =>
+          Effect.andThen(
+            advance(2000),
+            Effect.sync(() => run.last().message("pong"))
+          ),
+        { concurrency: 1, discard: true }
+      );
+      expect(run.sockets).toHaveLength(1);
+      expect(run.last().sent.length).toBeGreaterThanOrEqual(30);
+      expect(yield* run.room.status).toBe("connected");
+      expect(yield* Ref.get(run.pokes)).toBe(0);
+      // Pokes still count as liveness.
+      yield* Effect.forEach(
+        Arr.range(1, 5),
+        () =>
+          Effect.andThen(
+            advance(2000),
+            Effect.sync(() => run.last().message())
+          ),
+        { concurrency: 1, discard: true }
+      );
+      expect(run.sockets).toHaveLength(1);
+      expect(yield* Ref.get(run.pokes)).toBe(5);
       yield* Fiber.interrupt(run.fiber);
     })
   );
