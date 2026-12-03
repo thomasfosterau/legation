@@ -116,8 +116,11 @@ export interface JsonApiSyncOptions {
    * The client store backing the engine. Defaults to `ClientStore.layerKeyValue()`
    * over `keyValueStore` when that is given, and otherwise to the in-memory store.
    * A durable store (e.g. `IndexedDbClientStore.layerWindow()` from
-   * `@thomasfosterau/legation-browser`, or `ClientStore.layerKeyValue` over localStorage)
-   * keeps the journal and confirmed rows across reloads (offline-first). It needs
+   * `@thomasfosterau/legation-browser`) keeps the journal and confirmed rows across
+   * reloads (offline-first). A durable store has one writer: run it under a host
+   * (`ServiceWorkerHost` or `ElectedHost`) so tabs share it, or open it in one tab
+   * only. A `ClientStore.layerKeyValue` over `localStorage` has no host to put it
+   * behind, so it suits a single tab. It needs
    * a durable ledger too: pass `keyValueStore` (the key/value store it is built
    * over) or `ledger`. With the in-memory ledger, a reload forgets the
    * acknowledged ids, and the backend refuses every later push with a

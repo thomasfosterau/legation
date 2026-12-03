@@ -16,16 +16,14 @@
   import { useAggregate, useQuery, useUndo } from "@thomasfosterau/legation-svelte";
   import { Aggregate } from "@thomasfosterau/legation";
   import { type Todo, allTodos, activeTodos } from "#lib/domain.js";
-  import { connectionState, getDemo, pendingState } from "#lib/demo.svelte.js";
+  import { connectionState, getDemo, getUndo, pendingState } from "#lib/demo.svelte.js";
 
   const { data } = $props();
 
-  // `demo` comes from the context the layout set; `undo` rides down as layout
-  // data (the manager is built once, alongside the engine).
+  // `demo` and the undo manager come from the context the shell set (both
+  // are built once, alongside the engine).
   const demo = getDemo();
-  // Built once with the engine and never reassigned (see `+layout.ts`).
-  // svelte-ignore state_referenced_locally
-  const manager = data.world.undo;
+  const manager = getUndo();
 
   const rows = useQuery(() => allTodos);
   // The "active" tally is a live Count aggregate over the incomplete-todos
