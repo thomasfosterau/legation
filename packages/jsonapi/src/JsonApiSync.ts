@@ -151,6 +151,11 @@ const authPolicy = (resources: ResourceMap): Authorization.AuthPolicy =>
  * `keyValueStore` (pass it for offline persistence and a durable ledger across
  * reloads, or pass `store` and `ledger` for another durable store). Fails with
  * the `StoreError` of a `store` that cannot open.
+ *
+ * A browser app whose REST API is cross-origin should provide an `HttpClient`
+ * with `HttpClient.TracerPropagationEnabled` set to `false`, or have the API
+ * list `b3` and `traceparent` in `Access-Control-Allow-Headers`: Effect's
+ * client sends both by default, and neither is CORS-safelisted.
  */
 export const layer = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,

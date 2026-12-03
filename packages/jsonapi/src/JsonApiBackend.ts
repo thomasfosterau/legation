@@ -122,6 +122,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { Atomic } from "@thomasfosterau/effect-jsonapi";
 import {
   Backend,
@@ -220,16 +221,29 @@ type PushedMutation = Protocol.Mutation;
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-const jsonApiHeaders = {
-  "Content-Type": "application/vnd.api+json",
-  Accept: "application/vnd.api+json",
-} as const;
+/** The JSON:API media type, which a request document carries as its `Content-Type`. */
+const MEDIA_TYPE = "application/vnd.api+json";
 
-/** The extension media type an atomic operations request carries both ways. */
-const atomicHeaders = {
-  "Content-Type": Atomic.MEDIA_TYPE,
-  Accept: Atomic.MEDIA_TYPE,
-} as const;
+/**
+ * Every request asks for a JSON:API document. Only a request with a body
+ * names its content type: on a bodiless one it is meaningless, and since it is
+ * not CORS-safelisted it would preflight every cross-origin read.
+ */
+const acceptHeaders = { Accept: MEDIA_TYPE } as const;
+
+/** A `GET` for a JSON:API document. */
+const getRequest = (url: string) =>
+  HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(acceptHeaders));
+
+/** A request carrying a JSON:API document. */
+const documentRequest = (request: HttpClientRequest.HttpClientRequest, body: unknown) =>
+  request.pipe(
+    HttpClientRequest.bodyText(encodeJson(body), MEDIA_TYPE),
+    HttpClientRequest.setHeaders(acceptHeaders)
+  );
+
+/** An atomic operations request asks for the extension media type its body carries. */
+const atomicHeaders = { Accept: Atomic.MEDIA_TYPE } as const;
 
 const trimSlashes = (s: string): string => s.replace(/\/+$/, "");
 
@@ -676,7 +690,13 @@ const countedFrom = (
   };
 };
 
-/** Build the JsonApiBackend from its config; requires an `HttpClient`. */
+/**
+ * Build the JsonApiBackend from its config; requires an `HttpClient`.
+ *
+ * Every request goes through that client, so a cross-origin API called from a
+ * browser needs `HttpClient.TracerPropagationEnabled` set to `false` there, or
+ * `b3` and `traceparent` in its `Access-Control-Allow-Headers`.
+ */
 export const make: (
   config: JsonApiBackendConfig
 ) => Effect.Effect<Backend.Backend, never, HttpClient.HttpClient> = Effect.fn(
@@ -705,10 +725,18 @@ export const make: (
   // written with a group that a concurrent change has already moved past.
   const ledgerLock = yield* Semaphore.make(1);
 
-  const getJson = (url: string) =>
-    Effect.scoped(
-      client.execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(jsonApiHeaders)))
-    );
+  // `withScope` ties each response to the scope `exchange` opens, so closing it
+  // releases the body on every status path, whether it was read or not.
+  const scopedClient = HttpClient.withScope(client);
+  /** Send a request and handle its response; the response is released once `onResponse` ends. */
+  const exchange = <A, E>(
+    request: HttpClientRequest.HttpClientRequest,
+    failure: string,
+    onResponse: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, E>
+  ): Effect.Effect<A, E | BackendError> =>
+    scopedClient
+      .execute(request)
+      .pipe(Effect.mapError(backendError(failure)), Effect.flatMap(onResponse), Effect.scoped);
 
   // A transport-level failure (connection lost) or a 5xx is transient — a
   // BackendError that aborts the push. A 4xx is a permanent rejection (bad
@@ -720,21 +748,20 @@ export const make: (
     status >= 400 && status < 500 && !HashSet.has(transientStatuses, status);
   /** Send one write; the resource document it answers with, if it answers with one. */
   const sendWrite = (request: HttpClientRequest.HttpClientRequest) =>
-    Effect.scoped(client.execute(request)).pipe(
-      Effect.mapError(backendError("JSON:API write failed")),
-      Effect.flatMap(
-        (response): Effect.Effect<Option.Option<JsonApiRow>, BackendError | MutationRejected> => {
-          if (response.status >= 200 && response.status < 300)
-            return response.json.pipe(
-              Effect.orElseSucceed(() => undefined),
-              Effect.map(resultRow)
-            );
-          const message = `JSON:API write returned HTTP ${response.status}`;
-          return isPermanentStatus(response.status)
-            ? Effect.fail(new MutationRejected({ reason: message }))
-            : Effect.fail(new BackendError({ message }));
-        }
-      )
+    exchange(
+      request,
+      "JSON:API write failed",
+      (response): Effect.Effect<Option.Option<JsonApiRow>, BackendError | MutationRejected> => {
+        if (response.status >= 200 && response.status < 300)
+          return response.json.pipe(
+            Effect.orElseSucceed(() => undefined),
+            Effect.map(resultRow)
+          );
+        const message = `JSON:API write returned HTTP ${response.status}`;
+        return isPermanentStatus(response.status)
+          ? Effect.fail(new MutationRejected({ reason: message }))
+          : Effect.fail(new BackendError({ message }));
+      }
     );
 
   /**
@@ -771,15 +798,19 @@ export const make: (
     id: string
   ): Effect.fn.Return<JsonApiRow, BackendError> {
     const getOne = yield* getOneFor(type);
-    const response = yield* getJson(urlFor(config.baseUrl, getOne.path, id)).pipe(
-      Effect.mapError(backendError(`Failed to read ${type}/${id} before writing it`))
-    );
-    if (response.status < 200 || response.status >= 300)
-      return yield* new BackendError({
-        message: `JSON:API read of ${type}/${id} returned HTTP ${response.status}`,
-      });
-    const document = yield* parseResponse(response).pipe(
-      Effect.mapError(backendError(`Invalid JSON:API resource ${type}/${id}`))
+    const document = yield* exchange(
+      getRequest(urlFor(config.baseUrl, getOne.path, id)),
+      `Failed to read ${type}/${id} before writing it`,
+      (response) =>
+        response.status < 200 || response.status >= 300
+          ? Effect.fail(
+              new BackendError({
+                message: `JSON:API read of ${type}/${id} returned HTTP ${response.status}`,
+              })
+            )
+          : parseResponse(response).pipe(
+              Effect.mapError(backendError(`Invalid JSON:API resource ${type}/${id}`))
+            )
     );
     const resource = documentToRows(document).rows[0]?.value;
     if (resource === undefined)
@@ -957,11 +988,13 @@ export const make: (
       includeParam === "" ? "" : `include=${encodeURIComponent(includeParam)}`
     );
     const url = urlFor(config.baseUrl, list.value.path) + query;
-    const response = yield* getJson(url).pipe(
-      Effect.mapError(backendError(`Failed to list "${subset.collection}"`))
-    );
-    const document = yield* parseResponse(response).pipe(
-      Effect.mapError(backendError(`Invalid JSON:API listing "${subset.collection}"`))
+    const document = yield* exchange(
+      getRequest(url),
+      `Failed to list "${subset.collection}"`,
+      (response) =>
+        parseResponse(response).pipe(
+          Effect.mapError(backendError(`Invalid JSON:API listing "${subset.collection}"`))
+        )
     );
     const loaded = documentToRows(document);
     const values = loaded.rows.map((row) => toRow(row.value));
@@ -990,15 +1023,20 @@ export const make: (
             const hit = cached?.get(id);
             if (hit !== undefined) return [{ id, version: versionOf(hit), value: hit }];
             if (Option.isNone(getOne)) return [];
-            const response = yield* getJson(urlFor(config.baseUrl, getOne.value.path, id)).pipe(
-              Effect.mapError(backendError(`Failed to fetch ${collection}/${id}`))
+            const document = yield* exchange(
+              getRequest(urlFor(config.baseUrl, getOne.value.path, id)),
+              `Failed to fetch ${collection}/${id}`,
+              (response) =>
+                // A 404 is an absent row: omitted, as the contract requires.
+                response.status === 404
+                  ? Effect.succeedNone
+                  : parseResponse(response).pipe(
+                      Effect.asSome,
+                      Effect.mapError(backendError(`Invalid JSON:API resource ${collection}/${id}`))
+                    )
             );
-            // A 404 is an absent row: omitted, as the contract requires.
-            if (response.status === 404) return [];
-            const document = yield* parseResponse(response).pipe(
-              Effect.mapError(backendError(`Invalid JSON:API resource ${collection}/${id}`))
-            );
-            const resource = documentToRows(document).rows[0]?.value;
+            if (Option.isNone(document)) return [];
+            const resource = documentToRows(document.value).rows[0]?.value;
             if (resource === undefined) return [];
             const value = toRow(resource);
             return [{ id, version: versionOf(value), value }];
@@ -1047,11 +1085,9 @@ export const make: (
             new BackendError({ message: `No create endpoint for "${write.type}"` })
           );
         return sendWrite(
-          HttpClientRequest.post(urlFor(config.baseUrl, endpoint.value.path)).pipe(
-            HttpClientRequest.setHeaders(jsonApiHeaders),
-            HttpClientRequest.bodyJsonUnsafe(
-              writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
-            )
+          documentRequest(
+            HttpClientRequest.post(urlFor(config.baseUrl, endpoint.value.path)),
+            writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
           )
         );
       }),
@@ -1062,11 +1098,9 @@ export const make: (
             new BackendError({ message: `No update endpoint for "${write.type}"` })
           );
         return sendWrite(
-          HttpClientRequest.patch(urlFor(config.baseUrl, endpoint.value.path, write.id)).pipe(
-            HttpClientRequest.setHeaders(jsonApiHeaders),
-            HttpClientRequest.bodyJsonUnsafe(
-              writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
-            )
+          documentRequest(
+            HttpClientRequest.patch(urlFor(config.baseUrl, endpoint.value.path, write.id)),
+            writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
           )
         );
       }),
@@ -1079,7 +1113,7 @@ export const make: (
         return sendWrite(
           HttpClientRequest.make("DELETE")(
             urlFor(config.baseUrl, endpoint.value.path, write.id)
-          ).pipe(HttpClientRequest.setHeaders(jsonApiHeaders))
+          ).pipe(HttpClientRequest.setHeaders(acceptHeaders))
         ).pipe(Effect.as(Option.none()));
       }),
       Match.exhaustive
@@ -1349,21 +1383,23 @@ export const make: (
     path: string,
     operations: ReadonlyArray<AtomicOperation>
   ): Effect.fn.Return<AtomicOutcome, BackendError> {
-    const response = yield* Effect.scoped(
-      client.execute(
-        HttpClientRequest.post(urlFor(config.baseUrl, path)).pipe(
-          HttpClientRequest.bodyText(
-            encodeJson({ "atomic:operations": operations }),
-            Atomic.MEDIA_TYPE
-          ),
-          HttpClientRequest.setHeaders(atomicHeaders)
-        )
-      )
-    ).pipe(Effect.mapError(backendError("JSON:API atomic:operations request failed")));
-    const status = response.status;
-    const message = `JSON:API atomic:operations returned HTTP ${status}`;
     // A 204 (or an unparseable success body) still means every operation applied.
-    const body = yield* response.json.pipe(Effect.orElseSucceed(() => undefined));
+    const { status, body } = yield* exchange(
+      HttpClientRequest.post(urlFor(config.baseUrl, path)).pipe(
+        HttpClientRequest.bodyText(
+          encodeJson({ "atomic:operations": operations }),
+          Atomic.MEDIA_TYPE
+        ),
+        HttpClientRequest.setHeaders(atomicHeaders)
+      ),
+      "JSON:API atomic:operations request failed",
+      (response) =>
+        response.json.pipe(
+          Effect.orElseSucceed(() => undefined),
+          Effect.map((parsed) => ({ status: response.status, body: parsed }))
+        )
+    );
+    const message = `JSON:API atomic:operations returned HTTP ${status}`;
     if (status >= 200 && status < 300) {
       const results = P.isObject(body) ? body["atomic:results"] : undefined;
       return { _tag: "applied", results: Array.isArray(results) ? results : [] } as const;

@@ -219,5 +219,40 @@ describe("RpcTransport", () => {
         expect(transport.read).toBeDefined();
       }).pipe(Effect.scoped)
     );
+
+    scoped.effect("fromOrigin's HTTP fallback sends no trace headers", () =>
+      Effect.gen(function* () {
+        const sent: Array<ReadonlyArray<string>> = [];
+        const fetch: typeof globalThis.fetch = (_input, init) => {
+          sent.push([...new Headers(init?.headers).keys()]);
+          return Promise.resolve(new Response(null, { status: 503 }));
+        };
+        // Swap the global: a `FetchHttpClient.Fetch` provided around this test
+        // does not reach the RPC protocol's request fiber.
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const original = globalThis.fetch;
+            globalThis.fetch = fetch;
+            return original;
+          }),
+          (original) =>
+            Effect.sync(() => {
+              globalThis.fetch = original;
+            })
+        );
+        const transport = yield* RpcTransport.fromOrigin({
+          origin: "http://127.0.0.1:9",
+          clientGroupId: ClientGroupId.make("group-origin"),
+          fallback: { restoreAfter: "1 second", primaryTimeout: "1 second" },
+        });
+        // Nothing listens on the discard port, so the pull falls to the HTTP carrier.
+        yield* Effect.exit(
+          transport.pull({ clientGroupId: ClientGroupId.make("group-origin"), subscriptions: [] })
+        );
+        expect(sent.length).toBeGreaterThan(0);
+        expect(sent.flat()).not.toContain("b3");
+        expect(sent.flat()).not.toContain("traceparent");
+      }).pipe(Effect.scoped)
+    );
   });
 });

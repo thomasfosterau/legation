@@ -83,4 +83,4 @@ const main = Effect.gen(function* () {
   Effect.scoped
 );
 
-NodeRuntime.runMain(main as Effect.Effect<never, unknown>);
+NodeRuntime.runMain(main);

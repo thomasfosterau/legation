@@ -186,7 +186,7 @@ export const makeServer = (users: ReadonlyArray<User>) =>
       Layer.provide(postsLive(rest).pipe(Layer.provide(Middleware.layer))),
       Layer.provide(Middleware.layer),
       Layer.provide(HttpServer.layerServices)
-    ) as Layer.Layer<never, never, HttpRouter.HttpRouter>;
+    );
     const { handler } = yield* Effect.acquireRelease(
       Effect.sync(() => HttpRouter.toWebHandler(app, { disableLogger: true })),
       ({ dispose }) => Effect.promise(dispose)

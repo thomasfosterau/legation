@@ -17,7 +17,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Authorization from "./Authorization.js";
@@ -166,6 +167,19 @@ export const layer = (
 
 // ─── The standard remote composition ─────────────────────────────────────────
 
+/**
+ * The fetch client with trace propagation off. `b3` and `traceparent` are not
+ * CORS-safelisted, so a cross-origin sync server would have to allow both or
+ * the browser's preflight fails, losing the fallback carrier.
+ */
+const fetchWithoutPropagation = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.map(
+    HttpClient.HttpClient,
+    HttpClient.transformResponse(Effect.provideService(HttpClient.TracerPropagationEnabled, false))
+  )
+).pipe(Layer.provide(FetchHttpClient.layer));
+
 /** Options for {@link fromOrigin}. */
 export interface FromOriginOptions {
   readonly clientGroupId: ClientGroupId;
@@ -186,7 +200,9 @@ export interface FromOriginOptions {
 /**
  * The standard remote transport: sync RPCs over a WebSocket (the live
  * path, pokes included) with plain HTTP POST as the fallback carrier —
- * `Client.make`'s `transport: { url }` shorthand builds exactly this.
+ * `Client.make`'s `transport: { url }` shorthand builds exactly this. The
+ * HTTP carrier sends no `b3` / `traceparent` headers, so a cross-origin
+ * sync server needs no CORS allowance for them.
  * Wrap with `BrowserConnectivity.withBrowserConnectivity`
  * (`@thomasfosterau/legation-browser`) for navigator-aware status in browsers.
  */
@@ -210,7 +226,7 @@ export const fromOrigin: (
   const httpContext = yield* Layer.build(
     RpcClient.layerProtocolHttp({ url: httpUrl }).pipe(
       Layer.provide(RpcSerialization.layerNdjson),
-      Layer.provide(FetchHttpClient.layer)
+      Layer.provide(fetchWithoutPropagation)
     )
   );
   const http = yield* make({ clientGroupId: options.clientGroupId }).pipe(
