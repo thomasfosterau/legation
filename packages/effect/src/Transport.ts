@@ -10,6 +10,7 @@
 
 import * as P from "effect/Predicate";
 import * as Defined from "./Defined.js";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -17,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -337,6 +339,77 @@ export const withInferredStatus: (
   return read === undefined ? inferred : { ...inferred, read: (request) => observe(read(request)) };
 });
 
+/**
+ * A poke stream that is resubscribed on `schedule` when it fails (a defect
+ * included), so its failures never reach the consumer; one that completes
+ * stays completed. `onFailure` runs before each resubscription.
+ */
+const resubscribing = (
+  pokes: Stream.Stream<Poke, TransportError>,
+  schedule: Schedule.Schedule<unknown, TransportError>,
+  onFailure: Effect.Effect<void>
+): Stream.Stream<Poke> =>
+  pokes.pipe(
+    Stream.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) =>
+        Stream.fromEffect(
+          Effect.flatMap(onFailure, () =>
+            Effect.fail(
+              new TransportError({ message: "poke stream failed", cause: Cause.squash(cause) })
+            )
+          )
+        )
+    ),
+    Stream.retry(schedule),
+    // `retry` ends when the schedule does; a schedule that gives up leaves
+    // that leg without pokes, while the other leg carries on.
+    Stream.catchCause(() => Stream.empty)
+  );
+
+/**
+ * {@link withFallback}'s pokes: the primary's, resubscribed after a failure,
+ * and the fallback's only while the primary's are down (its stream not
+ * subscribed, or `primarySuspect` set). State that belongs to one
+ * subscription is made per run, so the stream can be consumed more than once.
+ */
+const fallbackPokes = (
+  primary: Stream.Stream<Poke, TransportError>,
+  fallback: Stream.Stream<Poke, TransportError>,
+  primarySuspect: SubscriptionRef.SubscriptionRef<boolean>,
+  schedule: Schedule.Schedule<unknown, TransportError>
+): Stream.Stream<Poke> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const subscribed = yield* SubscriptionRef.make(true);
+      const primaryLeg = Stream.fromEffectDrain(SubscriptionRef.set(subscribed, true)).pipe(
+        Stream.concat(primary),
+        Stream.tap(() => SubscriptionRef.set(primarySuspect, false)),
+        (pokes) =>
+          resubscribing(
+            pokes,
+            schedule,
+            SubscriptionRef.set(subscribed, false).pipe(
+              Effect.andThen(SubscriptionRef.set(primarySuspect, true))
+            )
+          ),
+        // A primary that completes has no pokes to give: the fallback serves.
+        Stream.concat(Stream.fromEffectDrain(SubscriptionRef.set(subscribed, false)))
+      );
+      const fallbackLeg = Stream.zipLatestWith(
+        SubscriptionRef.changes(subscribed),
+        SubscriptionRef.changes(primarySuspect),
+        (isSubscribed, suspect) => !isSubscribed || suspect
+      ).pipe(
+        Stream.changesWith((a, b) => a === b),
+        Stream.switchMap((primaryDown) =>
+          primaryDown ? resubscribing(fallback, schedule, Effect.void) : Stream.empty
+        )
+      );
+      return Stream.merge(primaryLeg, fallbackLeg);
+    })
+  );
+
 /** Options for {@link withFallback}. */
 export interface FallbackOptions {
   /**
@@ -355,6 +428,12 @@ export interface FallbackOptions {
    * the server's mutation ledger deduplicates by mutation id.)
    */
   readonly primaryTimeout?: Duration.Input;
+  /**
+   * When to resubscribe a failed poke stream, either carrier's. Default:
+   * exponential from half a second, jittered, capped at `restoreAfter`. The
+   * schedule restarts once the stream delivers a poke again.
+   */
+  readonly pokeRetry?: Schedule.Schedule<unknown, TransportError>;
 }
 
 /**
@@ -366,11 +445,17 @@ export interface FallbackOptions {
  *
  * Status is inferred from observed behaviour: `"connected"` while either
  * carrier serves (sync is a progressive enhancement — a working fallback IS
- * connected), `"disconnected"` once a call exhausts both. Pokes from both
- * carriers are merged (they are contentless hints; duplicates cost at most a
- * redundant pull) and a failing primary poke stream is dropped rather than
- * killing the fallback's. A `VersionNotSupportedError` propagates without
- * falling back — it is the server's verdict, not carrier trouble.
+ * connected), `"disconnected"` once a call exhausts both. A `VersionNotSupportedError` propagates without falling
+ * back — it is the server's verdict, not carrier trouble.
+ *
+ * Pokes come from the primary while its poke stream is up, and from the
+ * fallback only while it is down, so a healthy client holds one poke
+ * subscription and sees each poke once. The primary's is down from the moment
+ * its stream fails or a primary call fails with a `TransportError`, until a
+ * poke arrives on it or a primary call succeeds; a failed stream, either
+ * carrier's, is resubscribed on `pokeRetry`, and one that completes is a
+ * carrier without pokes and is not. So the combined poke stream neither fails
+ * nor completes because a leg did.
  *
  * `read` (ADR-0025) is optional on a carrier: with both legs offering it, it
  * takes the same path as push and pull; with one, that leg serves every read
@@ -384,10 +469,20 @@ export const withFallback: (
 ) => Effect.Effect<ClientTransport, never, Scope.Scope> = Effect.fn(
   "legation/Transport.withFallback"
 )(function* (primary, fallback, options) {
-  const restoreAfterMillis = Duration.toMillis(options?.restoreAfter ?? "30 seconds");
+  const restoreAfter = options?.restoreAfter ?? "30 seconds";
+  const restoreAfterMillis = Duration.toMillis(restoreAfter);
   const primaryTimeout = options?.primaryTimeout;
+  const pokeRetry =
+    options?.pokeRetry ??
+    Schedule.min([
+      Schedule.exponential("500 millis").pipe(Schedule.jittered),
+      Schedule.spaced(restoreAfter),
+    ]);
   const status = yield* SubscriptionRef.make<ConnectionStatus>("connecting");
   const sidelinedUntil = yield* Ref.make(0);
+  // Whether the primary carrier is suspected down for pokes: set by a primary
+  // failure, cleared by evidence it serves (a poke on it, a successful call).
+  const primarySuspect = yield* SubscriptionRef.make(false);
 
   // A hang is carrier trouble just like a failure: interrupt the primary
   // and surface a TransportError so the sideline-and-fall-back path runs.
@@ -416,10 +511,12 @@ export const withFallback: (
       const first = yield* Effect.result(budgeted(f(primary)));
       if (Result.isSuccess(first)) {
         yield* SubscriptionRef.set(status, "connected");
+        yield* SubscriptionRef.set(primarySuspect, false);
         return first.success;
       }
       if (!isTransportError(first.failure)) return yield* first.failure;
       yield* Ref.set(sidelinedUntil, now + restoreAfterMillis);
+      yield* SubscriptionRef.set(primarySuspect, true);
     }
     const second = yield* Effect.result(f(fallback));
     if (Result.isSuccess(second)) {
@@ -444,7 +541,7 @@ export const withFallback: (
   const combined: ClientTransport = {
     push: (request) => call((transport) => transport.push(request)),
     pull: (request) => call((transport) => transport.pull(request)),
-    pokes: Stream.merge(primary.pokes.pipe(Stream.catchCause(() => Stream.empty)), fallback.pokes),
+    pokes: fallbackPokes(primary.pokes, fallback.pokes, primarySuspect, pokeRetry),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status).pipe(Stream.changesWith((a, b) => a === b)),
   };

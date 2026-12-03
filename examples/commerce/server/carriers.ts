@@ -20,7 +20,9 @@ const carrier = (
     RpcSerialization.RpcSerialization | HttpRouter.HttpRouter
   >
 ): Layer.Layer<never, never, Transport.ServerHandler | HttpRouter.HttpRouter> =>
-  RpcServer.layer(RpcTransport.SyncRpcs).pipe(
+  // `disableFatalDefects`: a defect the handlers don't catch (they answer
+  // their own with a generic error) fails only its call, not the connection.
+  RpcServer.layer(RpcTransport.SyncRpcs, { disableFatalDefects: true }).pipe(
     Layer.provide(RpcTransport.layerHandlers),
     Layer.provide(protocol),
     Layer.provide(RpcSerialization.layerNdjson)

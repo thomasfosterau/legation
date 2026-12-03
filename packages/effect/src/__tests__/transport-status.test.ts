@@ -2,18 +2,22 @@
  * Transport status combinators: `withInferredStatus` derives real
  * connectivity from observed push/pull behaviour (the default RPC carrier
  * reports permanently "connected"), and `withFallback` layers a fallback
- * carrier under a primary with a sideline cooldown, merged pokes, and
+ * carrier under a primary with a sideline cooldown, pokes from one leg at a
+ * time, and
  * inferred status. Version rejections propagate without touching either.
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { TransportError, VersionNotSupportedError } from "../Errors.js";
 import type {
+  Poke,
   PullRequest,
   PullResponse,
   PushRequest,
@@ -295,27 +299,161 @@ describe("Transport.withFallback", () => {
     )
   );
 
-  it.effect("merges pokes and survives a failing primary poke stream", () =>
+  it.effect("pokes come from the primary alone while it is healthy", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const primary = yield* makeFake(
-          Stream.concat(
-            Stream.succeed({ reason: "primary" }),
-            Stream.fail(new TransportError({ message: "socket died" }))
-          )
-        );
-        const fallback = yield* makeFake(Stream.succeed({ reason: "fallback" }));
-        const combined = yield* Transport.withFallback(primary.transport, fallback.transport);
+        const primaryPokes = yield* makePokeSource();
+        const fallbackPokes = yield* makePokeSource();
+        const primary = yield* makeFake(primaryPokes.stream);
+        const fallback = yield* makeFake(fallbackPokes.stream);
+        const combined = yield* Transport.withFallback(primary.transport, fallback.transport, {
+          pokeRetry: Schedule.spaced("1 second"),
+        });
+        const received = yield* collectPokes(combined.pokes);
 
-        const pokes = yield* Stream.runCollect(Stream.take(combined.pokes, 2));
-        const reasons = [...pokes]
-          .map((poke) => poke.reason)
-          .toSorted((a = "", b = "") => a.localeCompare(b));
-        expect(reasons).toEqual(["fallback", "primary"]);
+        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (n) => n === 1));
+        yield* primaryPokes.poke("primary");
+        yield* eventually(Effect.map(Ref.get(received), (all) => all.length === 1));
+        expect(yield* Ref.get(received)).toEqual(["primary"]);
+        expect(yield* Ref.get(fallbackPokes.subscriptions)).toBe(0);
       })
     )
   );
+
+  it.effect("resubscribes a failed primary poke stream, with the fallback's only meanwhile", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const primaryPokes = yield* makePokeSource();
+        const fallbackPokes = yield* makePokeSource();
+        const primary = yield* makeFake(primaryPokes.stream);
+        const fallback = yield* makeFake(fallbackPokes.stream);
+        const combined = yield* Transport.withFallback(primary.transport, fallback.transport, {
+          pokeRetry: Schedule.spaced("1 second"),
+        });
+        const received = yield* collectPokes(combined.pokes);
+        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (n) => n === 1));
+
+        // The socket drops: the fallback takes over the pokes at once.
+        yield* primaryPokes.fail;
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 1));
+        yield* fallbackPokes.poke("fallback");
+        yield* eventually(Effect.map(Ref.get(received), (all) => all.length === 1));
+
+        // After the retry delay the primary is subscribed again; the fallback
+        // stays until the primary proves itself with a poke.
+        yield* TestClock.adjust("1 second");
+        yield* eventually(Effect.map(Ref.get(primaryPokes.subscriptions), (n) => n === 2));
+        expect(yield* Ref.get(fallbackPokes.active)).toBe(1);
+        yield* primaryPokes.poke("primary again");
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 0));
+        expect(yield* Ref.get(received)).toEqual(["fallback", "primary again"]);
+      })
+    )
+  );
+
+  it.effect("a failed primary call moves pokes to the fallback until a primary call succeeds", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const primaryPokes = yield* makePokeSource();
+        const fallbackPokes = yield* makePokeSource();
+        const primary = yield* makeFake(primaryPokes.stream);
+        const fallback = yield* makeFake(fallbackPokes.stream);
+        const combined = yield* Transport.withFallback(primary.transport, fallback.transport, {
+          restoreAfter: "30 seconds",
+        });
+        yield* collectPokes(combined.pokes);
+        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (n) => n === 1));
+
+        yield* Ref.set(primary.failing, true);
+        yield* combined.pull(pullRequest);
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 1));
+
+        yield* Ref.set(primary.failing, false);
+        yield* TestClock.adjust("30 seconds");
+        yield* combined.pull(pullRequest);
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 0));
+      })
+    )
+  );
+
+  it.effect(
+    "a primary without pokes leaves them to the fallback, and a failing fallback is retried",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fallbackPokes = yield* makePokeSource();
+          const primary = yield* makeFake();
+          const fallback = yield* makeFake(fallbackPokes.stream);
+          const combined = yield* Transport.withFallback(primary.transport, fallback.transport, {
+            pokeRetry: Schedule.spaced("1 second"),
+          });
+          const received = yield* collectPokes(combined.pokes);
+
+          yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 1));
+          yield* fallbackPokes.fail;
+          yield* TestClock.adjust("1 second");
+          yield* eventually(Effect.map(Ref.get(fallbackPokes.subscriptions), (n) => n === 2));
+          yield* fallbackPokes.poke("fallback");
+          yield* eventually(Effect.map(Ref.get(received), (all) => all.length === 1));
+          expect(yield* Ref.get(received)).toEqual(["fallback"]);
+        })
+      )
+  );
 });
+
+/**
+ * A poke stream under test control: counts its subscriptions (all and live),
+ * and pokes or fails the live one.
+ */
+const makePokeSource = Effect.fn("makePokeSource")(function* () {
+  const subscriptions = yield* Ref.make(0);
+  const active = yield* Ref.make(0);
+  const current = yield* Ref.make<Queue.Queue<{ readonly reason?: string }, TransportError>>(
+    yield* Queue.unbounded<{ readonly reason?: string }, TransportError>()
+  );
+  const stream: Stream.Stream<{ readonly reason?: string }, TransportError> = Stream.unwrap(
+    Effect.gen(function* () {
+      const queue = yield* Queue.unbounded<{ readonly reason?: string }, TransportError>();
+      yield* Ref.set(current, queue);
+      yield* Ref.update(subscriptions, (n) => n + 1);
+      yield* Ref.update(active, (n) => n + 1);
+      return Stream.fromQueue(queue).pipe(Stream.ensuring(Ref.update(active, (n) => n - 1)));
+    })
+  );
+  return {
+    subscriptions,
+    active,
+    stream,
+    poke: (reason: string) =>
+      Effect.flatMap(Ref.get(current), (queue) => Queue.offer(queue, { reason })),
+    fail: Effect.flatMap(Ref.get(current), (queue) =>
+      Queue.fail(queue, new TransportError({ message: "socket died" }))
+    ),
+  };
+});
+
+/** Consume `pokes` in the background, recording each reason. */
+const collectPokes = (pokes: Stream.Stream<Poke, TransportError>) =>
+  Effect.gen(function* () {
+    const received = yield* Ref.make<ReadonlyArray<string>>([]);
+    yield* Stream.runForEach(pokes, (poke) =>
+      Ref.update(received, (all) => [...all, poke.reason ?? ""])
+    ).pipe(Effect.forkScoped);
+    return received;
+  });
+
+/** Yields to the scheduler until `condition` holds, dying after `maxTurns`. */
+const eventually = (condition: Effect.Effect<boolean>, maxTurns = 1_000) => {
+  const loop = (turn: number): Effect.Effect<void> =>
+    Effect.flatMap(condition, (done) =>
+      done
+        ? Effect.void
+        : turn >= maxTurns
+          ? Effect.die(new TestFailure({ message: "condition never held" }))
+          : Effect.flatMap(Effect.yieldNow, () => loop(turn + 1))
+    );
+  return loop(0);
+};
 
 /**
  * Yields to the scheduler until a collector has recorded `count` statuses.

@@ -5,13 +5,21 @@
  */
 import { expect, layer, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as P from "effect/Predicate";
+import * as Defined from "../Defined.js";
+import { TestFailure } from "./test-failure.js";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { RpcClient, RpcTest } from "effect/rpc";
+import * as Cvr from "../Cvr.js";
+import * as InvalidationBus from "../InvalidationBus.js";
+import * as SyncServer from "../SyncServer.js";
+import { TransportError } from "../Errors.js";
 import * as Authorization from "../Authorization.js";
 import * as Client from "../Client.js";
 import * as ClientEngineModule from "../ClientEngine.js";
@@ -24,7 +32,7 @@ import * as RpcTransport from "../RpcTransport.js";
 import * as Subset from "../Subset.js";
 import * as SyncRoom from "../SyncRoom.js";
 import * as Transport from "../Transport.js";
-import { ClientTransport } from "../Transport.js";
+import { ClientTransport, ServerHandler } from "../Transport.js";
 import { titleOf } from "./shapes.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
 
@@ -44,24 +52,54 @@ const mutators = Mutator.registry([
   },
 ]);
 
+const backendLayer = MemoryBackend.layer(
+  MemoryBackend.validatedHandlers([
+    MemoryBackend.handler(todoSet, (args, writer) =>
+      writer.put("todos", RowId.make(args.id), args)
+    ),
+  ])
+);
+const authLayer = Layer.succeed(Authorization.AuthPolicy)(
+  Authorization.policy({ todos: Authorization.allowAll })
+);
+
+/** One sync room, its ServerHandler, fresh per provided layer. */
+const roomLayer = SyncRoom.layer.pipe(Layer.provide(backendLayer), Layer.provide(authLayer));
+
 /** One sync room behind the RPC handlers, fresh per provided layer. */
-const serverLayer = RpcTransport.layerHandlers.pipe(
-  Layer.provide(SyncRoom.layer),
+const serverLayer = RpcTransport.layerHandlers.pipe(Layer.provide(roomLayer));
+
+/** A secret a dying handler carries, which must never reach a client. */
+const secret = "secret: SELECT * FROM users WHERE password = 'x'";
+
+/** The room, except that a push from the `group-doomed` client group dies. */
+const dyingPushLayer = RpcTransport.layerHandlers.pipe(
   Layer.provide(
-    MemoryBackend.layer(
-      MemoryBackend.validatedHandlers([
-        MemoryBackend.handler(todoSet, (args, writer) =>
-          writer.put("todos", RowId.make(args.id), args)
-        ),
-      ])
-    )
-  ),
-  Layer.provide(
-    Layer.succeed(Authorization.AuthPolicy)(Authorization.policy({ todos: Authorization.allowAll }))
+    Layer.effect(ServerHandler)(
+      Effect.map(Effect.service(ServerHandler), (handler) => ({
+        ...handler,
+        handlePush: (request, options) =>
+          request.clientGroupId === "group-doomed"
+            ? Effect.die(new TestFailure({ message: secret }))
+            : handler.handlePush(request, options),
+      }))
+    ).pipe(Layer.provide(roomLayer))
   )
 );
 
-const makeEngine = (name: string) =>
+/** A room that refuses every `schemaVersion` but `v2`. */
+const versionedServerLayer = RpcTransport.layerHandlers.pipe(
+  Layer.provide(
+    SyncServer.layerWith({ acceptSchemaVersion: (version) => version === "v2" }).pipe(
+      Layer.provide(Cvr.layerMemoryStore),
+      Layer.provide(InvalidationBus.layerInProcess),
+      Layer.provide(backendLayer),
+      Layer.provide(authLayer)
+    )
+  )
+);
+
+const makeEngine = (name: string, schemaVersion?: string) =>
   Effect.gen(function* () {
     const client = yield* RpcTest.makeClient(RpcTransport.SyncRpcs);
     const transport = RpcTransport.fromRpcClient(client, {
@@ -72,6 +110,7 @@ const makeEngine = (name: string) =>
       clientId: `client-${name}`,
       clientGroupId: ClientGroupId.make(`group-${name}`),
       mutators,
+      ...Defined.fields({ schemaVersion }),
     }).pipe(
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
@@ -218,6 +257,118 @@ describe("RpcTransport", () => {
         // Both carriers are RPC clients with `read`, so the fallthrough tier survives.
         expect(transport.read).toBeDefined();
       }).pipe(Effect.scoped)
+    );
+  });
+  layer(dyingPushLayer)((scoped) => {
+    scoped.effect(
+      "a dying handler fails only its call, as a TransportError without the server's message",
+      () =>
+        Effect.gen(function* () {
+          const doomed = yield* makeEngine("doomed");
+          const writer = yield* makeEngine("writer");
+          yield* doomed.engine.subscribe(allTodos);
+          yield* doomed.engine.pull;
+
+          // The doomed client's poke stream is open on the same RPC client as its push.
+          const pokes = yield* Queue.unbounded<unknown>();
+          yield* Stream.runForEach(doomed.transport.pokes, (poke) => Queue.offer(pokes, poke)).pipe(
+            Effect.forkChild
+          );
+          yield* writer.engine.mutate("todo/set", { id: "1", title: "before", isDone: false });
+          yield* writer.engine.push;
+          yield* Queue.take(pokes);
+
+          const failure = yield* Effect.flip(
+            doomed.transport.push({
+              clientGroupId: ClientGroupId.make("group-doomed"),
+              mutations: [],
+            })
+          );
+          expect(failure._tag).toBe("TransportError");
+          expect(failure.message).not.toContain("secret");
+
+          // A later write still pokes it, and its own pulls still work.
+          yield* writer.engine.mutate("todo/set", { id: "1", title: "after", isDone: false });
+          yield* writer.engine.push;
+          yield* Queue.take(pokes);
+          yield* doomed.engine.pull;
+          const seen = yield* doomed.engine.query(allTodos);
+          expect(seen.map((row) => titleOf(row.value))).toEqual(["after"]);
+        })
+    );
+  });
+
+  layer(
+    RpcTransport.SyncRpcs.toLayer(
+      Effect.succeed(
+        RpcTransport.SyncRpcs.of({
+          push: () => Effect.die(new TestFailure({ message: secret })),
+          pull: () => Effect.die(new TestFailure({ message: secret })),
+          read: () => Effect.die(new TestFailure({ message: secret })),
+          pokes: () => Stream.die(new TestFailure({ message: secret })),
+        })
+      )
+    )
+  )((scoped) => {
+    scoped.effect("the client maps a defect that still crosses the wire to TransportError", () =>
+      Effect.gen(function* () {
+        const client = yield* RpcTest.makeClient(RpcTransport.SyncRpcs);
+        const transport = RpcTransport.fromRpcClient(client, {
+          clientGroupId: ClientGroupId.make("group-a"),
+        });
+        const push = yield* Effect.flip(
+          transport.push({ clientGroupId: ClientGroupId.make("group-a"), mutations: [] })
+        );
+        expect(push._tag).toBe("TransportError");
+        const pokes = yield* Effect.flip(Stream.runDrain(transport.pokes));
+        expect(pokes._tag).toBe("TransportError");
+      })
+    );
+  });
+
+  layer(versionedServerLayer)((scoped) => {
+    scoped.effect(
+      "a schema-version rejection crosses as itself: onUpdateNeeded fires and nothing falls back",
+      () =>
+        Effect.gen(function* () {
+          const updates = yield* Ref.make(0);
+          const fallbackCalls = yield* Ref.make(0);
+          const fallbackCall = Ref.update(fallbackCalls, (n) => n + 1).pipe(
+            Effect.andThen(Effect.fail(new TransportError({ message: "fallback reached" })))
+          );
+          const client = yield* RpcTest.makeClient(RpcTransport.SyncRpcs);
+          const transport = yield* Transport.withFallback(
+            RpcTransport.fromRpcClient(client, { clientGroupId: ClientGroupId.make("group-old") }),
+            { ...Transport.offline, push: () => fallbackCall, pull: () => fallbackCall }
+          );
+          const store = yield* ClientStoreModule.makeMemory;
+          const engine = yield* ClientEngineModule.make({
+            clientId: "client-old",
+            clientGroupId: ClientGroupId.make("group-old"),
+            mutators,
+            schemaVersion: "v1",
+            onUpdateNeeded: () => Ref.update(updates, (n) => n + 1),
+          }).pipe(
+            Effect.provideService(ClientStore, store),
+            Effect.provideService(ClientTransport, transport)
+          );
+          const updateNeeded = yield* Stream.runHead(
+            Stream.filter(engine.engineEvents, (event) => P.isTagged(event, "UpdateNeeded"))
+          ).pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* engine.subscribe(allTodos);
+
+          const pull = yield* Effect.flip(engine.pull);
+          expect(pull._tag).toBe("VersionNotSupportedError");
+          yield* engine.mutate("todo/set", { id: "1", title: "kept", isDone: false });
+          const push = yield* Effect.flip(engine.push);
+          expect(push._tag).toBe("VersionNotSupportedError");
+
+          expect(yield* Ref.get(updates)).toBe(1);
+          expect((yield* Fiber.join(updateNeeded))._tag).toBe("Some");
+          expect(yield* Ref.get(fallbackCalls)).toBe(0);
+          expect(yield* store.pendingMutations).toHaveLength(1);
+        })
     );
   });
 });

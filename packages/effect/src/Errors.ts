@@ -73,9 +73,8 @@ export class MutationRejected extends Schema.TaggedError<
  * build is obsolete" condition: it is raised up front, before any mutation is
  * applied or any patch computed, so the journal is never poisoned — the client
  * retains its pending intents and is told to update. Distinct from a
- * {@link TransportError} so a carrier that can carry the tag lets the client
- * react precisely (the in-memory seam does; the RPC carrier degrades it to a
- * `TransportError`, see RpcTransport.ts).
+ * {@link TransportError} so the client reacts precisely: the in-memory seam
+ * and the RPC carrier both deliver it as itself.
  */
 export class VersionNotSupportedError extends Schema.TaggedError<
   VersionNotSupportedError,
