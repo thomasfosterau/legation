@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { SqliteClient } from "@effect/sql-sqlite-node";
+import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
 import { Backend, BackendError, MutationRejected, Mutator } from "@thomasfosterau/legation";
 import * as SqlBackend from "../../sql/SqlBackend.js";
@@ -475,10 +476,13 @@ describe("SqlBackend rejection memory on SQLite", () => {
           const backend = backendWith(sql, rejectingHandlers, false);
           yield* backend.applyMutations(context, [mutation(1, "todo/reject")]);
 
+          // No savepoint is sent without transactions, so the rejected write
+          // stays (D1's documented non-conformance); the replay adds none.
+          expect(yield* countOf(sql, "effects")).toBe(1);
           const replay = yield* backend.applyMutations(context, [mutation(1, "todo/reject")]);
           expect(replay.rejected).toEqual([rejected(1)]);
           expect(replay.hints).toEqual([]);
-          expect(yield* countOf(sql, "effects")).toBe(0);
+          expect(yield* countOf(sql, "effects")).toBe(1);
         })
       )
   );
@@ -586,5 +590,46 @@ describe("SqlBackend rejection memory on SQLite", () => {
         }),
       DDL_WITHOUT_REJECTIONS
     )
+  );
+});
+
+const migrateLedger = (sql: SqlClient) =>
+  Migrator.make({})({
+    loader: SqlBackend.ledgerMigrations(),
+    table: "legation_migrations",
+  }).pipe(Effect.provideService(SqlClient, sql));
+const ledgerColumns = (sql: SqlClient) =>
+  sql<{
+    readonly name: string;
+    readonly type: string;
+    readonly notnull: number;
+    readonly pk: number;
+  }>`SELECT name, type, "notnull", pk FROM pragma_table_info('sync_mutations') ORDER BY cid`;
+
+describe("SqlBackend.ledgerMigrations on SQLite", () => {
+  const APP_TABLES = DDL.slice(0, 2);
+  it.effect.each([
+    ["an empty database", APP_TABLES],
+    ["a ledger created from the README", DDL],
+    ["a README ledger without the rejections column", DDL_WITHOUT_REJECTIONS],
+  ] as const)("adopts %s and ends with the README's schema", ([, schema]) =>
+    Effect.gen(function* () {
+      const expected = yield* withDatabase(ledgerColumns);
+      yield* withDatabase(
+        (sql) =>
+          Effect.gen(function* () {
+            yield* migrateLedger(sql);
+            // A second run finds nothing to do.
+            expect(yield* migrateLedger(sql)).toEqual([]);
+            expect(yield* ledgerColumns(sql)).toEqual(expected);
+
+            const backend = backendWith(sql, rejectingHandlers);
+            yield* backend.applyMutations(context, [mutation(1, "todo/reject")]);
+            const replay = yield* backend.applyMutations(context, [mutation(1, "todo/reject")]);
+            expect(replay.rejected).toEqual([rejected(1)]);
+          }),
+        schema
+      );
+    })
   );
 });

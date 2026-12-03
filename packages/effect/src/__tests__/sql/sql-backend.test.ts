@@ -526,7 +526,9 @@ describe.each([true, false])("SqlBackend applyMutations (transactional: %s)", (t
   });
 
   it.effect(
-    "rolls a permanently rejected mutation back to a savepoint but still takes its id",
+    transactional
+      ? "rolls a permanently rejected mutation back to a savepoint but still takes its id"
+      : "sends no savepoint statement without transactions but still takes a rejected id",
     () => {
       const mock = makeMock({ transactional });
       // Record every statement so we can assert the savepoint dance.
@@ -572,9 +574,24 @@ describe.each([true, false])("SqlBackend applyMutations (transactional: %s)", (t
         // Only the applied mutation contributes a hint (values enriched
         // best-effort; the mock executor stores no row to read back).
         expect(result.hints).toEqual([{ collection: "todos", ids: ["2"], values: [] }]);
-        // The rejection rolled its write back to a savepoint.
-        expect(runs.some((text) => text.startsWith("SAVEPOINT "))).toBe(true);
-        expect(runs.some((text) => text.startsWith("ROLLBACK TO SAVEPOINT "))).toBe(true);
+        // With transactions the rejection rolls its write back to a savepoint.
+        // Without them (D1) a savepoint would open a transaction the backend
+        // doesn't control, so none is sent and the write stays.
+        const savepoints = runs
+          .filter((text) => /^(SAVEPOINT|ROLLBACK TO|RELEASE) /.test(text))
+          .map((text) => text.replace(/ "legation_sp_\d+"$/, ""));
+        expect(savepoints).toEqual(
+          transactional
+            ? [
+                "SAVEPOINT",
+                "ROLLBACK TO SAVEPOINT",
+                "RELEASE SAVEPOINT",
+                "SAVEPOINT",
+                "RELEASE SAVEPOINT",
+              ]
+            : []
+        );
+        expect(runs).toContain(`INSERT INTO "todos" VALUES (?)`);
       });
     }
   );

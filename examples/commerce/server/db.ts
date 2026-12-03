@@ -4,17 +4,18 @@
  * Built on Effect's SQL packages: `@effect/sql-sqlite-node` provides the
  * `SqlClient` (WAL on by default, so the SvelteKit server process and the
  * sync server process share the file), and `@thomasfosterau/legation/sql`'s `SqlExecutor`
- * seam is a thin adapter over that client. Schema DDL and the catalog seed
- * run as an idempotent migration effect.
+ * seam is a thin adapter over that client. Schema DDL, the catalog seed and
+ * the sync ledger run as `effect/sql` migrations.
  */
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Migrator from "effect/sql/Migrator";
 import type { SqlClient } from "effect/sql/SqlClient";
 import { SqlClient as SqlClientService } from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { BackendError } from "@thomasfosterau/legation";
-import type { SqlBackend } from "@thomasfosterau/legation/sql";
+import { SqlBackend } from "@thomasfosterau/legation/sql";
 
 /** The SQLite client layer both server processes build their stack on. */
 export const clientLayer = (
@@ -85,24 +86,22 @@ const DDL: ReadonlyArray<string> = [
     id TEXT PRIMARY KEY, orderId TEXT NOT NULL, userId TEXT NOT NULL,
     variantId TEXT NOT NULL, qty INTEGER NOT NULL, priceCents INTEGER NOT NULL
   )`,
-  // Per-client mutation-id ledger (SqlBackend's exactly-once bookkeeping).
-  `CREATE TABLE IF NOT EXISTS sync_mutations (
-    client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
-    PRIMARY KEY (client_group_id, client_id)
-  )`,
   // The browser's client group → authenticated user binding (IdentityResolver).
   `CREATE TABLE IF NOT EXISTS client_groups (
     clientGroupId TEXT PRIMARY KEY, userId TEXT NOT NULL
   )`,
 ];
 
-/** Create the schema and seed the catalog once (idempotent). */
-export const migrate = Effect.gen(function* () {
+const createSchema = Effect.gen(function* () {
   const sql = yield* SqlClientService;
   for (const statement of DDL) {
     yield* sql.unsafe(statement).unprepared;
   }
+});
+
+const seedCatalog = Effect.gen(function* () {
+  const sql = yield* SqlClientService;
+  // A database seeded before the migrator ran keeps its catalog.
   const existing = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM categories`;
   if (existing[0]!.n > 0) return;
 
@@ -140,3 +139,18 @@ export const migrate = Effect.gen(function* () {
     { id: "r-03", productId: "p-05", userId: "seed-user", authorName: "Alan", rating: 5, body: "Rock solid at full height.", createdAt: "2026-06-15T16:45:00Z" },
   ])}`;
 });
+
+/**
+ * Create the schema and seed the catalog once, each step in a transaction, then
+ * the sync ledger (`SqlBackend.ledgerMigrations`, recorded in its own table).
+ */
+export const migrate = Effect.gen(function* () {
+  yield* Migrator.make({})({
+    loader: Migrator.fromRecord({ "1_schema": createSchema, "2_seed": seedCatalog }),
+  });
+  yield* Migrator.make({})({
+    loader: SqlBackend.ledgerMigrations(),
+    table: "legation_migrations",
+  });
+});
+
