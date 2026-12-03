@@ -168,7 +168,7 @@ yield * engine.mutate("todo/set", { id: "1", title: "ship it", done: false });
 
 SWR dedupes concurrent requests for the same key within a window. legation has no
 requests to dedupe on read: every observer runs over the one local store, and the
-reactivity atoms are cached per `Subset.hash`, so mounting the same subset twice
+reactivity atoms are shared per `Subset.hash` while in use, so mounting the same subset twice
 yields the same atom and shares one refcounted subscription.
 
 ```ts
