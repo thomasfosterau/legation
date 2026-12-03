@@ -1773,3 +1773,55 @@ describe("JsonApiBackend getRows after rejected and failed writes", () => {
       })
   );
 });
+
+/** A per-resource backend over a client that records each request's abort signal. */
+const recordingBackend = (answer: (request: HttpClientRequest.HttpClientRequest) => Response) => {
+  const signals: Array<AbortSignal> = [];
+  const client = HttpClient.make((request, _url, signal) =>
+    Effect.sync(() => {
+      signals.push(signal);
+      return HttpClientResponse.fromWeb(request, answer(request));
+    })
+  );
+  const inspected = JsonApiSync.inspect(plainApi);
+  return JsonApiBackend.make({
+    baseUrl: "http://api.test",
+    resources: inspected.resources,
+    mutators: inspected.registry.mutators,
+    operations: inspected.operations,
+  }).pipe(
+    Effect.provideService(HttpClient.HttpClient, client),
+    Effect.map((backend) => ({ backend, signals }))
+  );
+};
+
+/**
+ * A response whose body the backend never reads (a refused write, an absent
+ * row) is still released: its request's signal is aborted once handled.
+ */
+describe("JsonApiBackend releases unread response bodies", () => {
+  it.effect("a write answered 500", () =>
+    Effect.gen(function* () {
+      const { backend, signals } = yield* recordingBackend(() =>
+        respond(500, { errors: [{ title: "Down" }] }, jsonHeaders)
+      );
+      const failure = yield* Effect.flip(
+        backend.applyMutations(context, [
+          mutation(1, "todos/create", { type: "todos", id: "1", attributes: {} }),
+        ])
+      );
+      expect(failure._tag).toBe("BackendError");
+      expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+    })
+  );
+
+  it.effect("a row read answered 404", () =>
+    Effect.gen(function* () {
+      const { backend, signals } = yield* recordingBackend(() =>
+        respond(404, { errors: [{ title: "Not found" }] }, jsonHeaders)
+      );
+      expect(yield* backend.getRows(context, "todos", [Protocol.RowId.make("1")])).toEqual([]);
+      expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+    })
+  );
+});

@@ -120,10 +120,9 @@ export const JsonApiSource = Context.Service<JsonApiSource>(
   "@thomasfosterau/legation-jsonapi/JsonApiSource"
 );
 
-const jsonApiHeaders = {
-  "Content-Type": "application/vnd.api+json",
-  Accept: "application/vnd.api+json",
-} as const;
+// Accept only: a bodiless request has no content type, and naming one would
+// preflight every cross-origin read.
+const acceptHeaders = { Accept: "application/vnd.api+json" } as const;
 
 /** The query string of a request's options; see `JsonApiQuery.buildQueryString`. */
 export { buildQueryString };
@@ -149,8 +148,14 @@ export const parseResponse: (
     return document;
   });
 
-const get = (url: string) =>
-  HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(jsonApiHeaders));
+/**
+ * `GET` a document. `withScope` ties the response to the scope opened here, so
+ * the body is released once it is parsed, or the parse fails.
+ */
+const getDocument = (client: HttpClient.HttpClient, url: string) =>
+  HttpClient.withScope(client)
+    .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(acceptHeaders)))
+    .pipe(Effect.flatMap(parseResponse), Effect.scoped);
 
 /** Load a collection (`GET /{type}`) into rows. */
 export const load: (
@@ -164,8 +169,7 @@ export const load: (
   const source = yield* JsonApiSource;
   const client = yield* HttpClient.HttpClient;
   const url = `${source.baseUrl}/${type}${buildQueryString(options)}`;
-  const response = yield* Effect.scoped(client.execute(get(url)));
-  return documentToRows(yield* parseResponse(response));
+  return documentToRows(yield* getDocument(client, url));
 });
 
 /** Load a single resource (`GET /{type}/{id}`); `None` if the document has no primary data. */
@@ -180,7 +184,6 @@ export const loadOne: (
 > = Effect.fn("legation-jsonapi/CollectionLoader.loadOne")(function* (type, id, options) {
   const source = yield* JsonApiSource;
   const client = yield* HttpClient.HttpClient;
-  const url = `${source.baseUrl}/${type}/${id}${buildQueryString(options)}`;
-  const response = yield* Effect.scoped(client.execute(get(url)));
-  return Arr.head(documentToRows(yield* parseResponse(response)).rows);
+  const url = `${source.baseUrl}/${type}/${encodeURIComponent(id)}${buildQueryString(options)}`;
+  return Arr.head(documentToRows(yield* getDocument(client, url)).rows);
 });

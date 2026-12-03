@@ -11,6 +11,7 @@
  * write. A `GET` or `DELETE` has no yield point, so it runs whole without it.
  */
 import { expect, layer, describe } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as Exit from "effect/Exit";
@@ -182,14 +183,22 @@ const makeInProcessClient = (store: Store) =>
     const lock = yield* Semaphore.make(1);
     // The server's count-up probe parks at the gates the contract opens.
     const gates = yield* BackendContract.ParkGates;
-    const requests: Array<{ readonly method: string; readonly path: string }> = [];
+    const requests: Array<{
+      readonly method: string;
+      readonly path: string;
+      readonly contentType: Option.Option<string>;
+    }> = [];
     const client = HttpClient.make((request, url) =>
       Effect.gen(function* () {
-        requests.push({ method: request.method, path: url.pathname });
+        const web = yield* HttpClientRequest.toWeb(request).pipe(Effect.orDie);
+        requests.push({
+          method: request.method,
+          path: url.pathname,
+          contentType: Option.fromNullOr(web.headers.get("content-type")),
+        });
         const [, type = "", rawId] = url.pathname.split("/");
         const id = Option.map(Option.fromUndefinedOr(rawId), decodeURIComponent);
         const isWrite = request.method === "POST" || request.method === "PATCH";
-        const web = yield* HttpClientRequest.toWeb(request).pipe(Effect.orDie);
         const body = isWrite
           ? Option.some(yield* awaitPromise(() => web.json()).pipe(Effect.orDie))
           : Option.none();
@@ -318,6 +327,10 @@ const makeBackend = (
     return { backend, requests };
   });
 
+/** Whether a request carries a document: only these name a content type. */
+const hasBody = (request: { readonly method: string }) =>
+  request.method === "POST" || request.method === "PATCH";
+
 layer(BackendContract.layerParkGates)("JsonApiBackend in per-resource mode", (it) => {
   it.effect("satisfies verifyBackendContract", () =>
     Effect.gen(function* () {
@@ -327,6 +340,15 @@ layer(BackendContract.layerParkGates)("JsonApiBackend in per-resource mode", (it
       const writeRequests = requests.filter((request) => request.method !== "GET");
       expect(writeRequests.length).toBeGreaterThan(0);
       expect(writeRequests.some((request) => request.path === "/operations")).toBe(false);
+      // A request document carries the JSON:API media type; a bodiless request names none.
+      const contentTypes = (sent: typeof requests) =>
+        Arr.dedupe(sent.map((request) => request.contentType));
+      expect(contentTypes(requests.filter(hasBody))).toEqual([
+        Option.some("application/vnd.api+json"),
+      ]);
+      expect(contentTypes(requests.filter((request) => !hasBody(request)))).toEqual([
+        Option.none(),
+      ]);
     })
   );
 });

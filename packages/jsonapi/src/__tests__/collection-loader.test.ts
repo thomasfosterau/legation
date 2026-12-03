@@ -184,3 +184,28 @@ describe("load / loadOne", () => {
     );
   });
 });
+
+describe("loadOne request", () => {
+  it.effect("encodes the id and sends Accept only", () =>
+    Effect.gen(function* () {
+      const sent: Array<{ readonly url: string; readonly hasContentType: boolean }> = [];
+      const client = HttpClient.make((request, url) =>
+        Effect.sync(() => {
+          sent.push({ url: url.href, hasContentType: "content-type" in request.headers });
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(encodeJson({ data: { type: "todos", id: "a/b?c", attributes: {} } }), {
+              status: 200,
+            })
+          );
+        })
+      );
+      const row = yield* CollectionLoader.loadOne("todos", "a/b?c").pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(CollectionLoader.JsonApiSource, { baseUrl: "https://api.test" })
+      );
+      expect(Option.map(row, (loaded) => loaded.id)).toEqual(Option.some("a/b?c"));
+      expect(sent).toEqual([{ url: "https://api.test/todos/a%2Fb%3Fc", hasContentType: false }]);
+    })
+  );
+});
