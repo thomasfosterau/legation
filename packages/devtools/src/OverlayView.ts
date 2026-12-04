@@ -13,6 +13,7 @@ import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Schedule from "effect/Schedule";
@@ -26,7 +27,7 @@ import * as UiSchema from "effect/ui/UiSchema";
 import type * as View from "effect/ui/View";
 import type * as Html from "effect/ui/html/Html";
 import * as HtmlComponent from "effect/ui/html/Html";
-import { ActivityLog } from "@thomasfosterau/legation";
+import { ActivityLog, type Client } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import type * as Devtools from "./Devtools.js";
 
@@ -131,7 +132,7 @@ type Tab = typeof Tab.Type;
 const tabLabels: ReadonlyArray<readonly [Tab, string]> = [
   ["timeline", "Timeline"],
   ["journal", "Journal"],
-  ["reads", "Subscriptions"],
+  ["reads", "Reads"],
   ["rows", "Rows"],
   ["actions", "Actions"],
 ];
@@ -150,6 +151,29 @@ const Rows = Schema.Struct({
   error: Schema.NullOr(Schema.String),
 });
 type Rows = typeof Rows.Type;
+
+/** One of the Client's live reads, as the Reads tab lists it. */
+const ReadRow = Schema.Struct({
+  key: Schema.String,
+  collection: Schema.String,
+  description: Schema.String,
+  url: Schema.Option(Schema.String),
+  observers: Schema.Finite,
+  pins: Schema.Finite,
+  heldUntil: Schema.Option(Schema.Finite),
+  isPulled: Schema.Boolean,
+  coveredBy: Schema.Option(Schema.String),
+});
+/** One of the Client's live reads, as the Reads tab keeps it. */
+export type ReadRow = typeof ReadRow.Type;
+
+/** The Reads tab: the Client's reads (none until the first arrive), the find text, and the open read. */
+const Reads = Schema.Struct({
+  rows: Schema.Option(Schema.Array(ReadRow)),
+  query: Schema.String,
+  isActiveOnly: Schema.Boolean,
+  open: Schema.Option(Schema.String),
+});
 
 const JournalRow = Schema.Struct({
   mutationId: Schema.Finite,
@@ -181,6 +205,7 @@ const Model = Schema.Struct({
   isConfirmingClear: Schema.Boolean,
   status: Schema.NullOr(Schema.String),
   rows: Rows,
+  reads: Reads,
 });
 type Model = typeof Model.Type;
 
@@ -216,6 +241,11 @@ export const OverlayMessage = UiSchema.TaggedEnum({
   ClickedReloadRows: {},
   RowsLoaded: { collection: Schema.String, rows: Schema.Array(RowView) },
   RowsFailed: { collection: Schema.String, message: Schema.String },
+  ReadsChanged: { reads: Schema.Array(ReadRow) },
+  TypedReadQuery: { text: Schema.String },
+  ClickedActiveOnly: {},
+  OpenedRead: { key: Schema.String },
+  OpenedEntry: { seq: Schema.Finite },
 });
 export type OverlayMessage = typeof OverlayMessage.Type;
 
@@ -676,14 +706,184 @@ const Journal = (h: H, model: Model) =>
 const describeSubset = (subset: Subset.Subset): string =>
   [
     subset.collection,
-    `where ${Option.getOrElse(toJson(subset.where), () => "?")}`,
+    P.isTagged(subset.where, "True")
+      ? ""
+      : `where ${Option.getOrElse(toJson(subset.where), () => "?")}`,
     subset.limit === undefined ? "" : `limit ${subset.limit}`,
-  ].join(" ");
+  ]
+    .filter(Str.isNonEmpty)
+    .join(" ");
 
-const Reads = (h: H, model: Model) =>
+/** A read as the Reads tab lists it: its window, with what it includes. */
+const describeRead = (entry: Client.LedgerEntry): string =>
+  Arr.isReadonlyArrayEmpty(entry.edges)
+    ? describeSubset(entry.root)
+    : `${describeSubset(entry.root)} include ${Arr.map(entry.edges, (edge) => edge.name).join(", ")}`;
+
+/** A ledger entry as the Reads tab keeps it. */
+const readRowOf = (entry: Client.LedgerEntry): ReadRow => ({
+  key: entry.key,
+  collection: entry.root.collection,
+  description: describeRead(entry),
+  url: entry.url,
+  observers: entry.observers,
+  pins: entry.pins,
+  heldUntil: entry.heldUntil,
+  isPulled: entry.isPulled,
+  coveredBy: entry.coveredBy,
+});
+
+/** Waiting on its rows: neither pulled nor covered by another read. */
+const isLoading = (read: ReadRow): boolean => !read.isPulled && Option.isNone(read.coveredBy);
+
+/** Worth a look: loading, or released and held for its idle time. */
+const isActive = (read: ReadRow): boolean => isLoading(read) || Option.isSome(read.heldUntil);
+
+const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+const statusOf = (read: ReadRow, reads: ReadonlyArray<ReadRow>): string =>
+  Option.match(read.heldUntil, {
+    onSome: (at) => `Held until ${time(at)}`,
+    onNone: () =>
+      read.isPulled
+        ? "Synced"
+        : Option.match(read.coveredBy, {
+            onNone: () => "Loading",
+            onSome: (key) =>
+              `Covered by ${Option.getOrElse(
+                Option.map(
+                  Arr.findFirst(reads, (other) => other.key === key),
+                  (other) => other.description
+                ),
+                () => key
+              )}`,
+          }),
+  });
+
+/** The reads the find text and "Show active" leave, grouped by collection in name order. */
+const readGroups = (
+  model: Model,
+  reads: ReadonlyArray<ReadRow>
+): ReadonlyArray<readonly [string, ReadonlyArray<ReadRow>]> => {
+  const query = Str.toLowerCase(model.reads.query);
+  const kept = Arr.filter(
+    reads,
+    (read) =>
+      (!model.reads.isActiveOnly || isActive(read)) &&
+      (query === "" ||
+        Str.includes(query)(Str.toLowerCase(read.description)) ||
+        Option.exists(read.url, (url) => Str.includes(query)(Str.toLowerCase(url))))
+  );
+  return Arr.sort(
+    R.toEntries(Arr.groupBy(kept, (read) => read.collection)),
+    Order.mapInput(Order.String, ([collection]: readonly [string, unknown]) => collection)
+  );
+};
+
+/** A read's lifecycle in the activity log: its registrations, holds and releases. */
+const lifecycleOf = (model: Model, key: string): ReadonlyArray<Entry> =>
+  Arr.filter(model.entries, (entry) => "key" in entry && entry.key === key);
+
+const ReadItem = (h: H, model: Model, reads: ReadonlyArray<ReadRow>, read: ReadRow) => {
+  const isOpen = Option.contains(model.reads.open, read.key);
+  const lifecycle = lifecycleOf(model, read.key);
+  return h.li.attr("aria-label", `Read ${read.description}`).children(
+    h.button
+      .class(isOpen ? "row selected" : "row")
+      .attr("aria-expanded", isOpen ? "true" : "false")
+      .on("click", OverlayMessage.OpenedRead({ key: read.key }))
+      .children(read.description),
+    h.p
+      .class(isLoading(read) ? "note loading" : "note")
+      .children(
+        `${statusOf(read, reads)} · ${plural(read.observers, "observer")} · ${plural(read.pins, "pin")}`
+      ),
+    Option.match(read.url, {
+      onNone: () => null,
+      onSome: (url) => h.p.class("note").children(url),
+    }),
+    isOpen
+      ? Arr.isReadonlyArrayEmpty(lifecycle)
+        ? h.p.class("note").children("Nothing about this read in the activity log.")
+        : h.ol
+            .class("plain")
+            .attr("aria-label", "Lifecycle")
+            .children(
+              ...Arr.map(lifecycle, (entry) =>
+                h.li.children(
+                  h.button
+                    .on("click", OverlayMessage.OpenedEntry({ seq: entry.seq }))
+                    .children(`#${entry.seq} ${entry._tag}`),
+                  ` ${time(entry.at)}`
+                )
+              )
+            )
+      : null
+  );
+};
+
+const ClientReads = (h: H, model: Model) =>
+  Option.match(model.reads.rows, {
+    onNone: () =>
+      h.p
+        .class("note")
+        .children("Pass the app's Client to the devtools (`client`) to list its reads."),
+    onSome: (reads) => {
+      const groups = readGroups(model, reads);
+      return h.div.children(
+        h.div.class("filters").children(
+          h.input
+            .attr("type", "search")
+            .attr("aria-label", "Find a read")
+            .attr("placeholder", "Find a read")
+            .value(model.reads.query)
+            .on("input", ({ value }) => OverlayMessage.TypedReadQuery({ text: value })),
+          h.button
+            .attr("aria-pressed", model.reads.isActiveOnly ? "true" : "false")
+            .on("click", OverlayMessage.ClickedActiveOnly())
+            .children("Show active")
+        ),
+        Arr.isReadonlyArrayEmpty(groups)
+          ? h.p
+              .class("note")
+              .children(Arr.isReadonlyArrayEmpty(reads) ? "No live reads." : "No read matches.")
+          : h.div.children(
+              ...Arr.map(groups, ([collection, rows]) => {
+                const loading = Arr.filter(rows, isLoading).length;
+                const held = Arr.filter(rows, (read) => Option.isSome(read.heldUntil)).length;
+                return h.section
+                  .attr("aria-label", collection)
+                  .children(
+                    h.h3.children(
+                      collection,
+                      " ",
+                      h.span
+                        .class("note")
+                        .children(
+                          [
+                            plural(rows.length, "read"),
+                            loading > 0 ? `${loading} loading` : "",
+                            held > 0 ? `${held} held` : "",
+                          ]
+                            .filter(Str.isNonEmpty)
+                            .join(" · ")
+                        )
+                    ),
+                    h.ul
+                      .class("plain")
+                      .children(...Arr.map(rows, (read) => ReadItem(h, model, reads, read)))
+                  );
+              })
+            )
+      );
+    },
+  });
+
+const ReadsTab = (h: H, model: Model) =>
   h.div.children(
-    h.p.children(`Cookie: ${model.snapshot.cookie ?? "none yet"}`),
-    h.h3.children("Subscriptions"),
+    ClientReads(h, model),
+    h.h3.children("Engine subscriptions"),
+    h.p.class("note").children(`Cookie: ${model.snapshot.cookie ?? "none yet"}`),
     Arr.isReadonlyArrayEmpty(model.snapshot.subscriptions)
       ? h.p.class("note").children("None.")
       : h.ul.class("plain").children(
@@ -788,7 +988,7 @@ const Panel = (h: H, model: Model) =>
             : model.tab === "journal"
               ? Journal(h, model)
               : model.tab === "reads"
-                ? Reads(h, model)
+                ? ReadsTab(h, model)
                 : model.tab === "rows"
                   ? RowsTab(h, model)
                   : Actions(h, model)
@@ -820,6 +1020,7 @@ export const Overlay = HtmlComponent.component({
       isConfirmingClear: false,
       status: null,
       rows: { collection: "", rows: [], focus: null, error: null },
+      reads: { rows: Option.none(), query: "", isActiveOnly: false, open: Option.none() },
     }),
     update: {
       ClickedOpen: ($) => {
@@ -878,6 +1079,20 @@ export const Overlay = HtmlComponent.component({
         collection === $.model.rows.collection
           ? $.evolve({ rows: (current) => ({ ...current, error: message }) })
           : $.model,
+      ReadsChanged: ($, { reads }) =>
+        $.evolve({ reads: (current) => ({ ...current, rows: Option.some(reads) }) }),
+      TypedReadQuery: ($, { text }) =>
+        $.evolve({ reads: (current) => ({ ...current, query: text }) }),
+      ClickedActiveOnly: ($) =>
+        $.evolve({ reads: (current) => ({ ...current, isActiveOnly: !current.isActiveOnly }) }),
+      OpenedRead: ($, { key }) =>
+        $.evolve({
+          reads: (current) => ({
+            ...current,
+            open: Option.contains(current.open, key) ? Option.none() : Option.some(key),
+          }),
+        }),
+      OpenedEntry: ($, { seq }) => $.evolve({ tab: "timeline", selected: seq }),
     },
     subscriptions: ({ props }) => [
       Subscription.make(
@@ -885,6 +1100,14 @@ export const Overlay = HtmlComponent.component({
         props.core.activity.pipe(
           Stream.catch(() => Stream.empty),
           Stream.map((entry) => OverlayMessage.Recorded({ entry }))
+        )
+      ),
+      Subscription.make(
+        "legation/reads",
+        props.core.reads.pipe(
+          Stream.map((entries) =>
+            OverlayMessage.ReadsChanged({ reads: Arr.map(entries, readRowOf) })
+          )
         )
       ),
       Subscription.make(

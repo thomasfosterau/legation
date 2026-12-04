@@ -10,6 +10,7 @@ import * as P from "effect/Predicate";
 import * as Defined from "../Defined.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -1256,6 +1257,63 @@ describe("Client idle time to live", () => {
       );
       yield* settle(60_000);
       yield* eventually(engine.activeSubscriptions, Arr.isReadonlyArrayEmpty);
+    })
+  );
+
+  it.effect("the ledger counts a read's observers, then holds it, then drops it", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* makeEngine();
+      const client = Client.fromView(nodes, ClientView.fromEngine(engine), {
+        idleTimeToLive: "1 minute",
+      });
+      const ledgerNow = Effect.map(
+        Stream.runHead(client.ledger),
+        Option.getOrElse(() => [])
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(Stream.runDrain(client.observe(products)));
+          yield* Effect.forkScoped(Stream.runDrain(client.observe(products)));
+          const [entry] = yield* eventually(ledgerNow, (entries) =>
+            entries.some((held) => held.observers === 2)
+          );
+          expect(entry).toMatchObject({
+            observers: 2,
+            pins: 0,
+            heldUntil: Option.none(),
+            isPulled: false,
+            coveredBy: Option.none(),
+          });
+          yield* engine.pull;
+          const [pulledEntry] = yield* ledgerNow;
+          expect(pulledEntry?.isPulled).toBe(true);
+          expect(pulledEntry?.coveredBy).toEqual(Option.some(pulledEntry?.key));
+        })
+      );
+      const now = yield* Clock.currentTimeMillis;
+      const held = yield* eventually(ledgerNow, (entries) =>
+        entries.some((entry) => entry.observers === 0)
+      );
+      expect(held).toHaveLength(1);
+      expect(held[0]?.heldUntil).toEqual(Option.some(now + 60_000));
+      yield* settle(60_000);
+      expect(yield* ledgerNow).toEqual([]);
+    })
+  );
+
+  it.effect("the ledger stream emits again when an entry moves", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* makeEngine();
+      const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+      const seen = yield* client.ledger.pipe(
+        Stream.map((entries) => entries.map((entry) => entry.pins)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild
+      );
+      yield* settle(1);
+      yield* client.subscribe(products);
+      expect(yield* Fiber.join(seen)).toEqual([[], [1]]);
     })
   );
 

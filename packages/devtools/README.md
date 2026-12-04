@@ -101,6 +101,15 @@ nodes.collections })`, or `hostRequests(engine, store, { collections })` over a 
 value is decoded by its collection's Schema: a `Schema.Redacted` field shows its
 placeholder. Without them a row shows its stored form.
 
+The Reads tab lists the Client's live reads (`Client.ledger`) by collection:
+each read's observers and pins, whether its rows are in, and when a released
+read's idle time to live ends. "Show active" keeps the reads still loading and
+those held after release, and a find field matches a read's window or URL.
+Opening a read lists its registrations, holds and releases from the activity
+log, each opening in the timeline. Pass the app's Client as `client`; the
+ledger belongs to the Client, so over a mirror pass the tab's Client to
+`fromMirror`. Below are the engine's subscriptions and collections.
+
 Over a mirror, in the worker that hosts the engine and in the tab:
 
 ```ts

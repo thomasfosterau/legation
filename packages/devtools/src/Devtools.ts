@@ -38,6 +38,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
   ActivityLog,
+  type Client,
   type Collection,
   type ClientStore,
   type MutatorError,
@@ -100,6 +101,11 @@ export interface DevtoolsOptions {
    * is read instead, when the host was given one.
    */
   readonly log?: ActivityLog.Memory;
+  /**
+   * The app's `Client`, for {@link DevtoolsCore.reads}. Its window ledger is
+   * its own, so over a mirror pass the tab's Client, not the host's.
+   */
+  readonly client?: Client.Client;
 }
 
 /**
@@ -131,6 +137,14 @@ export interface DevtoolsCore {
     ReadonlyArray<RowView>,
     StoreError | MutatorError | HostRequest.HostRequestError
   >;
+
+  /**
+   * The Client's live reads (its window ledger): each registered read, its
+   * observers and pins, whether its rows are in, and when a released read's
+   * idle time ends. Re-emits as reads move and pulls land; empty without a
+   * {@link DevtoolsOptions.client}.
+   */
+  readonly reads: Stream.Stream<ReadonlyArray<Client.LedgerEntry>>;
 
   // ─── Sync activity ────────────────────────────────────────────
   /**
@@ -249,6 +263,13 @@ const withOffline = (
   options?: DevtoolsOptions
 ): DevtoolsCore => (options?.offline === undefined ? core : { ...core, offline: options.offline });
 
+/** The Client's ledger, or nothing when there is no Client. */
+const readsOf = (options?: DevtoolsOptions): Stream.Stream<ReadonlyArray<Client.LedgerEntry>> =>
+  Option.match(Option.fromUndefinedOr(options?.client), {
+    onNone: () => Stream.empty,
+    onSome: (client) => client.ledger,
+  });
+
 /** A log's history, or nothing when there is no log. */
 const historyOf = (log: ActivityLog.Memory | undefined): Stream.Stream<ActivityLog.Entry> =>
   log === undefined ? Stream.empty : log.history;
@@ -267,6 +288,7 @@ export const make = (
       cookie: introspection.cookie,
       collections: collectionSummaries(store),
       rows: rowsOf(engine, store, Option.fromUndefinedOr(options?.collections)),
+      reads: readsOf(options),
       events: introspection.events,
       syncFailures: introspection.syncFailures,
       activity: historyOf(options?.log),
@@ -391,6 +413,7 @@ export const fromMirror = (mirror: MirrorSource, options?: DevtoolsOptions): Dev
       cookie: introspection.cookie,
       collections: mirror.request(requests.collections, {}),
       rows: (collection) => mirror.request(requests.rows, collection),
+      reads: readsOf(options),
       events: introspection.events.pipe(Stream.retry(Schedule.spaced("1 second"))),
       syncFailures: introspection.syncFailures,
       activity: mirror

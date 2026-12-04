@@ -274,6 +274,7 @@ const rigLayer = Layer.effect(Rig)(
       devtools: Devtools.make(engine, store, {
         log,
         collections: nodes.collections,
+        client,
         offline: {
           setOffline: (offline) => transport.setOnline(!offline),
           isOffline: Effect.map(transport.status, (status) => status === "disconnected"),

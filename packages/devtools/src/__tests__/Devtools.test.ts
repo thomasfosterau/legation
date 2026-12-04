@@ -15,14 +15,17 @@ import * as Stream from "effect/Stream";
 import {
   Authorization,
   Backend,
+  Client,
   Collection,
   ClientStore,
   MemoryBackend,
   Mutation,
+  Node,
   Transport,
 } from "@thomasfosterau/legation";
 import {
   ClientEngine,
+  ClientView,
   Cvr,
   InvalidationBus,
   Subset,
@@ -109,6 +112,20 @@ describe("Devtools.make", () => {
       const raw = yield* Devtools.make(engine, store).rows("todos");
       expect(raw[0]?.current).toEqual(Option.some('{"id":"1","title":"changed"}'));
     }).pipe(Effect.scoped)
+  );
+
+  it.effect("reads follows the Client's ledger, and is empty without a Client", () =>
+    Effect.gen(function* () {
+      const { engine, store } = yield* setup();
+      const nodes = Node.registry([Node.make("todos", { attributes: { title: Schema.String } })]);
+      const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+      yield* client.subscribe({ collection: "todos" });
+      const reads = yield* Stream.runHead(Devtools.make(engine, store, { client }).reads);
+      expect(
+        Option.map(reads, (entries) => entries.map((entry) => [entry.root.collection, entry.pins]))
+      ).toEqual(Option.some([["todos", 1]]));
+      expect(yield* Stream.runHead(Devtools.make(engine, store).reads)).toEqual(Option.none());
+    })
   );
 
   it.effect("subscriptions/cookie/collections read the same substrate Introspection does", () =>
