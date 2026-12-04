@@ -36,10 +36,7 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
-import * as R from "effect/Record";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { AsyncResult } from "effect/reactivity";
 import { Aggregate, Client, Mutation, Query } from "@thomasfosterau/legation";
@@ -47,6 +44,7 @@ import {
   ClientEngine,
   type ClientView,
   type MutationState,
+  Paging,
   type Undo,
 } from "@thomasfosterau/legation/internal";
 import { getClient, getClientRuntime, type ClientRuntime } from "./Runtime.js";
@@ -622,16 +620,15 @@ const connectionKey = (read: Query.Read): string => {
  * state (`hasMore`/`loading`) reads as idle until the thunk starts returning
  * a read again.
  *
- * **Engine-level retargeting.** When the read has no `include`d edges
- * and the view is engine-backed (`ClientView.observeWindow` present — a
- * `Mirror` has none, see `docs/observing-row-changes.md`), `loadMore`/`reset`
- * widen or shrink the SAME open observation's window via
- * `ClientEngine.observeWindow`'s `retarget` — reusing `LiveView`'s maintained
- * order instead of tearing the stream down and resubscribing wider each page.
- * The stream itself is still built once per *base* change (collection/where/
- * order/include), exactly as before; only `pages` no longer forces a rebuild.
- * A joined read, or a mirror-backed connection, falls back to the original
- * resubscribe-per-page behavior, unchanged.
+ * **Engine-level retargeting.** The connection pages through the core's
+ * `Paging.observe`, as an infinite `Query.InfiniteService` does. When the
+ * read has no `include`d edges and the view is engine-backed
+ * (`ClientView.observeWindow` present; a `Mirror` has none, see
+ * `docs/observing-row-changes.md`), `loadMore`/`reset` resize the same open
+ * observation's window in place, reusing `LiveView`'s maintained order. The
+ * stream is built once per *base* change (collection/where/order/include). A
+ * joined read, or a mirror-backed connection, resubscribes at each new page
+ * count inside that stream.
  */
 export const useConnection = <const R extends Query.Read>(
   read: () => (R & Query.Validate<Client.Registered, R>) | undefined,
@@ -639,7 +636,10 @@ export const useConnection = <const R extends Query.Read>(
 ): Connection<R> => {
   const pageSize = options?.pageSize ?? 20;
   const runtime = getClientRuntime();
+  // The pages asked for, mirroring the paging state's count.
   let pages = $state(1);
+  // The pages the observed rows hold: below `pages` while a widen resolves.
+  let held = $state(1);
   // The last widen's failure, kept until the next `loadMore` or `reset`.
   let failure = $state<{ readonly error: ReadError } | undefined>(undefined);
   // The subscription's total as the last pull reported it, when it did.
@@ -648,6 +648,12 @@ export const useConnection = <const R extends Query.Read>(
   // when its inputs change (a per-parent instance never trips this).
   // `undefined` also covers the opted-out state.
   let baseKey: string | undefined;
+  // Non-reactive: the current base's paging state, which the core's paged
+  // observation follows. A new base starts a new one at the first page.
+  let current: { readonly key: string; readonly paging: Paging.Paging } | undefined;
+  // Non-reactive: the failure last mirrored from the paging state, so a stale
+  // emission does not bring back a failure `loadMore` or `reset` cleared.
+  let mirrored: Paging.State["failure"];
 
   $effect(() => {
     const value = read();
@@ -655,125 +661,55 @@ export const useConnection = <const R extends Query.Read>(
     if (key !== baseKey) {
       baseKey = key;
       pages = 1;
+      held = 1;
       failure = undefined;
       total = undefined;
     }
   });
 
-  // A widen to `failedPages` failed: record it, and fall back to the pages
-  // held before it.
-  const widenFailed = (failedPages: number, error: ReadError) => {
-    failure = { error };
-    pages = Math.max(1, failedPages - 1);
-  };
-
-  // The current base's retarget handle, set once per base change from inside
-  // the stream thunk below. `loadMore`/`reset` widen/shrink through it
-  // instead of relying on `pages` to force a resubscribe — `pages` is
-  // deliberately read only inside the thunk's *async* body below, which
-  // Svelte's effect tracking never sees, so changing it alone no longer
-  // retriggers `useLiveStream`'s interrupt-and-resubscribe. `undefined` when
-  // the current base has no engine-level retarget available (falls back to
-  // a resubscribe).
-  let retargetHandle:
-    | { readonly baseKey: string; readonly retarget: (limit: number) => void }
-    | undefined;
-  // Bumped to resubscribe where no engine-level retarget exists (a joined
-  // read, a mirror): the thunk reads it, so a bump re-runs it at the new
-  // `pages`.
-  let resubscribes = $state(0);
+  // The base's paging state: the current one while the base is unchanged.
+  const pagingOf = (key: string): Effect.Effect<Paging.Paging> =>
+    current?.key === key
+      ? Effect.succeed(current.paging)
+      : Effect.map(Paging.make, (paging) => {
+          current = { key, paging };
+          return paging;
+        });
 
   const windowed = live(
     runtime,
     () => {
       const value: Query.Read | undefined = read();
-      void resubscribes;
-      if (value === undefined) {
-        retargetHandle = undefined;
-        return undefined;
-      }
-      const { first: _first, after: _after, ...base } = value;
+      if (value === undefined) return undefined;
       const key = connectionKey(value);
       return (client) =>
         Stream.unwrap(
-          Effect.gen(function* () {
-            const observeWindow = client.view.observeWindow;
-            const hasEdges = !R.isEmptyReadonlyRecord(base.include ?? {});
-            const compiled = Query.plan(client.nodes, { ...base, first: pageSize });
-            // The total covers the read's `where` whatever its window, so the
-            // first page's subset asks for it.
-            const withTotal = <A, E>(stream: Stream.Stream<A, E>) =>
-              stream.pipe(
-                Stream.tap(() =>
-                  client.totalOf(compiled.root).pipe(Effect.map((reported) => (total = reported)))
-                )
-              );
-            if (hasEdges || observeWindow === undefined) {
-              retargetHandle = {
-                baseKey: key,
-                retarget: () => {
-                  resubscribes += 1;
-                },
-              };
-              const asked = pages;
-              const window = client.observe({ ...base, first: asked * pageSize });
-              // A widened window that fails falls back to the pages held
-              // before it, so the failure is the widen's, not the read's.
-              return withTotal(
-                asked === 1
-                  ? window
-                  : window.pipe(
-                      Stream.catch((error) => {
-                        widenFailed(asked, error);
-                        return client.observe({ ...base, first: (asked - 1) * pageSize });
-                      })
-                    )
-              );
-            }
-            const opened = yield* observeWindow(compiled.root);
-            // The engine-level observation registers no subscription of its own,
-            // so the window is held through the Client's ledger, as `observe` holds
-            // one: the current window while the stream runs, released when it ends.
-            const windowOf = (limit: number) => ({ ...base, first: limit });
-            const held = Ref.makeUnsafe(pageSize);
-            yield* client.subscribe(windowOf(pageSize));
-            yield* Effect.addFinalizer(() =>
-              Ref.get(held).pipe(
-                Effect.flatMap((limit) => client.unsubscribe(windowOf(limit))),
-                Effect.ignore
-              )
-            );
-            // A resize retargets the observation (which rewrites the engine's entry
-            // for the held window in place), holds the new window, then releases the
-            // old one at once: its engine entry is already gone, so an idle hold
-            // would keep a ledger entry with nothing behind it.
-            const serial = Semaphore.makeUnsafe(1);
-            const resize = (limit: number) =>
-              Semaphore.withPermit(
-                serial,
-                Effect.gen(function* () {
-                  const previous = yield* Ref.get(held);
-                  if (limit === previous) return;
-                  yield* opened.retarget({ limit });
-                  yield* client.subscribe(windowOf(limit));
-                  yield* Ref.set(held, limit);
-                  yield* client.unsubscribe(windowOf(previous), { idleTimeToLive: 0 });
-                })
-              ).pipe(Effect.ignore);
-            retargetHandle = {
-              baseKey: key,
-              retarget: (limit) => {
-                runtime.runFork(resize(limit));
-              },
-            };
-            // Defensive: `pages` is always freshly reset to 1 by the base-key
-            // effect above before this thunk re-runs, but this keeps the
-            // observation correct even if that ordering ever changes.
-            if (pages > 1) retargetHandle.retarget(pages * pageSize);
-            return withTotal(
-              opened.rows.pipe(Stream.map((rows) => rows.map((row) => ({ ...row, related: {} }))))
-            );
-          })
+          Effect.map(pagingOf(key), (paging) =>
+            Paging.observe(client, paging, {
+              read: value,
+              root: Query.plan(client.nodes, { ...value, first: pageSize }).root,
+              pageSize,
+              decode: Effect.succeed,
+            })
+          )
+        ).pipe(
+          Stream.tap((window) =>
+            Effect.sync(() => {
+              held = window.pages;
+              total = window.total;
+              // A failed widen is the only change to the page count the
+              // paging state makes itself.
+              const fallback = window.state.failure;
+              if (fallback !== undefined && fallback !== mirrored) {
+                mirrored = fallback;
+                failure = fallback;
+                pages = window.state.pages;
+              }
+            })
+          ),
+          // SAFETY: the rows are the read's root rows, typed by the graph
+          // the read is checked against, as `useQuery`'s are.
+          Stream.map((window) => window.rows as ResolvedRows<R>)
         );
     },
     options
@@ -784,21 +720,19 @@ export const useConnection = <const R extends Query.Read>(
   const widenTo = (nextPages: number) => {
     failure = undefined;
     pages = nextPages;
-    const handle = retargetHandle;
-    if (handle !== undefined && handle.baseKey === baseKey) handle.retarget(pages * pageSize);
+    const paging = current;
+    if (paging !== undefined && paging.key === baseKey) {
+      runtime.runFork(Paging.setPages(paging.paging, nextPages));
+    }
   };
 
-  // Whether another page may exist: the window is saturated, and does not
-  // hold exactly the reported total. More rows than the total means rows the
-  // server has not confirmed yet, which says nothing about the end.
-  const hasMore = () => {
-    const held = rows().length;
-    return held >= pages * pageSize && held !== total;
-  };
+  const hasMore = () => Paging.hasMore({ rows: rows(), pages, total }, pageSize);
+
+  const loading = () => AsyncResult.isWaiting(windowed.current) || held !== pages;
 
   const more = (): More => {
     if (failure !== undefined) return { _tag: "Failed", error: failure.error };
-    if (AsyncResult.isWaiting(windowed.current)) return LOADING;
+    if (loading()) return LOADING;
     return hasMore() ? AVAILABLE : END;
   };
 
@@ -822,10 +756,10 @@ export const useConnection = <const R extends Query.Read>(
       return hasMore();
     },
     get loading() {
-      return AsyncResult.isWaiting(windowed.current);
+      return loading();
     },
     loadMore: () => {
-      if (failure !== undefined || (!AsyncResult.isWaiting(windowed.current) && hasMore())) {
+      if (failure !== undefined || (!loading() && hasMore())) {
         widenTo(pages + 1);
       }
     },
