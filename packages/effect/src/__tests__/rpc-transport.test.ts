@@ -8,7 +8,10 @@ import * as Effect from "effect/Effect";
 import * as P from "effect/Predicate";
 import * as Defined from "../Defined.js";
 import { TestFailure } from "./test-failure.js";
+import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Queue from "effect/Queue";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -119,6 +122,29 @@ const makeEngine = (name: string, schemaVersion?: string) =>
   });
 
 const allTodos = Subset.make({ collection: "todos" });
+
+/**
+ * Answer the RPC HTTP carrier's requests with `fetch` for the scope. A `FetchHttpClient.Fetch`
+ * provided around a test does not reach the protocol's request fiber, and the reference's default
+ * keeps the first global fetch it reads, so the global is swapped for one that calls whichever
+ * fetch the running test set.
+ */
+let currentFetch: typeof globalThis.fetch = globalThis.fetch;
+const delegatingFetch: typeof globalThis.fetch = (input, init) => currentFetch(input, init);
+const useFetch = (fetch: typeof globalThis.fetch) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const original = { global: globalThis.fetch, current: currentFetch };
+      globalThis.fetch = delegatingFetch;
+      currentFetch = fetch;
+      return original;
+    }),
+    (original) =>
+      Effect.sync(() => {
+        globalThis.fetch = original.global;
+        currentFetch = original.current;
+      })
+  );
 
 describe("RpcTransport", () => {
   layer(serverLayer)((scoped) => {
@@ -266,19 +292,7 @@ describe("RpcTransport", () => {
           sent.push([...new Headers(init?.headers).keys()]);
           return Promise.resolve(new Response(null, { status: 503 }));
         };
-        // Swap the global: a `FetchHttpClient.Fetch` provided around this test
-        // does not reach the RPC protocol's request fiber.
-        yield* Effect.acquireRelease(
-          Effect.sync(() => {
-            const original = globalThis.fetch;
-            globalThis.fetch = fetch;
-            return original;
-          }),
-          (original) =>
-            Effect.sync(() => {
-              globalThis.fetch = original;
-            })
-        );
+        yield* useFetch(fetch);
         const transport = yield* RpcTransport.fromOrigin({
           origin: "http://127.0.0.1:9",
           clientGroupId: ClientGroupId.make("group-origin"),
@@ -291,6 +305,45 @@ describe("RpcTransport", () => {
         expect(sent.length).toBeGreaterThan(0);
         expect(sent.flat()).not.toContain("b3");
         expect(sent.flat()).not.toContain("traceparent");
+      }).pipe(Effect.scoped)
+    );
+
+    scoped.effect("fromOrigin's HTTP carrier fails a call the server never answers", () =>
+      Effect.gen(function* () {
+        const called = yield* Deferred.make<void>();
+        // Hangs until the transport aborts the request.
+        const hung: typeof globalThis.fetch = (_input, init) => {
+          Deferred.doneUnsafe(called, Exit.void);
+          return new Promise((_, reject) =>
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+          );
+        };
+        yield* useFetch(hung);
+        const transport = yield* RpcTransport.fromOrigin({
+          origin: "http://127.0.0.1:9",
+          clientGroupId: ClientGroupId.make("group-origin"),
+          fallback: { restoreAfter: "1 minute", primaryTimeout: "1 second" },
+          requestTimeout: "5 seconds",
+        });
+        const fiber = yield* transport
+          .pull({ clientGroupId: ClientGroupId.make("group-origin"), subscriptions: [] })
+          .pipe(Effect.flip, Effect.forkChild);
+        // Nothing answers the WebSocket: step the clock past its budget, in real-time
+        // ticks so the steps also land after the call has started, until the pull
+        // falls to HTTP.
+        yield* Effect.raceFirst(
+          Deferred.await(called),
+          Effect.forever(
+            Effect.andThen(
+              TestClock.adjust("1 second"),
+              TestClock.withLive(Effect.sleep("10 millis"))
+            )
+          )
+        );
+        yield* TestClock.adjust("5 seconds");
+        const failure = yield* Fiber.join(fiber);
+        expect(failure).toBeInstanceOf(TransportError);
+        expect(failure.message).toBe("the sync HTTP pull timed out after 5s");
       }).pipe(Effect.scoped)
     );
   });

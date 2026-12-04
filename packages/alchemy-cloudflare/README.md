@@ -52,12 +52,15 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   what the outage missed. It pings the room every `pingInterval` (default 5
   seconds) and drops a socket silent past `pingTimeout`, so a half-open
   connection re-dials rather than reading `connected`. `headers` reach the HTTP
-  calls only: the socket authenticates by cookie.
+  calls only: the socket authenticates by cookie. A push, pull or read the room
+  doesn't answer within `requestTimeout` (default 30 seconds) fails with a
+  `TransportError`.
 - **`BindingTransport`** — the same protocol over a **service binding**
   (`env.API.fetch`), for the two-Worker shape where the Worker rendering the
   page is not the Worker holding the backend. It forwards the inbound cookie
   and origin, so the bound Worker resolves the same caller — and therefore the
-  same room — that the browser will reach on its own first pull.
+  same room — that the browser will reach on its own first pull. Its calls
+  take the same `requestTimeout`.
 
 ## Install
 

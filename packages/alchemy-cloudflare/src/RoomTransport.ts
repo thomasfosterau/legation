@@ -35,7 +35,7 @@ import {
   type VersionNotSupportedError,
 } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
-import { post } from "./internal/JsonPost.js";
+import { post, requestTimeout } from "./internal/JsonPost.js";
 import { pingFrame, pongFrame, routes } from "./RoomProtocol.js";
 
 /** Options for {@link make}. */
@@ -71,6 +71,12 @@ export interface MakeOptions {
    * so a dead connection is noticed within two intervals.
    */
   readonly pingTimeout?: Duration.Input;
+  /**
+   * How long one push, pull or read may take, from sending the request to
+   * decoding its answer, before it fails with a `TransportError`. It does not
+   * bound the poke socket. Default 30 seconds.
+   */
+  readonly requestTimeout?: Duration.Input;
 }
 
 /**
@@ -154,7 +160,12 @@ const watchLiveness = Effect.fnUntraced(function* (
  * pull and read never wait on the socket, so a socket outage only delays pokes.
  */
 export const make = (options: MakeOptions): RoomClientTransport => {
-  const target = { base: options.url, headers: options.headers ?? {}, label: "room" };
+  const target = {
+    base: options.url,
+    headers: options.headers ?? {},
+    label: "room",
+    timeout: requestTimeout(options.requestTimeout),
+  };
   const socketUrl = `${options.url.replace(/^http/, "ws")}${routes.socket}`;
   const reconnect =
     options.reconnect ??

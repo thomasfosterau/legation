@@ -40,6 +40,12 @@ const recordingFetch =
     return respond();
   };
 
+/** A fetch that hangs until the transport aborts the request. */
+const hung: typeof globalThis.fetch = (_input, init) =>
+  new Promise((_, reject) =>
+    init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+  );
+
 const transport = RoomTransport.make({
   url: "https://rooms.example.com/sync",
   headers: { authorization: "Bearer session" },
@@ -102,6 +108,26 @@ describe("RoomTransport HTTP", () => {
       }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
       expect(error).toBeInstanceOf(TransportError);
       expect(error.message).toBe("room /read answer is invalid");
+    })
+  );
+
+  it.effect("a request the room never answers fails as a TransportError after the bound", () =>
+    Effect.gen(function* () {
+      const bounded = RoomTransport.make({
+        url: "https://rooms.example.com/sync",
+        requestTimeout: "5 seconds",
+      });
+      const fiber = yield* bounded
+        .push({ clientGroupId: Protocol.ClientGroupId.make("g1"), mutations: [] })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, hung), Effect.flip, Effect.forkChild);
+      yield* settle;
+      yield* TestClock.adjust("4 seconds");
+      yield* settle;
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 second");
+      const error = yield* Fiber.join(fiber);
+      expect(error).toBeInstanceOf(TransportError);
+      expect(error.message).toBe("room /push timed out after 5s");
     })
   );
 });

@@ -36,11 +36,12 @@
  * latency optimization for a long-lived client.
  */
 
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { Transport } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
-import { post } from "./internal/JsonPost.js";
+import { post, requestTimeout } from "./internal/JsonPost.js";
 import { routes } from "./RoomProtocol.js";
 
 /**
@@ -75,6 +76,12 @@ export interface MakeOptions {
   readonly path?: string;
   /** Extra headers attached to every call (e.g. an internal service token). */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * How long one push, pull or read may take, from calling the binding to
+   * decoding its answer, before it fails with a `TransportError`. Default 30
+   * seconds.
+   */
+  readonly requestTimeout?: Duration.Input;
 }
 
 /** The headers a binding call carries over from the inbound request. */
@@ -103,6 +110,7 @@ export const make = (options: MakeOptions): Transport.ClientTransport => {
     // Effect's Fetch client calls `fetch(url, init)`; a binding takes one `Request`.
     fetch: (...args: Parameters<typeof globalThis.fetch>) =>
       options.binding.fetch(new Request(...args)),
+    timeout: requestTimeout(options.requestTimeout),
   };
 
   return {
