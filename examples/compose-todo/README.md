@@ -1,6 +1,6 @@
 # legation · Compose todo (prototype)
 
-A Compose Multiplatform desktop todo app on [`packages/kotlin`](../../packages/kotlin), syncing with [`examples/native-server`](../native-server): optimistic writes, a persisted replica and journal, live filtered lists, an offline switch and the pending journal on screen.
+A Compose Multiplatform desktop todo app on [`clients/kotlin`](../../clients/kotlin), syncing with [`examples/native-server`](../native-server): optimistic writes, a persisted replica and journal, live filtered lists, an offline switch and the pending journal on screen.
 
 ```sh
 pnpm --filter legation-native-server start     # the sync server, :8787

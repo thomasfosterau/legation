@@ -1,6 +1,6 @@
-# packages/kotlin — legation-kotlin (prototype)
+# clients/kotlin — legation-kotlin (prototype)
 
-A Gradle build, not a pnpm package: nothing in the JavaScript toolchain (`vp`, fallow, changesets) sees it. Read [docs/native-clients.md](../../docs/native-clients.md) first.
+A Gradle build, not a pnpm package, so it lives outside `packages/`, whose every directory the scripts treat as an npm package: nothing in the JavaScript toolchain (`vp`, fallow, changesets) sees it. Read [docs/native-clients.md](../../docs/native-clients.md) first.
 
 - The wire types in `Protocol.kt` and `Subset.kt` mirror `packages/effect/src/Protocol.ts`, `Subset.ts` and `Predicate.ts`; change them together, and keep the local predicate evaluation and order identical to `Predicate.evaluate` and `Subset.comparator`.
 - Mutator bodies re-run on every rebase: deterministic and idempotent.

@@ -14,9 +14,9 @@ dependencyResolutionManagement {
         google()
     }
     versionCatalogs {
-        create("libs") { from(files("../../packages/kotlin/gradle/libs.versions.toml")) }
+        create("libs") { from(files("../../clients/kotlin/gradle/libs.versions.toml")) }
     }
 }
 
 // The Kotlin client, built from source.
-includeBuild("../../packages/kotlin")
+includeBuild("../../clients/kotlin")
