@@ -93,6 +93,12 @@
       "@thomasfosterau/legation-auth/ReadScopes": ["./packages/auth/src/ReadScopes.ts"],
       "@thomasfosterau/legation-auth/Resolver": ["./packages/auth/src/Resolver.ts"],
       "@thomasfosterau/legation-auth/client": ["./packages/auth/src/client.ts"],
+      "@thomasfosterau/legation-effect-ui": ["./packages/effect-ui/src/index.ts"],
+      "@thomasfosterau/legation-effect-ui/HostSignals": ["./packages/effect-ui/src/HostSignals.ts"],
+      "@thomasfosterau/legation-effect-ui/MutationCommand": [
+        "./packages/effect-ui/src/MutationCommand.ts"
+      ],
+      "@thomasfosterau/legation-effect-ui/StreamQuery": ["./packages/effect-ui/src/StreamQuery.ts"],
       "@thomasfosterau/legation-jsonapi": ["./packages/jsonapi/src/index.ts"],
       "@thomasfosterau/legation-jsonapi/JsonApiSchema": ["./packages/jsonapi/src/schema.ts"],
       "@thomasfosterau/legation-jsonapi/CollectionLoader": [

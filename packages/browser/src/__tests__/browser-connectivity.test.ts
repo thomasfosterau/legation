@@ -127,6 +127,27 @@ const count = (counter: Ref.Ref<number>) => Ref.update(counter, (n) => n + 1);
 const atLeast = (counter: Ref.Ref<number>, n: number) =>
   Effect.map(Ref.get(counter), (value) => value >= n);
 
+// A host signal of Effect UI's shape (`Query.makeSignal`), notifying only on a change.
+const settableSignal = (initial: boolean) => {
+  let value = initial;
+  let listeners: ReadonlyArray<(value: boolean) => void> = [];
+  return {
+    get: () => value,
+    subscribe: (listener: (value: boolean) => void) => {
+      listeners = [...listeners, listener];
+      return () => {
+        listeners = listeners.filter((other) => other !== listener);
+      };
+    },
+    set: (next: boolean) => {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((listener) => listener(next));
+    },
+    listeners: () => listeners.length,
+  };
+};
+
 describe("BrowserConnectivity", () => {
   it.effect("online/offline drives status; reconnect triggers push+pull; focus triggers pull", () =>
     Effect.gen(function* () {
@@ -401,6 +422,56 @@ describe("BrowserConnectivity", () => {
         document.dispatchEvent(new Event("visibilitychange"));
         yield* advanceUntil(Effect.map(Ref.get(pokes), Arr.isReadonlyArrayNonEmpty));
         yield* TestClock.adjust(Duration.millis(10));
+        expect(yield* Ref.get(pokes)).toEqual([{ reason: "visibilitychange" }]);
+      })
+    )
+  );
+
+  it.effect("a host's online signal replaces the navigator's, and is followed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const online = settableSignal(false);
+        const connectivity = yield* BrowserConnectivity.withBrowserConnectivity(
+          {
+            ...Transport.offline,
+            status: Effect.succeed("connected"),
+            statusChanges: Stream.make("connected"),
+          },
+          { online }
+        );
+        expect(yield* connectivity.status).toBe("disconnected");
+        // The navigator's events no longer reach the status.
+        window.dispatchEvent(new Event("online"));
+        yield* TestClock.adjust(Duration.millis(10));
+        expect(yield* connectivity.status).toBe("disconnected");
+        online.set(true);
+        yield* advanceUntil(Effect.map(connectivity.status, (status) => status === "connected"));
+        expect(online.listeners()).toBe(1);
+      })
+    )
+  );
+
+  it.effect("each change of a host's visible signal to true is one poke", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const visible = settableSignal(true);
+        const connectivity = yield* BrowserConnectivity.withBrowserConnectivity(
+          { ...Transport.offline, pokes: Stream.never },
+          { visible }
+        );
+        const pokes = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        yield* connectivity.pokes.pipe(
+          Stream.runForEach((poke) => Ref.update(pokes, (all) => [...all, poke])),
+          Effect.forkScoped
+        );
+        yield* TestClock.adjust(Duration.millis(10));
+        // Its value when the pokes are first read is not a return.
+        expect(yield* Ref.get(pokes)).toEqual([]);
+        visible.set(false);
+        yield* TestClock.adjust(Duration.millis(10));
+        expect(yield* Ref.get(pokes)).toEqual([]);
+        visible.set(true);
+        yield* advanceUntil(Effect.map(Ref.get(pokes), Arr.isReadonlyArrayNonEmpty));
         expect(yield* Ref.get(pokes)).toEqual([{ reason: "visibilitychange" }]);
       })
     )

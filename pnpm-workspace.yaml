@@ -95,6 +95,10 @@ catalogs:
   auth-peers:
     effect: ^4.1.5
     "@thomasfosterau/effect-auth": ^0.8.0
+  # legation-effect-ui: `effect/ui` first ships in effect 4.2.0, and is
+  # unstable (it may change in a minor), so the floor is held to 4.2.x.
+  ui-peers:
+    effect: ~4.2.0
   # legation-jsonapi: effect-jsonapi 0.22.x peers `effect ^4.1.0`.
   jsonapi-peers:
     effect: ^4.1.0

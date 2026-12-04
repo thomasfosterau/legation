@@ -21,6 +21,7 @@ const packages = [
   "auth",
   "browser",
   "devtools",
+  "effect-ui",
   "jsonapi",
   "svelte",
 ] as const;
@@ -125,6 +126,12 @@ const alias = {
   "@thomasfosterau/legation-auth/ReadScopes": source("packages/auth/src/ReadScopes.ts"),
   "@thomasfosterau/legation-auth/Resolver": source("packages/auth/src/Resolver.ts"),
   "@thomasfosterau/legation-auth": source("packages/auth/src/index.ts"),
+  "@thomasfosterau/legation-effect-ui/HostSignals": source("packages/effect-ui/src/HostSignals.ts"),
+  "@thomasfosterau/legation-effect-ui/MutationCommand": source(
+    "packages/effect-ui/src/MutationCommand.ts"
+  ),
+  "@thomasfosterau/legation-effect-ui/StreamQuery": source("packages/effect-ui/src/StreamQuery.ts"),
+  "@thomasfosterau/legation-effect-ui": source("packages/effect-ui/src/index.ts"),
   "@thomasfosterau/legation-jsonapi/JsonApiSchema": source("packages/jsonapi/src/schema.ts"),
   "@thomasfosterau/legation-jsonapi/CollectionLoader": source(
     "packages/jsonapi/src/CollectionLoader.ts"
@@ -532,6 +539,7 @@ export default defineConfig({
           "@thomasfosterau/legation-jsonapi#docgen",
           "@thomasfosterau/legation-alchemy-cloudflare#docgen",
           "@thomasfosterau/legation-auth#docgen",
+          "@thomasfosterau/legation-effect-ui#docgen",
           "@thomasfosterau/legation-svelte#docgen",
           "@thomasfosterau/legation-devtools#docgen",
         ],
@@ -693,6 +701,7 @@ export default defineConfig({
             "packages/svelte/src/__tests__/**",
             "packages/alchemy-cloudflare/src/__tests__/**",
             "packages/auth/src/__tests__/**",
+            "packages/effect-ui/src/__tests__/**",
             "packages/jsonapi/src/__tests__/**",
           ],
           // A bench runs in its package's project only, not once per project.
@@ -703,6 +712,7 @@ export default defineConfig({
               "packages/svelte/**",
               "packages/alchemy-cloudflare/**",
               "packages/auth/**",
+              "packages/effect-ui/**",
               "packages/jsonapi/**",
             ],
           },
@@ -755,6 +765,18 @@ export default defineConfig({
           environment: "node",
           include: ["packages/auth/src/**/*.test.ts", "examples/audience/tests/**/*.test.ts"],
           benchmark: { include: ["packages/auth/src/**/*.bench.ts"] },
+        },
+      },
+      {
+        // The Effect UI adapter's suite, apart for the same reason: its
+        // `effect` floor is `catalogs.ui-peers` (4.2.0, where `effect/ui`
+        // first ships), so the core floor must not select it.
+        extends: true,
+        test: {
+          name: "effect-ui",
+          environment: "node",
+          include: ["packages/effect-ui/src/**/*.test.ts"],
+          benchmark: { include: ["packages/effect-ui/src/**/*.bench.ts"] },
         },
       },
       {
