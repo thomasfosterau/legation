@@ -63,6 +63,7 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 - `values` is a list of pokes; a poke's content means nothing, only "pull soon". `reason` arrives as `null`.
 - `Ping` / `Pong` are liveness. When the socket drops, reconnect with backoff and pull once, since pokes may have been missed.
 - Push and pull may also go over the WebSocket with their own ids; the prototypes use HTTP for them.
+- Where a platform has no WebSocket client (Swift's `URLSession` on Linux), the pokes request also works as an HTTP `POST /sync`: the response streams one `Chunk` line per poke and needs no `Ack`. The server sends no response headers until the first poke, so that carrier cannot report "connected".
 
 ## Push
 
@@ -74,7 +75,8 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 - `createdAt` is client wall-clock milliseconds, informational. `schemaVersion` (a string) is optional on push, pull and read.
 - A push acknowledges but does not confirm: keep the entries in the journal, and the overlay, until a pull's `lastMutationIds` covers them, since the patch carrying their effects comes with that pull.
 - `rejected` (optional) lists `{clientId, mutationId, reason}` the server's handler refused permanently: the ids are acknowledged and their effects never applied.
-- Args the server's schema refuses fail the **whole push** with a `SyncRpcError` ("Invalid args for mutator …"), not a rejection; the journal is stuck behind that entry. Validate args on the client against the same schema.
+- An id at or below the server's ledger is skipped silently; a gap (`got 3, expected 2`) fails the whole push.
+- Args the server's schema refuses, or an unknown mutator, fail the **whole push** with a `SyncRpcError` ("Invalid args for mutator …"), not a rejection; the journal is stuck behind that entry. Validate args on the client against the same schema.
 
 ## Pull
 
@@ -101,7 +103,7 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 }
 ```
 
-`where` is ADR-0028's grammar: `True`; `Compare {op: eq|ne|gt|gte|lt|lte, field, value}`; `In` / `NotIn {field, values}`; `IsNull {field, negated?}`; `And` / `Or {predicates}`; `Not {predicate}`. Literals are string, number, boolean or `null`. The server refuses a field the node did not declare filterable or sortable.
+`where` is ADR-0028's grammar: `True`; `Compare {op: eq|ne|gt|gte|lt|lte, field, value}`; `In` / `NotIn {field, values}`; `IsNull {field, negated?}`; `And` / `Or {predicates}`; `Not {predicate}`. Literals are string, number, boolean or `null`. `orderBy` is required even when empty: a subset without it fails the call with a `Die` (a decode failure), not a typed error. The server refuses a field the node did not declare filterable or sortable.
 
 Evaluating locally has to match `Predicate.evaluate` and `Subset.comparator`:
 
