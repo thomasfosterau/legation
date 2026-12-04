@@ -1,7 +1,6 @@
-using Legation.Examples;
 using Microsoft.UI.Xaml;
 
-namespace Legation.Todo.WinUI;
+namespace Legation.Examples.WinUI;
 
 /// <summary>
 /// Opens the replica (SQLite under LocalAppData) and starts syncing before the first frame,

@@ -1,11 +1,10 @@
 using Legation.Client;
-using Legation.Examples;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
 
-namespace Legation.Todo.WinUI;
+namespace Legation.Examples.WinUI;
 
 /// <summary>
 /// The todo list over a <see cref="LiveQuery{T}"/>: every write is an optimistic mutation that
