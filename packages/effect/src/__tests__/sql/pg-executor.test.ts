@@ -30,7 +30,7 @@ import { ClientGroupId, MutationId, RowId } from "../../Protocol.js";
 const databaseUrl = Env.databaseUrl;
 const context = { clientGroupId: ClientGroupId.make("g") };
 
-const DROP_TABLES = `DROP TABLE IF EXISTS pgx_projects, pgx_todos, pgx_big, pgx_sync_mutations`;
+const DROP_TABLES = `DROP TABLE IF EXISTS pgx_projects, pgx_todos, pgx_big, pgx_levels, pgx_sync_mutations`;
 
 const DDL: ReadonlyArray<string> = [
   DROP_TABLES,
@@ -42,6 +42,7 @@ const DDL: ReadonlyArray<string> = [
     PRIMARY KEY (client_group_id, client_id)
   )`,
   `INSERT INTO pgx_projects (id, archived) VALUES ('p1', false), ('p2', true)`,
+  `CREATE TABLE pgx_levels (id TEXT COLLATE "C" PRIMARY KEY)`,
   `CREATE TABLE pgx_big (id BIGINT PRIMARY KEY, version BIGINT NOT NULL, rank BIGINT)`,
   `INSERT INTO pgx_big (id, version, rank) VALUES (1, 5, 9007199254740993), (9007199254740993, 9007199254740995, 2)`,
   `INSERT INTO pgx_todos (id, project_id, done) VALUES ('t1', 'p1', false), ('t2', 'p1', true), ('t3', 'p2', false)`,
@@ -70,9 +71,15 @@ const counting = (
     Ref.update(counts, (c) => ({ ...c, transactions: c.transactions + 1 })).pipe(
       Effect.andThen(executor.transaction(effect))
     ),
+  serializableTransaction: (effect) =>
+    Ref.update(counts, (c) => ({ ...c, transactions: c.transactions + 1 })).pipe(
+      Effect.andThen(defined(executor.serializableTransaction)(effect))
+    ),
 });
 
 const setDone = Mutator.make("todo/done", Schema.Struct({ id: Schema.String }));
+// Records the isolation level its own transaction runs at, as a `pgx_levels` row.
+const isolation = Mutator.make("isolation/record", Schema.Struct({}));
 
 const backendOver = (executor: SqlBackend.SqlExecutor) =>
   SqlBackend.make({
@@ -82,8 +89,12 @@ const backendOver = (executor: SqlBackend.SqlExecutor) =>
       projects: { table: "pgx_projects", kinds: { archived: "boolean" } },
       todos: { table: "pgx_todos", kinds: { project_id: "text", done: "boolean" } },
       big: { table: "pgx_big", versionColumn: "version", kinds: { rank: "integer" } },
+      levels: { table: "pgx_levels" },
     },
-    mutators: Mutator.registry([{ mutator: setDone, local: () => Effect.void }]).mutators,
+    mutators: Mutator.registry([
+      { mutator: setDone, local: () => Effect.void },
+      { mutator: isolation, local: () => Effect.void },
+    ]).mutators,
     handlers: {
       [setDone.name]: (raw, tx) =>
         Effect.gen(function* () {
@@ -91,6 +102,13 @@ const backendOver = (executor: SqlBackend.SqlExecutor) =>
           yield* tx.run({ text: `UPDATE pgx_todos SET done = true WHERE id = $1`, params: [id] });
           return [{ collection: "todos", ids: [RowId.make(id)] }];
         }),
+      [isolation.name]: (_raw, tx) =>
+        tx
+          .run({
+            text: `INSERT INTO pgx_levels (id) VALUES (current_setting('transaction_isolation'))`,
+            params: [],
+          })
+          .pipe(Effect.as([])),
     },
     mutationsTable: "pgx_sync_mutations",
   });
@@ -258,6 +276,8 @@ describePostgres("PgExecutor round trips", () => {
           createdAt: 0,
         }));
         yield* backend.applyMutations(context, batch);
+        // One transaction; its statements are the claims, the writes and the
+        // bumps, with no `SET TRANSACTION`: SERIALIZABLE comes with its `BEGIN`.
         expect((yield* Ref.get(counts)).transactions).toBe(1);
         expect(yield* backend.lastMutationIds(context)).toEqual({ c1: 2 });
         const done = yield* backend.evaluate(
@@ -267,5 +287,46 @@ describePostgres("PgExecutor round trips", () => {
         expect(done.map((entry) => entry.id).toSorted()).toEqual(["t1", "t2", "t3"]);
       })
     )
+  );
+
+  it.live("a push's transaction runs at SERIALIZABLE, begun at that level", () =>
+    withCounted(databaseUrl ?? "", (backend) =>
+      Effect.gen(function* () {
+        yield* backend.applyMutations(context, [
+          {
+            clientId: "c1",
+            mutationId: MutationId.make(1),
+            mutator: isolation.name,
+            args: {},
+            createdAt: 0,
+          },
+        ]);
+        const rows = yield* backend.evaluate(context, Subset.make({ collection: "levels" }));
+        expect(rows.map((entry) => entry.id)).toEqual(["serializable"]);
+      })
+    )
+  );
+
+  it.live(
+    "serializableTransaction is SERIALIZABLE from its first statement, and refuses to nest",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const built = yield* Layer.build(
+            PgClient.layer({ url: Redacted.make(databaseUrl ?? ""), maxConnections: 2 })
+          );
+          const executor = PgExecutor.make(Context.get(built, SqlClient));
+          const serializable = defined(executor.serializableTransaction);
+          const level = executor.query({
+            text: `SELECT current_setting('transaction_isolation') AS level`,
+            params: [],
+          });
+          expect(yield* serializable(level)).toEqual([{ level: "serializable" }]);
+          // The client's own `BEGIN` again for a plain transaction.
+          expect(yield* executor.transaction(level)).toEqual([{ level: "read committed" }]);
+          const nested = yield* Effect.flip(executor.transaction(serializable(level)));
+          expect(nested.message).toContain("SERIALIZABLE isolation could not be set");
+        })
+      ).pipe(Effect.orDie)
   );
 });

@@ -12,7 +12,7 @@ npm install @thomasfosterau/legation effect
 
 ## Effect version
 
-Peers `effect ^4.0.0`. Tested against `4.1.2` (the version CI pins) and `4.0.0` (the floor; checked by hand, not in CI, before 1.0). Install one copy of `effect` in your app: two copies break `Context` identity.
+Peers `effect ^4.0.6`. Tested against `4.1.2` (the version CI pins) and `4.0.6` (the floor; checked by hand, not in CI, before 1.0). Install one copy of `effect` in your app: two copies break `Context` identity.
 
 ## Usage
 
@@ -336,9 +336,10 @@ PostgreSQL it is refused with a transient `BackendError`, and its retry lists it
 > READ COMMITTED, and a lost update across client groups goes unreported.
 > A hand-written dialect without a `serializable` statement also gets no
 > isolation statement, so its executor must provide the isolation itself. The
-> executor's `transaction` must also open a top-level transaction, not a savepoint
-> nested in another: PostgreSQL refuses `SET TRANSACTION` there, and the batch
-> fails with a `BackendError` instead of running weaker.
+> push's transaction must also be top-level, not a savepoint nested in another:
+> `PgExecutor` refuses to nest it (as PostgreSQL refuses `SET TRANSACTION` there
+> for an executor that sends one), and the batch fails with a `BackendError`
+> instead of running weaker.
 
 ### PostgreSQL
 
@@ -373,11 +374,12 @@ What the executor guarantees:
 - **Each push is one transaction.** `transaction` is the client's
   `withTransaction`: one `BEGIN … COMMIT` on one connection, so a batch's
   mutation-id claims commit together with its handlers' writes, and a failure
-  rolls back both. `Sql.postgres` runs the transaction at `SERIALIZABLE`; a
-  handler whose reads went stale is refused (SQLSTATE 40001) with a
-  `BackendError`, and the client retries. Don't run the backend inside an outer
-  `withTransaction`: that makes the batch a savepoint, where PostgreSQL refuses
-  `SET TRANSACTION`, and the push fails.
+  rolls back both. With `Sql.postgres` a push begins with `BEGIN ISOLATION
+  LEVEL SERIALIZABLE` (through `SqlClient.BeginTransaction`, so no separate
+  `SET TRANSACTION` round trip); a handler whose reads went stale is refused
+  (SQLSTATE 40001) with a `BackendError`, and the client retries. Don't run the
+  backend inside an outer `withTransaction` of the same client: the batch would
+  be a savepoint at the outer transaction's level, so the push fails instead.
 - **Statements run unprepared.** Nothing depends on a named prepared statement
   surviving from one query to the next, which a transaction-mode pooler does
   not promise.
@@ -433,8 +435,8 @@ connection string: a Worker cannot reuse one request's connection in another.
 `SqlBackend` for one request, and the server runs it once per push, pull and
 read, so a push's transaction is on the one client it opened.
 Hyperdrive pools in transaction mode, so a transaction stays on one origin
-connection and the `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` that
-`Sql.postgres` issues first is honoured: Backend guarantee 1 holds through it.
+connection and the `BEGIN ISOLATION LEVEL SERIALIZABLE` that `PgExecutor`
+opens it with is honoured: Backend guarantee 1 holds through it.
 Its query caching does not: it serves read-only queries outside a transaction
 from cache, without invalidating them on a write, and `evaluate` and `getRows`
 run outside one. Use a Hyperdrive configuration with caching disabled for the

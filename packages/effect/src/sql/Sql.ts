@@ -94,7 +94,9 @@ export interface Dialect {
   readonly greatest: (left: string, right: string) => string;
   /**
    * The statement that makes the transaction it runs in SERIALIZABLE, run first
-   * in each `applyMutations` transaction. It must be the transaction's first
+   * in each `applyMutations` transaction. Its presence asks for SERIALIZABLE: an
+   * executor with `serializableTransaction` (`PgExecutor`) starts the transaction
+   * at that level instead and does not run it. It must be the transaction's first
    * statement in a top-level transaction: a nested one refuses it, and the batch
    * then fails. Absent on a dialect whose writers already serialise (SQLite takes
    * its write lock with `BEGIN IMMEDIATE`); a hand-written dialect without it gets

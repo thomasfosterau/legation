@@ -64,7 +64,7 @@ Dependabot groups the sets that must move together. It can't make the moves belo
 - **Effect**: move the literal `@effect/*` pins in `overrides` (transitive only, so not in the catalog) to the new version.
 - **Alchemy**: move `catalogs.alchemy-peers` with it, with a `minor` changeset.
 
-**Effect floors.** The catalog's `effect` is the dev pin; the published floors are `catalogs.peers` (`^4.0.0`) and the named `catalogs.*-peers`, raised only when a package's own dependency requires it (named in the catalog comment), with a `minor` changeset. CI doesn't test the floors before 1.0. To check one by hand: `node scripts/effect-floor.mjs point <catalog> && pnpm install --no-frozen-lockfile && FLOOR=<core|alchemy-cloudflare|auth|jsonapi> vp run ci:floor`, then restore `pnpm-workspace.yaml` and `pnpm-lock.yaml`.
+**Effect floors.** The catalog's `effect` is the dev pin; the published floors are `catalogs.peers` (`^4.0.6`) and the named `catalogs.*-peers`, raised only when a package's own dependency requires it (named in the catalog comment), with a `minor` changeset. CI doesn't test the floors before 1.0. To check one by hand: `node scripts/effect-floor.mjs point <catalog> && pnpm install --no-frozen-lockfile && FLOOR=<core|alchemy-cloudflare|auth|jsonapi> vp run ci:floor`, then restore `pnpm-workspace.yaml` and `pnpm-lock.yaml`.
 
 ## Adding a package
 

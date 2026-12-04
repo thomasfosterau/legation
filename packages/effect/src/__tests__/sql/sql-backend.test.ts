@@ -992,10 +992,14 @@ describe("SqlBackend watermark without transactions", () => {
 // Runs one applyMutations call and returns the statements it ran, in order, from
 // both `query` and `run`: an isolation statement after a read would not
 // isolate that read, so the order is what the test pins.
-const applyOnce = (dialect: Sql.Dialect, transactional: boolean) => {
+const applyOnce = (
+  dialect: Sql.Dialect,
+  transactional: boolean,
+  serializableTransaction?: SqlBackend.SqlExecutor["serializableTransaction"]
+) => {
   const mock = makeMock({ transactional });
   const statements: Array<string> = [];
-  const executor: SqlBackend.SqlExecutor = {
+  const recording: SqlBackend.SqlExecutor = {
     ...mock.executor,
     query: (fragment) =>
       Effect.sync(() => {
@@ -1010,6 +1014,8 @@ const applyOnce = (dialect: Sql.Dialect, transactional: boolean) => {
         Effect.andThen(/GREATEST\(/.test(fragment.text) ? Effect.void : mock.executor.run(fragment))
       ),
   };
+  const executor: SqlBackend.SqlExecutor =
+    serializableTransaction === undefined ? recording : { ...recording, serializableTransaction };
   const backend = SqlBackend.make({
     executor,
     tables,
@@ -1040,6 +1046,34 @@ describe("SqlBackend isolation statement", () => {
         expect(statements.length).toBeGreaterThan(1);
         expect(statements.filter((text) => text.startsWith("SET TRANSACTION"))).toHaveLength(1);
       })
+  );
+
+  it.effect(
+    "begins the transaction at SERIALIZABLE through an executor that can, with no SET TRANSACTION",
+    () =>
+      Effect.gen(function* () {
+        let begun = 0;
+        const statements = yield* applyOnce(Sql.postgres, true, (effect) =>
+          Effect.sync(() => {
+            begun += 1;
+          }).pipe(Effect.andThen(effect))
+        );
+        expect(begun).toBe(1);
+        expect(statements.length).toBeGreaterThan(0);
+        expect(statements.some((text) => /SET TRANSACTION|ISOLATION/.test(text))).toBe(false);
+      })
+  );
+
+  it.effect("ignores serializableTransaction on SQLite, whose dialect asks for no isolation", () =>
+    Effect.gen(function* () {
+      let begun = 0;
+      yield* applyOnce(Sql.sqlite, true, (effect) =>
+        Effect.sync(() => {
+          begun += 1;
+        }).pipe(Effect.andThen(effect))
+      );
+      expect(begun).toBe(0);
+    })
   );
 
   it.effect("runs no isolation statement on SQLite, which serialises its writers", () =>

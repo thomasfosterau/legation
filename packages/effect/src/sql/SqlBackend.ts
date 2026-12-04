@@ -46,13 +46,13 @@
  * - SQLite serialises transactions on its one connection, and the client takes
  *   the write lock with `BEGIN IMMEDIATE`, so a handler's reads and its writes
  *   never interleave with another group's transaction. It conforms.
- * - PostgreSQL runs each `applyMutations` transaction at SERIALIZABLE: the
+ * - PostgreSQL runs each `applyMutations` transaction at SERIALIZABLE:
+ *   `PgExecutor` begins it with `BEGIN ISOLATION LEVEL SERIALIZABLE`
+ *   (`SqlExecutor.serializableTransaction`); an executor without that runs the
  *   dialect's `serializable` statement (`SET TRANSACTION ISOLATION LEVEL
- *   SERIALIZABLE`) runs first, before any read. It must be the transaction's
- *   first statement in a top-level transaction: PostgreSQL refuses it inside a
- *   subtransaction (a nested `transaction`, which a savepoint runs), so
- *   `applyMutations` then fails with a `BackendError` rather than running at
- *   READ COMMITTED. A transaction that read a row another transaction changed
+ *   SERIALIZABLE`) first, before any read. Either way the transaction must be
+ *   top-level: a nested one (a savepoint) is refused, so `applyMutations` then
+ *   fails with a `BackendError` rather than running at READ COMMITTED. A transaction that read a row another transaction changed
  *   and committed first is refused at its write with SQLSTATE 40001, and rolls
  *   back. The executor reports that as a
  *   `BackendError`, which the client treats as transient and retries, and the
@@ -211,10 +211,11 @@ export type SqlRow = Record<string, unknown>;
  * database transaction whose reads a concurrent transaction cannot change under
  * them before it commits, so a handler never writes from a stale read. That is
  * SERIALIZABLE isolation, or an equivalent check, and the reference executors
- * meet it: SQLite serialises writers (`BEGIN IMMEDIATE`), and the PostgreSQL
- * dialect's `serializable` statement sets SERIALIZABLE on each transaction. On
+ * meet it: SQLite serialises writers (`BEGIN IMMEDIATE`), and on PostgreSQL
+ * each push runs in `serializableTransaction`, or, for an executor without it,
+ * the dialect's `serializable` statement sets SERIALIZABLE first. On
  * PostgreSQL that transaction must be top-level, not a nested one run as a
- * savepoint: the statement is refused there, and `applyMutations` fails with a
+ * savepoint: it is refused there, and `applyMutations` fails with a
  * `BackendError`. An executor whose database cannot do this does not conform. A
  * serialization failure (PostgreSQL SQLSTATE 40001 or 40P01) must surface as a
  * `BackendError`, so the client retries the batch; the D1 executor does not meet
@@ -232,6 +233,18 @@ export interface SqlExecutor {
    * `SqlBackendConfig`).
    */
   readonly transaction: <A, R>(
+    effect: Effect.Effect<A, BackendError, R>
+  ) => Effect.Effect<A, BackendError, R>;
+  /**
+   * Run an effect inside a top-level SERIALIZABLE transaction that the executor
+   * starts at that level itself (PostgreSQL's `BEGIN ISOLATION LEVEL
+   * SERIALIZABLE`), failing with a `BackendError` rather than nesting it in
+   * another transaction. Optional: when the dialect has a `serializable`
+   * statement, `applyMutations` uses this instead of `transaction` followed by
+   * that statement, saving a round trip. A wrapper that overrides `transaction`
+   * must override this too, or drop it.
+   */
+  readonly serializableTransaction?: <A, R>(
     effect: Effect.Effect<A, BackendError, R>
   ) => Effect.Effect<A, BackendError, R>;
   /**
@@ -1188,34 +1201,37 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // the snapshot SERIALIZABLE gives. An executor without transactions has
   // nothing to isolate, and SQLite has no such statement (its writers serialise).
   const serializable = transactional ? dialect.serializable : undefined;
+  const serializableTransaction = executor.serializableTransaction;
 
-  // The whole push is one executor transaction, with SERIALIZABLE set first
-  // where the dialect has it (and the executor has transactions).
+  // The whole push is one executor transaction at SERIALIZABLE where the dialect
+  // has it (and the executor has transactions): begun at that level by the
+  // executor when it can, otherwise with the dialect's statement first.
   const atomically = <A>(
     _context: Backend.SyncContext,
     effect: Effect.Effect<A, BackendError>
-  ): Effect.Effect<A, BackendError> =>
-    executor.transaction(
-      serializable === undefined
-        ? effect
-        : executor.run({ text: serializable, params: [] }).pipe(
-            // PostgreSQL refuses this statement inside a subtransaction (a nested
-            // transaction, which the executor runs as a savepoint) or after another
-            // statement. A refusal fails the batch: the batch must never run at READ
-            // COMMITTED without saying so. The client retries it.
-            Effect.mapError(
-              (cause) =>
-                new BackendError({
-                  message:
-                    "SERIALIZABLE isolation could not be set for this mutation batch. On PostgreSQL the " +
-                    "executor's transaction must be top-level, with this statement first: SET TRANSACTION " +
-                    "fails inside a nested transaction (a savepoint) or after another statement.",
-                  cause,
-                })
-            ),
-            Effect.andThen(effect)
-          )
+  ): Effect.Effect<A, BackendError> => {
+    if (serializable === undefined) return executor.transaction(effect);
+    if (serializableTransaction !== undefined) return serializableTransaction(effect);
+    return executor.transaction(
+      executor.run({ text: serializable, params: [] }).pipe(
+        // PostgreSQL refuses this statement inside a subtransaction (a nested
+        // transaction, which the executor runs as a savepoint) or after another
+        // statement. A refusal fails the batch: the batch must never run at READ
+        // COMMITTED without saying so. The client retries it.
+        Effect.mapError(
+          (cause) =>
+            new BackendError({
+              message:
+                "SERIALIZABLE isolation could not be set for this mutation batch. On PostgreSQL the " +
+                "executor's transaction must be top-level, with this statement first: SET TRANSACTION " +
+                "fails inside a nested transaction (a savepoint) or after another statement.",
+              cause,
+            })
+        ),
+        Effect.andThen(effect)
+      )
     );
+  };
 
   // `Backend.transaction` owns the ledger rules: order, replay and gap
   // classification, the bump with each outcome, and reporting. This store

@@ -78,8 +78,10 @@ catalog:
 # exact. `effect` is `^4.0.0` unless a package's own dependency requires more;
 # raising a floor is a `minor` changeset.
 catalogs:
+  # `PgExecutor` (`@thomasfosterau/legation/sql`) needs `SqlClient.BeginTransaction`,
+  # added in effect 4.0.6.
   peers:
-    effect: ^4.0.0
+    effect: ^4.0.6
     "@effect/platform-browser": ^4.0.0
     svelte: ">=5.40"
     "@sveltejs/kit": ^2.0.0 || ^3.0.0

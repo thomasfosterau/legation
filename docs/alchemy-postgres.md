@@ -155,12 +155,14 @@ caching", "Limits"), checked in November 2026:
   `withTransaction`) keeps a push's mutation-id claims and its handlers'
   writes atomic through Hyperdrive, and Backend guarantee 1 holds. Hyperdrive
   is not a D1-style `transactional: false` topology.
-- **`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` is honoured.** A `SET`
-  inside an explicit transaction takes effect for that transaction; the
-  connection is `RESET` when it returns to the pool. `Sql.postgres` issues it
-  as the transaction's first statement, so every push transaction is
-  serializable. Outside a transaction a `SET` lasts one query, so nothing the
-  backend relies on persists between statements.
+- **`BEGIN ISOLATION LEVEL SERIALIZABLE` is honoured.** `PgExecutor` opens
+  each push transaction with it, so every push transaction is serializable,
+  and the level ends with the transaction. (A hand-written executor without
+  `serializableTransaction` gets `SET TRANSACTION ISOLATION LEVEL
+  SERIALIZABLE` as its first statement instead, which is honoured the same way;
+  the connection is `RESET` when it returns to the pool.) Outside a
+  transaction a `SET` lasts one query, so nothing the backend relies on
+  persists between statements.
 - **Query caching can serve the sync server stale reads. Turn it off.**
   Caching is on by default (a 60 second `max_age`). Hyperdrive caches
   read-only queries that run outside a transaction and does not invalidate a
