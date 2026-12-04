@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/examples/">
+    <Project Path="examples/Legation.Todo.Cli/Legation.Todo.Cli.csproj" />
+    <Project Path="examples/Legation.Todo.Core/Legation.Todo.Core.csproj" />
+    <Project Path="examples/Legation.Todo.WinUI/Legation.Todo.WinUI.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Legation.Client/Legation.Client.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Legation.Client.Tests/Legation.Client.Tests.csproj" />
+  </Folder>
+</Solution>
