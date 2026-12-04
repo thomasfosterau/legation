@@ -21,14 +21,14 @@ catalog:
   # The Effect dev pin: `effect` and every `@effect/*` runtime package at one
   # version. `vp run ci:floor` (scripts/effect-floor.mjs) rewrites these
   # entries to a published floor.
-  effect: 4.1.5
+  effect: 4.2.0
   # Loaded by oxlint as a JS plugin: only its script-level rules run there.
   eslint-plugin-svelte: 3.24.1
-  "@effect/platform-browser": 4.1.5
-  "@effect/platform-node": 4.1.5
-  "@effect/sql-pg": 4.1.5
-  "@effect/sql-sqlite-node": 4.1.5
-  "@effect/vitest": 4.1.5
+  "@effect/platform-browser": 4.2.0
+  "@effect/platform-node": 4.2.0
+  "@effect/sql-pg": 4.2.0
+  "@effect/sql-sqlite-node": 4.2.0
+  "@effect/vitest": 4.2.0
   "@effect/language-service": ^0.87.3
   # `effect-tsgo patch` replaces the native `tsc` and vite-plus's oxlint /
   # tsrs with Effect-patched builds and fails `pnpm install` on versions it
@@ -106,8 +106,8 @@ overrides:
   # Transitive only (of `@effect/platform-node` and `@alchemy.run/cloudflare`),
   # so pinned here rather than in `catalog`: they stay off Dependabot's list
   # and move by hand with the Effect pin, keeping one Effect line in the lockfile.
-  "@effect/platform-node-shared": 4.1.5
-  "@effect/sql-d1": 4.1.5
+  "@effect/platform-node-shared": 4.2.0
+  "@effect/sql-d1": 4.2.0
   # `@effect/sql-d1` pins an exact release; one copy keeps `DurableObjectState` assignable.
   "@cloudflare/workers-types": "catalog:"
   # Transitive (of `eslint`, via `eslint-plugin-svelte`): 7.0.x has a critical
