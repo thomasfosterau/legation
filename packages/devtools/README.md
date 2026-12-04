@@ -88,6 +88,48 @@ const sessions = yield * Sessions.make();
 const handled = yield * sessions.handledBy(clientSession, push.seq);
 ```
 
+### Agents: MCP and WebMCP
+
+Coding agents can read and drive a running app through the same tools, as
+Effect UI's devtools MCP server does. Read tools: `list_sessions`,
+`list_entries` (by kind, collection or mutation), `get_entry`, `get_chain` (an
+entry's causes and effects, and the server entries that handled its push),
+`list_mutations`, `list_reads`, `get_rows`, `list_problems` and `wait` (for a pull, or for the journal to settle). Action tools, only with `actions: true` on
+both sides: `force_pull`, `force_push`, `set_offline` and `mutate`. Large
+results come back as an outline with a `path` to drill into.
+
+In development, the Vite plugin (in `./node`, which needs the optional peer
+`@effect/platform-node`) starts the devtools server on `127.0.0.1:4775` and
+tells the page where it is:
+
+```ts
+// vite.config.ts
+import { DevtoolsVite } from "@thomasfosterau/legation-devtools/node";
+
+export default defineConfig({ plugins: [DevtoolsVite.plugin()] });
+```
+
+Point the agent at `http://127.0.0.1:4775/mcp`, for example in `.mcp.json`:
+`{ "mcpServers": { "legation": { "type": "http", "url": "http://127.0.0.1:4775/mcp" } } }`.
+Without Vite, `DevtoolsServer.layer(options)` serves the same server.
+
+In the page, `Agent.layer` answers the server's live reads (rows, mutations,
+reads) and registers the tools over WebMCP, prefixed `legation_` and marked
+`debugging`, when the browser offers `document.modelContext`. Pass the app's
+collections and mutators so rows and args are decoded through their Schemas and
+`Redacted` fields stay hidden:
+
+```ts
+import { Agent } from "@thomasfosterau/legation-devtools";
+
+const agent = Agent.layer(devtools, { collections: nodes.collections, mutators });
+```
+
+Log reads (`list_entries`, `get_chain`) come from the sessions the server
+receives: stream the page's log with `ActivityLog.layerSocket` as above. The
+server listens on loopback only and refuses requests from a non-loopback
+`Origin`.
+
 Svelte:
 
 ```svelte

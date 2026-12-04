@@ -125,7 +125,9 @@
       "@thomasfosterau/legation-svelte": ["./packages/svelte/src/index.svelte.ts"],
       "@thomasfosterau/legation-svelte/kit": ["./packages/svelte/src/kit/index.ts"],
       "@thomasfosterau/legation-devtools/Sessions": ["./packages/devtools/src/Sessions.ts"],
-      "@thomasfosterau/legation-devtools": ["./packages/devtools/src/index.ts"]
+      "@thomasfosterau/legation-devtools": ["./packages/devtools/src/index.ts"],
+      "@thomasfosterau/legation-devtools/Agent": ["./packages/devtools/src/Agent.ts"],
+      "@thomasfosterau/legation-devtools/node": ["./packages/devtools/src/node/index.ts"]
     },
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },

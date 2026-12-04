@@ -56,6 +56,8 @@
     "packages/auth/src/client.ts",
     "packages/devtools/src/index.ts",
     "packages/devtools/src/Sessions.ts",
+    "packages/devtools/src/Agent.ts",
+    "packages/devtools/src/node/index.ts",
     "packages/devtools/svelte/index.ts",
     "packages/jsonapi/src/index.ts",
     "packages/jsonapi/src/schema.ts",
