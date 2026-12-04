@@ -19,7 +19,7 @@ A native .NET client for the Legation sync protocol, and a WinUI 3 todo app on i
 
 ## Run
 
-Start the shared todo sync server (`examples/native-server`, port 8787), then:
+Start the shared todo sync server ([`examples/native-server`](../../examples/native-server): `vp install`, then `pnpm --filter legation-native-server start`, port 8787). The wire it speaks is in [docs/native-clients.md](../../docs/native-clients.md). Then:
 
 ```sh
 cd clients/dotnet
