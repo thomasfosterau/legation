@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { AsyncResult } from "effect/reactivity";
 import { Client, Mutation, Node, Query, Transport } from "../index.js";
+import type * as ClientView from "../ClientView.js";
 import { ClientGroupId } from "../Protocol.js";
 import { stringField } from "./shapes.js";
 
@@ -60,6 +61,53 @@ const makeClient = Effect.fn("makeClient")(function* (count: number) {
 });
 
 const l1 = { listId: "l1" };
+
+/** A Client over `client`'s view, counting the view's observations; without `observeWindow` unless `retarget`, as a mirror's view has none. */
+const counted = (client: Client.Client, retarget: boolean) => {
+  const counts = { observeWindow: 0, observe: 0 };
+  const { observeWindow, ...rest } = client.view;
+  const view: ClientView.ClientView = {
+    ...rest,
+    observe: (subset) => {
+      counts.observe += 1;
+      return client.view.observe(subset);
+    },
+  };
+  const retargeting: ClientView.ClientView =
+    retarget && observeWindow !== undefined
+      ? {
+          ...view,
+          observeWindow: (subset) => {
+            counts.observeWindow += 1;
+            return observeWindow(subset);
+          },
+        }
+      : view;
+  return { counts, client: Client.fromView(nodes, retargeting) };
+};
+
+/** Load two pages more while observing, and return the paging states seen, repeats folded. */
+const loadTwice = Effect.fn("loadTwice")(function* () {
+  const seen = yield* Queue.unbounded<Query.InfiniteData<{ readonly value: unknown }>>();
+  const fiber = yield* ListTodos["~infinite"](l1).pipe(
+    Stream.runForEach((data) => Queue.offer(seen, data)),
+    Effect.forkScoped
+  );
+  const states: Array<string> = [];
+  const record = (data: Query.InfiniteData<{ readonly value: unknown }>) => {
+    if (states.at(-1) !== data.more._tag) states.push(data.more._tag);
+    return data;
+  };
+  let data = record(yield* Queue.take(seen));
+  yield* ListTodos.loadMore(l1);
+  while (data.items.length < 4 || data.more._tag === "Loading")
+    data = record(yield* Queue.take(seen));
+  yield* ListTodos.loadMore(l1);
+  while (data.items.length < 5 || data.more._tag === "Loading")
+    data = record(yield* Queue.take(seen));
+  yield* Fiber.interrupt(fiber);
+  return { states, items: titles(data.items) };
+});
 
 describe("Query.InfiniteService", () => {
   it.effect("get splits the first page's window into pages; the read's own window is ignored", () =>
@@ -145,4 +193,34 @@ describe("Query.InfiniteService", () => {
       }).pipe(Effect.provideServiceEffect(Client.Client, makeClient(4)))
     )
   );
+
+  describe("widening", () => {
+    it.effect("resizes one observation in place over an engine-backed view", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { counts, client } = counted(yield* makeClient(5), true);
+          const { states, items } = yield* loadTwice().pipe(
+            Effect.provideService(Client.Client, client)
+          );
+          expect(items).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+          expect(states).toEqual(["Available", "Loading", "Available", "Loading", "End"]);
+          expect(counts).toEqual({ observeWindow: 1, observe: 0 });
+        })
+      )
+    );
+
+    it.effect("resubscribes at each page count over a view that cannot retarget", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { counts, client } = counted(yield* makeClient(5), false);
+          const { states, items } = yield* loadTwice().pipe(
+            Effect.provideService(Client.Client, client)
+          );
+          expect(items).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+          expect(states).toEqual(["Available", "Loading", "Available", "Loading", "End"]);
+          expect(counts).toEqual({ observeWindow: 0, observe: 3 });
+        })
+      )
+    );
+  });
 });

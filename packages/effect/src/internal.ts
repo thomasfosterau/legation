@@ -39,6 +39,7 @@ export * as Paced from "./Paced.js";
 export * as Introspection from "./Introspection.js";
 export * as MutationState from "./MutationState.js";
 export * as LiveView from "./LiveView.js";
+export * as Paging from "./Paging.js";
 export * as Incremental from "./Incremental.js";
 export * as Derive from "./Derive.js";
 export * as OrderedTree from "./OrderedTree.js";
