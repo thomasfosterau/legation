@@ -32,11 +32,12 @@ import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type {
-  ClientStore,
-  StoreError,
-  TransportError,
-  VersionNotSupportedError,
+import {
+  ActivityLog,
+  type ClientStore,
+  type StoreError,
+  type TransportError,
+  type VersionNotSupportedError,
 } from "@thomasfosterau/legation";
 import {
   HostRequest,
@@ -66,9 +67,15 @@ export interface OfflineControl {
   readonly isOffline: Effect.Effect<boolean>;
 }
 
-/** Options for {@link make}. */
+/** Options for {@link make} and {@link fromMirror}. */
 export interface DevtoolsOptions {
   readonly offline?: OfflineControl;
+  /**
+   * The `ActivityLog` memory sink the engine records to (`ActivityLog.layerMemory`'s
+   * `MemoryLog`), for {@link DevtoolsCore.activity}. Over a mirror the host's log
+   * is read instead, when the host was given one.
+   */
+  readonly log?: ActivityLog.Memory;
 }
 
 /**
@@ -108,6 +115,13 @@ export interface DevtoolsCore {
     ReadonlyArray<ClientEngine.SyncFailure>,
     HostRequest.HostRequestError
   >;
+  /**
+   * The activity log's held entries, then each new one: numbered, timed and
+   * linked by cause. Empty when no log was given. Over a mirror it re-follows
+   * the host's log after the stream ends with the host, replaying the entries
+   * the host then holds.
+   */
+  readonly activity: Stream.Stream<ActivityLog.Entry, HostRequest.HostRequestError>;
 
   // ─── Actions ──────────────────────────────────────────────────
   /** Push the journal now. */
@@ -153,6 +167,10 @@ const withOffline = (
   options?: DevtoolsOptions
 ): DevtoolsCore => (options?.offline === undefined ? core : { ...core, offline: options.offline });
 
+/** A log's history, or nothing when there is no log. */
+const historyOf = (log: ActivityLog.Memory | undefined): Stream.Stream<ActivityLog.Entry> =>
+  log === undefined ? Stream.empty : log.history;
+
 /** Build the devtools core over a running engine + its store. */
 export const make = (
   engine: ClientEngine.ClientEngine,
@@ -168,6 +186,7 @@ export const make = (
       collections: collectionSummaries(store),
       events: introspection.events,
       syncFailures: introspection.syncFailures,
+      activity: historyOf(options?.log),
       forcePush: engine.push,
       forcePull: engine.pull,
       dropSubscription: engine.unsubscribe,
@@ -193,6 +212,8 @@ export interface DevtoolsRequests {
   readonly dropSubscription: HostRequest.Single<Subset.Subset, HostRequest.Done>;
   /** `clearStore`: clear every confirmed row from the host's store. */
   readonly clearStore: HostRequest.Single<HostRequest.NoInput, HostRequest.Done>;
+  /** `activity`: the host's activity log, its held entries then each new one. */
+  readonly activity: HostRequest.Streaming<HostRequest.NoInput, ActivityLog.Entry>;
 }
 
 /** Wire codec for one {@link CollectionSummary}. */
@@ -224,19 +245,26 @@ export const requests: DevtoolsRequests = {
     request: HostRequest.NoInput,
     response: HostRequest.Done,
   }),
+  activity: HostRequest.streaming(`${PACKAGE}/activity`, {
+    request: HostRequest.NoInput,
+    response: ActivityLog.Entry,
+  }),
 };
 
 const done = Effect.as({});
 
 /**
- * The host-side handlers for {@link requests}, over the engine the host runs
- * and its store. Pass them to the host (`EngineHost.run`'s `requests`, or
- * `ServiceWorkerHost`'s), with the store, so {@link fromMirror} can attach.
+ * The host-side handlers for {@link requests}, over the engine the host runs,
+ * its store and, when it records one, its activity log's memory sink. Pass
+ * them to the host (`EngineHost.run`'s `requests`, or `ServiceWorkerHost`'s),
+ * with the store, so {@link fromMirror} can attach.
  */
 export const hostRequests = (
   engine: ClientEngine.ClientEngine,
-  store: ClientStore.ClientStore
+  store: ClientStore.ClientStore,
+  log?: ActivityLog.Memory
 ): ReadonlyArray<HostRequest.Handler> => [
+  HostRequest.streamHandler(requests.activity, () => historyOf(log)),
   HostRequest.handler(requests.collections, () => collectionSummaries(store)),
   HostRequest.handler(requests.forcePush, () => done(engine.push)),
   HostRequest.handler(requests.forcePull, () => done(engine.pull)),
@@ -264,6 +292,9 @@ export const fromMirror = (mirror: MirrorSource, options?: DevtoolsOptions): Dev
       collections: mirror.request(requests.collections, {}),
       events: introspection.events.pipe(Stream.retry(Schedule.spaced("1 second"))),
       syncFailures: introspection.syncFailures,
+      activity: mirror
+        .stream(requests.activity, {})
+        .pipe(Stream.retry(Schedule.spaced("1 second"))),
       forcePush: Effect.asVoid(mirror.request(requests.forcePush, {})),
       forcePull: Effect.asVoid(mirror.request(requests.forcePull, {})),
       dropSubscription: (subset) =>

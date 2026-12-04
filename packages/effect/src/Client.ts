@@ -69,6 +69,7 @@ import * as ClientStore from "./ClientStore.js";
 import * as RpcTransport from "./RpcTransport.js";
 import * as Transport from "./Transport.js";
 import * as ClientView from "./ClientView.js";
+import * as ActivityLog from "./ActivityLog.js";
 import * as Coverage from "./Coverage.js";
 import { ClientService } from "./internal/ClientService.js";
 import * as Grace from "./internal/Grace.js";
@@ -743,6 +744,16 @@ const mutationOf = (
 ): readonly [string, unknown] =>
   Mutator.isIssued(mutation) ? [mutation.name, mutation.args] : [mutation, args];
 
+/** A ledger move, recorded to the current `ActivityLog` when one is enabled. */
+const recordRead = (
+  tag: "ReadRegistered" | "ReadReleased",
+  key: string,
+  registration: Coverage.Registration
+): Effect.Effect<void> =>
+  Effect.asVoid(
+    ActivityLog.record(() => ({ _tag: tag, key, collection: registration.root.collection }))
+  );
+
 /**
  * Build a Client over any view. The window ledger lives here, so however
  * many observers a window has — and however the view refcounts — the
@@ -924,7 +935,8 @@ const build = <Graph extends Node.NodeRegistry>(
               // is held), so taking its one unit back removes it whole.
               Effect.tapError(() =>
                 Ref.update(ledger, (map) => oneFewerIn(map, registration, kind)[1])
-              )
+              ),
+              Effect.andThen(recordRead("ReadRegistered", key, registration))
             )
       )
     );
@@ -963,7 +975,20 @@ const build = <Graph extends Node.NodeRegistry>(
           onSome: (key) =>
             Duration.isZero(ttl)
               ? expireUnlocked(key, registration)
-              : idle.hold(key, ttl, Semaphore.withPermit(lock, expireUnlocked(key, registration))),
+              : ActivityLog.record(() => ({
+                  _tag: "ReadHeld",
+                  key,
+                  collection: registration.root.collection,
+                  idleTimeToLive: Duration.toMillis(ttl),
+                })).pipe(
+                  Effect.andThen(
+                    idle.hold(
+                      key,
+                      ttl,
+                      Semaphore.withPermit(lock, expireUnlocked(key, registration))
+                    )
+                  )
+                ),
         })
       )
     );
@@ -976,7 +1001,15 @@ const build = <Graph extends Node.NodeRegistry>(
       const next = new Map(map);
       next.delete(key);
       return [true, next] as const;
-    }).pipe(Effect.flatMap((expired) => (expired ? unregister(key, registration) : Effect.void)));
+    }).pipe(
+      Effect.flatMap((expired) =>
+        expired
+          ? unregister(key, registration).pipe(
+              Effect.andThen(recordRead("ReadReleased", key, registration))
+            )
+          : Effect.void
+      )
+    );
 
   // ─── The identity boundary ───────────────────────────────────────────────
 
@@ -1002,6 +1035,7 @@ const build = <Graph extends Node.NodeRegistry>(
         ([key, interest]) =>
           Effect.gen(function* () {
             yield* closeEdges(key);
+            yield* recordRead("ReadReleased", key, interest);
             const root = Subset.hash(interest.root);
             if (MutableHashSet.has(released, root)) return;
             MutableHashSet.add(released, root);

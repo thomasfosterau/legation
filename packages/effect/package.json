@@ -109,6 +109,10 @@
       "types": "./dist/Problems.d.ts",
       "import": "./dist/Problems.js"
     },
+    "./ActivityLog": {
+      "types": "./dist/ActivityLog.d.ts",
+      "import": "./dist/ActivityLog.js"
+    },
     "./Server": {
       "types": "./dist/Server.d.ts",
       "import": "./dist/Server.js"

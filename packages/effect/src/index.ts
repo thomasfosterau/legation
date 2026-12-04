@@ -65,6 +65,7 @@ export * as Predicate from "./Predicate.js";
 
 // ─── Diagnostics ─────────────────────────────────────────────────────────────
 export * as Problems from "./Problems.js";
+export * as ActivityLog from "./ActivityLog.js";
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
 export * from "./Errors.js";

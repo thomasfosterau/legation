@@ -56,6 +56,7 @@ const alias = {
   "@thomasfosterau/legation/Hydration": source("packages/effect/src/Hydration.ts"),
   "@thomasfosterau/legation/ReplicaReactivity": source("packages/effect/src/ReplicaReactivity.ts"),
   "@thomasfosterau/legation/Problems": source("packages/effect/src/Problems.ts"),
+  "@thomasfosterau/legation/ActivityLog": source("packages/effect/src/ActivityLog.ts"),
   "@thomasfosterau/legation/Server": source("packages/effect/src/Server.ts"),
   "@thomasfosterau/legation/Backend": source("packages/effect/src/Backend.ts"),
   "@thomasfosterau/legation/MemoryBackend": source("packages/effect/src/MemoryBackend.ts"),

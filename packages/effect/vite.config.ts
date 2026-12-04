@@ -22,6 +22,7 @@ export default packageConfig({
     Hydration: "src/Hydration.ts",
     ReplicaReactivity: "src/ReplicaReactivity.ts",
     Problems: "src/Problems.ts",
+    ActivityLog: "src/ActivityLog.ts",
     Server: "src/Server.ts",
     Backend: "src/Backend.ts",
     MemoryBackend: "src/MemoryBackend.ts",
