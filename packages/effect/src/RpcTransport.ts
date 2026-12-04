@@ -140,6 +140,11 @@ const rpcCredentials = (headers: Headers.Headers): Transport.HandleOptions => ({
  * `RpcServer.layer(SyncRpcs, { disableFatalDefects: true })` as well, so a
  * defect raised outside these handlers (in middleware, say) also fails only
  * its own call rather than every call on the connection.
+ *
+ * A typed failure is not redacted: a `TransportError` from the handler, the
+ * backend or the `IdentityResolver` reaches the client as a `SyncRpcError`
+ * carrying its `message`. Keep secrets, SQL and hostnames out of those
+ * messages, or map them before they reach the handler.
  */
 export const layerHandlers: Layer.Layer<
   Rpc.ToHandler<SyncRpc>,
