@@ -125,7 +125,7 @@ const select = (
  * `value` (or its subtree at `path`) when it fits the {@link budget}, else
  * an outline of it and a note to read a subtree with `path`.
  */
-export const fit = (
+export const withinBudget = (
   value: Schema.Json,
   path: ReadonlyArray<string | number> = []
 ): Result.Result<Schema.Json, string> =>

@@ -7,7 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
-import { fit, stringify, toJson } from "../internal/json.js";
+import { withinBudget, stringify, toJson } from "../internal/json.js";
 
 describe("toJson", () => {
   it("keeps Redacted values hidden at any depth", () => {
@@ -57,11 +57,11 @@ describe("toJson", () => {
   });
 });
 
-describe("fit", () => {
+describe("withinBudget", () => {
   const big = { rows: [{ id: "1", value: "x".repeat(30_000) }], count: 1 };
 
   it("outlines a result over the budget, and reads a subtree by path", () => {
-    expect(fit(big)).toEqual(
+    expect(withinBudget(big)).toEqual(
       Result.succeed({
         "~outline": {
           rows: { type: "array", bytes: expect.any(Number), size: 1 },
@@ -70,15 +70,17 @@ describe("fit", () => {
         note: expect.stringContaining("pass path"),
       })
     );
-    expect(fit(big, ["rows", 0, "id"])).toEqual(Result.succeed("1"));
+    expect(withinBudget(big, ["rows", 0, "id"])).toEqual(Result.succeed("1"));
   });
 
   it("names the missing key of a path", () => {
-    expect(fit(big, ["rows", 3])).toEqual(Result.fail('No value at ["rows",3]: 3 is missing'));
-    expect(fit(big, ["rows", "first"])).toEqual(
+    expect(withinBudget(big, ["rows", 3])).toEqual(
+      Result.fail('No value at ["rows",3]: 3 is missing')
+    );
+    expect(withinBudget(big, ["rows", "first"])).toEqual(
       Result.fail('No value at ["rows","first"]: "first" is missing')
     );
-    expect(fit(big, ["count", "n"])).toEqual(
+    expect(withinBudget(big, ["count", "n"])).toEqual(
       Result.fail('No value at ["count","n"]: "n" is missing')
     );
   });

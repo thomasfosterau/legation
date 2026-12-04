@@ -18,7 +18,7 @@ import * as R from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { ActivityLog } from "@thomasfosterau/legation";
-import { fit, toJson } from "./json.js";
+import { withinBudget, toJson } from "./json.js";
 import type * as Sessions from "../Sessions.js";
 import type * as Live from "./live.js";
 
@@ -412,7 +412,7 @@ const PendingAnswer = Schema.Struct({ pending: Schema.Array(Schema.Finite) });
 const ok = (result: unknown) => ({ result });
 
 const fitted = (value: Schema.Json, path: ReadonlyArray<string | number> | undefined) =>
-  Result.match(fit(value, path), {
+  Result.match(withinBudget(value, path), {
     onFailure: fail,
     onSuccess: (result) => Effect.succeed(ok(result)),
   });
