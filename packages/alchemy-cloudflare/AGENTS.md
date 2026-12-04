@@ -18,6 +18,7 @@ The reference deployment on Cloudflare (ADR-0022 topology, ADR-0023 topic-derive
 - **A stub's RPC can fail with `RpcCallError` although its types say `never`**: every call through a stub is fire-and-forget (`DurableFanoutBroker`'s `call`), never trusted to succeed.
 - **The provider reports a failed storage or D1 call as a defect**; `DurableCvrStore` and `D1Executor` turn it into `StoreError` / `BackendError`.
 - **D1 has no interactive transactions**: the executor reports `transactional: false`, so the SQL backend runs each handler and then bumps its mutation id, not atomically. This does not meet Backend guarantee 1; the `D1Executor.ts` header says what that costs. Don't document D1 as transactional.
+- **`RoomTransport`'s `status` follows HTTP, not the poke socket.** A socket that can't open (header auth, a proxy blocking upgrades) must not stop the sync loop's connect push and pull, so `status` is inferred from push, pull and read as `Transport.withFallback` infers it, and the socket reports separately on `socketStatus`. This replaces the earlier choice to drive `status` from the socket. The poke stream emits a poke on subscription and on each socket open, so the first pull settles `status` and a re-open catches up missed pokes.
 - **A room answers a route by the request path's last segment** (`RoomProtocol.routeOf`): `routeSync` forwards the request unchanged, base path included, because Alchemy's stub forwards the platform request as it is.
 
 ## Tests

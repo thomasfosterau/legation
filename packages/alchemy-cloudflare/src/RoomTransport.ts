@@ -4,11 +4,12 @@
  * The browser-side `ClientTransport` for the room topology: push, pull,
  * and fallthrough reads travel as stateless HTTP POSTs (any room instance
  * can answer one, a freshly constructed one included), while a single
- * WebSocket carries the room's contentless poke frames. The socket
+ * WebSocket carries the room's contentless poke frames. `status` follows
+ * the HTTP tier, so a socket that can't open (a blocked upgrade, header
+ * auth) never stalls sync: a socket outage only delays pokes. The socket
  * reconnects with backoff, pings the room to notice a half-open connection,
- * and `status` follows it, so a UI can show live
- * updates as degraded; sync stays correct over HTTP alone (a dead socket
- * only delays pokes — the pull interval remains the safety net).
+ * and reports its own state as `socketStatus`, so a UI can show live
+ * updates as degraded.
  *
  * Runs on Effect's Fetch `HttpClient` and `effect/socket` over the standard
  * `WebSocket` global — no Workers types — so the same transport serves
@@ -22,12 +23,17 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Socket from "effect/socket/Socket";
-import { TransportError, type Transport } from "@thomasfosterau/legation";
+import {
+  TransportError,
+  type Transport,
+  type VersionNotSupportedError,
+} from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
 import { post } from "./internal/JsonPost.js";
 import { pingFrame, pongFrame, routes } from "./RoomProtocol.js";
@@ -36,7 +42,10 @@ import { pingFrame, pongFrame, routes } from "./RoomProtocol.js";
 export interface MakeOptions {
   /** The sync base URL, e.g. `https://app.example.com/sync`. */
   readonly url: string;
-  /** Extra headers (e.g. the session token) attached to every request. */
+  /**
+   * Extra headers (e.g. the session token) attached to every HTTP request. They don't reach the
+   * poke socket, which a browser can't send headers on: the socket authenticates by cookie only.
+   */
   readonly headers?: Readonly<Record<string, string>>;
   /**
    * Socket reconnect backoff cap in milliseconds, for the default
@@ -79,6 +88,21 @@ export const defaultReconnect = (
   );
 };
 
+/** The transport {@link make} builds: a `ClientTransport` that also reports its poke socket. */
+export interface RoomClientTransport extends Transport.ClientTransport {
+  /**
+   * The poke socket's state: `"connecting"` until it opens and while it re-dials, `"connected"`
+   * while it is open, and `"disconnected"` once the `reconnect` schedule ends. It doesn't gate
+   * sync; show it as live updates being degraded.
+   */
+  readonly socketStatus: Effect.Effect<Transport.ConnectionStatus>;
+  /** Emits {@link socketStatus} first, then each change. */
+  readonly socketStatusChanges: Stream.Stream<Transport.ConnectionStatus>;
+}
+
+/** The poke each socket open and each subscription emits: a pull catches up what was missed. */
+const connectPoke: Protocol.Poke = { reason: "connect" };
+
 /** What one socket run emits: that it opened (restarting the backoff), or a poke. */
 type SocketEvent = "opened" | "poke";
 
@@ -118,17 +142,18 @@ const watchLiveness = Effect.fnUntraced(function* (
 });
 
 /**
- * Build the transport. The poke socket dials lazily on first subscription
- * and re-dials on the `reconnect` schedule; each frame becomes one
- * contentless poke. `status` follows the socket: `"connecting"` until it
- * opens and while it re-dials, `"connected"` while it is open, and
- * `"disconnected"` once the `reconnect` schedule ends. An open socket that
- * answers no ping within `pingTimeout` is dropped and re-dialled, so a
- * half-open connection doesn't read `"connected"`. Push, pull and read
- * never wait on it, so a socket outage only delays pokes; each re-open emits
- * `"connected"`, which starts the sync loop's push and pull.
+ * Build the transport. `status` follows the HTTP tier, as `Transport.withFallback` infers it:
+ * `"connecting"` until a push, pull or read settles, `"connected"` after each success and
+ * `"disconnected"` after each `TransportError`. The poke stream emits one poke as soon as it is
+ * subscribed, so the sync loop's first pull settles `status` without waiting for the socket.
+ *
+ * The poke socket dials lazily on first subscription and re-dials on the `reconnect` schedule;
+ * each frame becomes one contentless poke, and each open one more, so a pull catches up the
+ * pokes the outage missed. An open socket that answers no ping within `pingTimeout` is dropped
+ * and re-dialled, so a half-open connection doesn't read `"connected"` on `socketStatus`. Push,
+ * pull and read never wait on the socket, so a socket outage only delays pokes.
  */
-export const make = (options: MakeOptions): Transport.ClientTransport => {
+export const make = (options: MakeOptions): RoomClientTransport => {
   const target = { base: options.url, headers: options.headers ?? {}, label: "room" };
   const socketUrl = `${options.url.replace(/^http/, "ws")}${routes.socket}`;
   const reconnect =
@@ -140,21 +165,48 @@ export const make = (options: MakeOptions): Transport.ClientTransport => {
     Option.getOrElse(() => pingInterval)
   );
 
-  // The socket's status, made on first use so `make` stays a plain function. The first
-  // `SubscriptionRef` made wins, so every reader and the socket share one.
-  let made = Option.none<SubscriptionRef.SubscriptionRef<Transport.ConnectionStatus>>();
-  const statusRef = Effect.suspend(() =>
+  // Both statuses, made on first use so `make` stays a plain function. The first pair made
+  // wins, so every reader, the HTTP calls and the socket share one.
+  interface Statuses {
+    readonly http: SubscriptionRef.SubscriptionRef<Transport.ConnectionStatus>;
+    readonly socket: SubscriptionRef.SubscriptionRef<Transport.ConnectionStatus>;
+  }
+  let made = Option.none<Statuses>();
+  const statuses = Effect.suspend(() =>
     Option.match(made, {
       onSome: Effect.succeed,
       onNone: () =>
-        Effect.map(SubscriptionRef.make<Transport.ConnectionStatus>("connecting"), (ref) => {
-          if (Option.isNone(made)) made = Option.some(ref);
-          return Option.getOrElse(made, () => ref);
-        }),
+        Effect.map(
+          Effect.all(
+            {
+              http: SubscriptionRef.make<Transport.ConnectionStatus>("connecting"),
+              socket: SubscriptionRef.make<Transport.ConnectionStatus>("connecting"),
+            },
+            { concurrency: 1 }
+          ),
+          (pair) => {
+            if (Option.isNone(made)) made = Option.some(pair);
+            return Option.getOrElse(made, () => pair);
+          }
+        ),
     })
   );
-  const setStatus = (next: Transport.ConnectionStatus) =>
-    Effect.flatMap(statusRef, (ref) => SubscriptionRef.set(ref, next));
+  const setSocketStatus = (next: Transport.ConnectionStatus) =>
+    Effect.flatMap(statuses, ({ socket }) => SubscriptionRef.set(socket, next));
+  const setHttpStatus = (next: Transport.ConnectionStatus) =>
+    Effect.flatMap(statuses, ({ http }) => SubscriptionRef.set(http, next));
+
+  // A success shows the room is reachable; a TransportError that it isn't. A
+  // `VersionNotSupportedError` is the room's verdict, so it leaves the status alone.
+  const observed =
+    <R, A>(call: (request: R) => Effect.Effect<A, TransportError | VersionNotSupportedError>) =>
+    (request: R): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+      call(request).pipe(
+        Effect.tap(() => setHttpStatus("connected")),
+        Effect.tapError((error) =>
+          P.isTagged(error, "TransportError") ? setHttpStatus("disconnected") : Effect.void
+        )
+      );
 
   // One connection per run of the stream: the socket opens when the stream
   // starts (acquiring its reader waits for `open`) and closes with its scope.
@@ -174,7 +226,7 @@ export const make = (options: MakeOptions): Transport.ClientTransport => {
       );
       const reader = yield* socket.reader;
       const writer = yield* socket.writer;
-      yield* setStatus("connected");
+      yield* setSocketStatus("connected");
       const liveness = yield* watchLiveness(writer.write(pingFrame), pingInterval, pingTimeout);
       const frames = Stream.fromPull(
         Effect.succeed(
@@ -190,24 +242,31 @@ export const make = (options: MakeOptions): Transport.ClientTransport => {
         )
       );
     })
-  ).pipe(Stream.ensuring(setStatus("connecting")));
+  ).pipe(Stream.ensuring(setSocketStatus("connecting")));
 
-  const pokes: Stream.Stream<Protocol.Poke, TransportError> = connection.pipe(
+  const socketPokes = connection.pipe(
     Stream.retry(reconnect),
-    Stream.filter((event) => event === "poke"),
-    Stream.map((): Protocol.Poke => ({})),
-    Stream.tapError(() => setStatus("disconnected")),
+    Stream.map((event): Protocol.Poke => (event === "opened" ? connectPoke : {})),
+    Stream.tapError(() => setSocketStatus("disconnected")),
     Stream.mapError((cause) => new TransportError({ message: "room poke socket failed", cause }))
+  );
+  const pokes: Stream.Stream<Protocol.Poke, TransportError> = Stream.concat(
+    Stream.succeed(connectPoke),
+    socketPokes
   );
 
   return {
-    push: post(target, routes.push, Protocol.PushResponse),
-    pull: post(target, routes.pull, Protocol.PullResponse),
-    read: post(target, routes.read, Protocol.ReadResponse),
+    push: observed(post(target, routes.push, Protocol.PushResponse)),
+    pull: observed(post(target, routes.pull, Protocol.PullResponse)),
+    read: observed(post(target, routes.read, Protocol.ReadResponse)),
     pokes,
-    status: Effect.flatMap(statusRef, SubscriptionRef.get),
-    statusChanges: Stream.unwrap(Effect.map(statusRef, SubscriptionRef.changes)).pipe(
-      Stream.changesWith((a, b) => a === b)
-    ),
+    status: Effect.flatMap(statuses, ({ http }) => SubscriptionRef.get(http)),
+    statusChanges: Stream.unwrap(
+      Effect.map(statuses, ({ http }) => SubscriptionRef.changes(http))
+    ).pipe(Stream.changesWith((a, b) => a === b)),
+    socketStatus: Effect.flatMap(statuses, ({ socket }) => SubscriptionRef.get(socket)),
+    socketStatusChanges: Stream.unwrap(
+      Effect.map(statuses, ({ socket }) => SubscriptionRef.changes(socket))
+    ).pipe(Stream.changesWith((a, b) => a === b)),
   };
 };

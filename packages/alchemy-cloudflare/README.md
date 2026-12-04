@@ -44,13 +44,15 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   Object storage or Postgres via Hyperdrive; on D1, prefer single-statement,
   idempotent handlers that reject before they write.
 - **`RoomTransport`** — the browser-side `ClientTransport`: push/pull/read as
-  HTTP POSTs plus one reconnecting poke socket. Sync stays correct over HTTP
-  alone — a dead socket only delays pokes, and the pull interval is the safety
-  net — and its `status` follows the socket (`connecting` while it dials or
-  re-dials, `connected` while open), so a UI can show live updates as degraded.
-  It pings the room every `pingInterval` (default 5 seconds) and drops a socket
-  silent past `pingTimeout`, so a half-open connection re-dials rather than
-  reading `connected`.
+  HTTP POSTs plus one reconnecting poke socket. Its `status` follows the HTTP
+  tier (`connected` after a call succeeds, `disconnected` after one fails), so
+  a socket that can't open never stalls sync: a dead socket only delays pokes.
+  The socket's own state is `socketStatus` / `socketStatusChanges`, so a UI can
+  show live updates as degraded. Each socket open pokes the client, so it pulls
+  what the outage missed. It pings the room every `pingInterval` (default 5
+  seconds) and drops a socket silent past `pingTimeout`, so a half-open
+  connection re-dials rather than reading `connected`. `headers` reach the HTTP
+  calls only: the socket authenticates by cookie.
 - **`BindingTransport`** — the same protocol over a **service binding**
   (`env.API.fetch`), for the two-Worker shape where the Worker rendering the
   page is not the Worker holding the backend. It forwards the inbound cookie

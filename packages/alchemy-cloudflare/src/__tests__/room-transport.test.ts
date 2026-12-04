@@ -17,10 +17,11 @@ import * as Schedule from "effect/Schedule";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { TransportError } from "@thomasfosterau/legation";
+import * as Schema from "effect/Schema";
+import { ClientStore, Mutator, Transport, TransportError } from "@thomasfosterau/legation";
 import * as RoomTransport from "../RoomTransport.js";
 import { defined } from "./defined.js";
-import { Protocol } from "@thomasfosterau/legation/internal";
+import { ClientEngine, Protocol } from "@thomasfosterau/legation/internal";
 
 interface Sent {
   readonly url: string;
@@ -147,7 +148,7 @@ class FakeSocket implements Socket.WebSocketLike {
 /** Let forked fibres run to their next suspension. */
 const settle = Effect.repeat(Effect.yieldNow, { times: 20 });
 
-/** Run `options`' poke stream over fake sockets, counting pokes. */
+/** Run `options`' poke stream over fake sockets, counting frame pokes and connect pokes apart. */
 const runPokes = (options: Partial<RoomTransport.MakeOptions> = {}) =>
   Effect.gen(function* () {
     const sockets: Array<FakeSocket> = [];
@@ -157,21 +158,24 @@ const runPokes = (options: Partial<RoomTransport.MakeOptions> = {}) =>
       return socket;
     };
     const pokes = yield* Ref.make(0);
+    const connects = yield* Ref.make(0);
     const room = RoomTransport.make({ url: "https://rooms.example.com/sync", ...options });
     const statuses = yield* Ref.make<ReadonlyArray<string>>([]);
-    yield* room.statusChanges.pipe(
+    yield* room.socketStatusChanges.pipe(
       Stream.runForEach((status) => Ref.update(statuses, Arr.append(status))),
       Effect.forkChild
     );
     yield* settle;
     const fiber = yield* room.pokes.pipe(
-      Stream.runForEach(() => Ref.update(pokes, (n) => n + 1)),
+      Stream.runForEach((poke) =>
+        Ref.update(poke.reason === "connect" ? connects : pokes, (n) => n + 1)
+      ),
       Effect.provideService(Socket.WebSocketConstructor, construct),
       Effect.forkChild
     );
     yield* settle;
     const last = () => defined(sockets.at(-1));
-    return { sockets, pokes, fiber, last, room, statuses };
+    return { sockets, pokes, connects, fiber, last, room, statuses };
   });
 
 /** Advance the clock by `millis` and let the stream react. */
@@ -251,11 +255,11 @@ describe("RoomTransport poke socket", () => {
       yield* settle;
       yield* advance(5000);
       expect(run.last().sent).toEqual(["ping"]);
-      expect(yield* run.room.status).toBe("connected");
+      expect(yield* run.room.socketStatus).toBe("connected");
       // No pong: the next ping tick finds the socket silent and drops it.
       yield* advance(5000);
       expect(run.sockets[0]?.readyState).toBe(3);
-      expect(yield* run.room.status).toBe("connecting");
+      expect(yield* run.room.socketStatus).toBe("connecting");
       yield* advance(1000);
       expect(run.sockets).toHaveLength(2);
       yield* Fiber.interrupt(run.fiber);
@@ -278,7 +282,7 @@ describe("RoomTransport poke socket", () => {
       );
       expect(run.sockets).toHaveLength(1);
       expect(run.last().sent.length).toBeGreaterThanOrEqual(30);
-      expect(yield* run.room.status).toBe("connected");
+      expect(yield* run.room.socketStatus).toBe("connected");
       expect(yield* Ref.get(run.pokes)).toBe(0);
       // Pokes still count as liveness.
       yield* Effect.forEach(
@@ -327,33 +331,35 @@ describe("RoomTransport poke socket", () => {
     })
   );
 
-  it.effect("status follows the socket: connecting until open, connecting while re-dialling", () =>
-    Effect.gen(function* () {
-      const run = yield* runPokes();
-      expect(yield* run.room.status).toBe("connecting");
-      run.last().open();
-      yield* settle;
-      expect(yield* run.room.status).toBe("connected");
-      run.last().drop();
-      yield* settle;
-      expect(yield* run.room.status).toBe("connecting");
-      yield* advance(1000);
-      expect(yield* run.room.status).toBe("connecting");
-      run.last().open();
-      yield* settle;
-      expect(yield* run.room.status).toBe("connected");
-      expect(yield* Ref.get(run.statuses)).toEqual([
-        "connecting",
-        "connected",
-        "connecting",
-        "connected",
-      ]);
-      yield* Fiber.interrupt(run.fiber);
-      expect(yield* run.room.status).toBe("connecting");
-    })
+  it.effect(
+    "socketStatus follows the socket: connecting until open, connecting while re-dialling",
+    () =>
+      Effect.gen(function* () {
+        const run = yield* runPokes();
+        expect(yield* run.room.socketStatus).toBe("connecting");
+        run.last().open();
+        yield* settle;
+        expect(yield* run.room.socketStatus).toBe("connected");
+        run.last().drop();
+        yield* settle;
+        expect(yield* run.room.socketStatus).toBe("connecting");
+        yield* advance(1000);
+        expect(yield* run.room.socketStatus).toBe("connecting");
+        run.last().open();
+        yield* settle;
+        expect(yield* run.room.socketStatus).toBe("connected");
+        expect(yield* Ref.get(run.statuses)).toEqual([
+          "connecting",
+          "connected",
+          "connecting",
+          "connected",
+        ]);
+        yield* Fiber.interrupt(run.fiber);
+        expect(yield* run.room.socketStatus).toBe("connecting");
+      })
   );
 
-  it.effect("status reads disconnected once the reconnect schedule ends", () =>
+  it.effect("socketStatus reads disconnected once the reconnect schedule ends", () =>
     Effect.gen(function* () {
       const run = yield* runPokes({ reconnect: Schedule.recurs(1) });
       run.last().drop();
@@ -361,7 +367,7 @@ describe("RoomTransport poke socket", () => {
       run.last().drop();
       yield* advance(0);
       yield* Fiber.await(run.fiber);
-      expect(yield* run.room.status).toBe("disconnected");
+      expect(yield* run.room.socketStatus).toBe("disconnected");
       expect(yield* Ref.get(run.statuses)).toEqual(["connecting", "disconnected"]);
     })
   );
@@ -373,7 +379,7 @@ describe("RoomTransport poke socket", () => {
       yield* settle;
       run.last().drop();
       yield* settle;
-      expect(yield* run.room.status).toBe("connecting");
+      expect(yield* run.room.socketStatus).toBe("connecting");
       const sent: Array<Sent> = [];
       const fetch = recordingFetch(sent, () => Response.json({ lastMutationIds: { c1: 1 } }));
       const response = yield* run.room
@@ -382,6 +388,148 @@ describe("RoomTransport poke socket", () => {
       expect(response).toEqual({ lastMutationIds: { c1: 1 } });
       expect(sent).toHaveLength(1);
       yield* Fiber.interrupt(run.fiber);
+    })
+  );
+
+  it.effect("emits a connect poke on subscription and on each open", () =>
+    Effect.gen(function* () {
+      const run = yield* runPokes();
+      expect(yield* Ref.get(run.connects)).toBe(1);
+      run.last().open();
+      yield* settle;
+      expect(yield* Ref.get(run.connects)).toBe(2);
+      run.last().drop();
+      yield* advance(1000);
+      run.last().open();
+      yield* settle;
+      expect(yield* Ref.get(run.connects)).toBe(3);
+      expect(yield* Ref.get(run.pokes)).toBe(0);
+      yield* Fiber.interrupt(run.fiber);
+    })
+  );
+});
+
+const pullAnswer = () => Response.json({ cookie: "c1", patch: [], lastMutationIds: {} });
+
+/** A fetch that fails as the platform's does when the network is down. */
+const down: typeof globalThis.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+
+describe("RoomTransport status", () => {
+  const pullRequest = { clientGroupId: Protocol.ClientGroupId.make("g1"), subscriptions: [] };
+
+  it.effect("follows the HTTP tier while the socket never opens", () =>
+    Effect.gen(function* () {
+      const run = yield* runPokes();
+      const httpStatuses = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* run.room.statusChanges.pipe(
+        Stream.runForEach((status) => Ref.update(httpStatuses, Arr.append(status))),
+        Effect.forkChild
+      );
+      yield* settle;
+      expect(yield* run.room.status).toBe("connecting");
+      const up = recordingFetch([], pullAnswer);
+      yield* run.room.pull(pullRequest).pipe(Effect.provideService(FetchHttpClient.Fetch, up));
+      expect(yield* run.room.status).toBe("connected");
+      yield* run.room
+        .pull(pullRequest)
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, down), Effect.exit);
+      expect(yield* run.room.status).toBe("disconnected");
+      yield* run.room.pull(pullRequest).pipe(Effect.provideService(FetchHttpClient.Fetch, up));
+      yield* settle;
+      expect(yield* run.room.status).toBe("connected");
+      expect(yield* Ref.get(httpStatuses)).toEqual([
+        "connecting",
+        "connected",
+        "disconnected",
+        "connected",
+      ]);
+      // The socket never opened, and its own status says so.
+      expect(yield* run.room.socketStatus).toBe("connecting");
+      expect(yield* Ref.get(run.statuses)).toEqual(["connecting"]);
+      yield* Fiber.interrupt(run.fiber);
+    })
+  );
+
+  it.effect("a refused answer reads as unreachable, and leaves the socket's status alone", () =>
+    Effect.gen(function* () {
+      const run = yield* runPokes();
+      run.last().open();
+      yield* settle;
+      const refused = recordingFetch([], () => Response.json({ error: "no" }, { status: 401 }));
+      yield* run.room
+        .pull(pullRequest)
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, refused), Effect.exit);
+      expect(yield* run.room.status).toBe("disconnected");
+      expect(yield* run.room.socketStatus).toBe("connected");
+      yield* Fiber.interrupt(run.fiber);
+    })
+  );
+});
+
+const setTodo = Mutator.registry([
+  {
+    mutator: Mutator.make("todo/set", Schema.Unknown),
+    local: () => Effect.void,
+  },
+]);
+
+describe("RoomTransport under the sync loop", () => {
+  it.live("runs the connect push and pull though the poke socket never opens", () =>
+    Effect.gen(function* () {
+      const routes: Array<string> = [];
+      let acked = 0;
+      // A room that answers over HTTP and acknowledges every pushed mutation.
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        const route = new URL(request.url).pathname.split("/").at(-1) ?? "";
+        routes.push(route);
+        const body = Schema.decodeUnknownSync(
+          Schema.Struct({
+            mutations: Schema.optional(Schema.Array(Schema.Struct({ mutationId: Schema.Finite }))),
+          })
+        )(await request.json());
+        Arr.forEach(body.mutations ?? [], ({ mutationId }) => {
+          acked = Math.max(acked, mutationId);
+        });
+        const lastMutationIds = acked === 0 ? {} : { c1: acked };
+        return route === "push"
+          ? Response.json({ lastMutationIds })
+          : Response.json({ cookie: `c${acked}`, patch: [], lastMutationIds });
+      };
+      const sockets: Array<FakeSocket> = [];
+      const room = RoomTransport.make({ url: "https://rooms.example.com/sync" });
+      const store = yield* ClientStore.makeMemory;
+      const engine = yield* ClientEngine.make({
+        clientId: "c1",
+        clientGroupId: Protocol.ClientGroupId.make("g1"),
+        mutators: setTodo,
+      }).pipe(
+        Effect.provideService(ClientStore.ClientStore, store),
+        Effect.provideService(Transport.ClientTransport, room)
+      );
+      yield* engine.mutate("todo/set", { id: "1" });
+      yield* engine.runSync.pipe(
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+        Effect.provideService(Socket.WebSocketConstructor, (url: string) => {
+          const socket = new FakeSocket(url);
+          sockets.push(socket);
+          return socket;
+        })
+      );
+      const drained = Effect.map(store.pendingMutations, Arr.isReadonlyArrayEmpty);
+      const done = yield* drained.pipe(
+        Effect.repeat({
+          until: (empty) => empty,
+          schedule: Schedule.spaced("5 millis"),
+          times: 400,
+        })
+      );
+      expect(done).toBe(true);
+      expect(routes).toContain("push");
+      expect(routes.filter((route) => route === "pull").length).toBeGreaterThanOrEqual(1);
+      expect(yield* room.status).toBe("connected");
+      expect(yield* room.socketStatus).toBe("connecting");
+      expect(sockets.length).toBeGreaterThanOrEqual(1);
     })
   );
 });
