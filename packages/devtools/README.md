@@ -52,6 +52,19 @@ const devtools = Devtools.make(engine, store, {
 });
 ```
 
+To see the activity log (numbered entries linked by cause, as Effect UI's
+`MessageLog`), provide `ActivityLog.layerMemory()` where the engine is made, and
+pass its `MemoryLog` as `log`:
+
+```ts
+import { ActivityLog } from "@thomasfosterau/legation";
+
+const log = yield * ActivityLog.MemoryLog;
+const devtools = Devtools.make(engine, store, { log });
+```
+
+Over a mirror, pass the host's log to `Devtools.hostRequests(engine, store, log)`.
+
 Svelte:
 
 ```svelte

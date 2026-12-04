@@ -15,6 +15,7 @@
   import * as ManagedRuntime from "effect/ManagedRuntime";
   import * as Result from "effect/Result";
   import type { DevtoolsCore } from "@thomasfosterau/legation-devtools";
+  import ActivityList from "./ActivityList.svelte";
   import * as Stores from "./store.js";
 
   // The panel's own runtime: the core's effects close over its engine, so there is no service to supply.
@@ -26,7 +27,7 @@
   // one-time store wiring below isn't flagged as reading reactive state.
   const core = untrack(() => props.core);
 
-  const { mutationStates, subscriptions, cookie, collections, events, syncFailures } =
+  const { mutationStates, subscriptions, cookie, collections, events, syncFailures, activity } =
     Stores.makeStores(core);
 
   const journalEntries = $derived(
@@ -145,6 +146,8 @@
       </ul>
     {/if}
   </section>
+
+  <ActivityList entries={$activity} />
 
   <section>
     <h3>Actions</h3>

@@ -7,8 +7,11 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
+  ActivityLog,
   Authorization,
   Backend,
   ClientStore,
@@ -55,6 +58,7 @@ const setup = (serveDevtools: boolean) =>
       Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
     );
     const store = yield* ClientStore.makeMemory;
+    const log = yield* ActivityLog.memory();
     const engine = yield* ClientEngine.make({
       clientId: "host-a",
       clientGroupId: Protocol.ClientGroupId.make("group-a"),
@@ -64,19 +68,20 @@ const setup = (serveDevtools: boolean) =>
       Effect.provideService(
         Transport.ClientTransport,
         yield* Transport.makeInMemory(handler, Protocol.ClientGroupId.make("group-a"))
-      )
+      ),
+      Effect.provideService(ActivityLog.ActivityLog, ActivityLog.make(log))
     );
     const pair = yield* MirrorChannel.makeLoopbackPair;
     yield* EngineHost.run({
       channel: pair.host,
       engine,
       store,
-      requests: serveDevtools ? Devtools.hostRequests(engine, store) : [],
+      requests: serveDevtools ? Devtools.hostRequests(engine, store, log) : [],
     });
     const mirror = yield* Mirror.make({ channel: pair.mirror, mutators });
     return {
       engine,
-      owned: Devtools.make(engine, store),
+      owned: Devtools.make(engine, store, { log }),
       remote: Devtools.fromMirror(mirror),
     };
   });
@@ -105,6 +110,19 @@ describe("Devtools.fromMirror", () => {
       const expected = yield* read(owned);
       expect(expected.collections).toEqual([{ name: "todos", rowCount: 1 }]);
       expect(yield* read(remote)).toEqual(expected);
+    })
+  );
+
+  it.effect("follows the host's activity log", () =>
+    Effect.gen(function* () {
+      const { engine, owned, remote } = yield* setup(true);
+      yield* engine.subscribe(allTodos);
+      yield* engine.mutate(setTodo.name, { id: "1", title: "t" });
+      yield* engine.push;
+      const held = yield* Stream.runCollect(Stream.take(owned.activity, 3));
+      const mirrored = yield* Stream.runCollect(Stream.take(remote.activity, 3));
+      expect(mirrored).toEqual(held);
+      expect(Arr.map(held, (entry) => entry.seq)).toEqual([1, 2, 3]);
     })
   );
 

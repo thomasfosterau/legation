@@ -46,6 +46,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as ActivityLog from "./ActivityLog.js";
 import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
 import * as Ids from "./internal/Ids.js";
@@ -357,6 +358,18 @@ export const EngineEvent: Pick<Data.TaggedEnum.Constructor<EngineEvent>, "$is" |
   $is: Data.taggedEnum<EngineEvent>().$is,
   $match: Data.taggedEnum<EngineEvent>().$match,
 };
+
+/** An engine event as an activity entry: a push or pull names its trigger, and a push its mutations. */
+const activityOf = (
+  event: EngineEvent,
+  trigger: Telemetry.Trigger,
+  mutationIds: ReadonlyArray<number>
+): ActivityLog.Input =>
+  event._tag === "PushStarted"
+    ? { _tag: "PushStarted", trigger, mutationIds }
+    : event._tag === "PullStarted"
+      ? { _tag: "PullStarted", trigger }
+      : event;
 
 /**
  * A row-level delta produced by a mutator's local handler: unlike a
@@ -1262,6 +1275,8 @@ export const make: (
   const pullAheadAt = Math.ceil(unpulledLimit / 2);
   const store = yield* ClientStore;
   const transport = yield* ClientTransport;
+  // Read once, as Effect UI's runtime reads its `MessageLog`: off unless the app provides one.
+  const activity = yield* ActivityLog.ActivityLog;
   // The keyed mutation-state map, seeded from the journal so a
   // reload shows pending intents before any push/pull runs. A store read
   // failure here is not fatal to engine construction (mirrors
@@ -1372,8 +1387,20 @@ export const make: (
   const engineEventsHub = yield* Effect.acquireRelease(PubSub.unbounded<EngineEvent>(), (hub) =>
     PubSub.shutdown(hub)
   );
+  // Each event is also an activity entry, recorded before it is published so
+  // its `seq` is known to what it causes. A push names the mutations it sends.
+  const emitEngineEventSeq = (
+    event: EngineEvent,
+    mutationIds: ReadonlyArray<number> = []
+  ): Effect.Effect<Option.Option<number>> =>
+    (activity.enabled
+      ? Effect.flatMap(Effect.service(Telemetry.CurrentTrigger), (trigger) =>
+          ActivityLog.recordTo(activity, () => activityOf(event, trigger, mutationIds))
+        )
+      : Effect.succeedNone
+    ).pipe(Effect.tap(() => PubSub.publish(engineEventsHub, event)));
   const emitEngineEvent = (event: EngineEvent): Effect.Effect<void> =>
-    Effect.asVoid(PubSub.publish(engineEventsHub, event));
+    Effect.asVoid(emitEngineEventSeq(event));
   // A Rebuild change is a view rebuild; carry its scoped collections.
   const viewRebuiltEvent: (change: ViewChange) => Effect.Effect<void> = ViewChange.$match({
     Patch: () => Effect.void,
@@ -1405,11 +1432,15 @@ export const make: (
     }),
   });
   const publishRevealed = (change: ViewChange): Effect.Effect<void> =>
-    Effect.sync(() => {
+    Effect.suspend(() => {
       const revealed = revealedOf(change);
       if (revealed.collections === undefined || Arr.isReadonlyArrayNonEmpty(revealed.collections)) {
         PubSub.publishUnsafe(revealedHub, revealed);
+        return Effect.asVoid(
+          ActivityLog.recordTo(activity, () => ({ _tag: "RowsRevealed", ...revealed }))
+        );
       }
+      return Effect.void;
     });
   const publishChange = (change: ViewChange): Effect.Effect<void> =>
     Ref.updateAndGet(changeSeq, (n) => n + 1).pipe(
@@ -1443,6 +1474,13 @@ export const make: (
         )
       ),
       Effect.andThen(PubSub.publish(failures, { operation, error })),
+      Effect.andThen(
+        ActivityLog.recordTo(activity, () => ({
+          _tag: "SyncFailed",
+          operation,
+          error: { _tag: error._tag, message: error.message },
+        }))
+      ),
       Effect.asVoid
     );
 
@@ -2609,7 +2647,15 @@ export const make: (
   const pushClaimed = Effect.fn("legation/ClientEngine.pushClaimed")(function* (
     pending: ReadonlyArray<Mutation>
   ) {
-    yield* emitEngineEvent({ _tag: "PushStarted" });
+    const started = yield* emitEngineEventSeq(
+      { _tag: "PushStarted" },
+      pending.map((mutation) => mutation.mutationId)
+    );
+    return yield* pushSent(pending).pipe(ActivityLog.causedBy(started));
+  });
+
+  // The body of `pushClaimed`, after `PushStarted`: what it records is caused by that entry.
+  const pushSent = Effect.fnUntraced(function* (pending: ReadonlyArray<Mutation>) {
     // The claimed journal goes out in chunks of at most the pull-ahead threshold, in id order,
     // one request at a time. Each chunk reserves the room the tail leaves (see `reserveChunk`), so a
     // chunk never takes the tail past the bound, and an odd bound, or a push that overlaps another,
@@ -2861,50 +2907,56 @@ export const make: (
   const pullOnce = (number: number) =>
     withVersionLatch(
       Effect.gen(function* () {
-        yield* emitEngineEvent({ _tag: "PullStarted" });
-        const cookie = yield* store.getCookie;
-        const subsets = yield* Ref.get(subscriptions);
-        const named = yield* Ref.get(namedSubs);
-        const namedSubscriptions: ReadonlyArray<NamedSubscription> = named.map((entry) => ({
-          name: entry.name,
-          args: entry.argsEncoded,
-        }));
-        const response = yield* transport.pull({
-          clientGroupId: options.clientGroupId,
-          cookie,
-          subscriptions: subsets,
-          ...Defined.fields({
-            namedSubscriptions: Arr.isReadonlyArrayNonEmpty(namedSubscriptions)
-              ? namedSubscriptions
-              : undefined,
-          }),
-          ...Defined.fields({ schemaVersion: options.schemaVersion }),
-        });
-        const touched = yield* applyPull(response);
-        // The totals go in before the pull counts as applied, so a window the
-        // marks call pulled has its total. One per subscription sent,
-        // in order; anything else carries none.
-        const reported = response.totals;
-        yield* Ref.set(
-          totals,
-          reported !== undefined && reported.length === subsets.length
-            ? subsets.flatMap((subset, index) => {
-                const total = reported[index];
-                return total === undefined ? [] : [{ subset, total }];
-              })
-            : []
-        );
-        yield* Ref.set(pullsApplied, number);
-        yield* Metric.update(Telemetry.pullsTotal, 1);
-        yield* Metric.update(Telemetry.pullPatchOps, response.patch.length);
-        yield* emitEngineEvent({
-          _tag: "PullCompleted",
-          ops: response.patch.length,
-          collections: touched.collections,
-          rows: touched.rows,
-        });
+        const started = yield* emitEngineEventSeq({ _tag: "PullStarted" });
+        return yield* pullApplied(number).pipe(ActivityLog.causedBy(started));
       })
     );
+
+  // The body of `pullOnce`, after `PullStarted`: what it records is caused by that entry.
+  const pullApplied = (number: number) =>
+    Effect.gen(function* () {
+      const cookie = yield* store.getCookie;
+      const subsets = yield* Ref.get(subscriptions);
+      const named = yield* Ref.get(namedSubs);
+      const namedSubscriptions: ReadonlyArray<NamedSubscription> = named.map((entry) => ({
+        name: entry.name,
+        args: entry.argsEncoded,
+      }));
+      const response = yield* transport.pull({
+        clientGroupId: options.clientGroupId,
+        cookie,
+        subscriptions: subsets,
+        ...Defined.fields({
+          namedSubscriptions: Arr.isReadonlyArrayNonEmpty(namedSubscriptions)
+            ? namedSubscriptions
+            : undefined,
+        }),
+        ...Defined.fields({ schemaVersion: options.schemaVersion }),
+      });
+      const touched = yield* applyPull(response);
+      // The totals go in before the pull counts as applied, so a window the
+      // marks call pulled has its total. One per subscription sent,
+      // in order; anything else carries none.
+      const reported = response.totals;
+      yield* Ref.set(
+        totals,
+        reported !== undefined && reported.length === subsets.length
+          ? subsets.flatMap((subset, index) => {
+              const total = reported[index];
+              return total === undefined ? [] : [{ subset, total }];
+            })
+          : []
+      );
+      yield* Ref.set(pullsApplied, number);
+      yield* Metric.update(Telemetry.pullsTotal, 1);
+      yield* Metric.update(Telemetry.pullPatchOps, response.patch.length);
+      yield* emitEngineEvent({
+        _tag: "PullCompleted",
+        ops: response.patch.length,
+        collections: touched.collections,
+        rows: touched.rows,
+      });
+    });
 
   const pull: ClientEngine["pull"] = Effect.gen(function* () {
     const entry = yield* Ref.get(pullsStarted);
@@ -3201,16 +3253,18 @@ export const make: (
         transport.pokes.pipe(
           Stream.retry(pokePolicy),
           Stream.mapEffect((poke) =>
-            emitEngineEvent({
+            emitEngineEventSeq({
               _tag: "PokeReceived",
               ...Defined.fields({ reason: poke.reason }),
             }).pipe(
-              Effect.andThen(Metric.update(Telemetry.pokesReceivedTotal, 1)),
-              Effect.andThen(Clock.currentTimeMillis),
-              Effect.map((receivedAt) => ({
-                receivedAt,
-                trigger: Telemetry.triggerOfPoke(poke),
-              }))
+              Effect.tap(() => Metric.update(Telemetry.pokesReceivedTotal, 1)),
+              Effect.flatMap((cause) =>
+                Effect.map(Clock.currentTimeMillis, (receivedAt) => ({
+                  receivedAt,
+                  trigger: Telemetry.triggerOfPoke(poke),
+                  cause,
+                }))
+              )
             )
           ),
           // While a pull is in flight the consumer below does not take the next poke, so pokes
@@ -3220,9 +3274,10 @@ export const make: (
           // Nothing is forked per poke.
           Stream.buffer({ capacity: 1, strategy: "sliding" })
         ),
-        ({ receivedAt, trigger }) =>
+        ({ receivedAt, trigger, cause }) =>
           attemptPull.pipe(
             Telemetry.withTrigger(trigger),
+            ActivityLog.causedBy(cause),
             Effect.andThen(Clock.currentTimeMillis),
             Effect.flatMap((now) => Metric.update(Telemetry.pokeLatencyMs, now - receivedAt))
           )

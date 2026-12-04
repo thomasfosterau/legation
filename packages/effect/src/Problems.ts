@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as ActivityLog from "./ActivityLog.js";
 
 /**
  * Any problem: a tag and a message. Each problem is a tagged class whose other
@@ -30,9 +31,20 @@ export const Problems: Context.Reference<(problem: Any) => void> = Context.Refer
   defaultValue: () => (problem) => console.warn(problem.message),
 });
 
-/** Report `problem` to the current {@link Problems} sink. */
+/**
+ * Report `problem` to the current {@link Problems} sink, and to the current
+ * `ActivityLog` when one is enabled.
+ */
 export const report = (problem: Any): Effect.Effect<void> =>
-  Effect.map(Problems, (sink) => sink(problem));
+  Effect.map(Problems, (sink) => sink(problem)).pipe(
+    Effect.andThen(
+      ActivityLog.record(() => ({
+        _tag: "ProblemReported",
+        problem: { _tag: problem._tag, message: problem.message },
+      }))
+    ),
+    Effect.asVoid
+  );
 
 /** A layer that reports every problem to `sink`. */
 export const layer = (sink: (problem: Any) => void): Layer.Layer<never> =>

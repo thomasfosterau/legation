@@ -19,6 +19,7 @@ import * as HashMap from "effect/HashMap";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Stream from "effect/Stream";
+import type { ActivityLog } from "@thomasfosterau/legation";
 import type { ClientEngine, MutationState, Subset } from "@thomasfosterau/legation/internal";
 import type * as Devtools from "@thomasfosterau/legation-devtools";
 
@@ -92,6 +93,7 @@ export interface DevtoolsStores {
   readonly collections: Readable<ReadonlyArray<Devtools.CollectionSummary>>;
   readonly events: Readable<ReadonlyArray<ClientEngine.EngineEvent>>;
   readonly syncFailures: Readable<ReadonlyArray<ClientEngine.SyncFailure>>;
+  readonly activity: Readable<ReadonlyArray<ActivityLog.Entry>>;
 }
 
 /** Build every store the panel needs from one {@link Devtools.DevtoolsCore}. */
@@ -101,6 +103,7 @@ export const makeStores = (core: Devtools.DevtoolsCore): DevtoolsStores => ({
   cookie: toSnapshotStore(core.cookie, core.events, undefined),
   collections: toSnapshotStore(core.collections, core.events, []),
   events: toLogStore(core.events, 50),
+  activity: toLogStore(core.activity, 200),
   // Re-read on every event, and on a tick: a terminal failure need not be
   // followed by an event (the engine may stay offline).
   syncFailures: toSnapshotStore(
