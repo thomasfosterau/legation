@@ -25,6 +25,7 @@ const core: Devtools.DevtoolsCore = {
   forcePull: Effect.void,
   dropSubscription: () => Effect.void,
   clearStore: Effect.void,
+  rows: () => Effect.succeed([]),
 };
 
 const frame = (): Option.Option<HTMLIFrameElement> =>

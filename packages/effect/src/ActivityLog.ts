@@ -10,10 +10,13 @@ import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as HashSet from "effect/HashSet";
 import type { LazyArg } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as PubSub from "effect/PubSub";
+import * as R from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -68,6 +71,8 @@ const kinds = [
     ops: Schema.Finite,
     collections: Schema.Array(Schema.String),
     rows: Schema.Array(RowRef),
+    /** This client's pushed mutations the pull confirmed, taking them out of the overlay. */
+    confirmed: Schema.optionalKey(Schema.Array(MutationId)),
   }),
   kind("PokeReceived", { reason: Schema.optionalKey(Schema.String) }),
   kind("ViewRebuilt", { collections: Schema.optionalKey(Schema.Array(Schema.String)) }),
@@ -122,6 +127,93 @@ export const Frame = Schema.Struct({ version: Schema.Literal(WIRE_VERSION), entr
 
 /** The type {@link Frame} decodes to. */
 export type Frame = typeof Frame.Type;
+
+// ─── Chains ───────────────────────────────────────────────────────────
+
+/** The mutation ids an entry names: its own, a push's, or those a pull confirmed. */
+const mutationIdsOf = (entry: Entry): ReadonlyArray<number> => {
+  if ("previousMutationId" in entry) return [entry.previousMutationId, entry.mutationId];
+  if ("mutationId" in entry) return [entry.mutationId];
+  if ("mutationIds" in entry) return entry.mutationIds;
+  if ("confirmed" in entry) return entry.confirmed ?? [];
+  return [];
+};
+
+/** The ids a renumbering links to `ids`, added until nothing more joins. */
+const withRenumbered = (
+  entries: ReadonlyArray<Entry>,
+  ids: HashSet.HashSet<number>
+): HashSet.HashSet<number> => {
+  const joined = Arr.reduce(entries, ids, (acc, entry) =>
+    "previousMutationId" in entry &&
+    (HashSet.has(acc, entry.previousMutationId) || HashSet.has(acc, entry.mutationId))
+      ? HashSet.add(HashSet.add(acc, entry.previousMutationId), entry.mutationId)
+      : acc
+  );
+  return HashSet.size(joined) === HashSet.size(ids) ? ids : withRenumbered(entries, joined);
+};
+
+/**
+ * The chain an entry belongs to, oldest first: what caused it, back to the
+ * start; what it and those caused, onwards; and the mutations it is about,
+ * each with its entries, the push that sent it and the pull that confirmed it,
+ * and what each of those caused. The mutations it is about are those it or
+ * what it caused names, or else those the push or pull it ran in names; other
+ * mutations' entries are left out. Empty when `entries` holds no entry `seq`.
+ */
+export const chain = (entries: ReadonlyArray<Entry>, seq: number): ReadonlyArray<Entry> => {
+  const bySeq = R.fromIterableBy(entries, (entry) => String(entry.seq));
+  const caused = Arr.groupBy(
+    Arr.filter(entries, (entry) => entry.cause !== undefined),
+    (entry) => String(entry.cause)
+  );
+  const children = (entry: Entry): ReadonlyArray<Entry> =>
+    Option.getOrElse(R.get(caused, String(entry.seq)), () => []);
+  const everything = (entry: Entry): ReadonlyArray<Entry> =>
+    Arr.flatMap(children(entry), (child) => [child, ...everything(child)]);
+  const ancestors = (entry: Entry): ReadonlyArray<Entry> =>
+    entry.cause === undefined
+      ? []
+      : Option.match(R.get(bySeq, String(entry.cause)), {
+          onNone: () => [],
+          onSome: (parent) => [parent, ...ancestors(parent)],
+        });
+  return Option.match(R.get(bySeq, String(seq)), {
+    onNone: () => [],
+    onSome: (start) => {
+      const focus = [start, ...ancestors(start)];
+      // The mutations the entry names, or else the ones the run it is part of names.
+      const own = Arr.flatMap([start, ...everything(start)], mutationIdsOf);
+      const ids = withRenumbered(
+        entries,
+        HashSet.fromIterable(
+          Arr.isReadonlyArrayNonEmpty(own)
+            ? own
+            : Arr.flatMap(focus, (entry) => [
+                ...mutationIdsOf(entry),
+                ...Arr.flatMap(everything(entry), mutationIdsOf),
+              ])
+        )
+      );
+      const named = Arr.filter(entries, (entry) =>
+        Arr.some(mutationIdsOf(entry), (id) => HashSet.has(ids, id))
+      );
+      const anchors = [...focus, ...named, ...Arr.flatMap(named, ancestors)];
+      // Another mutation's entry, which a chain about `ids` leaves out with what it caused.
+      const unrelated = (entry: Entry): boolean =>
+        HashSet.size(ids) > 0 && "mutationId" in entry && !HashSet.has(ids, entry.mutationId);
+      const descendants = (entry: Entry): ReadonlyArray<Entry> =>
+        Arr.flatMap(children(entry), (child) =>
+          unrelated(child) ? [] : [child, ...descendants(child)]
+        );
+      const all = [...anchors, ...Arr.flatMap(anchors, descendants)];
+      return Arr.sort(
+        Arr.dedupeWith(all, (a, b) => a.seq === b.seq),
+        Order.mapInput(Order.Number, (entry: Entry) => entry.seq)
+      );
+    },
+  });
+};
 
 // ─── The log ──────────────────────────────────────────────────────────
 

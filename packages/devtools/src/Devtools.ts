@@ -28,13 +28,19 @@
  * {@link hostRequests} to it. Neither reaches into `Mirror` internals: the
  * envelope is public substrate.
  */
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as R from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
   ActivityLog,
+  type Collection,
   type ClientStore,
+  type MutatorError,
   type StoreError,
   type TransportError,
   type VersionNotSupportedError,
@@ -67,8 +73,26 @@ export interface OfflineControl {
   readonly isOffline: Effect.Effect<boolean>;
 }
 
+/**
+ * One row of a collection, its value as JSON text: as the server last
+ * confirmed it, and as reads see it now, with the pending mutations overlaid.
+ * Either is none when the row is absent there.
+ */
+export interface RowView {
+  readonly id: string;
+  readonly confirmed: Option.Option<string>;
+  readonly current: Option.Option<string>;
+}
+
 /** Options for {@link make} and {@link fromMirror}. */
 export interface DevtoolsOptions {
+  /**
+   * The app's collections (`nodes.collections`), so {@link DevtoolsCore.rows}
+   * shows each value decoded by its collection's Schema: a `Schema.Redacted`
+   * field shows its placeholder. Without them a row shows its stored form.
+   * Over a mirror, pass them to {@link hostRequests} instead.
+   */
+  readonly collections?: Collection.CollectionRegistry;
   readonly offline?: OfflineControl;
   /**
    * The `ActivityLog` memory sink the engine records to (`ActivityLog.layerMemory`'s
@@ -98,6 +122,14 @@ export interface DevtoolsCore {
   readonly collections: Effect.Effect<
     ReadonlyArray<CollectionSummary>,
     StoreError | HostRequest.HostRequestError
+  >;
+
+  /** The rows of `collection`, confirmed and as reads see them, ordered by id. */
+  readonly rows: (
+    collection: string
+  ) => Effect.Effect<
+    ReadonlyArray<RowView>,
+    StoreError | MutatorError | HostRequest.HostRequestError
   >;
 
   // ─── Sync activity ────────────────────────────────────────────
@@ -161,6 +193,56 @@ const collectionSummaries = (
     )
   );
 
+/** A value as JSON text, or none when it holds something JSON can't carry. */
+const toJson = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+/** A stored value as JSON text, decoded by its collection's Schema when one is given. */
+const displayOf = (
+  registry: Option.Option<Collection.CollectionRegistry>,
+  collection: string,
+  row: ClientStore.StoredRow | ClientEngine.LocalRow
+): Option.Option<string> =>
+  toJson(
+    Option.getOrElse(
+      Option.flatMap(
+        Option.flatMapNullishOr(registry, (collections) => collections.get(collection)),
+        (definition) => Schema.decodeUnknownOption(definition.schema)(row.value)
+      ),
+      () => row.value
+    )
+  ).pipe(Option.orElse(() => Option.some(String(row.value))));
+
+/** The rows of `collection`: confirmed, read off the store, and as the engine's reads see them. */
+const rowsOf =
+  (
+    engine: ClientEngine.ClientEngine,
+    store: ClientStore.ClientStore,
+    registry: Option.Option<Collection.CollectionRegistry>
+  ) =>
+  (collection: string): Effect.Effect<ReadonlyArray<RowView>, StoreError | MutatorError> =>
+    Effect.map(
+      Effect.all([store.listRows(collection), engine.query(Subset.make({ collection }))], {
+        concurrency: 1,
+      }),
+      ([confirmed, current]) => {
+        const confirmedById = R.fromIterableBy(confirmed, (row) => row.id);
+        const currentById = R.fromIterableBy(current, (row) => row.id);
+        const ids = Arr.sort(
+          Arr.dedupe([...R.keys(confirmedById), ...R.keys(currentById)]),
+          Order.String
+        );
+        return Arr.map(ids, (id): RowView => ({
+          id,
+          confirmed: Option.flatMap(R.get(confirmedById, id), (row) =>
+            displayOf(registry, collection, row)
+          ),
+          current: Option.flatMap(R.get(currentById, id), (row) =>
+            displayOf(registry, collection, row)
+          ),
+        }));
+      }
+    );
+
 /** A core with the app's offline control, when it wired one. */
 const withOffline = (
   core: Omit<DevtoolsCore, "offline">,
@@ -184,6 +266,7 @@ export const make = (
       subscriptions: introspection.subscriptions,
       cookie: introspection.cookie,
       collections: collectionSummaries(store),
+      rows: rowsOf(engine, store, Option.fromUndefinedOr(options?.collections)),
       events: introspection.events,
       syncFailures: introspection.syncFailures,
       activity: historyOf(options?.log),
@@ -204,6 +287,8 @@ const PACKAGE = "@thomasfosterau/legation-devtools";
 export interface DevtoolsRequests {
   /** `collections`: every collection holding confirmed rows, with its row count. */
   readonly collections: HostRequest.Single<HostRequest.NoInput, ReadonlyArray<CollectionSummary>>;
+  /** `rows`: one collection's rows, confirmed and as reads see them. */
+  readonly rows: HostRequest.Single<string, ReadonlyArray<RowView>>;
   /** `forcePush`: push the host's journal now. */
   readonly forcePush: HostRequest.Single<HostRequest.NoInput, HostRequest.Done>;
   /** `forcePull`: pull now on the host. */
@@ -219,6 +304,13 @@ export interface DevtoolsRequests {
 /** Wire codec for one {@link CollectionSummary}. */
 const CollectionSummary = Schema.Struct({ name: Schema.String, rowCount: Schema.Finite });
 
+/** Wire codec for one {@link RowView}. */
+const RowViewCodec = Schema.Struct({
+  id: Schema.String,
+  confirmed: Schema.OptionFromNullOr(Schema.String),
+  current: Schema.OptionFromNullOr(Schema.String),
+});
+
 /**
  * This package's host-request kinds, named under its package: the
  * collections' row counts and the four actions, which core's introspection
@@ -228,6 +320,10 @@ export const requests: DevtoolsRequests = {
   collections: HostRequest.single(`${PACKAGE}/collections`, {
     request: HostRequest.NoInput,
     response: Schema.Array(CollectionSummary),
+  }),
+  rows: HostRequest.single(`${PACKAGE}/rows`, {
+    request: Schema.String,
+    response: Schema.Array(RowViewCodec),
   }),
   forcePush: HostRequest.single(`${PACKAGE}/forcePush`, {
     request: HostRequest.NoInput,
@@ -255,17 +351,21 @@ const done = Effect.as({});
 
 /**
  * The host-side handlers for {@link requests}, over the engine the host runs,
- * its store and, when it records one, its activity log's memory sink. Pass
- * them to the host (`EngineHost.run`'s `requests`, or `ServiceWorkerHost`'s),
+ * its store and, in `options`, its activity log's memory sink when it records
+ * one and the app's collections for decoding rows. Pass them to the host (`EngineHost.run`'s `requests`, or `ServiceWorkerHost`'s),
  * with the store, so {@link fromMirror} can attach.
  */
 export const hostRequests = (
   engine: ClientEngine.ClientEngine,
   store: ClientStore.ClientStore,
-  log?: ActivityLog.Memory
+  options?: Pick<DevtoolsOptions, "log" | "collections">
 ): ReadonlyArray<HostRequest.Handler> => [
-  HostRequest.streamHandler(requests.activity, () => historyOf(log)),
+  HostRequest.streamHandler(requests.activity, () => historyOf(options?.log)),
   HostRequest.handler(requests.collections, () => collectionSummaries(store)),
+  HostRequest.handler(
+    requests.rows,
+    rowsOf(engine, store, Option.fromUndefinedOr(options?.collections))
+  ),
   HostRequest.handler(requests.forcePush, () => done(engine.push)),
   HostRequest.handler(requests.forcePull, () => done(engine.pull)),
   HostRequest.handler(requests.dropSubscription, (subset) => done(engine.unsubscribe(subset))),
@@ -290,6 +390,7 @@ export const fromMirror = (mirror: MirrorSource, options?: DevtoolsOptions): Dev
       subscriptions: introspection.subscriptions,
       cookie: introspection.cookie,
       collections: mirror.request(requests.collections, {}),
+      rows: (collection) => mirror.request(requests.rows, collection),
       events: introspection.events.pipe(Stream.retry(Schedule.spaced("1 second"))),
       syncFailures: introspection.syncFailures,
       activity: mirror

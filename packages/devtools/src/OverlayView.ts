@@ -4,17 +4,21 @@
  * over a {@link Devtools.DevtoolsCore}, and its actions run as one Command.
  */
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+import * as R from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
 import * as Command from "effect/ui/Command";
 import * as Component from "effect/ui/Component";
 import * as Subscription from "effect/ui/Subscription";
@@ -121,15 +125,31 @@ export class Core extends Context.Service<Core, Devtools.DevtoolsCore>()(
 
 // ─── Model and messages ───────────────────────────────────────────────
 
-const Tab = Schema.Literals(["timeline", "journal", "reads", "actions"]);
+const Tab = Schema.Literals(["timeline", "journal", "reads", "rows", "actions"]);
 type Tab = typeof Tab.Type;
 
 const tabLabels: ReadonlyArray<readonly [Tab, string]> = [
   ["timeline", "Timeline"],
   ["journal", "Journal"],
   ["reads", "Subscriptions"],
+  ["rows", "Rows"],
   ["actions", "Actions"],
 ];
+
+const RowView = Schema.Struct({
+  id: Schema.String,
+  confirmed: Schema.Option(Schema.String),
+  current: Schema.Option(Schema.String),
+});
+
+/** The Rows tab: one collection's rows, the row opened from an entry, and why loading failed. */
+const Rows = Schema.Struct({
+  collection: Schema.String,
+  rows: Schema.Array(RowView),
+  focus: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+type Rows = typeof Rows.Type;
 
 const JournalRow = Schema.Struct({
   mutationId: Schema.Finite,
@@ -160,6 +180,7 @@ const Model = Schema.Struct({
   snapshot: Snapshot,
   isConfirmingClear: Schema.Boolean,
   status: Schema.NullOr(Schema.String),
+  rows: Rows,
 });
 type Model = typeof Model.Type;
 
@@ -190,6 +211,11 @@ export const OverlayMessage = UiSchema.TaggedEnum({
   ClickedClearStore: {},
   CancelledClearStore: {},
   ActionEnded: { status: Schema.String },
+  ChoseRowsCollection: { collection: Schema.String },
+  OpenedRow: { collection: Schema.String, id: Schema.String },
+  ClickedReloadRows: {},
+  RowsLoaded: { collection: Schema.String, rows: Schema.Array(RowView) },
+  RowsFailed: { collection: Schema.String, message: Schema.String },
 });
 export type OverlayMessage = typeof OverlayMessage.Type;
 
@@ -213,6 +239,32 @@ const actionLabels: Record<Action["_tag"], string> = {
   ClearStore: "Cleared the store",
 };
 
+/**
+ * Ends a Command with a message however its effect stops: a defect in a
+ * Command would otherwise take the whole overlay down, so it is logged and
+ * reported like a failure.
+ */
+export const endedBy =
+  <A>(onSuccess: (value: A) => OverlayMessage, onFailure: (message: string) => OverlayMessage) =>
+  <E extends { readonly message: string }, R>(
+    self: Effect.Effect<A, E, R>
+  ): Effect.Effect<OverlayMessage, never, R> =>
+    Effect.matchCauseEffect(self, {
+      onSuccess: (value) => Effect.succeed(onSuccess(value)),
+      onFailure: (cause) =>
+        Effect.as(
+          Cause.hasDies(cause)
+            ? Effect.logError("legation-devtools: a command died", cause)
+            : Effect.void,
+          onFailure(
+            Option.match(Cause.findErrorOption(cause), {
+              onSome: (error) => error.message,
+              onNone: () => Str.split(Cause.pretty(cause), "\n")[0] ?? "unexpected error",
+            })
+          )
+        ),
+    });
+
 /** Runs one of the overlay's actions on the core, and reports how it ended. */
 export class RunAction extends Command.Service<RunAction>()(
   "@thomasfosterau/legation-devtools/RunAction",
@@ -224,11 +276,30 @@ export class RunAction extends Command.Service<RunAction>()(
       (core) =>
         ({ action }: { readonly action: Action }) =>
           runAction(core, action).pipe(
-            Effect.match({
-              onSuccess: () => OverlayMessage.ActionEnded({ status: actionLabels[action._tag] }),
-              onFailure: (error) =>
-                OverlayMessage.ActionEnded({ status: `Failed: ${error.message}` }),
-            })
+            endedBy(
+              () => OverlayMessage.ActionEnded({ status: actionLabels[action._tag] }),
+              (message) => OverlayMessage.ActionEnded({ status: `Failed: ${message}` })
+            )
+          )
+    )
+  );
+}
+
+/** Loads one collection's rows from the core. */
+export class LoadRows extends Command.Service<LoadRows>()(
+  "@thomasfosterau/legation-devtools/LoadRows",
+  { args: { collection: Schema.String }, success: OverlayMessage }
+) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      Effect.service(Core),
+      (core) =>
+        ({ collection }: { readonly collection: string }) =>
+          core.rows(collection).pipe(
+            endedBy(
+              (rows) => OverlayMessage.RowsLoaded({ collection, rows }),
+              (message) => OverlayMessage.RowsFailed({ collection, message })
+            )
           )
     )
   );
@@ -368,8 +439,22 @@ const EntryRow = (h: H, model: Model, entry: Entry) =>
       )
   );
 
+/** The rows an entry names, each opening the Rows tab on it. */
+const EntryRows = (h: H, entry: Entry) =>
+  "rows" in entry && Arr.isReadonlyArrayNonEmpty(entry.rows)
+    ? h.p.children(
+        "Rows: ",
+        ...Arr.map(entry.rows, (row) =>
+          h.button
+            .class("link")
+            .on("click", OverlayMessage.OpenedRow({ collection: row.collection, id: row.id }))
+            .children(`${row.collection}/${row.id}`)
+        )
+      )
+    : null;
+
 const EntryDetail = (h: H, model: Model, entry: Entry) => {
-  const caused = Arr.filter(model.entries, (other) => other.cause === entry.seq);
+  const chain = ActivityLog.chain(model.entries, entry.seq);
   return h.section
     .class("entry")
     .attr("aria-label", `Entry #${entry.seq}`)
@@ -385,17 +470,24 @@ const EntryDetail = (h: H, model: Model, entry: Entry) => {
               .on("click", OverlayMessage.SelectedEntry({ seq: entry.cause }))
               .children(`#${entry.cause}`)
           ),
-      Arr.isReadonlyArrayEmpty(caused)
+      chain.length <= 1
         ? null
-        : h.p.children(
-            "Led to ",
-            ...Arr.map(caused, (other) =>
-              h.button
-                .class("link")
-                .on("click", OverlayMessage.SelectedEntry({ seq: other.seq }))
-                .children(`#${other.seq} ${other._tag}`)
-            )
-          ),
+        : h.ol
+            .class("chain")
+            .attr("aria-label", "Chain")
+            .children(
+              ...Arr.map(chain, (other) =>
+                h.li.children(
+                  other.seq === entry.seq
+                    ? h.strong.attr("aria-current", "true").children(`#${other.seq} ${other._tag}`)
+                    : h.button
+                        .class("link")
+                        .on("click", OverlayMessage.SelectedEntry({ seq: other.seq }))
+                        .children(`#${other.seq} ${other._tag}`)
+                )
+              )
+            ),
+      EntryRows(h, entry),
       h.pre.children(Option.getOrElse(toJson(entry), () => ""))
     );
 };
@@ -435,6 +527,135 @@ const Timeline = (h: H, model: Model) => {
     Option.isSome(selected) ? EntryDetail(h, model, selected.value) : null
   );
 };
+
+/** The collection the Rows tab shows: the one chosen, or else the first holding rows. */
+const rowsCollectionOf = (model: Model): string =>
+  model.rows.collection !== ""
+    ? model.rows.collection
+    : Option.getOrElse(
+        Option.map(Arr.head(model.snapshot.collections), (collection) => collection.name),
+        () => ""
+      );
+
+/** A key for one row of one collection. */
+const rowKey = (collection: string, id: string): string => `${collection}\u0000${id}`;
+
+/** The mutations an entry settles: rejected, dropped, or confirmed by a pull. */
+const settledBy = (entries: ReadonlyArray<Entry>, entry: Entry): ReadonlyArray<number> =>
+  Match.value(entry).pipe(
+    Match.tag("MutationRejected", "MutationDropped", (settled) => [settled.mutationId]),
+    Match.tag("PullCompleted", (pull) => pull.confirmed ?? []),
+    // An acknowledgement in a pull confirms at once: the pull carried its effects.
+    Match.tag("MutationAcknowledged", (ack) =>
+      Arr.some(entries, (other) => other.seq === ack.cause && P.isTagged(other, "PullStarted"))
+        ? [ack.mutationId]
+        : []
+    ),
+    Match.orElse((): ReadonlyArray<number> => [])
+  );
+
+/** The rows a mutation's journal entry revealed, keyed for {@link pendingByRow}. */
+const touchesOf = (entries: ReadonlyArray<Entry>, journaled: Entry, id: number) =>
+  Arr.flatMap(entries, (other): ReadonlyArray<Touch> =>
+    "rows" in other && P.isTagged(other, "RowsRevealed") && other.cause === journaled.seq
+      ? Arr.map(other.rows, (row) => ({ key: rowKey(row.collection, row.id), id }))
+      : []
+  );
+
+/**
+ * The mutations still overlaid on each row, by {@link rowKey}: a mutation's
+ * rows are those its journal entry revealed, until it is rejected, dropped or
+ * confirmed by a pull. Read off the entries the panel holds, so a mutation
+ * journaled before the oldest of them is not named.
+ */
+interface Touch {
+  readonly key: string;
+  readonly id: number;
+}
+
+const pendingByRow = (
+  entries: ReadonlyArray<Entry>
+): Readonly<Record<string, ReadonlyArray<number>>> => {
+  const settled = HashSet.fromIterable(Arr.flatMap(entries, (entry) => settledBy(entries, entry)));
+  const touched = Arr.flatMap(entries, (entry): ReadonlyArray<Touch> =>
+    "mutationId" in entry &&
+    P.isTagged(entry, "MutationJournaled") &&
+    !HashSet.has(settled, entry.mutationId)
+      ? touchesOf(entries, entry, entry.mutationId)
+      : []
+  );
+  return R.map(
+    Arr.groupBy(touched, (touch) => touch.key),
+    (touches) => Arr.map(touches, (touch) => touch.id)
+  );
+};
+
+const RowsTab = (h: H, model: Model) => {
+  const pending = pendingByRow(model.entries);
+  const names = Arr.dedupe([
+    ...Arr.map(model.snapshot.collections, (collection) => collection.name),
+    ...(model.rows.collection === "" ? [] : [model.rows.collection]),
+  ]);
+  return h.div.class("rows-tab").children(
+    h.div.class("filters").children(
+      h.select
+        .attr("aria-label", "Rows of")
+        .value(model.rows.collection)
+        .on("change", ({ value }) => OverlayMessage.ChoseRowsCollection({ collection: value }))
+        .children(...Arr.map(names, (name) => h.option.attr("value", name).children(name))),
+      h.button.on("click", OverlayMessage.ClickedReloadRows()).children("Reload")
+    ),
+    model.rows.error === null
+      ? null
+      : h.p.attr("role", "alert").children(`Could not read the rows: ${model.rows.error}`),
+    Arr.isReadonlyArrayEmpty(model.rows.rows)
+      ? h.p.class("note").children("No rows.")
+      : h.ul
+          .class("plain")
+          .attr("aria-label", "Rows")
+          .children(
+            ...Arr.map(model.rows.rows, (row) =>
+              RowItem(
+                h,
+                row,
+                model.rows.focus === row.id,
+                Option.getOrElse(R.get(pending, rowKey(model.rows.collection, row.id)), () => [])
+              )
+            )
+          )
+  );
+};
+
+const sameValue = Option.makeEquivalence(Str.Equivalence);
+
+const RowItem = (
+  h: H,
+  row: typeof RowView.Type,
+  isFocused: boolean,
+  pending: ReadonlyArray<number>
+) =>
+  h.li
+    .class(isFocused ? "row-value focused" : "row-value")
+    .attr("aria-label", `Row ${row.id}`)
+    .children(
+      h.code.children(row.id),
+      " ",
+      Option.match(row.current, {
+        onNone: () => h.em.children("deleted locally"),
+        onSome: (value) => h.span.class("value").children(value),
+      }),
+      sameValue(row.confirmed, row.current)
+        ? null
+        : h.p.class("note").children(
+            Option.match(row.confirmed, {
+              onNone: () => "Not on the server yet",
+              onSome: (value) => `Server: ${value}`,
+            })
+          ),
+      Arr.isReadonlyArrayEmpty(pending)
+        ? null
+        : h.p.class("note").children(`Pending: ${Arr.map(pending, (id) => `#${id}`).join(", ")}`)
+    );
 
 const Journal = (h: H, model: Model) =>
   Arr.isReadonlyArrayEmpty(model.journal)
@@ -568,7 +789,9 @@ const Panel = (h: H, model: Model) =>
               ? Journal(h, model)
               : model.tab === "reads"
                 ? Reads(h, model)
-                : Actions(h, model)
+                : model.tab === "rows"
+                  ? RowsTab(h, model)
+                  : Actions(h, model)
         )
     );
 
@@ -596,6 +819,7 @@ export const Overlay = HtmlComponent.component({
       snapshot: EMPTY_SNAPSHOT,
       isConfirmingClear: false,
       status: null,
+      rows: { collection: "", rows: [], focus: null, error: null },
     }),
     update: {
       ClickedOpen: ($) => {
@@ -610,7 +834,11 @@ export const Overlay = HtmlComponent.component({
         const next = $.evolve({ position });
         return next.run(save(next.model));
       },
-      ChoseTab: ($, { tab }) => $.evolve({ tab }),
+      ChoseTab: ($, { tab }) => {
+        const collection = rowsCollectionOf($.model);
+        const next = $.evolve({ tab, rows: (rows) => ({ ...rows, collection }) });
+        return tab === "rows" && collection !== "" ? next.run(LoadRows.make({ collection })) : next;
+      },
       ChoseKind: ($, { kind }) => $.evolve({ kind }),
       TypedCollection: ($, { text }) => $.evolve({ collection: text }),
       SelectedEntry: ($, { seq }) => $.evolve({ selected: seq }),
@@ -630,6 +858,26 @@ export const Overlay = HtmlComponent.component({
       ClickedClearStore: ($) => $.evolve({ isConfirmingClear: true }),
       CancelledClearStore: ($) => $.evolve({ isConfirmingClear: false }),
       ActionEnded: ($, { status }) => $.evolve({ status }),
+      ChoseRowsCollection: ($, { collection }) =>
+        $.evolve({ rows: { collection, rows: [], focus: null, error: null } }).run(
+          LoadRows.make({ collection })
+        ),
+      OpenedRow: ($, { collection, id }) =>
+        $.evolve({ tab: "rows", rows: { collection, rows: [], focus: id, error: null } }).run(
+          LoadRows.make({ collection })
+        ),
+      ClickedReloadRows: ($) =>
+        $.evolve({ rows: (rows) => ({ ...rows, error: null }) }).run(
+          LoadRows.make({ collection: $.model.rows.collection })
+        ),
+      RowsLoaded: ($, { collection, rows }) =>
+        collection === $.model.rows.collection
+          ? $.evolve({ rows: (current) => ({ ...current, rows, error: null }) })
+          : $.model,
+      RowsFailed: ($, { collection, message }) =>
+        collection === $.model.rows.collection
+          ? $.evolve({ rows: (current) => ({ ...current, error: message }) })
+          : $.model,
     },
     subscriptions: ({ props }) => [
       Subscription.make(
@@ -662,4 +910,4 @@ export const Overlay = HtmlComponent.component({
     view: (h, model) =>
       h.div.class("overlay").children(model.isOpen ? Panel(h, model) : Launcher(h, model)),
   })
-  .pipe(Component.provide(Layer.mergeAll(RunAction.layer, SavePreferences.layer)));
+  .pipe(Component.provide(Layer.mergeAll(RunAction.layer, LoadRows.layer, SavePreferences.layer)));

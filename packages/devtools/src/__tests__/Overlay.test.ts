@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import * as Component from "effect/ui/Component";
@@ -13,7 +14,7 @@ import { Protocol } from "@thomasfosterau/legation/internal";
 import type * as Devtools from "../Devtools.js";
 import * as OverlayView from "../OverlayView.js";
 
-const { OverlayMessage, RunAction, SavePreferences } = OverlayView;
+const { LoadRows, OverlayMessage, RunAction, SavePreferences } = OverlayView;
 
 // A scene runs no Subscription or Command, so nothing reads the core.
 const core: Devtools.DevtoolsCore = {
@@ -28,6 +29,7 @@ const core: Devtools.DevtoolsCore = {
   forcePull: Effect.void,
   dropSubscription: () => Effect.void,
   clearStore: Effect.void,
+  rows: () => Effect.succeed([]),
 };
 
 const settings = (overrides: Partial<OverlayView.Settings> = {}): OverlayView.Settings => ({
@@ -161,7 +163,7 @@ describe("OverlayView", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.effect("an entry's detail links to its cause and to what it led to", () =>
+  it.effect("an entry's detail links to its cause and lists its chain", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(OverlayView.Overlay, {
         core,
@@ -169,9 +171,12 @@ describe("OverlayView", () => {
       });
       s.subscription("legation/activity", recorded(journaled(1)))
         .subscription("legation/activity", recorded(pulled(2, "todos", 1)))
+        .subscription("legation/activity", recorded(pulled(3, "lists")))
         .click(HtmlLocator.role("button", { name: /^#1\s*MutationJournaled/ }))
         .expect(button("#2 PullCompleted"))
-        .toExist();
+        .toExist()
+        .expect(button("#3 PullCompleted"))
+        .toBeAbsent();
       s.click(button("#2 PullCompleted"))
         .expect(HtmlLocator.role("region", { name: "Entry #2" }))
         .toExist()
@@ -200,5 +205,123 @@ describe("OverlayView", () => {
         .expect(HtmlLocator.role("status"))
         .toHaveText("Cleared the store");
     }).pipe(Effect.scoped)
+  );
+
+  it.effect("the Rows tab shows each row, its server value and the mutations still on it", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(OverlayView.Overlay, {
+        core,
+        settings: settings({ isOpen: true }),
+      });
+      s.subscription(
+        "legation/snapshot",
+        OverlayMessage.Refreshed({
+          snapshot: {
+            subscriptions: [],
+            collections: [{ name: "todos", rowCount: 1 }],
+            cookie: null,
+            offline: null,
+          },
+        })
+      )
+        .subscription("legation/activity", recorded(journaled(1)))
+        .subscription(
+          "legation/activity",
+          recorded({
+            _tag: "RowsRevealed",
+            seq: 2,
+            at: 0,
+            cause: 1,
+            rows: [{ collection: "todos", id: Protocol.RowId.make("a") }],
+          })
+        )
+        .click(button("Rows"))
+        .expectExact(LoadRows.make({ collection: "todos" }))
+        .resolve(
+          LoadRows,
+          OverlayMessage.RowsLoaded({
+            collection: "todos",
+            rows: [
+              { id: "a", confirmed: Option.none(), current: Option.some('{"id":"a"}') },
+              { id: "b", confirmed: Option.some('{"id":"b"}'), current: Option.some('{"id":"b"}') },
+            ],
+          })
+        )
+        .expect(HtmlLocator.role("listitem", { name: "Row a" }))
+        .toHaveText(/Not on the server yet.*Pending: #1/)
+        .expect(HtmlLocator.role("listitem", { name: "Row b" }))
+        .toHaveText('b {"id":"b"}');
+      s.subscription("legation/activity", recorded(pulled(3, "todos")))
+        .subscription(
+          "legation/activity",
+          recorded({
+            _tag: "PullCompleted",
+            seq: 4,
+            at: 0,
+            ops: 1,
+            collections: ["todos"],
+            rows: [{ collection: "todos", id: Protocol.RowId.make("a") }],
+            confirmed: [1],
+          })
+        )
+        .click(button("Reload"))
+        .resolve(
+          LoadRows,
+          OverlayMessage.RowsLoaded({
+            collection: "todos",
+            rows: [
+              { id: "a", confirmed: Option.some('{"id":"a"}'), current: Option.some('{"id":"a"}') },
+            ],
+          })
+        )
+        .expect(HtmlLocator.role("listitem", { name: "Row a" }))
+        .toHaveText('a {"id":"a"}');
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("an entry's rows open the Rows tab on that row, and a failed read says so", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(OverlayView.Overlay, {
+        core,
+        settings: settings({ isOpen: true }),
+      });
+      s.subscription("legation/activity", recorded(pulled(1, "todos")))
+        .click(HtmlLocator.role("button", { name: /^#1\s*PullCompleted/ }))
+        .click(button("todos/1"))
+        .expectExact(LoadRows.make({ collection: "todos" }))
+        .resolve(LoadRows, OverlayMessage.RowsFailed({ collection: "todos", message: "offline" }))
+        .expect(HtmlLocator.role("alert"))
+        .toHaveText("Could not read the rows: offline");
+      s.click(button("Reload"))
+        .resolve(
+          LoadRows,
+          OverlayMessage.RowsLoaded({
+            collection: "todos",
+            rows: [{ id: "1", confirmed: Option.some("{}"), current: Option.some("{}") }],
+          })
+        )
+        .expect(HtmlLocator.role("alert"))
+        .toBeAbsent()
+        .expect(Locator.className("focused"))
+        .toHaveText("1 {}");
+    }).pipe(Effect.scoped)
+  );
+});
+
+describe("OverlayView.endedBy", () => {
+  it.effect("reports a defect as a failure, so a Command never takes the overlay down", () =>
+    Effect.gen(function* () {
+      const ended = OverlayView.endedBy(
+        () => OverlayMessage.ActionEnded({ status: "done" }),
+        (message) => OverlayMessage.ActionEnded({ status: `Failed: ${message}` })
+      );
+      expect(yield* ended(Effect.fail({ message: "offline" }))).toEqual(
+        OverlayMessage.ActionEnded({ status: "Failed: offline" })
+      );
+      const died = yield* ended(Effect.die("boom"));
+      expect(died).toEqual(
+        OverlayMessage.ActionEnded({ status: expect.stringMatching(/^Failed: .*boom/) })
+      );
+    })
   );
 });
