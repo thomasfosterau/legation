@@ -25,7 +25,7 @@ const decodeItem = Schema.decodeUnknownEffect(Schema.UndefinedOr(Item));
 const engineWith = (local: Mutator.LocalHandler<typeof Args.Type>) =>
   Effect.gen(function* () {
     const store = yield* ClientStore.makeMemory;
-    return yield* ClientEngine.make({
+    const engine = yield* ClientEngine.make({
       clientId: "client",
       clientGroupId: ClientGroupId.make("group-1"),
       mutators: Mutator.registry([{ mutator: Mutator.make("tag", Args), local }]),
@@ -33,6 +33,9 @@ const engineWith = (local: Mutator.LocalHandler<typeof Args.Type>) =>
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, Transport.offline)
     );
+    // Held, so the writes are covered and only the replay check reports.
+    yield* engine.subscribe(Subset.make({ collection: "items" }));
+    return engine;
   });
 
 const twice = (engine: ClientEngine.ClientEngine) =>

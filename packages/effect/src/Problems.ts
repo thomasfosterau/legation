@@ -179,3 +179,30 @@ export class HandlerNotReplayable extends Schema.TaggedClass<
           "depend only on their args and the rows they read";
   }
 }
+
+/**
+ * A mutator's optimistic write landed on a row no active subscription admits,
+ * as it was or as written, so the confirmed patch never carries it and the
+ * write disappears from the view once the mutation is confirmed. Reported
+ * once per mutator and collection; deletes never report.
+ */
+export class UncoveredWrite extends Schema.TaggedClass<
+  UncoveredWrite,
+  { readonly brand: unique symbol }
+>()("UncoveredWrite", {
+  /** The mutator whose local handler wrote the row. */
+  mutator: Schema.String,
+  /** The collection the row is in. */
+  collection: Schema.String,
+  /** The row's id. */
+  id: Schema.String,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return (
+      `ClientEngine: mutator "${this.mutator}" wrote row "${this.id}" in "${this.collection}", ` +
+      "which no subscription covers before or after the write, so the write disappears once " +
+      "the mutation is confirmed; subscribe to a read that holds the row"
+    );
+  }
+}
