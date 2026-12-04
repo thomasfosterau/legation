@@ -3,15 +3,14 @@
  * over a fake executor with canned rows. A row whose JSON holds a
  * number `JSON.parse` cannot carry exactly (a `numeric` past a double's
  * digits, an integer past ±(2^53 − 1), such a number nested in a `jsonb`
- * column) sends the pull to `evaluate` per subset, and the backend warns once
- * per collection and column with an `InexactJsonNumber`. A real PostgreSQL
+ * column) sends the pull to `evaluate` per subset, and the backend reports an
+ * `InexactJsonNumber` problem once per collection and column. A real PostgreSQL
  * run of the wide-integer case is in `pg-executor.test.ts`.
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Logger from "effect/Logger";
 import * as Ref from "effect/Ref";
-import { Mutator } from "@thomasfosterau/legation";
+import { Mutator, Problems } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
@@ -49,19 +48,14 @@ const makeBackend = (
     handlers: {},
   });
 
-/** The warnings logged while running `effect`, with the `InexactJsonNumber` each carried. */
+/** The `InexactJsonNumber` problems reported while running `effect`. */
 const withWarnings = <A, E>(
   use: (warnings: ReadonlyArray<SqlBackend.InexactJsonNumber>) => Effect.Effect<A, E>
 ) => {
   const warnings: Array<SqlBackend.InexactJsonNumber> = [];
-  const collector = Logger.make((options) => {
-    if (options.logLevel !== "Warn") return;
-    const parts: ReadonlyArray<unknown> = Array.isArray(options.message)
-      ? options.message
-      : [options.message];
-    warnings.push(...parts.filter((part) => part instanceof SqlBackend.InexactJsonNumber));
+  return Effect.provideService(use(warnings), Problems.Problems, (problem) => {
+    if (problem instanceof SqlBackend.InexactJsonNumber) warnings.push(problem);
   });
-  return use(warnings).pipe(Effect.withLogger(collector));
 };
 
 const pull = [Subset.make({ collection: "items" })];
@@ -94,7 +88,7 @@ describe("SqlBackend.evaluateMany on a Json dialect", () => {
     )
   );
 
-  it.effect("falls back to evaluate for a numeric past a double, and warns once per column", () =>
+  it.effect("falls back to evaluate for a numeric past a double, and reports once per column", () =>
     withWarnings((warnings) =>
       Effect.gen(function* () {
         const statements = yield* Ref.make(0);
@@ -117,7 +111,7 @@ describe("SqlBackend.evaluateMany on a Json dialect", () => {
         expect(warnings.map(({ collection, column }) => ({ collection, column }))).toEqual([
           { collection: "items", column: "amount" },
         ]);
-        // The warning names the column, never the value.
+        // The problem names the column, never the value.
         expect(warnings[0]?.message).not.toContain("0.1000000000000000000001");
       })
     )
@@ -152,7 +146,7 @@ describe("SqlBackend.evaluateMany on a Json dialect", () => {
 });
 
 describe("SqlBackend.evaluateMany names every inexact column", () => {
-  it.effect("warns for each inexact column of a row, its JSON escapes decoded", () =>
+  it.effect("reports each inexact column of a row, its JSON escapes decoded", () =>
     withWarnings((warnings) =>
       Effect.gen(function* () {
         const statements = yield* Ref.make(0);

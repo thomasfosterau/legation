@@ -104,7 +104,7 @@
  * JSON cannot carry exactly (an integer beyond ±(2^53 − 1), a `numeric` with
  * more digits than a double, such a number inside a `jsonb` column) is
  * answered by `evaluate` per subset instead, with an {@link InexactJsonNumber}
- * warning naming the column. Integer, double and text values belong in typed
+ * problem naming the column. Integer, double and text values belong in typed
  * columns (`integer`, `double precision`, `text`) rather than in JSON. The rows read back are finished
  * by the same code as `evaluate`'s.
  */
@@ -127,6 +127,7 @@ import {
   Collection,
   MutationRejected,
   Predicate,
+  Problems,
   type Mutator,
 } from "../index.js";
 import { Hash, Protocol, Subset, UnknownMutator } from "../internal.js";
@@ -394,23 +395,31 @@ const decodeManyJson = (text: string) =>
  * `json` / `jsonb` column) would read back as a different value than the
  * database holds, and an integer past ±(2^53 − 1) is read by the driver as
  * text, not a number. `evaluateMany` then answers the pull with `evaluate`
- * per subset, whose values are the driver's, and logs this once per
- * collection and column at `Warning` level, as the log's cause: declare the
- * column `integer`, `double precision` or `text` in the read relation (a view
- * can cast it) so the pull stays one statement.
+ * per subset, whose values are the driver's, and reports this once per
+ * collection and column as a problem (`Problems`): declare the column
+ * `integer`, `double precision` or `text` in the read relation (a view can
+ * cast it) so the pull stays one statement.
  *
- * Logged, never raised: the pull still succeeds.
+ * Reported, never raised: the pull still succeeds.
  */
-export class InexactJsonNumber extends Schema.TaggedError<
+export class InexactJsonNumber extends Schema.TaggedClass<
   InexactJsonNumber,
   { readonly brand: unique symbol }
 >()("InexactJsonNumber", {
-  message: Schema.String,
   /** The collection whose read relation holds the column. */
   collection: Schema.String,
   /** The read relation's column the number sits in (top-level key of the row's JSON). */
   column: Schema.String,
-}) {}
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return (
+      `evaluateMany: column "${this.column}" of collection "${this.collection}" holds a number ` +
+      "JSON cannot carry exactly, so the pull falls back to one evaluate per subset; declare it " +
+      "integer, double precision or text in the read relation"
+    );
+  }
+}
 
 /**
  * A JSON number's decimal value, as `<sign><digits>e<scale>` with the digits'
@@ -734,7 +743,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         };
       });
 
-  // Warn once per collection and column for the backend's life that a pull
+  // Report once per collection and column for the backend's life that a pull
   // fell back to `evaluate` for a number JSON cannot carry exactly.
   const warnedInexact = MutableHashSet.empty<string>();
   const warnInexact = ({
@@ -748,11 +757,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       const key = `${collection}\u0000${column}`;
       if (MutableHashSet.has(warnedInexact, key)) return Effect.void;
       MutableHashSet.add(warnedInexact, key);
-      const message =
-        `evaluateMany: column "${column}" of collection "${collection}" holds a number JSON cannot ` +
-        "carry exactly, so the pull falls back to one evaluate per subset; declare it integer, " +
-        "double precision or text in the read relation";
-      return Effect.logWarning(message, new InexactJsonNumber({ message, collection, column }));
+      return Problems.report(new InexactJsonNumber({ collection, column }));
     });
 
   // One `UNION ALL` statement for every subset: each arm selects its

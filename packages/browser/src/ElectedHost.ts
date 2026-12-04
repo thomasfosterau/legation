@@ -19,13 +19,19 @@
  * purely for observability (devtools, a debug badge).
  *
  * Environments without `navigator.locks` (some embedded webviews) get a
- * documented fallback, not a polyfill: this module logs a warning and
- * becomes the host immediately, which is only correct for a single tab —
+ * documented fallback, not a polyfill: this module reports a
+ * {@link LocksUnavailable} problem and becomes the host immediately, which is only correct for a single tab —
  * see the package README's topology section.
  */
 import { Defined } from "@thomasfosterau/legation/internal";
 import type { Collection, Mutation, Node, Query, Transport } from "@thomasfosterau/legation";
-import { Client, ClientStore, type StoreError, TransportError } from "@thomasfosterau/legation";
+import {
+  Client,
+  ClientStore,
+  Problems,
+  type StoreError,
+  TransportError,
+} from "@thomasfosterau/legation";
 import {
   ClientEngine,
   ClientView,
@@ -46,11 +52,33 @@ import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as BroadcastMirrorChannel from "./BroadcastMirrorChannel.js";
 import * as ServiceWorkerHost from "./ServiceWorkerHost.js";
+
+/**
+ * `navigator.locks` is unavailable, so this tab became the host at once. That
+ * is only correct for a single tab: two tabs would each host the same client
+ * group (see the README's topology section).
+ */
+export class LocksUnavailable extends Schema.TaggedClass<
+  LocksUnavailable,
+  { readonly brand: unique symbol }
+>()("LocksUnavailable", {
+  /** The client group the tab hosts. */
+  clientGroupId: Schema.String,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return (
+      "ElectedHost: navigator.locks is unavailable, so this tab became host immediately. " +
+      "This is only correct for a single tab; see the README's topology docs."
+    );
+  }
+}
 
 /** Whether this tab is currently serving the engine or mirroring another tab's. */
 export type Role = "host" | "mirror";
@@ -358,10 +386,7 @@ export const run: <Graph extends Node.NodeRegistry>(
   });
 
   if (locks === undefined) {
-    yield* Effect.logWarning(
-      "ElectedHost: navigator.locks is unavailable — becoming host immediately. " +
-        "This is only correct for a single tab; see the README's topology docs."
-    );
+    yield* Problems.report(new LocksUnavailable({ clientGroupId: options.clientGroupId }));
     // `run` fails with it, so nothing reads the mirror: close it rather than leave it running.
     yield* becomeHost().pipe(
       Effect.onError((cause) => Scope.close(mirrorScope, Exit.failCause(cause)))

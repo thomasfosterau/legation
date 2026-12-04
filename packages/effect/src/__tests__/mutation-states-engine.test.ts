@@ -13,7 +13,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as HashMap from "effect/HashMap";
-import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -36,6 +35,8 @@ import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
 import { defined } from "./defined.js";
+import { withProblems } from "./problems.js";
+import * as Problems from "../Problems.js";
 import * as Json from "../internal/Json.js";
 import { idOf } from "./shapes.js";
 import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
@@ -613,55 +614,54 @@ describe("hydrated journal entries in a running engine", () => {
   );
 
   it.effect(
-    "a rejection that contradicts an acknowledgement is logged at warning and ignored",
-    () => {
-      const warnings: Array<string> = [];
-      const logger = Logger.make((options) => {
-        if (options.logLevel === "Warn") warnings.push(String(options.message));
-      });
-      return Effect.gen(function* () {
-        const handler = yield* makeServer();
-        const store = yield* ClientStoreModule.makeMemory;
-        const inner = yield* makeInMemory(handler, ClientGroupId.make("group-a"));
-        // Once `contradict` is set, every push reports id 1 as permanently rejected, though this
-        // client already holds id 1 acknowledged.
-        const contradict = yield* Ref.make(false);
-        const transport = {
-          ...inner,
-          push: (request: Parameters<typeof inner.push>[0]) =>
-            Effect.zipWith(inner.push(request), Ref.get(contradict), (response, on) =>
-              on
-                ? {
-                    ...response,
-                    rejected: [
-                      { clientId: "client-a", mutationId: MutationId.make(1), reason: "late" },
-                    ],
-                  }
-                : response
-            ),
-        };
-        const engine = yield* ClientEngineModule.make({
-          clientId: "client-a",
-          clientGroupId: ClientGroupId.make("group-a"),
-          mutators,
-        }).pipe(
-          Effect.provideService(ClientStore, store),
-          Effect.provideService(ClientTransport, transport)
-        );
+    "a rejection that contradicts an acknowledgement is reported as a problem and ignored",
+    () =>
+      withProblems((problems) =>
+        Effect.gen(function* () {
+          const handler = yield* makeServer();
+          const store = yield* ClientStoreModule.makeMemory;
+          const inner = yield* makeInMemory(handler, ClientGroupId.make("group-a"));
+          // Once `contradict` is set, every push reports id 1 as permanently rejected, though this
+          // client already holds id 1 acknowledged.
+          const contradict = yield* Ref.make(false);
+          const transport = {
+            ...inner,
+            push: (request: Parameters<typeof inner.push>[0]) =>
+              Effect.zipWith(inner.push(request), Ref.get(contradict), (response, on) =>
+                on
+                  ? {
+                      ...response,
+                      rejected: [
+                        { clientId: "client-a", mutationId: MutationId.make(1), reason: "late" },
+                      ],
+                    }
+                  : response
+              ),
+          };
+          const engine = yield* ClientEngineModule.make({
+            clientId: "client-a",
+            clientGroupId: ClientGroupId.make("group-a"),
+            mutators,
+          }).pipe(
+            Effect.provideService(ClientStore, store),
+            Effect.provideService(ClientTransport, transport)
+          );
 
-        yield* engine.mutate("todo/set", { id: "a", title: "t", done: false });
-        yield* engine.push;
-        expect(get(yield* snapshot(engine), 1)?.phase).toBe("acknowledged");
+          yield* engine.mutate("todo/set", { id: "a", title: "t", done: false });
+          yield* engine.push;
+          expect(get(yield* snapshot(engine), 1)?.phase).toBe("acknowledged");
 
-        yield* Ref.set(contradict, true);
-        yield* engine.mutate("todo/set", { id: "b", title: "t", done: false });
-        yield* engine.push;
+          yield* Ref.set(contradict, true);
+          yield* engine.mutate("todo/set", { id: "b", title: "t", done: false });
+          yield* engine.push;
 
-        const states = yield* snapshot(engine);
-        expect(get(states, 1)?.phase).toBe("acknowledged");
-        expect(get(states, 1)?.reason).toBeUndefined();
-        expect(warnings.filter((message) => message.includes("contradicts"))).toHaveLength(1);
-      }).pipe(Effect.withLogger(logger));
-    }
+          const states = yield* snapshot(engine);
+          expect(get(states, 1)?.phase).toBe("acknowledged");
+          expect(get(states, 1)?.reason).toBeUndefined();
+          expect(problems).toEqual([
+            new Problems.RejectionContradicted({ mutationId: 1, phase: "acknowledged" }),
+          ]);
+        })
+      )
   );
 });

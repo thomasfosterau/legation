@@ -399,8 +399,8 @@ What the executor guarantees:
     a wide `bigint` id or version; a `numeric` with more digits than a double
     holds; such a number inside a `json` / `jsonb` column) sends the pull to
     one `evaluate` per subset, so it reads each value as the driver does, and
-    the backend logs a warning, once per collection and column for the
-    backend's life, whose cause is a `SqlBackend.InexactJsonNumber` naming the
+    the backend reports a `SqlBackend.InexactJsonNumber` problem (`Problems`),
+    once per collection and column for the backend's life, naming the
     collection and the column (never the value). A scalar `bigint` or
     `numeric` column then arrives exactly, as the driver's text. A number
     nested in a `json` / `jsonb` column does not: the driver parses that

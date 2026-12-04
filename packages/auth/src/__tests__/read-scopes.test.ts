@@ -24,6 +24,7 @@ import {
   MemoryBackend,
   Mutator,
   Predicate,
+  Problems,
 } from "@thomasfosterau/legation";
 import {
   Cvr,
@@ -351,7 +352,19 @@ describe("ReadScopes.toAuthFilter: failures narrow to Deny, never widen", () => 
         requestOf(principalOf("user-alice"))
       );
       expect(inexact._tag).toBe("Inexact");
-      isDeny(yield* authorizeWith(ReadScopes.toAuthFilter(fixed(inexact), checked())));
+      const problems: Array<Problems.Any> = [];
+      isDeny(
+        yield* authorizeWith(ReadScopes.toAuthFilter(fixed(inexact), checked())).pipe(
+          Effect.provideService(Problems.Problems, (problem) => {
+            problems.push(problem);
+          })
+        )
+      );
+      // The problem names the collection and the reason, never the principal.
+      expect(problems).toEqual([
+        new ReadScopes.ScopeNarrowed({ collection: "posts", reason: "Inexact" }),
+      ]);
+      expect(problems[0]?.message).not.toContain("alice");
     })
   );
 

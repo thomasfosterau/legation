@@ -62,6 +62,7 @@ import {
 import * as LiveView from "./LiveView.js";
 import type { LocalWriter, MutatorRegistry } from "./Mutator.js";
 import * as MutationState from "./MutationState.js";
+import * as Problems from "./Problems.js";
 import type * as PredicateModule from "./Predicate.js";
 import type {
   ClientGroupId,
@@ -2167,9 +2168,8 @@ export const make: (
             phase: prior ?? "untracked",
           });
         }
-        return Effect.logWarning(
-          "ClientEngine: ignoring a rejection that contradicts the outcome already observed",
-          { mutationId: id, phase: prior }
+        return Problems.report(
+          new Problems.RejectionContradicted({ mutationId: id, phase: prior })
         );
       })
     );

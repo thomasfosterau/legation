@@ -117,6 +117,34 @@ const program = Effect.gen(function* () {
 Effect.runPromise(Effect.scoped(program)).then(console.log);
 ```
 
+## Diagnostics (Problems)
+
+Misconfigurations and suspect usage that don't change behaviour are
+**problems**, reported through one sink rather than as free-text log lines
+(the shape of Effect UI's `Query.Problems`). A problem is a tagged class with
+a `_tag`, a `message` and the context it arose in (a collection, a column, a
+mutation id), never a row value or a credential. Operational failures (a store
+read failed, a publish timed out) stay in the log.
+
+`Problems.Problems` is a `Context.Reference<(problem: Problems.Any) => void>`
+that defaults to `console.warn(problem.message)`. Provide your own function,
+or `Problems.layerLog` to send problems through Effect's logger at `Warning`:
+
+```ts
+import { Problems } from "@thomasfosterau/legation";
+
+const AppProblems = Problems.layer((problem) => {
+  reportToTelemetry(problem._tag, problem.message);
+});
+// or: Effect.provide(program, Problems.layerLog)
+```
+
+Core reports `DuplicateName`, `RelatedWithoutRegistry`, `RejectionContradicted`
+and `PullViewUnsettled` (on `Problems`) and `SqlBackend.InexactJsonNumber`;
+`legation-browser` reports `ElectedHost.LocksUnavailable` and
+`HttpCacheInvalidation.CacheTagBudgetExceeded`; `legation-svelte` reports
+`SnapshotNotTaken`; `legation-auth` reports `ReadScopes.ScopeNarrowed`.
+
 ## Examples
 
 Every example is on ADR-0022's vocabulary — a `Node`/`Edge` graph, declarative

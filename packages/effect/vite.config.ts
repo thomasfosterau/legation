@@ -21,6 +21,7 @@ export default packageConfig({
     Transport: "src/Transport.ts",
     Hydration: "src/Hydration.ts",
     ReplicaReactivity: "src/ReplicaReactivity.ts",
+    Problems: "src/Problems.ts",
     Server: "src/Server.ts",
     Backend: "src/Backend.ts",
     MemoryBackend: "src/MemoryBackend.ts",

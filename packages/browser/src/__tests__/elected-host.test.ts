@@ -12,6 +12,7 @@ import {
   Backend,
   ClientStore as ClientStoreModule,
   MemoryBackend,
+  Problems,
   StoreError,
   Mutator,
   Node,
@@ -469,6 +470,7 @@ describe("ElectedHost", () => {
           const handler = yield* makeServer();
           const store = yield* ClientStoreModule.makeMemory;
           yield* withoutAmbientLocks;
+          const problems: Array<Problems.Any> = [];
           // No `locks` option, and no ambient `navigator.locks` to fall back to.
           const tab = yield* ElectedHost.run({
             clientGroupId: clientGroupId,
@@ -477,9 +479,14 @@ describe("ElectedHost", () => {
             channelName,
             dependencies: dependenciesOf(handler, store, clientGroupId),
             syncLoop: { pushDebounce: "5 millis" as const },
-          });
+          }).pipe(
+            Effect.provideService(Problems.Problems, (problem) => {
+              problems.push(problem);
+            })
+          );
 
           yield* eventually(currentRole(tab.role), (role) => role === "host");
+          expect(problems).toEqual([new ElectedHost.LocksUnavailable({ clientGroupId })]);
         })
       )
   );

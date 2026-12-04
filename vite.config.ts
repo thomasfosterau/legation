@@ -55,6 +55,7 @@ const alias = {
   "@thomasfosterau/legation/Transport": source("packages/effect/src/Transport.ts"),
   "@thomasfosterau/legation/Hydration": source("packages/effect/src/Hydration.ts"),
   "@thomasfosterau/legation/ReplicaReactivity": source("packages/effect/src/ReplicaReactivity.ts"),
+  "@thomasfosterau/legation/Problems": source("packages/effect/src/Problems.ts"),
   "@thomasfosterau/legation/Server": source("packages/effect/src/Server.ts"),
   "@thomasfosterau/legation/Backend": source("packages/effect/src/Backend.ts"),
   "@thomasfosterau/legation/MemoryBackend": source("packages/effect/src/MemoryBackend.ts"),
@@ -346,6 +347,15 @@ export default defineConfig({
         rules: {
           "effect/avoid-any": "off",
           "effect/no-chained-type-assertions": "off",
+        },
+      },
+      // The Problems sink's default is a plain `(problem) => void` that runs
+      // outside any fiber (Effect UI's `Query.Problems` shape), so it writes
+      // `console.warn` directly; apps replace it with `Problems.layer`.
+      {
+        files: ["packages/effect/src/Problems.ts"],
+        rules: {
+          "effect/use-console-service": "off",
         },
       },
       // `Predicate.fieldValue`: a field of an encoded row value, which nothing

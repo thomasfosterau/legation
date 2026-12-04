@@ -65,5 +65,8 @@ export * as Authorization from "./Authorization.js";
 export * as FilterPolicy from "./FilterPolicy.js";
 export * as Predicate from "./Predicate.js";
 
+// ─── Diagnostics ─────────────────────────────────────────────────────────────
+export * as Problems from "./Problems.js";
+
 // ─── Errors ──────────────────────────────────────────────────────────────────
 export * from "./Errors.js";

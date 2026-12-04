@@ -32,11 +32,13 @@
  */
 
 import type { ClientEngine } from "@thomasfosterau/legation/internal";
+import { Problems } from "@thomasfosterau/legation";
 import { HttpCache, Telemetry } from "@thomasfosterau/legation/internal";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 
@@ -197,8 +199,34 @@ export const tagsFor = (
 };
 
 /**
+ * A change touched more rows than {@link FINE_TAG_ROW_BUDGET}, so it was
+ * tagged with its collection's coarse tag only and evicts every cached
+ * response for the collection.
+ */
+export class CacheTagBudgetExceeded extends Schema.TaggedClass<
+  CacheTagBudgetExceeded,
+  { readonly brand: unique symbol }
+>()("CacheTagBudgetExceeded", {
+  /** The collection the change touched. */
+  collection: Schema.String,
+  /** How many rows it touched. */
+  rows: Schema.Int,
+  /** The fine-tag row budget it exceeded. */
+  budget: Schema.Int,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return (
+      `HTTP cache tag budget exceeded for collection "${this.collection}": ` +
+      `${this.rows} rows > ${this.budget}; tagged coarse-only`
+    );
+  }
+}
+
+/**
  * {@link tagsFor}, plus an observable fallback: a response that exceeded the
- * budget is never silently coarse — it logs a warning and increments
+ * budget is never silently coarse — it reports a {@link CacheTagBudgetExceeded}
+ * problem and increments
  * `legation_cache_tag_budget_exceeded_total` (`Telemetry.cacheTagBudgetExceededTotal`),
  * following the same "safely degraded, but counted" idiom as the engine's
  * other bounded-hub fallbacks (`legation_hints_dropped_total`,
@@ -211,9 +239,8 @@ export const tagsForObserved: (
 ) => Effect.Effect<TagsForResult> = Effect.fnUntraced(function* (collection, rowIds, options = {}) {
   const result = tagsFor(collection, rowIds, options);
   if (result.budgetExceeded) {
-    yield* Effect.logWarning(
-      `HTTP cache tag budget exceeded for collection "${collection}": ` +
-        `${rowIds.length} rows > ${FINE_TAG_ROW_BUDGET}; tagged coarse-only`
+    yield* Problems.report(
+      new CacheTagBudgetExceeded({ collection, rows: rowIds.length, budget: FINE_TAG_ROW_BUDGET })
     );
     yield* Metric.update(Telemetry.cacheTagBudgetExceededTotal, 1);
   }
