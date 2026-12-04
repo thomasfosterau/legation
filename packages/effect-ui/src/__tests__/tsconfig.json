@@ -1,0 +1,7 @@
+{
+  // Lint-only: oxlint-tsgolint types each file under its nearest
+  // tsconfig.json, and the package's own excludes its tests. This gives them
+  // the type gate's program (package names mapped to `src/`).
+  "extends": "../../../../tsconfig.check.json",
+  "include": ["./**/*"]
+}
