@@ -31,7 +31,6 @@ const floors = {
   core: { projects: ["node", "svelte"], browser: false },
   "alchemy-cloudflare": { projects: ["alchemy-cloudflare"], browser: false },
   auth: { projects: ["auth"], browser: false },
-  "effect-ui": { projects: ["effect-ui"], browser: false },
   jsonapi: { projects: ["jsonapi", "commerce-browser"], browser: true },
 };
 
@@ -56,7 +55,7 @@ if (command === "point") {
   // The named catalog's block (four-space entries under `  <catalog>:`), then
   // its `effect` entry.
   const block = yaml.match(new RegExp(`^ {2}${argument}:\\n((?: {4}.*\\n|\\s*#.*\\n)*)`, "m"));
-  const peer = block?.[1].match(/^ {4}effect: "?(?:>=|\^|~)\s*([^"\s]+)"?$/m);
+  const peer = block?.[1].match(/^ {4}effect: "?(?:>=|\^)\s*([^"\s]+)"?$/m);
   if (peer === undefined || peer === null) {
     console.error(`::error::no effect floor under catalogs.${argument} in pnpm-workspace.yaml`);
     process.exit(1);

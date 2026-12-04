@@ -10,9 +10,11 @@ import {
   Mutation,
   Node,
   Query as LegationQuery,
+  MutationCommand,
+  StreamQuery,
   Transport,
-} from "@thomasfosterau/legation";
-import { Cvr, InvalidationBus, Protocol, SyncServer } from "@thomasfosterau/legation/internal";
+} from "../index.js";
+import { Cvr, InvalidationBus, Protocol, SyncServer } from "../internal.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
@@ -25,7 +27,6 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { AsyncResult } from "effect/reactivity";
 import { Query, Renderer } from "effect/ui";
-import { HostSignals, MutationCommand, StreamQuery } from "../index.js";
 
 const Todo = Node.make("todos", {
   attributes: { title: Schema.String, listId: Schema.String, done: Schema.Boolean },
@@ -196,19 +197,5 @@ describe("MutationCommand.Service", () => {
         });
       })
     )
-  );
-});
-
-describe("HostSignals.current", () => {
-  it.effect("reads Effect UI's signals, always true where nothing provides them", () =>
-    Effect.gen(function* () {
-      const defaults = yield* HostSignals.current;
-      expect([defaults.online.get(), defaults.visible.get()]).toEqual([true, true]);
-      const online = Query.makeSignal(false);
-      const provided = yield* HostSignals.current.pipe(
-        Effect.provideService(Query.Connectivity, online)
-      );
-      expect(provided.online).toBe(online);
-    })
   );
 });

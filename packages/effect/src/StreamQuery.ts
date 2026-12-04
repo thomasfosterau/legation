@@ -2,15 +2,6 @@
  * A Legation read class as an Effect UI stream query, so a component lists it
  * in `queries` and every watcher of one args shares one `Client.observe`.
  */
-import {
-  Client,
-  MutatorError,
-  Query as LegationQuery,
-  QueryError,
-  StoreError,
-  TransportError,
-} from "@thomasfosterau/legation";
-import { Defined } from "@thomasfosterau/legation/internal";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -19,7 +10,11 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Query } from "effect/ui";
+import { Query as UiQuery } from "effect/ui";
+import * as Client from "./Client.js";
+import * as Defined from "./Defined.js";
+import { MutatorError, QueryError, StoreError, TransportError } from "./Errors.js";
+import * as LegationQuery from "./Query.js";
 
 /** What a read fails with, as a Schema: the four errors of `ClientView.ClientViewError`. */
 export const ReadError = Schema.Union([MutatorError, StoreError, TransportError, QueryError]);
@@ -34,11 +29,11 @@ export type SuccessSchema<S extends LegationQuery.AnyService> = Schema.Codec<
 >;
 
 /**
- * An Effect UI `Query.StreamService` over a Legation read class, as
+ * An Effect UI `UiQuery.StreamService` over a Legation read class, as
  * {@link Service} returns it. `layer` attaches the stream, the read's
  * `Client.observeAnswers`, and needs the `Client`.
  */
-export interface Service<Self, S extends LegationQuery.AnyService> extends Query.StreamService<
+export interface Service<Self, S extends LegationQuery.AnyService> extends UiQuery.StreamService<
   Self,
   S["key"],
   S["args"],
@@ -67,7 +62,7 @@ export interface Options {
    */
   readonly idleTimeToLive?: Duration.Input | undefined;
   /** Effect UI invalidation tags. */
-  readonly tags?: ReadonlyArray<Query.Tag> | undefined;
+  readonly tags?: ReadonlyArray<UiQuery.Tag> | undefined;
 }
 
 /** Rows a read class gives no Schema for: passed through, encoded as they are. */
@@ -153,7 +148,7 @@ export const Service: <Self>() => <S extends LegationQuery.AnyService>(
     // implementation is `any` beneath the declared type, as Effect UI's and
     // Legation's own class builders are.
     const grace = options.coldGrace ?? "2 seconds";
-    const Base = Query.StreamService<unknown>()(read.key, {
+    const Base = UiQuery.StreamService<unknown>()(read.key, {
       args: read.args,
       success: read.success ?? opaqueRows(read.key),
       error: ReadError,

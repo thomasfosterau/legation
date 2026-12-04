@@ -14,7 +14,7 @@ npm install @thomasfosterau/legation-browser @thomasfosterau/legation effect @ef
 
 ## Effect version
 
-Peers `effect ^4.0.6`. `@effect/platform-browser` is peered `^4.0.0` too. Tested against `4.1.2` (the version CI pins) and `4.0.6` (the floor; checked by hand, not in CI, before 1.0). Install one copy of `effect` in your app: two copies break `Context` identity.
+Peers `effect ^4.2.0` (`BrowserConnectivity` reads `effect/ui`'s host signals). `@effect/platform-browser` is peered `^4.0.0` too. Tested against `4.2.0`, both the version CI pins and the floor. Install one copy of `effect` in your app: two copies break `Context` identity.
 
 ## Usage
 
@@ -136,17 +136,17 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 
 ### Modules
 
-| Module                   | What it is                                                                                                                                                                                                                      |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ServiceWorkerHost`      | `run` and `start`: the recommended host. It serves the engine to the tabs from a service worker, and `start` also returns what a JSON:API façade needs.                                                                         |
-| `ElectedHost`            | `run`: elects one tab per client group, with `navigator.locks`, to host the engine on its main thread. The other tabs mirror it.                                                                                                |
-| `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`) and `layerNamespaced` (one replica per identity).                                                      |
-| `BroadcastMirrorChannel` | `make(name)`: the mirror seam over a named `BroadcastChannel`. The mirror types (`EngineHost`, `MirrorChannel`, `MirrorProtocol`, `Mirror`) are also re-exported from here.                                                     |
-| `CacheApiHttpCache`      | `open`, `fetchHandler` and `isPublic`: a `ResponseCacheStore` over the Cache API, with stale-while-revalidate. Also on `./http-cache`.                                                                                          |
-| `HttpCacheInvalidation`  | `collectionChanges` and `invalidateOnChanges`: evict cached responses as collections change, by the `collection:{name}` tag.                                                                                                    |
-| `BrowserConnectivity`    | `withBrowserConnectivity(transport, options?)`: adds `navigator.onLine` and return-to-visible signals to a `ClientTransport`, or the host's own (`online`, `visible`; Effect UI's `Query.Connectivity` and `Query.Visibility`). |
-| `BackgroundSync`         | `listen`, `register` and `identityUnchecked`: flush the journal after the tab has closed.                                                                                                                                       |
-| `PushPoke`               | `listen`: turn the library's Web Push into a Background Sync registration or a pull, so a client with no open tab converges.                                                                                                    |
+| Module                   | What it is                                                                                                                                                                                                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ServiceWorkerHost`      | `run` and `start`: the recommended host. It serves the engine to the tabs from a service worker, and `start` also returns what a JSON:API façade needs.                                                                                                                  |
+| `ElectedHost`            | `run`: elects one tab per client group, with `navigator.locks`, to host the engine on its main thread. The other tabs mirror it.                                                                                                                                         |
+| `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`) and `layerNamespaced` (one replica per identity).                                                                                               |
+| `BroadcastMirrorChannel` | `make(name)`: the mirror seam over a named `BroadcastChannel`. The mirror types (`EngineHost`, `MirrorChannel`, `MirrorProtocol`, `Mirror`) are also re-exported from here.                                                                                              |
+| `CacheApiHttpCache`      | `open`, `fetchHandler` and `isPublic`: a `ResponseCacheStore` over the Cache API, with stale-while-revalidate. Also on `./http-cache`.                                                                                                                                   |
+| `HttpCacheInvalidation`  | `collectionChanges` and `invalidateOnChanges`: evict cached responses as collections change, by the `collection:{name}` tag.                                                                                                                                             |
+| `BrowserConnectivity`    | `withBrowserConnectivity(transport, options?)`: adds `navigator.onLine` and return-to-visible signals to a `ClientTransport`, or follows Effect UI's `Query.Connectivity` and `Query.Visibility` when the context provides them (or the `online` and `visible` options). |
+| `BackgroundSync`         | `listen`, `register` and `identityUnchecked`: flush the journal after the tab has closed.                                                                                                                                                                                |
+| `PushPoke`               | `listen`: turn the library's Web Push into a Background Sync registration or a pull, so a client with no open tab converges.                                                                                                                                             |
 
 ### ServiceWorkerHost
 

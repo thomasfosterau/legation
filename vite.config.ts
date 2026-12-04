@@ -21,7 +21,6 @@ const packages = [
   "auth",
   "browser",
   "devtools",
-  "effect-ui",
   "jsonapi",
   "svelte",
 ] as const;
@@ -50,6 +49,8 @@ const alias = {
   "@thomasfosterau/legation/Aggregate": source("packages/effect/src/Aggregate.ts"),
   "@thomasfosterau/legation/Mutation": source("packages/effect/src/Mutator.ts"),
   "@thomasfosterau/legation/CrudMutation": source("packages/effect/src/CrudMutation.ts"),
+  "@thomasfosterau/legation/StreamQuery": source("packages/effect/src/StreamQuery.ts"),
+  "@thomasfosterau/legation/MutationCommand": source("packages/effect/src/MutationCommand.ts"),
   "@thomasfosterau/legation/Client": source("packages/effect/src/Client.ts"),
   "@thomasfosterau/legation/ClientStore": source("packages/effect/src/ClientStore.ts"),
   "@thomasfosterau/legation/Identity": source("packages/effect/src/Identity.ts"),
@@ -126,12 +127,6 @@ const alias = {
   "@thomasfosterau/legation-auth/ReadScopes": source("packages/auth/src/ReadScopes.ts"),
   "@thomasfosterau/legation-auth/Resolver": source("packages/auth/src/Resolver.ts"),
   "@thomasfosterau/legation-auth": source("packages/auth/src/index.ts"),
-  "@thomasfosterau/legation-effect-ui/HostSignals": source("packages/effect-ui/src/HostSignals.ts"),
-  "@thomasfosterau/legation-effect-ui/MutationCommand": source(
-    "packages/effect-ui/src/MutationCommand.ts"
-  ),
-  "@thomasfosterau/legation-effect-ui/StreamQuery": source("packages/effect-ui/src/StreamQuery.ts"),
-  "@thomasfosterau/legation-effect-ui": source("packages/effect-ui/src/index.ts"),
   "@thomasfosterau/legation-jsonapi/JsonApiSchema": source("packages/jsonapi/src/schema.ts"),
   "@thomasfosterau/legation-jsonapi/CollectionLoader": source(
     "packages/jsonapi/src/CollectionLoader.ts"
@@ -539,7 +534,6 @@ export default defineConfig({
           "@thomasfosterau/legation-jsonapi#docgen",
           "@thomasfosterau/legation-alchemy-cloudflare#docgen",
           "@thomasfosterau/legation-auth#docgen",
-          "@thomasfosterau/legation-effect-ui#docgen",
           "@thomasfosterau/legation-svelte#docgen",
           "@thomasfosterau/legation-devtools#docgen",
         ],
@@ -701,7 +695,6 @@ export default defineConfig({
             "packages/svelte/src/__tests__/**",
             "packages/alchemy-cloudflare/src/__tests__/**",
             "packages/auth/src/__tests__/**",
-            "packages/effect-ui/src/__tests__/**",
             "packages/jsonapi/src/__tests__/**",
           ],
           // A bench runs in its package's project only, not once per project.
@@ -712,7 +705,6 @@ export default defineConfig({
               "packages/svelte/**",
               "packages/alchemy-cloudflare/**",
               "packages/auth/**",
-              "packages/effect-ui/**",
               "packages/jsonapi/**",
             ],
           },
@@ -720,9 +712,8 @@ export default defineConfig({
       },
       {
         // legation-jsonapi's suite, apart for the same reason as the two
-        // below: its `effect` floor is `catalogs.jsonapi-peers` (4.1.0, which
-        // effect-jsonapi 0.22 requires), so the core floor (4.0.0) must not
-        // select it. The commerce example drives the façade over
+        // below: its `effect` floor is `catalogs.jsonapi-peers`, which can
+        // differ from the core's, so the core floor must not select it. The commerce example drives the façade over
         // effect-jsonapi, so its tests share the floor and the project (its
         // browser tests run in `commerce-browser`, after its build).
         extends: true,
@@ -742,7 +733,7 @@ export default defineConfig({
       },
       {
         // The Alchemy adapter's suite, apart because it has its own `effect`
-        // floor (`catalogs.alchemy-peers`, 4.1.4, which Alchemy requires):
+        // floor (`catalogs.alchemy-peers`):
         // `vp run ci:floor` runs it at that floor and every other
         // project at the core's.
         extends: true,
@@ -755,8 +746,8 @@ export default defineConfig({
       },
       {
         // The effect-auth bridge's suite, apart for the same reason: its
-        // `effect` floor is `catalogs.auth-peers` (4.1.5, which effect-auth
-        // requires), so `vp run ci:floor` runs it at that floor.
+        // `effect` floor is `catalogs.auth-peers`, so `vp run ci:floor` runs
+        // it at that floor.
         // The audience example composes effect-auth with the engine
         // and the façade, so its tests share the floor and the project.
         extends: true,
@@ -765,18 +756,6 @@ export default defineConfig({
           environment: "node",
           include: ["packages/auth/src/**/*.test.ts", "examples/audience/tests/**/*.test.ts"],
           benchmark: { include: ["packages/auth/src/**/*.bench.ts"] },
-        },
-      },
-      {
-        // The Effect UI adapter's suite, apart for the same reason: its
-        // `effect` floor is `catalogs.ui-peers` (4.2.0, where `effect/ui`
-        // first ships), so the core floor must not select it.
-        extends: true,
-        test: {
-          name: "effect-ui",
-          environment: "node",
-          include: ["packages/effect-ui/src/**/*.test.ts"],
-          benchmark: { include: ["packages/effect-ui/src/**/*.bench.ts"] },
         },
       },
       {

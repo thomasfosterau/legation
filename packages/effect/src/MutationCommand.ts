@@ -2,12 +2,13 @@
  * A Legation mutation class as an Effect UI Command, so `update` issues it and
  * the journal, not Effect UI's optimistic patches, carries the write.
  */
-import { Client, Mutation } from "@thomasfosterau/legation";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Command, Component } from "effect/ui";
+import * as Client from "./Client.js";
+import * as Mutation from "./Mutator.js";
 import { ReadError } from "./StreamQuery.js";
 
 /** What a write fails with, as a Schema: the four errors of `ClientView.ClientViewError`. */

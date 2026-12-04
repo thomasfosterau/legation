@@ -78,30 +78,29 @@ catalog:
 # exact. `effect` is `^4.0.0` unless a package's own dependency requires more;
 # raising a floor is a `minor` changeset.
 catalogs:
-  # `PgExecutor` (`@thomasfosterau/legation/sql`) needs `SqlClient.BeginTransaction`,
-  # added in effect 4.0.6.
+  # The core's `StreamQuery` and `MutationCommand`, and legation-browser's
+  # `BrowserConnectivity`, use `effect/ui`, which first ships in effect 4.2.0.
   peers:
-    effect: ^4.0.6
+    effect: ^4.2.0
     "@effect/platform-browser": ^4.0.0
     svelte: ">=5.40"
     "@sveltejs/kit": ^2.0.0 || ^3.0.0
   # legation-alchemy-cloudflare: Alchemy beta.87 peers `effect ^4.1.4`, and
-  # each `@alchemy.run/*` release pins `alchemy` exactly.
+  # each `@alchemy.run/*` release pins `alchemy` exactly. Its `effect` floor
+  # is the core's, 4.2.0, which is higher.
   alchemy-peers:
-    effect: ^4.1.4
+    effect: ^4.2.0
     alchemy: 2.0.0-beta.87
     "@alchemy.run/cloudflare": 2.0.0-beta.87
-  # legation-auth: effect-auth 0.8.x peers `effect ^4.1.5`.
+  # legation-auth: effect-auth 0.8.x peers `effect ^4.1.5`; the core's
+  # floor, 4.2.0, is higher.
   auth-peers:
-    effect: ^4.1.5
+    effect: ^4.2.0
     "@thomasfosterau/effect-auth": ^0.8.0
-  # legation-effect-ui: `effect/ui` first ships in effect 4.2.0, and is
-  # unstable (it may change in a minor), so the floor is held to 4.2.x.
-  ui-peers:
-    effect: ~4.2.0
-  # legation-jsonapi: effect-jsonapi 0.22.x peers `effect ^4.1.0`.
+  # legation-jsonapi: effect-jsonapi 0.22.x peers `effect ^4.1.0`; the
+  # core's floor, 4.2.0, is higher.
   jsonapi-peers:
-    effect: ^4.1.0
+    effect: ^4.2.0
     "@thomasfosterau/effect-jsonapi": ^0.22.2
 
 overrides:

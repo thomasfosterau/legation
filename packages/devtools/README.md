@@ -26,7 +26,7 @@ Add `svelte` (an optional peer, `>=5.40`) for the `@thomasfosterau/legation-devt
 
 ## Effect version
 
-Peers `effect ^4.0.6`. Tested against `4.1.2` (the version CI pins) and `4.0.6` (the floor; checked by hand, not in CI, before 1.0); install one copy of `effect` in your app (ADR-0003).
+Peers `effect ^4.2.0`, as `@thomasfosterau/legation` does. Tested against `4.2.0`, both the version CI pins and the floor; install one copy of `effect` in your app (ADR-0003).
 
 ## Scope
 

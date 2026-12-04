@@ -38,6 +38,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { Query } from "effect/ui";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 import * as BrowserConnectivity from "../BrowserConnectivity.js";
@@ -473,6 +474,21 @@ describe("BrowserConnectivity", () => {
         visible.set(true);
         yield* advanceUntil(Effect.map(Ref.get(pokes), Arr.isReadonlyArrayNonEmpty));
         expect(yield* Ref.get(pokes)).toEqual([{ reason: "visibilitychange" }]);
+      })
+    )
+  );
+  it.effect("Effect UI's Query.Connectivity in the context is followed without an option", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const online = Query.makeSignal(false);
+        const connectivity = yield* BrowserConnectivity.withBrowserConnectivity({
+          ...Transport.offline,
+          status: Effect.succeed("connected"),
+          statusChanges: Stream.make("connected"),
+        }).pipe(Effect.provideService(Query.Connectivity, online));
+        expect(yield* connectivity.status).toBe("disconnected");
+        online.set(true);
+        yield* advanceUntil(Effect.map(connectivity.status, (status) => status === "connected"));
       })
     )
   );

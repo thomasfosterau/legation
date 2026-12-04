@@ -249,10 +249,10 @@ Details: [`docs/alchemy-postgres.md`](../../docs/alchemy-postgres.md).
 
 ## Effect version
 
-Peers `effect ^4.1.4`, the floor Alchemy requires (`alchemy` and
-`@alchemy.run/cloudflare` 2.0.0-beta.87 peer `effect ^4.1.4`). Tested against
-`4.1.4`, which is both the version CI pins and the floor; install one copy of `effect` in your app
-(ADR-0003). The rest of legation peers `effect ^4.0.6`.
+Peers `effect ^4.2.0`, the core's floor (Alchemy itself requires `^4.1.4`:
+`alchemy` and `@alchemy.run/cloudflare` 2.0.0-beta.87 peer `effect ^4.1.4`).
+Tested against `4.2.0`, which is both the version CI pins and the floor; install one copy of `effect` in your app
+(ADR-0003).
 
 ## SSR from a separate Worker
 

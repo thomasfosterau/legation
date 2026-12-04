@@ -81,6 +81,14 @@
       "types": "./dist/CrudMutation.d.ts",
       "import": "./dist/CrudMutation.js"
     },
+    "./StreamQuery": {
+      "types": "./dist/StreamQuery.d.ts",
+      "import": "./dist/StreamQuery.js"
+    },
+    "./MutationCommand": {
+      "types": "./dist/MutationCommand.d.ts",
+      "import": "./dist/MutationCommand.js"
+    },
     "./Client": {
       "types": "./dist/Client.d.ts",
       "import": "./dist/Client.js"

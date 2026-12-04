@@ -9,6 +9,8 @@
     "packages/effect/src/Aggregate.ts",
     "packages/effect/src/Mutator.ts",
     "packages/effect/src/CrudMutation.ts",
+    "packages/effect/src/StreamQuery.ts",
+    "packages/effect/src/MutationCommand.ts",
     "packages/effect/src/Client.ts",
     "packages/effect/src/ClientStore.ts",
     "packages/effect/src/Identity.ts",
@@ -53,10 +55,6 @@
     "packages/auth/src/Resolver.ts",
     "packages/auth/src/client.ts",
     "packages/devtools/src/index.ts",
-    "packages/effect-ui/src/index.ts",
-    "packages/effect-ui/src/HostSignals.ts",
-    "packages/effect-ui/src/MutationCommand.ts",
-    "packages/effect-ui/src/StreamQuery.ts",
     "packages/devtools/svelte/index.ts",
     "packages/jsonapi/src/index.ts",
     "packages/jsonapi/src/schema.ts",
@@ -140,10 +138,6 @@
         "patterns": ["packages/devtools/**"]
       },
       {
-        "name": "effect-ui",
-        "patterns": ["packages/effect-ui/**"]
-      },
-      {
         "name": "jsonapi",
         "patterns": ["packages/jsonapi/**"]
       },
@@ -171,10 +165,6 @@
       },
       {
         "from": "devtools",
-        "allow": ["effect"]
-      },
-      {
-        "from": "effect-ui",
         "allow": ["effect"]
       },
       {
