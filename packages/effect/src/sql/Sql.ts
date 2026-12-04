@@ -24,7 +24,11 @@
  * - `IsNull` → `col IS NULL` / `col IS NOT NULL`
  * - `And` / `Or` → parenthesised joins (empty And → `1 = 1`, empty Or → `1 = 0`)
  * - `Not` → `NOT (…)`
- * - `Exists` → `localField IN (SELECT foreignField FROM collection WHERE …)`
+ * - `Exists` → `localField IN (SELECT foreignField FROM collection WHERE
+ *   foreignField IS NOT NULL AND …)`, with the collection name as the table.
+ *   It honours no mapping (table, read relation, tombstone): `SqlBackend`
+ *   resolves every `Exists`, nested ones included, through its mappings
+ *   before compiling, so it never emits this arm.
  *
  * **Literal kinds (`kinds` option).** `compileWhere` and `compileSelect`
  * accept a field → `Predicate.LiteralKind` map (`text`, `integer`, `double`,
@@ -273,7 +277,12 @@ const compileList = (node: ListNode, compilation: Compilation): string => {
   return `${operand(compilation, node.field)} ${P.isTagged(node, "In") ? "IN" : "NOT IN"} (${placeholders})`;
 };
 
-/** Correlated set membership: `localField IN (SELECT foreignField FROM … WHERE …)`. */
+/**
+ * Correlated set membership: `localField IN (SELECT foreignField FROM … WHERE …)`.
+ * NULL foreign values are left out of the subquery, as `Predicate.existsValues`
+ * leaves them out of an allow-set (ADR-0028 rule (b)): NULL equals nothing, so
+ * it must not make `NOT (… IN …)` unknown.
+ */
 const compileExists = (node: ExistsNode, compilation: Compilation): string => {
   // The inner `where` names the foreign collection's fields: its kinds come
   // from `foreignKinds`, never from the outer collection's `kinds`.
@@ -283,7 +292,8 @@ const compileExists = (node: ExistsNode, compilation: Compilation): string => {
   );
   const inner = compileNode(node.where, { ...compilation, kinds });
   const { quote } = compilation.dialect;
-  return `${quote(node.localField)} IN (SELECT ${quote(node.foreignField)} FROM ${quote(node.collection)} WHERE ${inner})`;
+  const foreign = quote(node.foreignField);
+  return `${quote(node.localField)} IN (SELECT ${foreign} FROM ${quote(node.collection)} WHERE ${foreign} IS NOT NULL AND ${inner})`;
 };
 
 const compileNode: (predicate: Predicate.Predicate, compilation: Compilation) => string = Match.fn(

@@ -241,7 +241,7 @@ describe("Sql.compileWhere", () => {
     expect(Sql.compileWhere(Predicate.ne("i", "1")).params).toEqual(["1"]);
   });
 
-  it("compiles a correlated Exists into a subquery, collating by the foreign kinds", () => {
+  it("compiles a correlated Exists into a subquery without NULL foreign values, collating by the foreign kinds", () => {
     const exists = Predicate.exists({
       collection: "memberships",
       localField: "projectId",
@@ -249,17 +249,17 @@ describe("Sql.compileWhere", () => {
       where: Predicate.eq("userId", "alice"),
     });
     expect(Sql.compileWhere(exists)).toEqual({
-      text: `"projectId" IN (SELECT "projectId" FROM "memberships" WHERE "userId" = ?)`,
+      text: `"projectId" IN (SELECT "projectId" FROM "memberships" WHERE "projectId" IS NOT NULL AND "userId" = ?)`,
       params: ["alice"],
     });
     const foreignKinds = { memberships: { userId: "text" } } as const;
     expect(Sql.compileWhere(exists, Sql.postgres, { foreignKinds })).toEqual({
-      text: `"projectId" IN (SELECT "projectId" FROM "memberships" WHERE "userId" COLLATE "C" = $1)`,
+      text: `"projectId" IN (SELECT "projectId" FROM "memberships" WHERE "projectId" IS NOT NULL AND "userId" COLLATE "C" = $1)`,
       params: ["alice"],
     });
     // The outer `kinds` describe the outer collection, not the subquery's.
     expect(Sql.compileWhere(exists, Sql.postgres, { kinds: { userId: "text" } }).text).toContain(
-      `WHERE "userId" = $1`
+      `AND "userId" = $1`
     );
     // A nested Exists picks its own collection's kinds.
     const nested = Predicate.exists({
@@ -273,7 +273,7 @@ describe("Sql.compileWhere", () => {
         foreignKinds: { projects: { id: "text" }, memberships: { userId: "text" } },
       }).text
     ).toBe(
-      `"projectId" IN (SELECT "id" FROM "projects" WHERE "projectId" IN (SELECT "projectId" FROM "memberships" WHERE "userId" COLLATE "C" = $1))`
+      `"projectId" IN (SELECT "id" FROM "projects" WHERE "id" IS NOT NULL AND "projectId" IN (SELECT "projectId" FROM "memberships" WHERE "projectId" IS NOT NULL AND "userId" COLLATE "C" = $1))`
     );
   });
 

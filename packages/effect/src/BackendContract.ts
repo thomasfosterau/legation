@@ -1310,6 +1310,121 @@ const rule15EvaluateCountedTotals: Rule = Effect.fn(
   yield* checkNoneForNone(h, rule, "evaluateCounted", counted(h.context, []));
 });
 
+/**
+ * 16. A nested `Exists` resolves innermost first (ADR-0028 §3): each level
+ *     reads its own collection, drops NULL foreign values, and three-valued
+ *     logic holds through `Not` at every level. Three levels span both contract
+ *     collections: orgs (the evaluation collection), projects (the write
+ *     collection) and todos (the evaluation collection again). A backend that
+ *     does not support `Exists` may refuse the subset with a `BackendError`;
+ *     answering differently fails.
+ */
+const nestedOrgs: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+  // org 101 is active, 102 inactive; the third active org has no key (NULL).
+  ["nx-o1", { tag: "nx-org", rank: 101, n: 1 }],
+  ["nx-o2", { tag: "nx-org", rank: 102, n: 0 }],
+  ["nx-o3", { tag: "nx-org", n: 1 }],
+];
+const nestedProjects: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+  // `n` names the project's org, `rank` is the project's key.
+  ["nx-p1", { tag: "nx-proj", n: 101, rank: 201 }],
+  ["nx-p2", { tag: "nx-proj", n: 102, rank: 202 }],
+  ["nx-p3", { tag: "nx-proj", n: 103, rank: 203 }],
+  ["nx-p4", { tag: "nx-proj", rank: 204 }],
+];
+const nestedTodos: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+  // `rank` names the todo's project.
+  ["nx-t1", { tag: "nx-todo", rank: 201 }],
+  ["nx-t2", { tag: "nx-todo", rank: 202 }],
+  ["nx-t3", { tag: "nx-todo", rank: 203 }],
+  ["nx-t4", { tag: "nx-todo", rank: 204 }],
+  ["nx-t5", { tag: "nx-todo" }],
+];
+
+const rule16NestedExists: Rule = Effect.fn("legation/BackendContract.rule16NestedExists")(
+  function* (h) {
+    const rule = "resolves a nested Exists innermost first, or refuses it";
+    const startId = yield* h.lastIdOf(rule);
+    const seeds = [
+      ...nestedOrgs.map((seed) => [h.evalRows, seed] as const),
+      ...nestedProjects.map((seed) => [h.rows, seed] as const),
+      ...nestedTodos.map((seed) => [h.evalRows, seed] as const),
+    ];
+    yield* h.expectOk(
+      rule,
+      h.backend.applyMutations(
+        h.context,
+        seeds.map(([collection, [id, value]], index) =>
+          h.put(startId + 1 + index, collection, id, value)
+        )
+      )
+    );
+    // Active orgs' keys: {101}; the keyless active org is left out, not NULL.
+    const activeOrg = Predicate.exists({
+      collection: h.evalRows,
+      localField: "n",
+      foreignField: "rank",
+      where: Predicate.and(Predicate.eq("tag", "nx-org"), Predicate.eq("n", 1)),
+    });
+    const todosOf = (projectWhere: Predicate.Predicate) =>
+      Subset.make({
+        collection: h.evalRows,
+        where: Predicate.and(
+          Predicate.eq("tag", "nx-todo"),
+          Predicate.exists({
+            collection: h.rows,
+            localField: "rank",
+            foreignField: "rank",
+            where: Predicate.and(Predicate.eq("tag", "nx-proj"), projectWhere),
+          })
+        ),
+        orderBy: [{ field: "rank", direction: "asc" }],
+      });
+    const cases: ReadonlyArray<readonly [string, Subset.Subset, ReadonlyArray<string>]> = [
+      // p1's org is active.
+      ["todos of an active org", todosOf(activeOrg), ["nx-t1"]],
+      // p2 and p3 are definitely not in {101}; p4's NULL org is unknown. A NULL
+      // kept in the inner allow-set would make every project unknown here.
+      ["todos of no active org", todosOf(Predicate.not(activeOrg)), ["nx-t2", "nx-t3"]],
+      // Negated at the outer level: t5's NULL project is unknown.
+      [
+        "todos outside the active orgs' projects",
+        Subset.make({
+          collection: h.evalRows,
+          where: Predicate.and(
+            Predicate.eq("tag", "nx-todo"),
+            Predicate.not(
+              Predicate.exists({
+                collection: h.rows,
+                localField: "rank",
+                foreignField: "rank",
+                where: Predicate.and(Predicate.eq("tag", "nx-proj"), activeOrg),
+              })
+            )
+          ),
+          orderBy: [{ field: "rank", direction: "asc" }],
+        }),
+        ["nx-t2", "nx-t3", "nx-t4"],
+      ],
+    ];
+    yield* Effect.forEach(
+      cases,
+      ([what, subset, expected]) =>
+        Effect.flatMap(Effect.exit(h.backend.evaluate(h.context, subset)), (exit) => {
+          // A refusal is allowed: the backend does not support Exists.
+          if (Exit.isFailure(exit)) return Effect.void;
+          const evaluated = exit.value.map((entry) => entry.id);
+          return h.check(
+            rule,
+            Json.show(evaluated) === Json.show(expected),
+            `${what}: expected ${Json.show(expected)}, got ${Json.show(evaluated)}`
+          );
+        }),
+      { concurrency: 1, discard: true }
+    );
+  }
+);
+
 /** The contract, in the order the rules build on one another's state. */
 const rules: ReadonlyArray<Rule> = [
   rule1InOrderApplication,
@@ -1318,6 +1433,9 @@ const rules: ReadonlyArray<Rule> = [
   rule4AtomicBump,
   rule5VersionBump,
   rule6ReferenceSemantics,
+  // Before the rejection rules: a later push makes a backend forget the
+  // rejections they leave, which a restarted run reads back.
+  rule16NestedExists,
   rule7OmitsMissingIds,
   rule8ClientGroupIsolation,
   rule9PermanentRejection,
