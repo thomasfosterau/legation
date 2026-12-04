@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -152,6 +153,19 @@ const Rows = Schema.Struct({
 });
 type Rows = typeof Rows.Type;
 
+/** A row's values read as an entry arrived: confirmed, and as reads saw it. */
+const RowAt = Schema.Struct({
+  collection: Schema.String,
+  id: Schema.String,
+  confirmed: Schema.Option(Schema.String),
+  current: Schema.Option(Schema.String),
+});
+type RowAt = typeof RowAt.Type;
+
+/** The rows an entry named, with their values read as it arrived. */
+const Kept = Schema.Struct({ seq: Schema.Finite, rows: Schema.Array(RowAt) });
+type Kept = typeof Kept.Type;
+
 /** One of the Client's live reads, as the Reads tab lists it. */
 const ReadRow = Schema.Struct({
   key: Schema.String,
@@ -206,6 +220,7 @@ const Model = Schema.Struct({
   status: Schema.NullOr(Schema.String),
   rows: Rows,
   reads: Reads,
+  kept: Schema.Array(Kept),
 });
 type Model = typeof Model.Type;
 
@@ -246,6 +261,7 @@ export const OverlayMessage = UiSchema.TaggedEnum({
   ClickedActiveOnly: {},
   OpenedRead: { key: Schema.String },
   OpenedEntry: { seq: Schema.Finite },
+  Captured: { seq: Schema.Finite, rows: Schema.Array(RowAt) },
 });
 export type OverlayMessage = typeof OverlayMessage.Type;
 
@@ -386,6 +402,22 @@ const snapshotOf = (core: Devtools.DevtoolsCore): Effect.Effect<Snapshot> =>
     { concurrency: 1 }
   );
 
+/**
+ * The rows an entry names, read as it arrives, for an entry whose rows the
+ * overlay keeps. A read that fails keeps nothing.
+ */
+const capturesOf = (core: Devtools.DevtoolsCore, entry: Entry): Stream.Stream<OverlayMessage> =>
+  Option.isSome(measureOf(entry)) && "rows" in entry
+    ? Stream.fromEffect(Effect.option(core.rowsAt(Arr.take(entry.rows, KEPT_ROWS)))).pipe(
+        Stream.flatMap(
+          Option.match({
+            onNone: () => Stream.empty,
+            onSome: (rows) => Stream.make(OverlayMessage.Captured({ seq: entry.seq, rows })),
+          })
+        )
+      )
+    : Stream.empty;
+
 const journalOf = (core: Devtools.DevtoolsCore): Stream.Stream<ReadonlyArray<JournalRow>> =>
   Stream.map(core.mutationStates, (states) =>
     Arr.map(
@@ -518,6 +550,7 @@ const EntryDetail = (h: H, model: Model, entry: Entry) => {
               )
             ),
       EntryRows(h, entry),
+      EntryValues(h, model, entry),
       h.pre.children(Option.getOrElse(toJson(entry), () => ""))
     );
 };
@@ -620,6 +653,156 @@ const pendingByRow = (
   );
 };
 
+// ─── Rows as of an entry ──────────────────────────────────────────────
+
+/** How many of an entry's rows the overlay reads and keeps. */
+const KEPT_ROWS = 100;
+
+/** Which of a row's values an entry speaks for: a pull's confirmed rows, or what reads saw. */
+type Measure = "confirmed" | "current";
+
+/** The entries whose rows the overlay keeps values for, and which value each shows. */
+const measureOf = (entry: Entry): Option.Option<Measure> =>
+  "rows" in entry && Arr.isReadonlyArrayNonEmpty(entry.rows)
+    ? P.isTagged(entry, "PullCompleted")
+      ? Option.some("confirmed")
+      : P.isTagged(entry, "RowsRevealed")
+        ? Option.some("current")
+        : Option.none()
+    : Option.none();
+
+const keptAt = (model: Model, seq: number): Option.Option<Kept> =>
+  Arr.findFirst(model.kept, (kept) => kept.seq === seq);
+
+const sameRow = (a: RowAt, b: { readonly collection: string; readonly id: string }) =>
+  a.collection === b.collection && a.id === b.id;
+
+/** A row's value at the latest kept entry before `seq` that shows the same measure. */
+const previousOf = (
+  model: Model,
+  seq: number,
+  row: RowAt,
+  measure: Measure
+): Option.Option<{ readonly seq: number; readonly value: Option.Option<string> }> =>
+  Arr.findLast(model.kept, (kept) => {
+    const entry = Arr.findFirst(model.entries, (other) => other.seq === kept.seq);
+    return (
+      kept.seq < seq &&
+      Option.contains(Option.flatMap(entry, measureOf), measure) &&
+      Arr.some(kept.rows, (other) => sameRow(other, row))
+    );
+  }).pipe(
+    Option.flatMap((kept) =>
+      Option.map(
+        Arr.findFirst(kept.rows, (other) => sameRow(other, row)),
+        (other) => ({ seq: kept.seq, value: other[measure] })
+      )
+    )
+  );
+
+const asFields = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+);
+
+/** What changed between two values as JSON text: by field when both are objects. */
+export const changesOf = (before: string, after: string): ReadonlyArray<string> =>
+  Option.match(Option.all([asFields(before), asFields(after)]), {
+    onNone: () => (before === after ? [] : [`${before} → ${after}`]),
+    onSome: ([was, now]) =>
+      Arr.filterMap(
+        Arr.sort(Arr.dedupe([...R.keys(was), ...R.keys(now)]), Order.String),
+        (field) => {
+          const from = Option.flatMap(R.get(was, field), toJson);
+          const to = Option.flatMap(R.get(now, field), toJson);
+          return sameValue(from, to)
+            ? Result.failVoid
+            : Result.succeed(
+                `${field}: ${Option.getOrElse(from, () => "—")} → ${Option.getOrElse(to, () => "—")}`
+              );
+        }
+      ),
+  });
+
+const ChangeNote = (
+  h: H,
+  value: Option.Option<string>,
+  previous: Option.Option<{ readonly seq: number; readonly value: Option.Option<string> }>
+) =>
+  Option.match(previous, {
+    onNone: () => h.p.class("note").children("No earlier value kept."),
+    onSome: (before) => {
+      const since = `#${before.seq}`;
+      if (Option.isNone(before.value) && Option.isNone(value))
+        return h.p.class("note").children(`Absent, as at ${since}.`);
+      if (Option.isNone(before.value)) return h.p.class("note").children(`New since ${since}.`);
+      if (Option.isNone(value)) return h.p.class("note").children(`Removed since ${since}.`);
+      const changes = changesOf(before.value.value, value.value);
+      return Arr.isReadonlyArrayEmpty(changes)
+        ? h.p.class("note").children(`Unchanged since ${since}.`)
+        : h.div.children(
+            h.p.class("note").children(`Changed since ${since}:`),
+            h.ul
+              .class("plain changes")
+              .children(...Arr.map(changes, (change) => h.li.children(change)))
+          );
+    },
+  });
+
+/** An entry's rows as they were when it arrived, each with what changed since the last kept entry. */
+const EntryValues = (h: H, model: Model, entry: Entry) =>
+  Option.match(Option.all([measureOf(entry), keptAt(model, entry.seq)]), {
+    onNone: () => null,
+    onSome: ([measure, kept]) =>
+      h.section.attr("aria-label", `Rows at #${entry.seq}`).children(
+        h.h4.children(
+          measure === "confirmed" ? "Confirmed values at this entry" : "Values reads saw here"
+        ),
+        h.ul.class("plain").children(
+          ...Arr.map(kept.rows, (row) =>
+            h.li
+              .class("row-value")
+              .attr("aria-label", `${row.collection}/${row.id} at #${entry.seq}`)
+              .children(
+                h.code.children(`${row.collection}/${row.id}`),
+                " ",
+                Option.match(row[measure], {
+                  onNone: () => h.em.children("absent"),
+                  onSome: (value) => h.span.class("value").children(value),
+                }),
+                ChangeNote(h, row[measure], previousOf(model, entry.seq, row, measure))
+              )
+          )
+        )
+      ),
+  });
+
+/** A row's kept values, oldest first, each with the entry it was read at. */
+const historyOf = (
+  model: Model,
+  row: { readonly collection: string; readonly id: string }
+): ReadonlyArray<{
+  readonly seq: number;
+  readonly tag: string;
+  readonly value: Option.Option<string>;
+}> =>
+  Arr.filterMap(model.kept, (kept) =>
+    Option.match(
+      Option.all([
+        Arr.findFirst(model.entries, (entry) => entry.seq === kept.seq),
+        Arr.findFirst(kept.rows, (other) => sameRow(other, row)),
+      ]),
+      {
+        onNone: () => Result.failVoid,
+        onSome: ([entry, at]) =>
+          Option.match(measureOf(entry), {
+            onNone: () => Result.failVoid,
+            onSome: (measure) =>
+              Result.succeed({ seq: entry.seq, tag: entry._tag, value: at[measure] }),
+          }),
+      }
+    )
+  );
+
 const RowsTab = (h: H, model: Model) => {
   const pending = pendingByRow(model.entries);
   const names = Arr.dedupe([
@@ -649,7 +832,10 @@ const RowsTab = (h: H, model: Model) => {
                 h,
                 row,
                 model.rows.focus === row.id,
-                Option.getOrElse(R.get(pending, rowKey(model.rows.collection, row.id)), () => [])
+                Option.getOrElse(R.get(pending, rowKey(model.rows.collection, row.id)), () => []),
+                model.rows.focus === row.id
+                  ? historyOf(model, { collection: model.rows.collection, id: row.id })
+                  : []
               )
             )
           )
@@ -662,7 +848,12 @@ const RowItem = (
   h: H,
   row: typeof RowView.Type,
   isFocused: boolean,
-  pending: ReadonlyArray<number>
+  pending: ReadonlyArray<number>,
+  history: ReadonlyArray<{
+    readonly seq: number;
+    readonly tag: string;
+    readonly value: Option.Option<string>;
+  }>
 ) =>
   h.li
     .class(isFocused ? "row-value focused" : "row-value")
@@ -684,7 +875,24 @@ const RowItem = (
           ),
       Arr.isReadonlyArrayEmpty(pending)
         ? null
-        : h.p.class("note").children(`Pending: ${Arr.map(pending, (id) => `#${id}`).join(", ")}`)
+        : h.p.class("note").children(`Pending: ${Arr.map(pending, (id) => `#${id}`).join(", ")}`),
+      Arr.isReadonlyArrayEmpty(history)
+        ? null
+        : h.ol
+            .class("plain")
+            .attr("aria-label", "History")
+            .children(
+              ...Arr.map(history, (at) =>
+                h.li.children(
+                  h.button
+                    .class("link")
+                    .on("click", OverlayMessage.OpenedEntry({ seq: at.seq }))
+                    .children(`#${at.seq} ${at.tag}`),
+                  " ",
+                  Option.getOrElse(at.value, () => "absent")
+                )
+              )
+            )
     );
 
 const Journal = (h: H, model: Model) =>
@@ -1021,6 +1229,7 @@ export const Overlay = HtmlComponent.component({
       status: null,
       rows: { collection: "", rows: [], focus: null, error: null },
       reads: { rows: Option.none(), query: "", isActiveOnly: false, open: Option.none() },
+      kept: [],
     }),
     update: {
       ClickedOpen: ($) => {
@@ -1044,13 +1253,24 @@ export const Overlay = HtmlComponent.component({
       TypedCollection: ($, { text }) => $.evolve({ collection: text }),
       SelectedEntry: ($, { seq }) => $.evolve({ selected: seq }),
       ClickedFollow: ($) => $.evolve({ selected: null }),
-      ClickedClear: ($) => $.evolve({ entries: [], selected: null }),
-      Recorded: ($, { entry }) =>
-        shown($.props.settings.exclude, entry)
-          ? $.evolve({
-              entries: (entries) => Arr.takeRight([...entries, entry], $.props.settings.size),
-              unseenFailures: (n) => (!$.model.isOpen && kindOf(entry) === "problems" ? n + 1 : n),
-            })
+      ClickedClear: ($) => $.evolve({ entries: [], selected: null, kept: [] }),
+      Recorded: ($, { entry }) => {
+        if (!shown($.props.settings.exclude, entry)) return $.model;
+        const entries = Arr.takeRight([...$.model.entries, entry], $.props.settings.size);
+        const oldest = Option.getOrElse(
+          Option.map(Arr.head(entries), (first) => first.seq),
+          () => entry.seq
+        );
+        return $.evolve({
+          entries,
+          // Values go with their entry once it leaves the buffer.
+          kept: (kept) => Arr.filter(kept, (at) => at.seq >= oldest),
+          unseenFailures: (n) => (!$.model.isOpen && kindOf(entry) === "problems" ? n + 1 : n),
+        });
+      },
+      Captured: ($, { seq, rows }) =>
+        Arr.some($.model.entries, (entry) => entry.seq === seq)
+          ? $.evolve({ kept: (kept) => [...kept, { seq, rows }] })
           : $.model,
       Refreshed: ($, { snapshot }) => $.evolve({ snapshot }),
       JournalChanged: ($, { journal }) => $.evolve({ journal }),
@@ -1099,7 +1319,12 @@ export const Overlay = HtmlComponent.component({
         "legation/activity",
         props.core.activity.pipe(
           Stream.catch(() => Stream.empty),
-          Stream.map((entry) => OverlayMessage.Recorded({ entry }))
+          Stream.flatMap((entry) =>
+            Stream.concat(
+              Stream.make(OverlayMessage.Recorded({ entry })),
+              capturesOf(props.core, entry)
+            )
+          )
         )
       ),
       Subscription.make(

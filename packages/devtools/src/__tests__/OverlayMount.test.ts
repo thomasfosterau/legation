@@ -28,6 +28,7 @@ const core: Devtools.DevtoolsCore = {
   rows: () => Effect.succeed([]),
   storedRows: () => Effect.succeed([]),
   mutate: () => Effect.void,
+  rowsAt: () => Effect.succeed([]),
   reads: Stream.empty,
 };
 
