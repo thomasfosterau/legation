@@ -21,6 +21,7 @@ const packages = [
   "auth",
   "browser",
   "devtools",
+  "devtools-node",
   "jsonapi",
   "svelte",
 ] as const;
@@ -158,8 +159,15 @@ const alias = {
   "@thomasfosterau/legation-svelte": source("packages/svelte/src/index.svelte.ts"),
   "@thomasfosterau/legation-devtools/Sessions": source("packages/devtools/src/Sessions.ts"),
   "@thomasfosterau/legation-devtools/Agent": source("packages/devtools/src/Agent.ts"),
-  "@thomasfosterau/legation-devtools/node": source("packages/devtools/src/node/index.ts"),
+  "@thomasfosterau/legation-devtools/internal": source("packages/devtools/src/internal.ts"),
   "@thomasfosterau/legation-devtools": source("packages/devtools/src/index.ts"),
+  "@thomasfosterau/legation-devtools-node/DevtoolsServer": source(
+    "packages/devtools-node/src/DevtoolsServer.ts"
+  ),
+  "@thomasfosterau/legation-devtools-node/DevtoolsVite": source(
+    "packages/devtools-node/src/DevtoolsVite.ts"
+  ),
+  "@thomasfosterau/legation-devtools-node": source("packages/devtools-node/src/index.ts"),
 };
 
 /**
@@ -413,12 +421,12 @@ export default defineConfig({
           "effect/prefer-option-over-null": "off",
         },
       },
-      // legation-devtools' Vite plugin is a Vite hook, outside any Effect
+      // legation-devtools-node's Vite plugin is a Vite hook, outside any Effect
       // runtime: it forks the devtools server with `Effect.runFork`, keeps
       // `vite dev` going when the server cannot start (a taken port warns),
       // and leaves Vitest's own dev server alone by its `VITEST` variable.
       {
-        files: ["packages/devtools/src/node/DevtoolsVite.ts"],
+        files: ["packages/devtools-node/src/DevtoolsVite.ts"],
         rules: {
           "effect/effect-run-in-body": "off",
           "effect/effect-catchall-default": "off",
@@ -427,7 +435,7 @@ export default defineConfig({
       },
       // `NodeHttpServer.layer` takes Node's `http` server constructor.
       {
-        files: ["packages/devtools/src/node/internal/listen.ts"],
+        files: ["packages/devtools-node/src/internal/listen.ts"],
         rules: {
           "effect/use-http-client-service": "off",
         },
@@ -455,7 +463,7 @@ export default defineConfig({
       // would set or refuse, so this helper speaks it with `fetch` and
       // `node:http`.
       {
-        files: ["packages/devtools/src/__tests__/rawHttp.ts"],
+        files: ["packages/devtools-node/src/__tests__/rawHttp.ts"],
         rules: {
           "effect/use-http-client-service": "off",
           "effect/avoid-native-fetch": "off",
@@ -589,6 +597,7 @@ export default defineConfig({
           "@thomasfosterau/legation-auth#docgen",
           "@thomasfosterau/legation-svelte#docgen",
           "@thomasfosterau/legation-devtools#docgen",
+          "@thomasfosterau/legation-devtools-node#docgen",
         ],
         cache: false,
       },

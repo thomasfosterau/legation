@@ -43,9 +43,9 @@
       "types": "./dist/Agent.d.ts",
       "import": "./dist/Agent.js"
     },
-    "./node": {
-      "types": "./dist/node/index.d.ts",
-      "import": "./dist/node/index.js"
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js"
     },
     "./svelte": {
       "svelte": "./svelte/index.ts",
@@ -69,21 +69,16 @@
   },
   "devDependencies": {
     "@effect/docgen": "catalog:",
-    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "effect": "catalog:",
     "svelte": "catalog:",
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "@effect/platform-node": "catalog:peers",
     "effect": "catalog:peers",
     "svelte": "catalog:peers"
   },
   "peerDependenciesMeta": {
-    "@effect/platform-node": {
-      "optional": true
-    },
     "svelte": {
       "optional": true
     }

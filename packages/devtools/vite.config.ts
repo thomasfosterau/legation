@@ -5,6 +5,6 @@ export default packageConfig({
     index: "src/index.ts",
     Sessions: "src/Sessions.ts",
     Agent: "src/Agent.ts",
-    "node/index": "src/node/index.ts",
+    internal: "src/internal.ts",
   },
 });

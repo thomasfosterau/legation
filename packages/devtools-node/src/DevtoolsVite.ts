@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as P from "effect/Predicate";
-import { metaContent, metaName } from "../internal/control.js";
+import { AgentControl } from "@thomasfosterau/legation-devtools/internal";
 import * as DevtoolsServer from "./DevtoolsServer.js";
 
 /** Options for {@link plugin}: the server's. */
@@ -105,7 +105,7 @@ export const plugin = (options?: Options): Plugin => {
         ? [
             {
               tag: "meta",
-              attrs: { name: metaName, content: metaContent({ url }) },
+              attrs: { name: AgentControl.metaName, content: AgentControl.metaContent({ url }) },
               injectTo: "head",
             },
           ]

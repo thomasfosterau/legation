@@ -23,10 +23,11 @@ import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { ActivityLog } from "@thomasfosterau/legation";
-import * as Control from "../internal/control.js";
-import type * as Live from "../internal/live.js";
-import * as Tools from "../internal/tools.js";
-import * as Sessions from "../Sessions.js";
+import { Sessions } from "@thomasfosterau/legation-devtools";
+import {
+  AgentControl as Control,
+  AgentTools as Tools,
+} from "@thomasfosterau/legation-devtools/internal";
 import { loopback } from "./internal/listen.js";
 
 /** The port the server listens on unless told otherwise; fixed, so a project can commit its MCP entry. */
@@ -131,7 +132,7 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
         let next = 0;
         const writer = yield* socket.writer;
         const pull = yield* Socket.readerString(socket);
-        const ask: Tools.Ask = (request: Live.Request) =>
+        const ask: Tools.Ask = (request) =>
           Effect.suspend(() => {
             next += 1;
             const id = next;

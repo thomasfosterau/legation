@@ -31,9 +31,9 @@ import {
   Subset,
   SyncServer,
 } from "@thomasfosterau/legation/internal";
-import * as Agent from "../Agent.js";
-import * as Devtools from "../Devtools.js";
-import * as DevtoolsServer from "../node/DevtoolsServer.js";
+import * as Devtools from "@thomasfosterau/legation-devtools";
+import { Agent } from "@thomasfosterau/legation-devtools";
+import * as DevtoolsServer from "../DevtoolsServer.js";
 import * as RawHttp from "./rawHttp.js";
 
 const Todo = Schema.Struct({

@@ -127,7 +127,14 @@
       "@thomasfosterau/legation-devtools/Sessions": ["./packages/devtools/src/Sessions.ts"],
       "@thomasfosterau/legation-devtools": ["./packages/devtools/src/index.ts"],
       "@thomasfosterau/legation-devtools/Agent": ["./packages/devtools/src/Agent.ts"],
-      "@thomasfosterau/legation-devtools/node": ["./packages/devtools/src/node/index.ts"]
+      "@thomasfosterau/legation-devtools/internal": ["./packages/devtools/src/internal.ts"],
+      "@thomasfosterau/legation-devtools-node": ["./packages/devtools-node/src/index.ts"],
+      "@thomasfosterau/legation-devtools-node/DevtoolsServer": [
+        "./packages/devtools-node/src/DevtoolsServer.ts"
+      ],
+      "@thomasfosterau/legation-devtools-node/DevtoolsVite": [
+        "./packages/devtools-node/src/DevtoolsVite.ts"
+      ]
     },
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
