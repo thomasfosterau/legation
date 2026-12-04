@@ -140,3 +140,30 @@ export class PullViewUnsettled extends Schema.TaggedClass<
     );
   }
 }
+
+/**
+ * A client mutator's local handler ran differently the second time over the
+ * same rows: it changed its own args (`MutatedArgs`), or wrote different rows
+ * or values (`DifferentWrites`), because it reads a clock, `Math.random` or
+ * state it keeps. The engine replays handlers on every rebase, so the
+ * optimistic view will shift under the user. Reported once per mutator and kind.
+ */
+export class HandlerNotReplayable extends Schema.TaggedClass<
+  HandlerNotReplayable,
+  { readonly brand: unique symbol }
+>()("HandlerNotReplayable", {
+  /** The mutator whose handler differed. */
+  mutator: Schema.String,
+  /** What differed between the two runs. */
+  kind: Schema.Literals(["MutatedArgs", "DifferentWrites"]),
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return this.kind === "MutatedArgs"
+      ? `ClientEngine: the local handler of mutator "${this.mutator}" changed its args; ` +
+          "handlers are replayed on every rebase, so they must treat their args as read-only"
+      : `ClientEngine: the local handler of mutator "${this.mutator}" wrote differently when run ` +
+          "twice over the same rows; handlers are replayed on every rebase, so their writes must " +
+          "depend only on their args and the rows they read";
+  }
+}

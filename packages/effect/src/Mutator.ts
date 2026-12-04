@@ -53,7 +53,9 @@ export const make = <const Name extends string, Args, ArgsEncoded>(
  * The local write surface handed to client-side mutator handlers. Writes
  * apply to the optimistic overlay only; authoritative versions arrive via
  * patches. Handlers must be re-runnable: they execute once optimistically
- * and again on every rebase.
+ * and again on every rebase. Each optimistic mutate runs its handler twice
+ * over the same rows and reports `Problems.HandlerNotReplayable` when the
+ * runs differ.
  */
 export interface LocalWriter {
   /** Write a row; `id` takes a plain string, since handlers mint ids from their args. */
