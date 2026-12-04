@@ -36,6 +36,7 @@ A complete in-process example (server, client and loopback transport) is in [doc
 | [`@thomasfosterau/legation-svelte`](packages/svelte)                         | Svelte 5 hooks and the SvelteKit surface (`./kit`)                                                                           |
 | [`@thomasfosterau/legation-devtools`](packages/devtools)                     | Headless devtools core and an Effect UI overlay                                                                              |
 | [`@thomasfosterau/legation-devtools-node`](packages/devtools-node)           | The devtools MCP server for coding agents, and its Vite plugin                                                               |
+| [Legation for Swift](clients/swift) (prototype, SwiftPM)                     | A native Swift client: replica, journal, optimistic writes and sync over the stock carriers; SwiftUI bindings                |
 
 ## Docs
 
