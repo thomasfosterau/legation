@@ -17,6 +17,7 @@
  * convergence, so anything a single row can't decide matches (ADR-0009).
  */
 
+import * as ActivityLog from "./ActivityLog.js";
 import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
@@ -24,6 +25,7 @@ import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import type { LazyArg } from "effect/Function";
 import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
@@ -440,6 +442,33 @@ const predicateMatch = (
     return Arr.isReadonlyArrayNonEmpty(onCollection) && hintAffects(hint, onCollection, groupCvr);
   });
 
+// ─── Activity entries ─────────────────────────────────────────────────────────
+
+/** The rows a patch names, without their values. */
+const rowRefs = (patch: ReadonlyArray<PatchOp>): Array<{ collection: string; id: RowId }> =>
+  Arr.flatMap(patch, (op) =>
+    op._tag === "Clear" ? [] : [{ collection: op.collection, id: op.id }]
+  );
+
+/** What the server did with each mutation of a push, read off its response. */
+const pushHandled = (request: PushRequest, response: PushResponse): ActivityLog.Input => ({
+  _tag: "PushHandled",
+  clientGroupId: request.clientGroupId,
+  outcomes: Arr.map(request.mutations, ({ clientId, mutationId }) => ({
+    clientId,
+    mutationId,
+    outcome: Arr.some(
+      response.rejected ?? [],
+      (entry) => entry.clientId === clientId && entry.mutationId === mutationId
+    )
+      ? "rejected"
+      : mutationId <= (response.lastMutationIds[clientId] ?? 0)
+        ? "applied"
+        : "skipped",
+  })),
+  lastMutationIds: response.lastMutationIds,
+});
+
 // ─── Server introspection ─────────────────────────────────────────────────────
 
 /** One active client group as the server sees it: its authorised subsets and CVR size. */
@@ -505,6 +534,8 @@ export const makeWithIntrospectionWith: (
   // The configured backend. Each push, pull and read runs against `forRequest`'s
   // acquisition of it, one per request; everything else here is per server.
   const configured = yield* Backend;
+  // Read once, as the client engine reads it: off unless the app provides one.
+  const activity = yield* ActivityLog.ActivityLog;
   const authPolicy = yield* AuthPolicy;
   const cvrStore = yield* Cvr.CvrStore;
   const bus = yield* InvalidationBus;
@@ -531,6 +562,34 @@ export const makeWithIntrospectionWith: (
     });
 
   const pokeHub = yield* PokeHub.make;
+  // A request's entries go to the server's own log, caused only by the server's
+  // own entries: an in-process transport runs the handler in the client's fiber,
+  // whose log and cause are the client's.
+  const asServer =
+    (cause: Option.Option<number>) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      effect.pipe(
+        Effect.provideService(ActivityLog.CurrentCause, cause),
+        Effect.provideService(ActivityLog.ActivityLog, activity)
+      );
+  const note = (entry: LazyArg<ActivityLog.Input>) => ActivityLog.recordTo(activity, entry);
+  // Record a request's failure, then fail with it.
+  const failedWith =
+    (clientGroupId: ClientGroupId, operation: "push" | "pull" | "read") =>
+    (error: TransportError | VersionNotSupportedError) =>
+      note(() => ({
+        _tag: "RequestFailed",
+        clientGroupId,
+        operation,
+        error: { _tag: error._tag, message: error.message },
+      }));
+  const poke = (clientGroupId: ClientGroupId) =>
+    pokeHub
+      .publish(clientGroupId, { reason: undefined })
+      .pipe(
+        Effect.andThen(Metric.update(Telemetry.pokesTotal, 1)),
+        Effect.andThen(note(() => ({ _tag: "PokeSent", clientGroupId })))
+      );
   // Each session's named-set resolutions, by client group, then by the
   // set's key: the collection whose scope declares it and its name, so two
   // collections that declare different sets under one name never share an
@@ -597,10 +656,7 @@ export const makeWithIntrospectionWith: (
               : HashMap.empty<string, CachedSet>();
             return HashMap.set(all, context.clientGroupId, HashMap.set(kept, key, entry));
           });
-          if (overlapped) {
-            yield* pokeHub.publish(context.clientGroupId, { reason: undefined });
-            yield* Metric.update(Telemetry.pokesTotal, 1);
-          }
+          if (overlapped) yield* poke(context.clientGroupId);
         }
         yield* Ref.update(bound, HashMap.set(key, values));
         return values;
@@ -686,14 +742,12 @@ export const makeWithIntrospectionWith: (
           ([clientGroupId, subsets]) =>
             Effect.gen(function* () {
               if (HashSet.has(scoped, clientGroupId)) {
-                yield* pokeHub.publish(clientGroupId, { reason: undefined });
-                yield* Metric.update(Telemetry.pokesTotal, 1);
+                yield* poke(clientGroupId);
                 return;
               }
               if (!collectionMatch(touched, subsets)) return;
               if (predicateMatch(hints, subsets, Option.fromUndefinedOr(cvrs.get(clientGroupId)))) {
-                yield* pokeHub.publish(clientGroupId, { reason: undefined });
-                yield* Metric.update(Telemetry.pokesTotal, 1);
+                yield* poke(clientGroupId);
               } else {
                 yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
               }
@@ -706,6 +760,28 @@ export const makeWithIntrospectionWith: (
   );
 
   const handlePush = (
+    request: PushRequest,
+    handleOptions?: HandleOptions
+  ): Effect.Effect<PushResponse, TransportError | VersionNotSupportedError> =>
+    Effect.flatMap(
+      note(() => ({
+        _tag: "PushReceived",
+        clientGroupId: request.clientGroupId,
+        mutations: Arr.map(request.mutations, ({ clientId, mutationId, mutator }) => ({
+          clientId,
+          mutationId,
+          mutator,
+        })),
+      })),
+      (received) =>
+        applyPush(request, handleOptions).pipe(
+          Effect.tap((response) => note(() => pushHandled(request, response))),
+          Effect.tapError(failedWith(request.clientGroupId, "push")),
+          asServer(received)
+        )
+    ).pipe(asServer(Option.none()), Effect.withSpan(Telemetry.span.serverPush));
+
+  const applyPush = (
     request: PushRequest,
     handleOptions?: HandleOptions
   ): Effect.Effect<PushResponse, TransportError | VersionNotSupportedError> =>
@@ -753,8 +829,7 @@ export const makeWithIntrospectionWith: (
             }),
           };
         }).pipe(Effect.scoped, Effect.mapError(asTransportError))
-      ),
-      Effect.withSpan(Telemetry.span.serverPush)
+      )
     );
 
   // Resolve a named subscription to a subset, or fail if no resolver is set.
@@ -937,6 +1012,16 @@ export const makeWithIntrospectionWith: (
     request: PullRequest,
     handleOptions?: HandleOptions
   ): Effect.Effect<PullResponse, TransportError | VersionNotSupportedError> =>
+    servePull(request, handleOptions).pipe(
+      Effect.tapError(failedWith(request.clientGroupId, "pull")),
+      asServer(Option.none()),
+      Effect.withSpan(Telemetry.span.serverPull)
+    );
+
+  const servePull = (
+    request: PullRequest,
+    handleOptions?: HandleOptions
+  ): Effect.Effect<PullResponse, TransportError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
       Effect.andThen(
         Effect.gen(function* () {
@@ -960,9 +1045,16 @@ export const makeWithIntrospectionWith: (
             )
           ).map((cached) => cached.source);
           const leased = Arr.dedupe(sources).map((collection) => Subsets.make({ collection }));
+          const known = (yield* Ref.get(activeSubsets)).has(request.clientGroupId);
           yield* Ref.update(activeSubsets, (m) =>
             new Map(m).set(request.clientGroupId, [...authorized, ...leased])
           );
+          if (!known) {
+            yield* note(() => ({
+              _tag: "ClientGroupCreated",
+              clientGroupId: request.clientGroupId,
+            }));
+          }
 
           // The pull's one acquisition: every pass over its view, and the
           // rejections read after, go through it.
@@ -1003,6 +1095,16 @@ export const makeWithIntrospectionWith: (
           );
           yield* Metric.update(Telemetry.patchOps, patch.length);
           yield* Metric.update(Telemetry.serverPullsTotal, 1);
+          yield* note(() => ({
+            _tag: "PullServed",
+            clientGroupId: request.clientGroupId,
+            ...Defined.fields({ cookieFrom: checked.cookie }),
+            cookie,
+            reset: checked.cookie !== undefined && Option.isNone(previous),
+            ops: patch.length,
+            rows: rowRefs(patch),
+            cvrRows: cvrSize({ rows: next.rows }),
+          }));
           // The client's subscriptions' totals, in its order. `authorized`
           // holds the direct subscriptions first, one per entry of the request the
           // middleware returned; when that is not the client's own count, no total
@@ -1024,8 +1126,7 @@ export const makeWithIntrospectionWith: (
           };
           return placed === undefined ? response : { ...response, totals: placed };
         }).pipe(Effect.scoped, Effect.mapError(asTransportError))
-      ),
-      Effect.withSpan(Telemetry.span.serverPull)
+      )
     );
 
   // The fallthrough read (ADR-0025): identity, then `readSubsets` — pull's
@@ -1049,6 +1150,8 @@ export const makeWithIntrospectionWith: (
           return { rows };
         }).pipe(Effect.mapError(asTransportError))
       ),
+      Effect.tapError(failedWith(request.clientGroupId, "read")),
+      asServer(Option.none()),
       Effect.withSpan(Telemetry.span.serverRead)
     );
 

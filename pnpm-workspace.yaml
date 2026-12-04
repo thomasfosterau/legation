@@ -83,6 +83,8 @@ catalogs:
   peers:
     effect: ^4.2.0
     "@effect/platform-browser": ^4.0.0
+    # legation-devtools-node: the devtools server listens with it.
+    "@effect/platform-node": ^4.2.0
     svelte: ">=5.40"
     "@sveltejs/kit": ^2.0.0 || ^3.0.0
   # legation-alchemy-cloudflare: Alchemy beta.87 peers `effect ^4.1.4`, and

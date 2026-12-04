@@ -6,4 +6,6 @@
  * an Effect UI component in an iframe.
  */
 export * from "./Devtools.js";
+export * as Agent from "./Agent.js";
+export * as Sessions from "./Sessions.js";
 export * as Overlay from "./Overlay.js";

@@ -39,8 +39,8 @@ import * as Stream from "effect/Stream";
 import {
   ActivityLog,
   type Client,
+  ClientStore,
   type Collection,
-  type ClientStore,
   type MutatorError,
   type StoreError,
   type TransportError,
@@ -129,6 +129,16 @@ export interface DevtoolsCore {
     ReadonlyArray<CollectionSummary>,
     StoreError | HostRequest.HostRequestError
   >;
+  /**
+   * A collection's confirmed rows as stored: encoded values, so a reader
+   * decodes them through the collection's Schema before showing them.
+   */
+  readonly storedRows: (
+    collection: string
+  ) => Effect.Effect<
+    ReadonlyArray<ClientStore.StoredRow>,
+    StoreError | HostRequest.HostRequestError
+  >;
 
   /** The rows of `collection`, confirmed and as reads see them, ordered by id. */
   readonly rows: (
@@ -186,6 +196,11 @@ export interface DevtoolsCore {
   ) => Effect.Effect<void, HostRequest.HostRequestError>;
   /** Destructive: clear every confirmed row from the store. Gate behind a confirm in the UI. */
   readonly clearStore: Effect.Effect<void, StoreError | HostRequest.HostRequestError>;
+  /** Run a mutator with args in encoded (wire) form, as `ClientEngine.mutateEncoded` does. */
+  readonly mutate: (
+    mutator: string,
+    args: unknown
+  ) => Effect.Effect<void, MutatorError | StoreError | HostRequest.HostRequestError>;
   /** The simulated-offline toggle, if the app wired one — see {@link OfflineControl}. */
   readonly offline?: OfflineControl;
 }
@@ -289,6 +304,7 @@ export const make = (
       collections: collectionSummaries(store),
       rows: rowsOf(engine, store, Option.fromUndefinedOr(options?.collections)),
       reads: readsOf(options),
+      storedRows: store.listRows,
       events: introspection.events,
       syncFailures: introspection.syncFailures,
       activity: historyOf(options?.log),
@@ -296,6 +312,7 @@ export const make = (
       forcePull: engine.pull,
       dropSubscription: engine.unsubscribe,
       clearStore: engine.clearRows,
+      mutate: engine.mutateEncoded,
     },
     options
   );
@@ -321,6 +338,16 @@ export interface DevtoolsRequests {
   readonly clearStore: HostRequest.Single<HostRequest.NoInput, HostRequest.Done>;
   /** `activity`: the host's activity log, its held entries then each new one. */
   readonly activity: HostRequest.Streaming<HostRequest.NoInput, ActivityLog.Entry>;
+  /** `storedRows`: one collection's confirmed rows in the host's store, as stored. */
+  readonly storedRows: HostRequest.Single<
+    { readonly collection: string },
+    ReadonlyArray<ClientStore.StoredRow>
+  >;
+  /** `mutate`: run a mutator on the host engine with encoded args. */
+  readonly mutate: HostRequest.Single<
+    { readonly mutator: string; readonly args: unknown },
+    HostRequest.Done
+  >;
 }
 
 /** Wire codec for one {@link CollectionSummary}. */
@@ -367,6 +394,14 @@ export const requests: DevtoolsRequests = {
     request: HostRequest.NoInput,
     response: ActivityLog.Entry,
   }),
+  storedRows: HostRequest.single(`${PACKAGE}/storedRows`, {
+    request: Schema.Struct({ collection: Schema.String }),
+    response: Schema.Array(ClientStore.StoredRow),
+  }),
+  mutate: HostRequest.single(`${PACKAGE}/mutate`, {
+    request: Schema.Struct({ mutator: Schema.String, args: Schema.Unknown }),
+    response: HostRequest.Done,
+  }),
 };
 
 const done = Effect.as({});
@@ -392,6 +427,10 @@ export const hostRequests = (
   HostRequest.handler(requests.forcePull, () => done(engine.pull)),
   HostRequest.handler(requests.dropSubscription, (subset) => done(engine.unsubscribe(subset))),
   HostRequest.handler(requests.clearStore, () => done(engine.clearRows)),
+  HostRequest.handler(requests.storedRows, ({ collection }) => store.listRows(collection)),
+  HostRequest.handler(requests.mutate, ({ mutator, args }) =>
+    done(engine.mutateEncoded(mutator, args))
+  ),
 ];
 
 /** What {@link fromMirror} needs of a `Mirror`: its host requests and mirrored mutation states. */
@@ -424,6 +463,8 @@ export const fromMirror = (mirror: MirrorSource, options?: DevtoolsOptions): Dev
       dropSubscription: (subset) =>
         Effect.asVoid(mirror.request(requests.dropSubscription, subset)),
       clearStore: Effect.asVoid(mirror.request(requests.clearStore, {})),
+      storedRows: (collection) => mirror.request(requests.storedRows, { collection }),
+      mutate: (mutator, args) => Effect.asVoid(mirror.request(requests.mutate, { mutator, args })),
     },
     options
   );

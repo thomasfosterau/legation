@@ -30,6 +30,8 @@ const core: Devtools.DevtoolsCore = {
   dropSubscription: () => Effect.void,
   clearStore: Effect.void,
   rows: () => Effect.succeed([]),
+  storedRows: () => Effect.succeed([]),
+  mutate: () => Effect.void,
   reads: Stream.empty,
 };
 

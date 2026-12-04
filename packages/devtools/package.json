@@ -35,9 +35,21 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./Agent": {
+      "types": "./dist/Agent.d.ts",
+      "import": "./dist/Agent.js"
+    },
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js"
+    },
     "./Overlay": {
       "types": "./dist/Overlay.d.ts",
       "import": "./dist/Overlay.js"
+    },
+    "./Sessions": {
+      "types": "./dist/Sessions.d.ts",
+      "import": "./dist/Sessions.js"
     },
     "./package.json": "./package.json"
   },
