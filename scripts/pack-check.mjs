@@ -113,8 +113,8 @@ const svelteTargets = (value, path, underSvelte) => {
 
 /**
  * publint skips the file check for a non-JavaScript target under a custom
- * condition (`@thomasfosterau/legation-devtools` ships `./svelte` as raw `.ts`
- * and `.svelte` source), so this checks that every target under a `svelte`
+ * condition (such as a `./svelte` entry shipped as raw `.ts` and `.svelte`
+ * source), so this checks that every target under a `svelte`
  * condition is packed, and that a package shipping Svelte modules declares a
  * `svelte` condition at all.
  */

@@ -4,7 +4,7 @@
  * The headless core over the introspection substrate: all data
  * acquisition and every action live here as plain `Effect`/`Stream` values —
  * the same surfaces `@thomasfosterau/legation-svelte` already exposes bindings over — so a
- * framework panel (`@thomasfosterau/legation-devtools/svelte`) is a thin idiomatic UI over
+ * panel (this package's Effect UI `Overlay`) is a thin UI over
  * one shared, tested read model, never its own data-acquisition path.
  *
  * Fed exclusively by already-public substrate (the `@thomasfosterau/legation/internal`

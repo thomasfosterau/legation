@@ -34,7 +34,7 @@ A complete in-process example (server, client and loopback transport) is in [doc
 | [`@thomasfosterau/legation-alchemy-cloudflare`](packages/alchemy-cloudflare) | Cloudflare deployment on Alchemy: Durable Object rooms, fan-out, D1                                                          |
 | [`@thomasfosterau/legation-auth`](packages/auth) (unpublished)               | effect-auth identities and read scopes for the sync tier                                                                     |
 | [`@thomasfosterau/legation-svelte`](packages/svelte)                         | Svelte 5 hooks and the SvelteKit surface (`./kit`)                                                                           |
-| [`@thomasfosterau/legation-devtools`](packages/devtools)                     | Headless devtools core and a Svelte panel                                                                                    |
+| [`@thomasfosterau/legation-devtools`](packages/devtools)                     | Headless devtools core and an Effect UI overlay                                                                              |
 
 ## Docs
 

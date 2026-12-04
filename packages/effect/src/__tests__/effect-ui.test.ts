@@ -17,6 +17,7 @@ import {
 import { Cvr, InvalidationBus, Protocol, SyncServer } from "../internal.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import type * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -26,7 +27,11 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { AsyncResult } from "effect/reactivity";
-import { Query, Renderer } from "effect/ui";
+import { Command, Query, Renderer } from "effect/ui";
+// The type gate is one program, where the devtools overlay loads
+// `effect/ui/html` and its host service; load it here too, so the lint's
+// per-package program types the Commands below the same way.
+import type {} from "effect/ui/html";
 
 const Todo = Node.make("todos", {
   attributes: { title: Schema.String, listId: Schema.String, done: Schema.Boolean },
@@ -107,13 +112,27 @@ const appLayer = (online: boolean) =>
   );
 
 /** Run `body` in the app, built afresh for it and torn down after. */
+// A Command's function requires every registered framework service, and a
+// host package in the same program (`effect/ui/html`) registers its own host.
+// These Commands run outside any component and never read a host.
+type Hosts = Exclude<
+  Command.FrameworkService,
+  Layer.Success<ReturnType<typeof appLayer>> | Scope.Scope
+>;
+
 const inApp = <A, E>(
   online: boolean,
-  body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof appLayer>> | Scope.Scope>
+  body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof appLayer>> | Scope.Scope | Hosts>
 ) =>
   Effect.scoped(
     Layer.build(appLayer(online)).pipe(
-      Effect.flatMap((context) => Effect.provideContext(body, context))
+      Effect.flatMap((context) =>
+        // SAFETY: the context lacks only `Hosts`, which these Command bodies never read (see above).
+        Effect.provideContext(
+          body,
+          context as Context.Context<Layer.Success<ReturnType<typeof appLayer>> | Hosts>
+        )
+      )
     )
   );
 
