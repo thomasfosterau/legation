@@ -19,6 +19,8 @@
 import * as P from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import { awaitPromise } from "./await-promise.js";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -363,6 +365,29 @@ describe("BindingTransport", () => {
       expect(failure._tag).toBe("TransportError");
       expect(failure.message).toBe(`binding ${routes.pull} answer is invalid`);
     })
+  );
+
+  it.effect(
+    "a binding that never answers fails the call as a TransportError after 30 seconds",
+    () =>
+      Effect.gen(function* () {
+        // Hangs until the transport aborts the request.
+        const binding = {
+          fetch: (request: Request) =>
+            new Promise<Response>((_, reject) =>
+              request.signal.addEventListener("abort", () => reject(request.signal.reason))
+            ),
+        };
+        const transport = BindingTransport.make({ binding, request: inbound(SESSION) });
+        const fiber = yield* transport
+          .pull({ clientGroupId: Protocol.ClientGroupId.make(GROUP), subscriptions: [] })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+        yield* TestClock.adjust("30 seconds");
+        const failure = yield* Fiber.join(fiber);
+        expect(failure._tag).toBe("TransportError");
+        expect(failure.message).toBe(`binding ${routes.pull} timed out after 30s`);
+      })
   );
 
   it.effect("has no poke channel — a binding is request/response, and pull is correctness", () =>

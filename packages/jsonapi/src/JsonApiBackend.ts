@@ -108,6 +108,7 @@
 
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
@@ -214,6 +215,13 @@ export interface JsonApiBackendConfig {
    * `Ledger.keyValue` over a durable Effect `KeyValueStore` keeps it.
    */
   readonly ledger?: Ledger.LedgerStore;
+  /**
+   * How long one request (a read, a write or an atomic batch) may take, from
+   * sending it to reading its answer, before it fails with a `BackendError`.
+   * A write that times out may still have applied, like one whose connection
+   * drops. Default 30 seconds.
+   */
+  readonly requestTimeout?: Duration.Input;
 }
 
 /** A mutation as the sync server pushes it to a backend. */
@@ -728,15 +736,30 @@ export const make: (
   // `withScope` ties each response to the scope `exchange` opens, so closing it
   // releases the body on every status path, whether it was read or not.
   const scopedClient = HttpClient.withScope(client);
-  /** Send a request and handle its response; the response is released once `onResponse` ends. */
+  const requestTimeout = Duration.fromInputUnsafe(config.requestTimeout ?? Duration.seconds(30));
+  /**
+   * Send a request and handle its response; the response is released once
+   * `onResponse` ends. Both together are bounded by `requestTimeout`.
+   */
   const exchange = <A, E>(
     request: HttpClientRequest.HttpClientRequest,
     failure: string,
     onResponse: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, E>
   ): Effect.Effect<A, E | BackendError> =>
-    scopedClient
-      .execute(request)
-      .pipe(Effect.mapError(backendError(failure)), Effect.flatMap(onResponse), Effect.scoped);
+    scopedClient.execute(request).pipe(
+      Effect.mapError(backendError(failure)),
+      Effect.flatMap(onResponse),
+      Effect.scoped,
+      Effect.timeoutOrElse({
+        duration: requestTimeout,
+        orElse: () =>
+          Effect.fail(
+            new BackendError({
+              message: `${failure}: timed out after ${Duration.format(requestTimeout)}`,
+            })
+          ),
+      })
+    );
 
   // A transport-level failure (connection lost) or a 5xx is transient — a
   // BackendError that aborts the push. A 4xx is a permanent rejection (bad

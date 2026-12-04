@@ -11,6 +11,7 @@
  */
 
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Headers from "effect/http/Headers";
 import * as Layer from "effect/Layer";
@@ -261,7 +262,42 @@ export interface FromOriginOptions {
    * budget before the call falls to HTTP.
    */
   readonly fallback?: Transport.FallbackOptions;
+  /**
+   * How long one push, pull or read over the HTTP carrier may take, from
+   * sending it to decoding its answer, before it fails with a
+   * `TransportError`. The WebSocket's own bound is `fallback.primaryTimeout`.
+   * Default 30 seconds.
+   */
+  readonly requestTimeout?: Duration.Input;
 }
+
+/** Bound each push, pull and read of `transport`; one that runs past `timeout` fails. */
+const withCallTimeout = (
+  transport: ClientTransport,
+  timeout: Duration.Duration
+): ClientTransport => {
+  const bound = <A, E>(call: string, effect: Effect.Effect<A, E>) =>
+    Effect.timeoutOrElse(effect, {
+      duration: timeout,
+      orElse: () =>
+        Effect.fail(
+          new TransportError({
+            message: `the sync HTTP ${call} timed out after ${Duration.format(timeout)}`,
+          })
+        ),
+    });
+  return {
+    ...transport,
+    push: (request) => bound("push", transport.push(request)),
+    pull: (request) => bound("pull", transport.pull(request)),
+    ...Option.match(Option.fromUndefinedOr(transport.read), {
+      onNone: () => ({}),
+      onSome: (read) => ({
+        read: (request: ReadRequest) => bound("read", read(request)),
+      }),
+    }),
+  };
+};
 
 /**
  * The standard remote transport: sync RPCs over a WebSocket (the live
@@ -295,8 +331,9 @@ export const fromOrigin: (
       Layer.provide(fetchWithoutPropagation)
     )
   );
-  const http = yield* make({ clientGroupId: options.clientGroupId }).pipe(
-    Effect.provide(httpContext)
+  const http = withCallTimeout(
+    yield* make({ clientGroupId: options.clientGroupId }).pipe(Effect.provide(httpContext)),
+    Duration.fromInputUnsafe(options.requestTimeout ?? Duration.seconds(30))
   );
   // primaryTimeout: a hanging WebSocket must not stall sync — time it
   // out, sideline it, serve through HTTP.

@@ -128,6 +128,11 @@ export interface JsonApiSyncOptions {
    * `StoreError`.
    */
   readonly store?: Layer.Layer<ClientStore.ClientStore, StoreError>;
+  /**
+   * How long each request the backend sends to the REST API may take before
+   * it fails (`JsonApiBackendConfig.requestTimeout`). Default 30 seconds.
+   */
+  readonly requestTimeout?: Duration.Input;
 }
 
 /**
@@ -205,6 +210,10 @@ export const layer = <Id extends string, Groups extends HttpApiGroup.Constraint>
         onSome: (includes) => ({ includes }),
       }),
       ...Option.match(ledger, { onNone: () => ({}), onSome: (store) => ({ ledger: store }) }),
+      ...Option.match(Option.fromUndefinedOr(options.requestTimeout), {
+        onNone: () => ({}),
+        onSome: (requestTimeout) => ({ requestTimeout }),
+      }),
     })
   );
   const authLayer = Layer.succeed(Authorization.AuthPolicy)(authPolicy(resources));
