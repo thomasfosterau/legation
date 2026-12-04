@@ -124,6 +124,7 @@
       "@thomasfosterau/legation-jsonapi/RestHandlers": ["./packages/jsonapi/src/RestHandlers.ts"],
       "@thomasfosterau/legation-svelte": ["./packages/svelte/src/index.svelte.ts"],
       "@thomasfosterau/legation-svelte/kit": ["./packages/svelte/src/kit/index.ts"],
+      "@thomasfosterau/legation-devtools/Overlay": ["./packages/devtools/src/Overlay.ts"],
       "@thomasfosterau/legation-devtools": ["./packages/devtools/src/index.ts"]
     },
     "lib": ["ES2023", "DOM", "DOM.Iterable"]

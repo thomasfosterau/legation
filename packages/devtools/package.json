@@ -1,13 +1,11 @@
 {
   "name": "@thomasfosterau/legation-devtools",
   "version": "0.2.5",
-  "description": "A devtools headless core over the introspection substrate: journal/mutation timeline, subscriptions & collections, sync activity, and actions — with a Svelte panel on /svelte",
+  "description": "Devtools for legation: a headless core over the introspection substrate (journal, reads, sync activity, actions) and an in-page overlay built with Effect UI",
   "keywords": [
     "devtools",
     "effect",
     "introspection",
-    "react",
-    "svelte",
     "sync-engine",
     "typescript"
   ],
@@ -24,8 +22,6 @@
   },
   "files": [
     "dist",
-    "svelte",
-    "!svelte/tsconfig.json",
     "README.md",
     "LICENSE.md",
     "CHANGELOG.md"
@@ -39,10 +35,9 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./svelte": {
-      "svelte": "./svelte/index.ts",
-      "types": "./svelte/index.ts",
-      "default": "./svelte/index.ts"
+    "./Overlay": {
+      "types": "./dist/Overlay.d.ts",
+      "import": "./dist/Overlay.js"
     },
     "./package.json": "./package.json"
   },
@@ -59,16 +54,9 @@
     "@effect/docgen": "catalog:",
     "@effect/vitest": "catalog:",
     "effect": "catalog:",
-    "svelte": "catalog:",
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "effect": "catalog:peers",
-    "svelte": "catalog:peers"
-  },
-  "peerDependenciesMeta": {
-    "svelte": {
-      "optional": true
-    }
+    "effect": "catalog:peers"
   }
 }

@@ -13,13 +13,13 @@
    * the match through `{@render children()}`, and the URL is the app's state —
    * reload or deep-link straight into Orders and you land where you left off.
    */
-  import type { Snippet } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import { page } from "$app/state";
   import * as Effect from "effect/Effect";
   import * as Fiber from "effect/Fiber";
   import * as Stream from "effect/Stream";
   import { setClientRuntime } from "@thomasfosterau/legation-svelte";
-  import { DevtoolsPanel } from "@thomasfosterau/legation-devtools/svelte";
+  import { Overlay } from "@thomasfosterau/legation-devtools";
   import type { Transport } from "@thomasfosterau/legation";
   import type { World } from "./sync";
 
@@ -45,6 +45,15 @@
     const fiber = Effect.runFork(
       Stream.runForEach(world.connection, (next) => Effect.sync(() => (connection = next)))
     );
+    return () => {
+      Effect.runFork(Fiber.interrupt(fiber));
+    };
+  });
+
+  // The devtools overlay: a launcher in the corner of the page, for as long
+  // as the shell is mounted.
+  onMount(() => {
+    const fiber = Effect.runFork(Effect.scoped(Effect.andThen(Overlay.mount(world.devtools), Effect.never)));
     return () => {
       Effect.runFork(Fiber.interrupt(fiber));
     };
@@ -78,6 +87,4 @@
   </nav>
 
   {@render children()}
-
-  <DevtoolsPanel core={world.devtools} />
 </div>
