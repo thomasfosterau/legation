@@ -143,11 +143,19 @@ const AppProblems = Problems.layer((problem) => {
 ```
 
 Core reports `DuplicateName`, `RelatedWithoutRegistry`, `RejectionContradicted`,
-`PullViewUnsettled` and `HandlerNotReplayable` (on `Problems`) and
+`PullViewUnsettled`, `HandlerNotReplayable` and `UncoveredWrite` (on `Problems`) and
 `SqlBackend.InexactJsonNumber`;
 `legation-browser` reports `ElectedHost.LocksUnavailable` and
 `HttpCacheInvalidation.CacheTagBudgetExceeded`; `legation-svelte` reports
 `SnapshotNotTaken`; `legation-auth` reports `ReadScopes.ScopeNarrowed`.
+
+`UncoveredWrite` catches a mutation whose optimistic write disappears once it
+is confirmed: a row the handler put that no active subscription (a pin, an
+observed read or an included edge's window) admits, either as the row was
+before the write or as written. A write that moves a row out of a filter is
+intended and covered by the row's earlier value; deletes never report; a
+window counts by its predicate, not its limit. It is reported once per
+mutator and collection.
 
 ## Examples
 

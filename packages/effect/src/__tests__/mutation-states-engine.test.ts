@@ -647,6 +647,7 @@ describe("hydrated journal entries in a running engine", () => {
             Effect.provideService(ClientTransport, transport)
           );
 
+          yield* engine.subscribe(allTodos);
           yield* engine.mutate("todo/set", { id: "a", title: "t", done: false });
           yield* engine.push;
           expect(get(yield* snapshot(engine), 1)?.phase).toBe("acknowledged");

@@ -30,11 +30,11 @@ import * as Eq from "effect/Equal";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
+import * as MutableHashMap from "effect/MutableHashMap";
+import * as MutableHashSet from "effect/MutableHashSet";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
-import * as MutableHashMap from "effect/MutableHashMap";
-import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
@@ -49,6 +49,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
 import * as Ids from "./internal/Ids.js";
+import * as Json from "./internal/Json.js";
 import * as Coverage from "./Coverage.js";
 import type { RowId, RowVersion } from "./Collection.js";
 import { ClientStore, NO_COMPACTION, freezePending, type CompactionResult } from "./ClientStore.js";
@@ -66,7 +67,7 @@ import * as LiveView from "./LiveView.js";
 import type { LocalWriter, MutatorRegistry } from "./Mutator.js";
 import * as MutationState from "./MutationState.js";
 import * as Problems from "./Problems.js";
-import type * as PredicateModule from "./Predicate.js";
+import * as PredicateModule from "./Predicate.js";
 import type {
   ClientGroupId,
   Mutation,
@@ -415,6 +416,35 @@ const rebuildFor = (collections: Option.Option<ReadonlySet<string>>): ViewChange
     onNone: () => REBUILD,
     onSome: (scoped): ViewChange => ({ _tag: "Rebuild", collections: scoped }),
   });
+
+/**
+ * One row a mutator's local handler wrote: the value it held before the
+ * handler ran (none when it was absent) and the last value the handler put
+ * (none when the handler's last write deleted it).
+ */
+interface TrackedWrite {
+  readonly collection: string;
+  readonly id: RowId;
+  readonly prior: Option.Option<unknown>;
+  readonly written: Option.Option<unknown>;
+}
+
+/**
+ * Whether some subscription on the write's collection admits its row as it
+ * was or as written. A window counts by its predicate alone: a row past its
+ * `limit` is still covered.
+ */
+const isWriteCovered = (subsets: ReadonlyArray<Subset.Subset>, write: TrackedWrite): boolean =>
+  subsets.some(
+    (subset) =>
+      subset.collection === write.collection &&
+      (Option.exists(write.written, (row) => PredicateModule.test(subset.where, row)) ||
+        Option.exists(write.prior, (row) => PredicateModule.test(subset.where, row)))
+  );
+
+/** A row's value in a view's collection map before a write, none when absent. */
+const priorValue = (rows: ReadonlyMap<RowId, LocalRow>, id: RowId): Option.Option<unknown> =>
+  Option.map(Option.fromUndefinedOr(rows.get(id)), (row) => row.value);
 
 /**
  * Most acknowledged-but-unpulled mutations the engine keeps in the overlay.
@@ -1647,23 +1677,25 @@ export const make: (
   // wiring.
   const viewWriter = (
     view: Map<string, Map<RowId, LocalRow>>,
-    onPut?: (collection: string, id: RowId, value: unknown) => void,
-    onDel?: (collection: string, id: RowId) => void
+    onPut?: (collection: string, id: RowId, value: unknown, prior: Option.Option<unknown>) => void,
+    onDel?: (collection: string, id: RowId, prior: Option.Option<unknown>) => void
   ): LocalWriter => ({
     put: (collection, raw, value) =>
       ensureCollectionMap(view, collection).pipe(
         Effect.map((rows) => {
           const id = Ids.rowId(raw);
+          const prior = priorValue(rows, id);
           rows.set(id, { id, value });
-          onPut?.(collection, id, value);
+          onPut?.(collection, id, value, prior);
         })
       ),
     del: (collection, raw) =>
       ensureCollectionMap(view, collection).pipe(
         Effect.map((rows) => {
           const id = Ids.rowId(raw);
+          const prior = priorValue(rows, id);
           rows.delete(id);
-          onDel?.(collection, id);
+          onDel?.(collection, id, prior);
         })
       ),
     get: (collection, raw) =>
@@ -1983,16 +2015,83 @@ export const make: (
   // `LiveView.put`/`del` machinery a confirmed-row `Patch` already uses.
   //`get` reads through the same lazily-seeded collection maps as
   // `computeOverlay`'s writer, so a read-modify-write handler sees exactly
-  // what a fresh replay would show it.
+  // what a fresh replay would show it. `writes` gathers each touched row's
+  // value from before the handler and its last write, for the coverage check.
   const trackedWriter = (
     view: Map<string, Map<RowId, LocalRow>>,
-    ops: Array<PatchOp | OverlayOp>
-  ): LocalWriter =>
-    viewWriter(
+    ops: Array<PatchOp | OverlayOp>,
+    writes: MutableHashMap.MutableHashMap<string, TrackedWrite>
+  ): LocalWriter => {
+    // The first write of a row keeps its prior value; later ones replace only `written`.
+    const track = (
+      collection: string,
+      id: RowId,
+      prior: Option.Option<unknown>,
+      written: Option.Option<unknown>
+    ) => {
+      const key = rowKey(collection, id);
+      const first = Option.getOrElse(MutableHashMap.get(writes, key), () => ({
+        collection,
+        id,
+        prior,
+        written,
+      }));
+      MutableHashMap.set(writes, key, { ...first, written });
+    };
+    return viewWriter(
       view,
-      (collection, id, value) => ops.push({ _tag: "Put", collection, id, value }),
-      (collection, id) => ops.push({ _tag: "Del", collection, id })
+      (collection, id, value, prior) => {
+        ops.push({ _tag: "Put", collection, id, value });
+        track(collection, id, prior, Option.some(value));
+      },
+      (collection, id, prior) => {
+        ops.push({ _tag: "Del", collection, id });
+        track(collection, id, prior, Option.none());
+      }
     );
+  };
+
+  // The mutator/collection pairs already reported as `UncoveredWrite`.
+  const uncoveredReported = MutableHashSet.empty<string>();
+
+  // Report each row `mutator`'s handler put that no active subscription admits,
+  // as it was or as written: the confirmed patch will not carry it, so its
+  // optimistic effect vanishes once the mutation is released. Deletes never
+  // report. A named subscription with no local subset can't be judged, so
+  // its presence skips the check rather than guess.
+  const reportUncoveredWrites = Effect.fnUntraced(function* (
+    mutator: string,
+    writes: MutableHashMap.MutableHashMap<string, TrackedWrite>
+  ) {
+    const pairKey = (write: TrackedWrite) => Json.stringify([mutator, write.collection]);
+    const candidates = Arr.filter(
+      Arr.fromIterable(MutableHashMap.values(writes)),
+      (write) =>
+        Option.isSome(write.written) && !MutableHashSet.has(uncoveredReported, pairKey(write))
+    );
+    if (Arr.isReadonlyArrayEmpty(candidates)) return;
+    const raw = yield* Ref.get(subscriptions);
+    const named = yield* Effect.forEach(yield* Ref.get(namedSubs), resolveNamedSubset, {
+      concurrency: 1,
+    });
+    if (named.some(Option.isNone)) return;
+    const subsets = [...raw, ...Arr.getSomes(named)];
+    // The first uncovered row of each collection stands for it.
+    const uncovered = Arr.dedupeWith(
+      Arr.filter(candidates, (write) => !isWriteCovered(subsets, write)),
+      (a: TrackedWrite, b: TrackedWrite) => a.collection === b.collection
+    );
+    yield* Effect.forEach(
+      uncovered,
+      (write) => {
+        MutableHashSet.add(uncoveredReported, pairKey(write));
+        return Problems.report(
+          new Problems.UncoveredWrite({ mutator, collection: write.collection, id: write.id })
+        );
+      },
+      { concurrency: 1, discard: true }
+    );
+  });
 
   // A `LocalWriter` that reads through `view` and records its writes in
   // `ops` without applying them to `view`: its own writes shadow `view` for
@@ -2126,7 +2225,8 @@ export const make: (
     const recorded: Array<OverlayOp> = [];
     const rehearsed = yield* Effect.exit(handler(decodedArgs, recordingWriter(view, recorded)));
     const ops: Array<PatchOp | OverlayOp> = [];
-    const ran = yield* Effect.exit(handler(decodedArgs, trackedWriter(view, ops)));
+    const writes = MutableHashMap.empty<string, TrackedWrite>();
+    const ran = yield* Effect.exit(handler(decodedArgs, trackedWriter(view, ops, writes)));
     yield* checkReplayable(mutator, encodedArgs, decodedArgs, rehearsed, recorded, ran, ops);
     if (Exit.isFailure(ran)) {
       yield* Ref.set(overlayCache, Option.none());
@@ -2134,6 +2234,7 @@ export const make: (
       return rebuildFor(touched);
     }
     yield* Ref.set(overlayCache, Option.some(view));
+    yield* reportUncoveredWrites(mutator, writes);
     return { _tag: "Patch", ops };
   });
 
