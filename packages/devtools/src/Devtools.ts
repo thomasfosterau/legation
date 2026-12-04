@@ -4,7 +4,7 @@
  * The headless core over the introspection substrate: all data
  * acquisition and every action live here as plain `Effect`/`Stream` values —
  * the same surfaces `@thomasfosterau/legation-svelte` already exposes bindings over — so a
- * framework panel (`@thomasfosterau/legation-devtools/svelte`) is a thin idiomatic UI over
+ * panel (this package's Effect UI `Overlay`) is a thin UI over
  * one shared, tested read model, never its own data-acquisition path.
  *
  * Fed exclusively by already-public substrate (the `@thomasfosterau/legation/internal`
@@ -28,13 +28,19 @@
  * {@link hostRequests} to it. Neither reaches into `Mirror` internals: the
  * envelope is public substrate.
  */
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as R from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
   ActivityLog,
+  type Client,
   ClientStore,
+  type Collection,
   type MutatorError,
   type StoreError,
   type TransportError,
@@ -68,8 +74,26 @@ export interface OfflineControl {
   readonly isOffline: Effect.Effect<boolean>;
 }
 
+/**
+ * One row of a collection, its value as JSON text: as the server last
+ * confirmed it, and as reads see it now, with the pending mutations overlaid.
+ * Either is none when the row is absent there.
+ */
+export interface RowView {
+  readonly id: string;
+  readonly confirmed: Option.Option<string>;
+  readonly current: Option.Option<string>;
+}
+
 /** Options for {@link make} and {@link fromMirror}. */
 export interface DevtoolsOptions {
+  /**
+   * The app's collections (`nodes.collections`), so {@link DevtoolsCore.rows}
+   * shows each value decoded by its collection's Schema: a `Schema.Redacted`
+   * field shows its placeholder. Without them a row shows its stored form.
+   * Over a mirror, pass them to {@link hostRequests} instead.
+   */
+  readonly collections?: Collection.CollectionRegistry;
   readonly offline?: OfflineControl;
   /**
    * The `ActivityLog` memory sink the engine records to (`ActivityLog.layerMemory`'s
@@ -77,6 +101,11 @@ export interface DevtoolsOptions {
    * is read instead, when the host was given one.
    */
   readonly log?: ActivityLog.Memory;
+  /**
+   * The app's `Client`, for {@link DevtoolsCore.reads}. Its window ledger is
+   * its own, so over a mirror pass the tab's Client, not the host's.
+   */
+  readonly client?: Client.Client;
 }
 
 /**
@@ -104,12 +133,28 @@ export interface DevtoolsCore {
    * A collection's confirmed rows as stored: encoded values, so a reader
    * decodes them through the collection's Schema before showing them.
    */
-  readonly rows: (
+  readonly storedRows: (
     collection: string
   ) => Effect.Effect<
     ReadonlyArray<ClientStore.StoredRow>,
     StoreError | HostRequest.HostRequestError
   >;
+
+  /** The rows of `collection`, confirmed and as reads see them, ordered by id. */
+  readonly rows: (
+    collection: string
+  ) => Effect.Effect<
+    ReadonlyArray<RowView>,
+    StoreError | MutatorError | HostRequest.HostRequestError
+  >;
+
+  /**
+   * The Client's live reads (its window ledger): each registered read, its
+   * observers and pins, whether its rows are in, and when a released read's
+   * idle time ends. Re-emits as reads move and pulls land; empty without a
+   * {@link DevtoolsOptions.client}.
+   */
+  readonly reads: Stream.Stream<ReadonlyArray<Client.LedgerEntry>>;
 
   // ─── Sync activity ────────────────────────────────────────────
   /**
@@ -177,11 +222,68 @@ const collectionSummaries = (
     )
   );
 
+/** A value as JSON text, or none when it holds something JSON can't carry. */
+const toJson = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+/** A stored value as JSON text, decoded by its collection's Schema when one is given. */
+const displayOf = (
+  registry: Option.Option<Collection.CollectionRegistry>,
+  collection: string,
+  row: ClientStore.StoredRow | ClientEngine.LocalRow
+): Option.Option<string> =>
+  toJson(
+    Option.getOrElse(
+      Option.flatMap(
+        Option.flatMapNullishOr(registry, (collections) => collections.get(collection)),
+        (definition) => Schema.decodeUnknownOption(definition.schema)(row.value)
+      ),
+      () => row.value
+    )
+  ).pipe(Option.orElse(() => Option.some(String(row.value))));
+
+/** The rows of `collection`: confirmed, read off the store, and as the engine's reads see them. */
+const rowsOf =
+  (
+    engine: ClientEngine.ClientEngine,
+    store: ClientStore.ClientStore,
+    registry: Option.Option<Collection.CollectionRegistry>
+  ) =>
+  (collection: string): Effect.Effect<ReadonlyArray<RowView>, StoreError | MutatorError> =>
+    Effect.map(
+      Effect.all([store.listRows(collection), engine.query(Subset.make({ collection }))], {
+        concurrency: 1,
+      }),
+      ([confirmed, current]) => {
+        const confirmedById = R.fromIterableBy(confirmed, (row) => row.id);
+        const currentById = R.fromIterableBy(current, (row) => row.id);
+        const ids = Arr.sort(
+          Arr.dedupe([...R.keys(confirmedById), ...R.keys(currentById)]),
+          Order.String
+        );
+        return Arr.map(ids, (id): RowView => ({
+          id,
+          confirmed: Option.flatMap(R.get(confirmedById, id), (row) =>
+            displayOf(registry, collection, row)
+          ),
+          current: Option.flatMap(R.get(currentById, id), (row) =>
+            displayOf(registry, collection, row)
+          ),
+        }));
+      }
+    );
+
 /** A core with the app's offline control, when it wired one. */
 const withOffline = (
   core: Omit<DevtoolsCore, "offline">,
   options?: DevtoolsOptions
 ): DevtoolsCore => (options?.offline === undefined ? core : { ...core, offline: options.offline });
+
+/** The Client's ledger, or nothing when there is no Client. */
+const readsOf = (options?: DevtoolsOptions): Stream.Stream<ReadonlyArray<Client.LedgerEntry>> =>
+  Option.match(Option.fromUndefinedOr(options?.client), {
+    onNone: () => Stream.empty,
+    onSome: (client) => client.ledger,
+  });
 
 /** A log's history, or nothing when there is no log. */
 const historyOf = (log: ActivityLog.Memory | undefined): Stream.Stream<ActivityLog.Entry> =>
@@ -200,7 +302,9 @@ export const make = (
       subscriptions: introspection.subscriptions,
       cookie: introspection.cookie,
       collections: collectionSummaries(store),
-      rows: store.listRows,
+      rows: rowsOf(engine, store, Option.fromUndefinedOr(options?.collections)),
+      reads: readsOf(options),
+      storedRows: store.listRows,
       events: introspection.events,
       syncFailures: introspection.syncFailures,
       activity: historyOf(options?.log),
@@ -222,6 +326,8 @@ const PACKAGE = "@thomasfosterau/legation-devtools";
 export interface DevtoolsRequests {
   /** `collections`: every collection holding confirmed rows, with its row count. */
   readonly collections: HostRequest.Single<HostRequest.NoInput, ReadonlyArray<CollectionSummary>>;
+  /** `rows`: one collection's rows, confirmed and as reads see them. */
+  readonly rows: HostRequest.Single<string, ReadonlyArray<RowView>>;
   /** `forcePush`: push the host's journal now. */
   readonly forcePush: HostRequest.Single<HostRequest.NoInput, HostRequest.Done>;
   /** `forcePull`: pull now on the host. */
@@ -232,8 +338,8 @@ export interface DevtoolsRequests {
   readonly clearStore: HostRequest.Single<HostRequest.NoInput, HostRequest.Done>;
   /** `activity`: the host's activity log, its held entries then each new one. */
   readonly activity: HostRequest.Streaming<HostRequest.NoInput, ActivityLog.Entry>;
-  /** `rows`: one collection's confirmed rows in the host's store, as stored. */
-  readonly rows: HostRequest.Single<
+  /** `storedRows`: one collection's confirmed rows in the host's store, as stored. */
+  readonly storedRows: HostRequest.Single<
     { readonly collection: string },
     ReadonlyArray<ClientStore.StoredRow>
   >;
@@ -247,6 +353,13 @@ export interface DevtoolsRequests {
 /** Wire codec for one {@link CollectionSummary}. */
 const CollectionSummary = Schema.Struct({ name: Schema.String, rowCount: Schema.Finite });
 
+/** Wire codec for one {@link RowView}. */
+const RowViewCodec = Schema.Struct({
+  id: Schema.String,
+  confirmed: Schema.OptionFromNullOr(Schema.String),
+  current: Schema.OptionFromNullOr(Schema.String),
+});
+
 /**
  * This package's host-request kinds, named under its package: the
  * collections' row counts and the four actions, which core's introspection
@@ -256,6 +369,10 @@ export const requests: DevtoolsRequests = {
   collections: HostRequest.single(`${PACKAGE}/collections`, {
     request: HostRequest.NoInput,
     response: Schema.Array(CollectionSummary),
+  }),
+  rows: HostRequest.single(`${PACKAGE}/rows`, {
+    request: Schema.String,
+    response: Schema.Array(RowViewCodec),
   }),
   forcePush: HostRequest.single(`${PACKAGE}/forcePush`, {
     request: HostRequest.NoInput,
@@ -277,7 +394,7 @@ export const requests: DevtoolsRequests = {
     request: HostRequest.NoInput,
     response: ActivityLog.Entry,
   }),
-  rows: HostRequest.single(`${PACKAGE}/rows`, {
+  storedRows: HostRequest.single(`${PACKAGE}/storedRows`, {
     request: Schema.Struct({ collection: Schema.String }),
     response: Schema.Array(ClientStore.StoredRow),
   }),
@@ -291,22 +408,26 @@ const done = Effect.as({});
 
 /**
  * The host-side handlers for {@link requests}, over the engine the host runs,
- * its store and, when it records one, its activity log's memory sink. Pass
- * them to the host (`EngineHost.run`'s `requests`, or `ServiceWorkerHost`'s),
+ * its store and, in `options`, its activity log's memory sink when it records
+ * one and the app's collections for decoding rows. Pass them to the host (`EngineHost.run`'s `requests`, or `ServiceWorkerHost`'s),
  * with the store, so {@link fromMirror} can attach.
  */
 export const hostRequests = (
   engine: ClientEngine.ClientEngine,
   store: ClientStore.ClientStore,
-  log?: ActivityLog.Memory
+  options?: Pick<DevtoolsOptions, "log" | "collections">
 ): ReadonlyArray<HostRequest.Handler> => [
-  HostRequest.streamHandler(requests.activity, () => historyOf(log)),
+  HostRequest.streamHandler(requests.activity, () => historyOf(options?.log)),
   HostRequest.handler(requests.collections, () => collectionSummaries(store)),
+  HostRequest.handler(
+    requests.rows,
+    rowsOf(engine, store, Option.fromUndefinedOr(options?.collections))
+  ),
   HostRequest.handler(requests.forcePush, () => done(engine.push)),
   HostRequest.handler(requests.forcePull, () => done(engine.pull)),
   HostRequest.handler(requests.dropSubscription, (subset) => done(engine.unsubscribe(subset))),
   HostRequest.handler(requests.clearStore, () => done(engine.clearRows)),
-  HostRequest.handler(requests.rows, ({ collection }) => store.listRows(collection)),
+  HostRequest.handler(requests.storedRows, ({ collection }) => store.listRows(collection)),
   HostRequest.handler(requests.mutate, ({ mutator, args }) =>
     done(engine.mutateEncoded(mutator, args))
   ),
@@ -330,6 +451,8 @@ export const fromMirror = (mirror: MirrorSource, options?: DevtoolsOptions): Dev
       subscriptions: introspection.subscriptions,
       cookie: introspection.cookie,
       collections: mirror.request(requests.collections, {}),
+      rows: (collection) => mirror.request(requests.rows, collection),
+      reads: readsOf(options),
       events: introspection.events.pipe(Stream.retry(Schedule.spaced("1 second"))),
       syncFailures: introspection.syncFailures,
       activity: mirror
@@ -340,7 +463,7 @@ export const fromMirror = (mirror: MirrorSource, options?: DevtoolsOptions): Dev
       dropSubscription: (subset) =>
         Effect.asVoid(mirror.request(requests.dropSubscription, subset)),
       clearStore: Effect.asVoid(mirror.request(requests.clearStore, {})),
-      rows: (collection) => mirror.request(requests.rows, { collection }),
+      storedRows: (collection) => mirror.request(requests.storedRows, { collection }),
       mutate: (mutator, args) => Effect.asVoid(mirror.request(requests.mutate, { mutator, args })),
     },
     options

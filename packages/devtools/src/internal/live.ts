@@ -132,7 +132,7 @@ const rows = Effect.fnUntraced(function* (
     );
   }
   const decode = Schema.decodeUnknownOption(collection.value.schema);
-  const stored = yield* page.core.rows(request.collection);
+  const stored = yield* page.core.storedRows(request.collection);
   const ids = Option.fromNullishOr(request.ids);
   const wanted = Option.match(ids, {
     onNone: () => stored,

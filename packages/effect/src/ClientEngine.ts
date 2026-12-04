@@ -360,22 +360,32 @@ export const EngineEvent: Pick<Data.TaggedEnum.Constructor<EngineEvent>, "$is" |
   $match: Data.taggedEnum<EngineEvent>().$match,
 };
 
-/** An engine event as an activity entry: a push or pull names its trigger, and a push its mutations and their client. */
+/**
+ * An engine event as an activity entry: a push or pull names its trigger, a
+ * push the mutations it sends and their client, and a pull the pushed
+ * mutations it confirmed.
+ */
 const activityOf = (
   event: EngineEvent,
   trigger: Telemetry.Trigger,
-  pushed: ReadonlyArray<Mutation>
+  mutationIds: ReadonlyArray<number>,
+  clientId?: string
 ): ActivityLog.Input =>
-  event._tag === "PushStarted"
-    ? {
-        _tag: "PushStarted",
-        trigger,
-        mutationIds: Arr.map(pushed, (mutation) => mutation.mutationId),
-        ...Defined.fields({ clientId: soleClientId(pushed) }),
-      }
-    : event._tag === "PullStarted"
-      ? { _tag: "PullStarted", trigger }
-      : event;
+  Match.value(event).pipe(
+    Match.tag("PushStarted", (): ActivityLog.Input => ({
+      _tag: "PushStarted",
+      trigger,
+      mutationIds,
+      ...Defined.fields({ clientId }),
+    })),
+    Match.tag("PullStarted", (): ActivityLog.Input => ({ _tag: "PullStarted", trigger })),
+    Match.tag("PullCompleted", (completed): ActivityLog.Input =>
+      Arr.isReadonlyArrayNonEmpty(mutationIds)
+        ? { ...completed, confirmed: mutationIds }
+        : completed
+    ),
+    Match.orElse((other): ActivityLog.Input => other)
+  );
 
 /** The client every mutation belongs to, or `undefined` when there are none or several. */
 const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined => {
@@ -1440,11 +1450,12 @@ export const make: (
   // its `seq` is known to what it causes. A push names the mutations it sends.
   const emitEngineEventSeq = (
     event: EngineEvent,
-    pushed: ReadonlyArray<Mutation> = []
+    mutationIds: ReadonlyArray<number> = [],
+    clientId?: string
   ): Effect.Effect<Option.Option<number>> =>
     (activity.enabled
       ? Effect.flatMap(Effect.service(Telemetry.CurrentTrigger), (trigger) =>
-          ActivityLog.recordTo(activity, () => activityOf(event, trigger, pushed))
+          ActivityLog.recordTo(activity, () => activityOf(event, trigger, mutationIds, clientId))
         )
       : Effect.succeedNone
     ).pipe(Effect.tap(() => PubSub.publish(engineEventsHub, event)));
@@ -1552,18 +1563,18 @@ export const make: (
     mutationId: number,
     phase: MutationEvent["phase"],
     reason?: string
-  ): Effect.Effect<void> =>
+  ): Effect.Effect<Option.Option<number>> =>
     currentClientId.pipe(
       Effect.flatMap((clientId) =>
         Match.value(phase).pipe(
           Match.when("journaled", () =>
-            emitEngineEvent({ _tag: "MutationJournaled", clientId, mutationId })
+            emitEngineEventSeq({ _tag: "MutationJournaled", clientId, mutationId })
           ),
           Match.when("acknowledged", () =>
-            emitEngineEvent({ _tag: "MutationAcknowledged", clientId, mutationId })
+            emitEngineEventSeq({ _tag: "MutationAcknowledged", clientId, mutationId })
           ),
           Match.when("rejected", () =>
-            emitEngineEvent({
+            emitEngineEventSeq({
               _tag: "MutationRejected",
               clientId,
               mutationId,
@@ -1571,7 +1582,7 @@ export const make: (
             })
           ),
           Match.when("dropped", () =>
-            emitEngineEvent({ _tag: "MutationDropped", clientId, mutationId })
+            emitEngineEventSeq({ _tag: "MutationDropped", clientId, mutationId })
           ),
           Match.exhaustive
         )
@@ -2396,7 +2407,8 @@ export const make: (
       Effect.flatMap((prior) => {
         if (prior === "pending") {
           return resolveAck(id, { _tag: "rejected", reason }).pipe(
-            Effect.andThen(emitEvent(id, "rejected", reason))
+            Effect.andThen(emitEvent(id, "rejected", reason)),
+            Effect.asVoid
           );
         }
         // A repeat of this rejection, or an id already evicted, is harmless. Any other settled
@@ -2767,7 +2779,11 @@ export const make: (
   const pushClaimed = Effect.fn("legation/ClientEngine.pushClaimed")(function* (
     pending: ReadonlyArray<Mutation>
   ) {
-    const started = yield* emitEngineEventSeq({ _tag: "PushStarted" }, pending);
+    const started = yield* emitEngineEventSeq(
+      { _tag: "PushStarted" },
+      pending.map((mutation) => mutation.mutationId),
+      soleClientId(pending)
+    );
     return yield* pushSent(pending).pipe(ActivityLog.causedBy(started));
   });
 
@@ -3050,6 +3066,9 @@ export const make: (
         }),
         ...Defined.fields({ schemaVersion: options.schemaVersion }),
       });
+      // The pushed mutations parked until a pull reports them: the ones this
+      // pull covers are what it confirmed, for the activity log.
+      const parked = activity.enabled ? yield* Ref.get(unpulled) : [];
       const touched = yield* applyPull(response);
       // The totals go in before the pull counts as applied, so a window the
       // marks call pulled has its total. One per subscription sent,
@@ -3067,12 +3086,20 @@ export const make: (
       yield* Ref.set(pullsApplied, number);
       yield* Metric.update(Telemetry.pullsTotal, 1);
       yield* Metric.update(Telemetry.pullPatchOps, response.patch.length);
-      yield* emitEngineEvent({
-        _tag: "PullCompleted",
-        ops: response.patch.length,
-        collections: touched.collections,
-        rows: touched.rows,
-      });
+      const mine = yield* currentClientId;
+      yield* emitEngineEventSeq(
+        {
+          _tag: "PullCompleted",
+          ops: response.patch.length,
+          collections: touched.collections,
+          rows: touched.rows,
+        },
+        Arr.flatMap(parked, (mutation) =>
+          mutation.clientId === mine && isCoveredBy(response.lastMutationIds, mutation)
+            ? [mutation.mutationId]
+            : []
+        )
+      );
     });
 
   const pull: ClientEngine["pull"] = Effect.gen(function* () {
@@ -3878,12 +3905,12 @@ export const make: (
         yield* SubscriptionRef.update(mutationStates, (map) =>
           MutationState.journaled(map, { mutationId, mutator, args: encoded, journaledAt })
         );
-        yield* emitEvent(mutationId, "journaled");
+        const journaled = yield* emitEvent(mutationId, "journaled");
         // Apply the handler's effects onto the cached overlay in place and
         // publish exactly what it did as a Patch, rather than invalidating
         // the cache and forcing every observer to re-materialize.
         const change = yield* applyMutationToOverlayLocked(mutator, encoded, decodedArgs, base);
-        yield* publishChange(change);
+        yield* publishChange(change).pipe(ActivityLog.causedBy(journaled));
         yield* signalPush; // the sync loop may auto-push this (debounced)
         return mutationId;
       })

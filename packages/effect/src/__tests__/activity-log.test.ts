@@ -29,6 +29,7 @@ import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory } from "../Transport.js";
 import { idOf } from "./shapes.js";
+import { MutationRejected } from "../Errors.js";
 import { TestFailure } from "./test-failure.js";
 
 const Todo = Node.make("todos", { attributes: { title: Schema.String } });
@@ -40,11 +41,17 @@ const mutators = Mutator.registry([
     local: (todo: { readonly id: string }, writer) =>
       writer.put("todos", RowId.make(todo.id), todo),
   },
+  {
+    mutator: Mutator.make("todo/reject", Schema.Unknown),
+    local: (todo: { readonly id: string }, writer) =>
+      writer.put("todos", RowId.make(todo.id), todo),
+  },
 ]);
 
 const makeEngine = Effect.fn("makeEngine")(function* () {
   const backend = yield* MemoryBackend.make({
     "todo/set": (args, writer) => Effect.asVoid(writer.put("todos", RowId.make(idOf(args)), args)),
+    "todo/reject": () => Effect.fail(new MutationRejected({ reason: "not allowed" })),
   });
   const handler = yield* SyncServer.make.pipe(
     Effect.provideService(Backend, backend),
@@ -53,7 +60,9 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
       Authorization.policy({ todos: Authorization.allowAll })
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
-    Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
+    Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess),
+    // The server's entries are its own session's (activity-log-server.test.ts).
+    Effect.provideService(ActivityLog.ActivityLog, ActivityLog.noop)
   );
   const store = yield* ClientStore.makeMemory;
   const transport = yield* makeInMemory(handler, ClientGroupId.make("group-a"));
@@ -277,5 +286,87 @@ describe("ActivityLog", () => {
         }).pipe(Effect.provideContext(context));
       })
     )
+  );
+
+  it.effect("a mutation's chain runs from its journal entry to the pull that confirmed it", () =>
+    withMemory((memory) =>
+      Effect.gen(function* () {
+        const engine = yield* makeEngine();
+        yield* engine.subscribe(allTodos);
+        const before = (yield* entriesOf(memory)).length;
+        yield* engine.mutate("todo/set", { id: "1", title: "a" });
+        yield* engine.push;
+        yield* engine.pull;
+        const entries = Arr.drop(yield* entriesOf(memory), before);
+
+        expect(Arr.map(entries, (entry) => entry._tag)).toEqual([
+          "MutationJournaled",
+          "RowsRevealed",
+          "PushStarted",
+          "MutationAcknowledged",
+          "PushCompleted",
+          "PullStarted",
+          "ViewRebuilt",
+          "RowsRevealed",
+          "PullCompleted",
+        ]);
+        expect(ofTag(entries, "PullCompleted")[0]?.confirmed).toEqual([1]);
+        const all = yield* memory.entries;
+        Arr.forEach(entries, (entry) => {
+          expect(ActivityLog.chain(all, entry.seq)).toEqual(entries);
+        });
+      })
+    )
+  );
+
+  it.effect("a chain leaves out another mutation sent in the same push", () =>
+    withMemory((memory) =>
+      Effect.gen(function* () {
+        const engine = yield* makeEngine();
+        yield* engine.mutate("todo/set", { id: "1", title: "a" });
+        yield* engine.mutate("todo/set", { id: "2", title: "b" });
+        yield* engine.push;
+        const entries = yield* entriesOf(memory);
+        const [first, second] = ofTag(entries, "MutationJournaled");
+        const chain = ActivityLog.chain(entries, first?.seq ?? 0);
+        expect(Arr.map(chain, (entry) => entry.seq)).toContain(
+          ofTag(entries, "PushStarted")[0]?.seq
+        );
+        expect(Arr.map(chain, (entry) => entry.seq)).not.toContain(second?.seq);
+        expect(
+          Arr.filter(chain, (entry) => "mutationId" in entry && entry.mutationId === 2)
+        ).toEqual([]);
+        expect(ActivityLog.chain(entries, 10_000)).toEqual([]);
+      })
+    )
+  );
+
+  it.effect(
+    "a rejected mutation's chain ends at the rejection and the rebase that reverted it",
+    () =>
+      withMemory((memory) =>
+        Effect.gen(function* () {
+          const engine = yield* makeEngine();
+          yield* engine.subscribe(allTodos);
+          yield* engine.pull;
+          const before = (yield* entriesOf(memory)).length;
+          yield* engine.mutate("todo/reject", { id: "1", title: "bad" });
+          yield* engine.push;
+          yield* engine.pull;
+          const entries = yield* entriesOf(memory);
+          const [rejected] = ofTag(entries, "MutationRejected");
+          const chain = ActivityLog.chain(entries, rejected?.seq ?? 0);
+          expect(Arr.map(chain, (entry) => entry._tag)).toEqual([
+            "MutationJournaled",
+            "RowsRevealed",
+            "PushStarted",
+            "MutationRejected",
+            "ViewRebuilt",
+            "RowsRevealed",
+            "PushCompleted",
+          ]);
+          expect(Arr.every(chain, (entry) => entry.seq > before)).toBe(true);
+        })
+      )
   );
 });

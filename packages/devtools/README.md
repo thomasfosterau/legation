@@ -1,17 +1,16 @@
 # @thomasfosterau/legation-devtools
 
-A devtools panel over the introspection substrate: the journal &
-mutation timeline, subscriptions & collections, sync activity log, and
-actions (force pull/push, a simulated-offline toggle, drop a subscription,
-and a destructive clear-store behind a confirm).
+Devtools over the introspection substrate: the activity timeline, the
+journal, subscriptions & collections, and actions (force pull/push, a
+simulated-offline toggle, drop a subscription, and a destructive clear-store
+behind a confirm), in an overlay built with Effect UI, as `@effect/ui-devtools` is.
 
 Architecture: a framework-agnostic headless core (`@thomasfosterau/legation-devtools`) that
 owns all data acquisition — built entirely over already-public substrate
 (`@thomasfosterau/legation/internal`'s `Introspection`, `ClientEngine.mutationStates`,
-`ClientEngine.engineEvents`/`syncFailures`, `ClientStore`) — plus thin,
-idiomatic panels per framework — today `@thomasfosterau/legation-devtools/svelte`. A panel
-just runs the core's Effects/Streams through its own framework's reactivity;
-it has no data-acquisition path of its own.
+`ClientEngine.engineEvents`/`syncFailures`, `ClientStore`) — plus `Overlay`, an
+Effect UI component over that core, mounted in an iframe of its own. The
+overlay has no data-acquisition path of its own.
 
 This is a **functional first cut**: plain, legible, correct. Visual polish is
 out of scope — a human design pass comes later.
@@ -21,8 +20,6 @@ out of scope — a human design pass comes later.
 ```sh
 npm install @thomasfosterau/legation-devtools @thomasfosterau/legation effect
 ```
-
-Add `svelte` (an optional peer, `>=5.40`) for the `@thomasfosterau/legation-devtools/svelte` panel.
 
 ## Effect version
 
@@ -63,7 +60,7 @@ const log = yield * ActivityLog.MemoryLog;
 const devtools = Devtools.make(engine, store, { log });
 ```
 
-Over a mirror, pass the host's log to `Devtools.hostRequests(engine, store, log)`.
+Over a mirror, pass the host's log to `Devtools.hostRequests(engine, store, { log })`.
 
 ### Sessions: headless clients and the sync server
 
@@ -119,15 +116,53 @@ receives: stream the page's log with `ActivityLog.layerSocket` as above. The
 server listens on loopback only and refuses requests from a non-loopback
 `Origin`.
 
-Svelte:
+## Overlay
 
-```svelte
-<script lang="ts">
-  import { DevtoolsPanel } from "@thomasfosterau/legation-devtools/svelte";
-</script>
+`Overlay.mount(core, options)` adds a launcher to a corner of the page for the
+scope's lifetime; it opens the panel. It runs in an iframe of its own, so the
+page's styles and listeners never reach it, and in any framework:
 
-<DevtoolsPanel core={devtools} />
+```ts
+import { Overlay } from "@thomasfosterau/legation-devtools";
+
+yield * Overlay.mount(devtools, { position: "BottomRight" });
 ```
+
+Or as a Layer over the `ClientEngine` and `ClientStore` in context, which reads
+`ActivityLog.MemoryLog` when one is provided. Provide it only in development:
+
+```ts
+const DevtoolsLive = import.meta.env.DEV ? Overlay.layer() : Layer.empty;
+```
+
+Options: `position` (the starting corner), `size` (how many entries the
+timeline keeps, 1,000 by default) and `exclude` (entry tags, or
+`{ tag, collection }` rules, the timeline never shows). The panel remembers
+whether it was open and which corner it was in, in `localStorage`. While it is
+closed, the launcher counts the failures recorded since.
+
+The timeline lists the activity log newest first, filtered by kind (mutations,
+sync, reads, failures) or collection. Opening an entry shows its fields, the
+entry that caused it and its chain (`ActivityLog.chain`): for a mutation, its
+journal entry, the push that sent it, the acknowledgement or rejection, and the
+pull that confirmed it, with what each of those caused. An entry that names rows
+links each to the Rows tab.
+
+The Rows tab lists a collection's rows as reads see them, with the server's
+value where it differs and the pending mutations still on each row. Pass the
+app's collections as `collections` (`Devtools.make(engine, store, { collections:
+nodes.collections })`, or `hostRequests(engine, store, { collections })` over a mirror) so each
+value is decoded by its collection's Schema: a `Schema.Redacted` field shows its
+placeholder. Without them a row shows its stored form.
+
+The Reads tab lists the Client's live reads (`Client.ledger`) by collection:
+each read's observers and pins, whether its rows are in, and when a released
+read's idle time to live ends. "Show active" keeps the reads still loading and
+those held after release, and a find field matches a read's window or URL.
+Opening a read lists its registrations, holds and releases from the activity
+log, each opening in the timeline. Pass the app's Client as `client`; the
+ledger belongs to the Client, so over a mirror pass the tab's Client to
+`fromMirror`. Below are the engine's subscriptions and collections.
 
 Over a mirror, in the worker that hosts the engine and in the tab:
 
@@ -150,14 +185,8 @@ const mirror =
 const devtools = Devtools.fromMirror(mirror);
 ```
 
-The `/svelte` entry point is a separate export so an app that never imports
-it pays nothing for the panel in its production bundle. The headless core is
-framework-agnostic — a binding for another framework is a component over the
-same `DevtoolsCore`.
-
-Note: `@thomasfosterau/legation-devtools/svelte` ships raw `.svelte`/`.ts` source (not a
-pre-compiled bundle) — any Svelte 5 app already has a bundler that compiles
-`.svelte` files, so this composes directly with your app's own build.
+The package has no side effects, so an app that never mounts the overlay
+pays nothing for it in its production bundle.
 
 ## License
 

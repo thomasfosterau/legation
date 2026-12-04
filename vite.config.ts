@@ -160,6 +160,7 @@ const alias = {
   "@thomasfosterau/legation-devtools/Sessions": source("packages/devtools/src/Sessions.ts"),
   "@thomasfosterau/legation-devtools/Agent": source("packages/devtools/src/Agent.ts"),
   "@thomasfosterau/legation-devtools/internal": source("packages/devtools/src/internal.ts"),
+  "@thomasfosterau/legation-devtools/Overlay": source("packages/devtools/src/Overlay.ts"),
   "@thomasfosterau/legation-devtools": source("packages/devtools/src/index.ts"),
   "@thomasfosterau/legation-devtools-node/DevtoolsServer": source(
     "packages/devtools-node/src/DevtoolsServer.ts"
@@ -570,7 +571,7 @@ export default defineConfig({
     // Type-aware lint through tsrs (patched by `effect-tsgo patch --tsrs`, so
     // `effecttsgo/*` rules run too). tsrs types each file
     // under its nearest tsconfig.json: the packages' own cover `src/` and the
-    // `src/__tests__/tsconfig.json` files (and `packages/devtools/svelte/`)
+    // `src/__tests__/tsconfig.json` files
     // extend tsconfig.check.json, so a clean tree with no `dist/` types the
     // same program the `check` gate does. `typeCheck` reports compiler
     // errors too; the Effect-patched `tsc` run stays the type gate of record.

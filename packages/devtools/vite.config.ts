@@ -6,5 +6,6 @@ export default packageConfig({
     Sessions: "src/Sessions.ts",
     Agent: "src/Agent.ts",
     internal: "src/internal.ts",
+    Overlay: "src/Overlay.ts",
   },
 });

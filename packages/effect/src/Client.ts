@@ -49,7 +49,9 @@
 
 import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -437,6 +439,12 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    */
   readonly subscriptions: Effect.Effect<ReadonlyArray<string>>;
   /**
+   * The window ledger, for devtools: every read this Client registers (live
+   * observers and pins, and released reads held for their idle time to live),
+   * now and again whenever an entry moves or a pull lands. Never carries rows.
+   */
+  readonly ledger: Stream.Stream<ReadonlyArray<LedgerEntry>>;
+  /**
    * Which subscription in this Client's ledger covers a read, if any — the
    * check {@link Client.query} makes before answering locally, exposed for
    * devtools (ADR-0029 section 4: "which subscription covered the request
@@ -608,6 +616,32 @@ interface Interest extends Coverage.Subscription {
   readonly observers: number;
   /** Explicit pins, counted so release is symmetric with subscribe. */
   readonly pins: number;
+  /** When a released entry's idle timer fires, in epoch milliseconds. */
+  readonly heldUntil?: number;
+}
+
+/** One entry of {@link Client.ledger}: a registered read, who holds it, and whether its rows are in. */
+export interface LedgerEntry {
+  /** The entry's key: the root window's hash, or its relational key with `include`. */
+  readonly key: string;
+  /** The root window. */
+  readonly root: Subset.Subset;
+  /** The edges registered beside it (`include`). */
+  readonly edges: ReadonlyArray<Related.EdgeSelect>;
+  /** The canonical URL of an explicit pin, when it has one. */
+  readonly url: Option.Option<string>;
+  /** Live observers holding it. */
+  readonly observers: number;
+  /** Explicit pins holding it. */
+  readonly pins: number;
+  /** Released and held: when its idle timer fires, in epoch milliseconds. */
+  readonly heldUntil: Option.Option<number>;
+  /** Each window it holds, and whether that window's rows are in the replica. */
+  readonly windows: ReadonlyArray<Coverage.PulledWindow>;
+  /** Its root window is pulled, so reads it covers are answered complete. */
+  readonly isPulled: boolean;
+  /** The key of the first pulled entry that covers it (itself when pulled), if any. */
+  readonly coveredBy: Option.Option<string>;
 }
 
 /** What a subscribe or unsubscribe resolved its input to. */
@@ -744,6 +778,36 @@ const mutationOf = (
 ): readonly [string, unknown] =>
   Mutator.isIssued(mutation) ? [mutation.name, mutation.args] : [mutation, args];
 
+/** The ledger as {@link Client.ledger} reports it, from its entries and their pulled summaries. */
+const ledgerEntriesOf = (
+  entries: ReadonlyArray<readonly [string, Interest, Coverage.Pulled]>
+): ReadonlyArray<LedgerEntry> => {
+  const scanned = entries.map(([key, interest, pulled]) => [key, { ...interest, pulled }] as const);
+  return scanned.map(([key, entry]) => {
+    const requested: Coverage.Requested = { root: entry.root, edges: entry.edges, windows: [] };
+    return {
+      key,
+      root: entry.root,
+      edges: entry.edges,
+      url: Option.fromUndefinedOr(entry.url),
+      observers: entry.observers,
+      pins: entry.pins,
+      heldUntil: Option.fromUndefinedOr(entry.heldUntil),
+      windows: entry.pulled.windows,
+      isPulled: Coverage.pulledFor(entry, requested),
+      coveredBy: Option.map(
+        Arr.findFirst(
+          scanned,
+          ([, candidate]) =>
+            Coverage.pulledFor(candidate, requested) &&
+            Coverage.coversRegistration(candidate, requested)
+        ),
+        ([covering]) => covering
+      ),
+    };
+  });
+};
+
 /** A ledger move, recorded to the current `ActivityLog` when one is enabled. */
 const recordRead = (
   tag: "ReadRegistered" | "ReadReleased",
@@ -811,6 +875,18 @@ const build = <Graph extends Node.NodeRegistry>(
   // many registrations share it. Edge windows are held per registration in
   // a scope of their own.
   const ledger = Ref.makeUnsafe(new Map<string, Interest>());
+  // Completed and replaced after every ledger update, so `ledger` readers
+  // wait on the one current when they last looked.
+  const moved = Ref.makeUnsafe(Deferred.makeUnsafe<void>());
+  const signalMoved: Effect.Effect<void> = Effect.suspend(() =>
+    Ref.getAndSet(moved, Deferred.makeUnsafe<void>())
+  ).pipe(
+    Effect.flatMap((done) => Deferred.succeed(done, undefined)),
+    Effect.asVoid
+  );
+  const modifyLedger = <B>(
+    f: (map: Map<string, Interest>) => readonly [B, Map<string, Interest>]
+  ): Effect.Effect<B> => Ref.modify(ledger, f).pipe(Effect.tap(() => signalMoved));
   const roots = Ref.makeUnsafe(HashMap.empty<string, number>());
   const edgeScopes = MutableHashMap.empty<string, Scope.Closeable>();
   // The ledger update and the view registration it decides are one
@@ -914,7 +990,7 @@ const build = <Graph extends Node.NodeRegistry>(
     kind: Kind,
     url: Option.Option<string>
   ): Effect.Effect<void, ClientView.ClientViewError> =>
-    Ref.modify(ledger, (map) => {
+    modifyLedger((map) => {
       const key = keyOf(registration);
       const current = map.get(key);
       const known = Option.getOrElse(url, () => current?.url);
@@ -934,7 +1010,7 @@ const build = <Graph extends Node.NodeRegistry>(
               // The entry is this acquire's own (it was absent, and the lock
               // is held), so taking its one unit back removes it whole.
               Effect.tapError(() =>
-                Ref.update(ledger, (map) => oneFewerIn(map, registration, kind)[1])
+                modifyLedger((map) => [undefined, oneFewerIn(map, registration, kind)[1]] as const)
               ),
               Effect.andThen(recordRead("ReadRegistered", key, registration))
             )
@@ -957,16 +1033,23 @@ const build = <Graph extends Node.NodeRegistry>(
     kind: Kind,
     ttl: Duration.Duration
   ): Effect.Effect<void> =>
-    Ref.modify(ledger, (map) => {
-      const key = keyOf(registration);
-      const current = map.get(key);
-      if (current === undefined) return [Option.none<string>(), map] as const;
-      const updated = oneFewerOn(current, kind);
-      return [
-        unheld(updated) && !unheld(current) ? Option.some(key) : Option.none<string>(),
-        new Map(map).set(key, updated),
-      ] as const;
-    }).pipe(
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        modifyLedger((map) => {
+          const key = keyOf(registration);
+          const current = map.get(key);
+          if (current === undefined) return [Option.none<string>(), map] as const;
+          const updated = oneFewerOn(current, kind);
+          const released = unheld(updated) && !unheld(current);
+          return [
+            released ? Option.some(key) : Option.none<string>(),
+            new Map(map).set(
+              key,
+              released ? { ...updated, heldUntil: now + Duration.toMillis(ttl) } : updated
+            ),
+          ] as const;
+        })
+      ),
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.void,
@@ -995,7 +1078,7 @@ const build = <Graph extends Node.NodeRegistry>(
 
   /** Release a held entry from the view, unless it was taken back meanwhile. */
   const expireUnlocked = (key: string, registration: Coverage.Registration): Effect.Effect<void> =>
-    Ref.modify(ledger, (map) => {
+    modifyLedger((map) => {
       const current = map.get(key);
       if (current === undefined || !unheld(current)) return [false, map] as const;
       const next = new Map(map);
@@ -1028,6 +1111,7 @@ const build = <Graph extends Node.NodeRegistry>(
       // Held entries are in the ledger, so they are released below with the rest.
       yield* idle.cancelAll;
       const entries = yield* Ref.getAndSet(ledger, new Map<string, Interest>());
+      yield* signalMoved;
       yield* Ref.set(roots, HashMap.empty<string, number>());
       const released = MutableHashSet.empty<string>();
       yield* Effect.forEach(
@@ -1090,6 +1174,36 @@ const build = <Graph extends Node.NodeRegistry>(
 
   const targetOf = (input: QueryModule.Read | string): Effect.Effect<Target, QueryError> =>
     P.isString(input) ? targetOfUrl(input) : targetOfRead(input);
+
+  // ─── The ledger, for devtools ────────────────────────────────────────────
+
+  const ledgerNow: Effect.Effect<ReadonlyArray<LedgerEntry>> = Ref.get(ledger).pipe(
+    Effect.flatMap((interests) =>
+      Effect.forEach(
+        interests,
+        ([key, interest]) =>
+          view.pulled(key).pipe(Effect.map((pulled) => [key, interest, pulled] as const)),
+        { concurrency: 1 }
+      )
+    ),
+    Effect.map(ledgerEntriesOf)
+  );
+
+  // A tick now, then one after each ledger update: each tick takes the
+  // signal current before its snapshot, so no update after it is missed.
+  const ledgerMoves: Stream.Stream<void> = Stream.unfold(
+    Option.none<Deferred.Deferred<void>>(),
+    (last) =>
+      Option.match(last, { onNone: () => Effect.void, onSome: Deferred.await }).pipe(
+        Effect.andThen(Ref.get(moved)),
+        Effect.map((current) => [undefined, Option.some(current)] as const)
+      )
+  );
+
+  const ledgerChanges: Stream.Stream<ReadonlyArray<LedgerEntry>> = Stream.merge(
+    ledgerMoves,
+    view.pulledChanges ?? Stream.empty
+  ).pipe(Stream.mapEffect(() => ledgerNow));
 
   // ─── Coverage ────────────────────────────────────────────────────────────
 
@@ -1462,6 +1576,7 @@ const build = <Graph extends Node.NodeRegistry>(
         )
       )
     ),
+    ledger: ledgerChanges,
     coverageOf: (read, coverageOptions) =>
       Effect.suspend(() =>
         verdictOf(

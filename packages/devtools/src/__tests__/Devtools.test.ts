@@ -15,13 +15,17 @@ import * as Stream from "effect/Stream";
 import {
   Authorization,
   Backend,
+  Client,
+  Collection,
   ClientStore,
   MemoryBackend,
   Mutation,
+  Node,
   Transport,
 } from "@thomasfosterau/legation";
 import {
   ClientEngine,
+  ClientView,
   Cvr,
   InvalidationBus,
   Subset,
@@ -76,6 +80,54 @@ const setup = Effect.fn("setup")(function* () {
 });
 
 describe("Devtools.make", () => {
+  it.effect("rows shows each row confirmed and as reads see it, decoded by its Schema", () =>
+    Effect.gen(function* () {
+      const { engine, store } = yield* setup();
+      const collections = Collection.registry([
+        Collection.make({
+          name: "todos",
+          schema: Schema.Struct({
+            id: Schema.String,
+            title: Schema.RedactedFromValue(Schema.String),
+          }),
+          id: (todo) => Protocol.RowId.make(todo.id),
+        }),
+      ]);
+      const devtools = Devtools.make(engine, store, { collections });
+      yield* engine.subscribe(allTodos);
+      yield* engine.mutate("todo/set", { id: "1", title: "secret" });
+      expect(yield* devtools.rows("todos")).toEqual([
+        {
+          id: "1",
+          confirmed: Option.none(),
+          current: Option.some('{"id":"1","title":"<redacted>"}'),
+        },
+      ]);
+      yield* engine.push;
+      yield* engine.pull;
+      yield* engine.mutate("todo/set", { id: "1", title: "changed" });
+      const [row] = yield* devtools.rows("todos");
+      expect(row?.confirmed).toEqual(Option.some('{"id":"1","title":"<redacted>"}'));
+      expect(row?.current).toEqual(Option.some('{"id":"1","title":"<redacted>"}'));
+      const raw = yield* Devtools.make(engine, store).rows("todos");
+      expect(raw[0]?.current).toEqual(Option.some('{"id":"1","title":"changed"}'));
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("reads follows the Client's ledger, and is empty without a Client", () =>
+    Effect.gen(function* () {
+      const { engine, store } = yield* setup();
+      const nodes = Node.registry([Node.make("todos", { attributes: { title: Schema.String } })]);
+      const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+      yield* client.subscribe({ collection: "todos" });
+      const reads = yield* Stream.runHead(Devtools.make(engine, store, { client }).reads);
+      expect(
+        Option.map(reads, (entries) => entries.map((entry) => [entry.root.collection, entry.pins]))
+      ).toEqual(Option.some([["todos", 1]]));
+      expect(yield* Stream.runHead(Devtools.make(engine, store).reads)).toEqual(Option.none());
+    })
+  );
+
   it.effect("subscriptions/cookie/collections read the same substrate Introspection does", () =>
     Effect.gen(function* () {
       const { engine, devtools } = yield* setup();

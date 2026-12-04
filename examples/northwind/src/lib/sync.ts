@@ -35,6 +35,7 @@ import * as Stream from "effect/Stream";
 import { KeyValueStore } from "effect/persistence";
 import { BrowserKeyValueStore } from "@effect/platform-browser";
 import {
+  ActivityLog,
   Authorization,
   Backend,
   Client,
@@ -257,6 +258,8 @@ const rigLayer = Layer.effect(Rig)(
       // correctness backstop for when no poke arrives.
       syncLoop: { pushDebounce: "300 millis", pullInterval: "15 seconds" },
     });
+    // The activity log the engine records to, for the devtools timeline.
+    const log = yield* ActivityLog.MemoryLog;
     // Pin every collection for the tab's lifetime: a screen's `include` only
     // resolves against rows this client has actually synced.
     yield* Effect.forEach(shellReads, (read) => client.subscribe(read), { discard: true }).pipe(
@@ -269,6 +272,9 @@ const rigLayer = Layer.effect(Rig)(
       // `setOnline` toggle the banner's own button drives, read back from the
       // status it sets.
       devtools: Devtools.make(engine, store, {
+        log,
+        collections: nodes.collections,
+        client,
         offline: {
           setOffline: (offline) => transport.setOnline(!offline),
           isOffline: Effect.map(transport.status, (status) => status === "disconnected"),
@@ -278,7 +284,7 @@ const rigLayer = Layer.effect(Rig)(
       connection: Stream.concat(Stream.fromEffect(transport.status), transport.statusChanges),
     };
   })
-);
+).pipe(Layer.provide(ActivityLog.layerMemory()));
 
 /**
  * The app layer: the rig, plus the `Client` the rune hooks resolve from

@@ -61,7 +61,7 @@
     "packages/devtools-node/src/index.ts",
     "packages/devtools-node/src/DevtoolsServer.ts",
     "packages/devtools-node/src/DevtoolsVite.ts",
-    "packages/devtools/svelte/index.ts",
+    "packages/devtools/src/Overlay.ts",
     "packages/jsonapi/src/index.ts",
     "packages/jsonapi/src/schema.ts",
     "packages/jsonapi/src/CollectionLoader.ts",
@@ -86,7 +86,6 @@
     "**/vite.config.ts",
     "vite.package.ts",
     "vitest.global-setup.ts",
-    "packages/devtools/svelte.config.js",
     "scripts/*.mjs"
   ],
   "supportEntry": ["stacks/*.ts"],
