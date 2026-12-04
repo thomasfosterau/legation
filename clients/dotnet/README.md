@@ -56,7 +56,7 @@ The view is rebuilt as the confirmed rows with every pending mutation replayed i
 
 ## Not built or run here
 
-The container is Linux. The core, the CLI and the tests build and pass here, and the CLI was run end to end against a local sync server built from `packages/effect` (two replicas, pokes, an offline write flushed later). The WinUI app restores but its XAML compiler only runs on Windows, so it has not been compiled or launched; the `.NET client` workflow builds it on `windows-latest`.
+The container is Linux. The core, the CLI and the tests build and pass here, and the CLI was run end to end against a local sync server built from `packages/effect` (two replicas, pokes, an offline write flushed later). The WinUI app's XAML compiler only runs on Windows: the `.NET client` workflow builds it on `windows-latest`, but nobody has launched it yet.
 
 ## Next
 
