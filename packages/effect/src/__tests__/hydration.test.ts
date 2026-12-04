@@ -263,6 +263,84 @@ describe("Hydration.dehydrate/hydrate", () => {
   );
 });
 
+/** A snapshot row `t1` of `collection` holding `value`. */
+const snapshotRow = (
+  collection: string,
+  value: Hydration.SnapshotRow["value"]
+): Hydration.SnapshotRow => ({
+  collection,
+  id: RowId.make("t1"),
+  version: 1,
+  value,
+});
+
+describe("Hydration.hydrate with the client's collections", () => {
+  const collections = { collections: testNodes.collections };
+
+  it.effect("writes rows that decode with their collection's codec", () =>
+    Effect.gen(function* () {
+      const store = yield* ClientStoreModule.makeMemory;
+      const value = { id: "t1", title: "ship it", done: false };
+      yield* Hydration.hydrate(
+        store,
+        { rows: [snapshotRow("todos", value)], journal: [] },
+        collections
+      );
+      expect((yield* store.listRows("todos")).map((stored) => stored.value)).toEqual([value]);
+    })
+  );
+
+  it.effect(
+    "a row that fails its schema fails the hydrate, naming the path but not the value",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ClientStoreModule.makeMemory;
+        const failure = yield* Effect.flip(
+          Hydration.hydrate(
+            store,
+            {
+              rows: [snapshotRow("todos", { id: "t1", title: "secret title", done: "nope" })],
+              cookie: "c1",
+              journal: [],
+            },
+            collections
+          )
+        );
+        expect(failure.message).toBe(
+          'Invalid snapshot: row "t1" of "todos" does not match its schema at done'
+        );
+        expect(failure.message).not.toContain("nope");
+        // Nothing was written, the cookie included.
+        expect(yield* Hydration.isEmpty(store)).toBe(true);
+      })
+  );
+
+  it.effect("a row of an undeclared collection fails the hydrate", () =>
+    Effect.gen(function* () {
+      const store = yield* ClientStoreModule.makeMemory;
+      const failure = yield* Effect.flip(
+        Hydration.hydrate(
+          store,
+          { rows: [snapshotRow("notes", { id: "t1" })], journal: [] },
+          collections
+        )
+      );
+      expect(failure.message).toBe(
+        'Invalid snapshot: row "t1" is in "notes", which the client does not declare'
+      );
+      expect(yield* Hydration.isEmpty(store)).toBe(true);
+    })
+  );
+
+  it.effect("without collections, row values are written unchecked", () =>
+    Effect.gen(function* () {
+      const store = yield* ClientStoreModule.makeMemory;
+      yield* Hydration.hydrate(store, { rows: [snapshotRow("notes", 42)], journal: [] });
+      expect((yield* store.listRows("notes")).map((stored) => stored.value)).toEqual([42]);
+    })
+  );
+});
+
 describe("ClientEngine.ensureSubset", () => {
   it.effect("prefetches a subset and dedupes concurrent calls into one pull", () =>
     Effect.gen(function* () {

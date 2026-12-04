@@ -56,7 +56,10 @@
  * Only the *envelopes* are validated — row values and mutation args stay
  * `Unknown` and round-trip untouched (ADR-0014), exactly like the store's own
  * persisted codecs. Use {@link SnapshotFromJson} to fold the JSON step into the
- * decode.
+ * decode. Given the client's collections ({@link HydrateOptions}), `hydrate`
+ * also decodes every row with its collection's row codec before writing, and a
+ * row that fails, or whose collection the client does not declare, fails the
+ * whole hydrate as a `StoreError` naming the row and the failing paths.
  */
 
 import * as Defined from "./Defined.js";
@@ -71,6 +74,7 @@ import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import type * as Scope from "effect/Scope";
 import * as ClientEngineModule from "./ClientEngine.js";
 import * as HostRequest from "./HostRequest.js";
@@ -86,6 +90,7 @@ import type { MutatorError, TransportError, VersionNotSupportedError } from "./E
 import { StoreError } from "./Errors.js";
 import * as Mutator from "./Mutator.js";
 import type * as Client from "./Client.js";
+import type * as Collection from "./Collection.js";
 import type * as Node from "./Node.js";
 import { type ClientGroupId, Mutation, type RowId } from "./Protocol.js";
 import * as Query from "./Query.js";
@@ -146,6 +151,60 @@ export const SnapshotFromJson = Schema.fromJsonString(Snapshot);
 export type SnapshotFromJson = typeof SnapshotFromJson.Type;
 
 const storeError = (message: string) => (cause: unknown) => new StoreError({ message, cause });
+
+/** Options for {@link hydrate} and the functions built on it. */
+export interface HydrateOptions {
+  /**
+   * The client's collections. Given them, every snapshot row is decoded with
+   * its collection's row codec before anything is written, and a row that
+   * fails, or names a collection not among them, fails the whole hydrate.
+   * `Client.make`'s `nodes.collections` is the usual value.
+   */
+  readonly collections?: Collection.CollectionRegistry | undefined;
+}
+
+const issuePaths = SchemaIssue.makeFormatterStandardSchemaV1();
+
+// The first snapshot row that fails `collections`, as a `StoreError` naming its collection, id
+// and the paths that failed, never its value.
+const checkRows = (
+  rows: ReadonlyArray<SnapshotRow>,
+  collections: Collection.CollectionRegistry
+): Effect.Effect<void, StoreError> =>
+  Effect.forEach(
+    rows,
+    ({ collection, id, value }) =>
+      Option.match(Option.fromNullishOr(collections.get(collection)), {
+        onNone: () =>
+          Effect.fail(
+            new StoreError({
+              message: `Invalid snapshot: row "${id}" is in "${collection}", which the client does not declare`,
+            })
+          ),
+        onSome: (declared) =>
+          Schema.decodeUnknownEffect(declared.schema)(value).pipe(
+            Effect.mapError((error) => {
+              const paths = Arr.dedupe(
+                Arr.map(issuePaths(error.issue).issues, (issue) =>
+                  Option.match(
+                    Option.filter(Option.fromNullishOr(issue.path), Arr.isReadonlyArrayNonEmpty),
+                    {
+                      onNone: () => "(root)",
+                      onSome: (path) => Arr.map(path, String).join("."),
+                    }
+                  )
+                )
+              );
+              return new StoreError({
+                message:
+                  `Invalid snapshot: row "${id}" of "${collection}" does not match its schema ` +
+                  `at ${paths.join(", ")}`,
+              });
+            })
+          ),
+      }),
+    { concurrency: 1, discard: true }
+  );
 
 /**
  * The replica read member by member: the path for a store without `snapshot`. Its reads are not one
@@ -238,50 +297,57 @@ export const dehydrate: (store: ClientStore) => Effect.Effect<Snapshot, StoreErr
  * If that release is a live pull's, the pull's remaining row writes then land over
  * the snapshot's rows. Hydrate before the engine starts, or while it is stopped.
  */
-export const hydrate: (store: ClientStore, snapshot: Snapshot) => Effect.Effect<void, StoreError> =
-  Effect.fn("legation/Hydration.hydrate")(function* (store, snapshot) {
-    const decoded = yield* Schema.decodeEffect(Snapshot)(snapshot).pipe(
-      Effect.mapError(storeError("Invalid snapshot"))
+export const hydrate: (
+  store: ClientStore,
+  snapshot: Snapshot,
+  options?: HydrateOptions
+) => Effect.Effect<void, StoreError> = Effect.fn("legation/Hydration.hydrate")(function* (
+  store,
+  snapshot,
+  options = {}
+) {
+  const decoded = yield* Schema.decodeEffect(Snapshot)(snapshot).pipe(
+    Effect.mapError(storeError("Invalid snapshot"))
+  );
+  if (options.collections !== undefined) yield* checkRows(decoded.rows, options.collections);
+  yield* Effect.gen(function* () {
+    // An outstanding pull release goes first: its record would re-apply its patch over the
+    // snapshot's rows on the next open, so it is finished before the snapshot is written.
+    yield* store.finishRelease;
+    yield* Effect.forEach(decoded.rows, ({ collection, ...row }) => store.putRow(collection, row), {
+      concurrency: 1,
+      discard: true,
+    });
+    if (decoded.cookie !== undefined) yield* store.setCookie(decoded.cookie);
+    // The tail's effects are already in the rows, and the next pull releases it.
+    if (decoded.unpulled !== undefined) yield* store.parkUnpulled(decoded.unpulled);
+    // Once acks drain the journal, the counters are the only record of the ids already applied.
+    if (decoded.counters !== undefined) yield* store.raiseMutationCounters(decoded.counters);
+    // A snapshot read member by member (a store without `snapshot`) can hold a push acknowledgement's
+    // entry in both its journal and its tail, since the two reads are not one state. The tail copy wins:
+    // it is not journaled again. The store's tail is read too, since an entry the store already
+    // parked can sit in a snapshot's journal; `appendMutation` refuses such an entry, so it must be skipped.
+    const parked = HashSet.fromIterable(
+      (yield* store.unpulled).map((m) => `${m.clientId}\u0000${m.mutationId}`)
     );
-    yield* Effect.gen(function* () {
-      // An outstanding pull release goes first: its record would re-apply its patch over the
-      // snapshot's rows on the next open, so it is finished before the snapshot is written.
-      yield* store.finishRelease;
-      yield* Effect.forEach(
-        decoded.rows,
-        ({ collection, ...row }) => store.putRow(collection, row),
-        { concurrency: 1, discard: true }
-      );
-      if (decoded.cookie !== undefined) yield* store.setCookie(decoded.cookie);
-      // The tail's effects are already in the rows, and the next pull releases it.
-      if (decoded.unpulled !== undefined) yield* store.parkUnpulled(decoded.unpulled);
-      // Once acks drain the journal, the counters are the only record of the ids already applied.
-      if (decoded.counters !== undefined) yield* store.raiseMutationCounters(decoded.counters);
-      // A snapshot read member by member (a store without `snapshot`) can hold a push acknowledgement's
-      // entry in both its journal and its tail, since the two reads are not one state. The tail copy wins:
-      // it is not journaled again. The store's tail is read too, since an entry the store already
-      // parked can sit in a snapshot's journal; `appendMutation` refuses such an entry, so it must be skipped.
-      const parked = HashSet.fromIterable(
-        (yield* store.unpulled).map((m) => `${m.clientId}\u0000${m.mutationId}`)
-      );
-      yield* Effect.forEach(
-        decoded.journal,
-        (mutation) =>
-          Effect.gen(function* () {
-            if (HashSet.has(parked, `${mutation.clientId}\u0000${mutation.mutationId}`)) return;
-            yield* store.appendMutation(mutation);
-          }),
-        { concurrency: 1, discard: true }
-      );
-      // These entries came from another context: whether they were pushed there
-      // is unknowable here, so paced compaction must not renumber them.
-      yield* freezePending(store);
-    }).pipe(
-      // A refused write leaves the rows before it in the store, so the re-read
-      // runs on failure too.
-      Effect.ensuring(ClientEngineModule.resyncAttachedEngines(store))
+    yield* Effect.forEach(
+      decoded.journal,
+      (mutation) =>
+        Effect.gen(function* () {
+          if (HashSet.has(parked, `${mutation.clientId}\u0000${mutation.mutationId}`)) return;
+          yield* store.appendMutation(mutation);
+        }),
+      { concurrency: 1, discard: true }
     );
-  });
+    // These entries came from another context: whether they were pushed there
+    // is unknowable here, so paced compaction must not renumber them.
+    yield* freezePending(store);
+  }).pipe(
+    // A refused write leaves the rows before it in the store, so the re-read
+    // runs on failure too.
+    Effect.ensuring(ClientEngineModule.resyncAttachedEngines(store))
+  );
+});
 
 /**
  * Whether a store holds nothing: no rows, no cookie, no journalled or unpulled mutations.
@@ -311,11 +377,12 @@ export const isEmpty: (store: ClientStore) => Effect.Effect<boolean, StoreError>
  */
 export const hydrateIfEmpty: (
   store: ClientStore,
-  snapshot: Snapshot
+  snapshot: Snapshot,
+  options?: HydrateOptions
 ) => Effect.Effect<boolean, StoreError> = Effect.fn("legation/Hydration.hydrateIfEmpty")(
-  function* (store, snapshot) {
+  function* (store, snapshot, options) {
     if (!(yield* isEmpty(store))) return false;
-    yield* hydrate(store, snapshot);
+    yield* hydrate(store, snapshot, options);
     return true;
   }
 );
@@ -367,13 +434,14 @@ const HYDRATED: HydrateOutcome = { hydrated: true };
 const hydrateHeld = (
   counts: ClientEngineModule.PullCounts,
   store: ClientStore,
-  snapshot: Snapshot
+  snapshot: Snapshot,
+  options: HydrateOptions | undefined
 ): Effect.Effect<HydrateOutcome, StoreError> =>
   Effect.uninterruptible(
     Effect.gen(function* () {
       if (!(yield* isEmpty(store))) return { hydrated: false, reason: "NotEmpty" } as const;
       if (counts.started > 0) return { hydrated: false, reason: "AlreadyPulling" } as const;
-      yield* hydrate(store, snapshot);
+      yield* hydrate(store, snapshot, options);
       return HYDRATED;
     })
   );
@@ -396,9 +464,10 @@ const hydrateHeld = (
 export const hydrateUnpulled = (
   engine: ClientEngineModule.ClientEngine,
   store: ClientStore,
-  snapshot: Snapshot
+  snapshot: Snapshot,
+  options?: HydrateOptions
 ): Effect.Effect<HydrateOutcome, StoreError> =>
-  engine.withPullsHeld((counts) => hydrateHeld(counts, store, snapshot));
+  engine.withPullsHeld((counts) => hydrateHeld(counts, store, snapshot, options));
 
 /** A host's hydration gate: what serves the `hydrate` kind ({@link makeGate}). */
 export interface Gate {
@@ -406,8 +475,8 @@ export interface Gate {
   readonly hydrate: (snapshot: Snapshot) => Effect.Effect<HydrateOutcome, StoreError>;
 }
 
-/** Options for {@link makeGate}. */
-export interface GateOptions {
+/** Options for {@link makeGate}; `collections` checks each snapshot's rows as {@link hydrate} does. */
+export interface GateOptions extends HydrateOptions {
   /**
    * How long to hold the engine's pulls for a snapshot when the gate is made
    * over an empty store that has not pulled. Unset, nothing is held and every
@@ -454,7 +523,7 @@ export const makeGate: (
   options = {}
 ) {
   const { hold } = options;
-  const direct = (snapshot: Snapshot) => hydrateUnpulled(engine, store, snapshot);
+  const direct = (snapshot: Snapshot) => hydrateUnpulled(engine, store, snapshot, options);
   if (hold === undefined) return { hydrate: direct };
   const state = yield* Ref.make<Hold>({ holding: true, job: Option.none() });
   const arrived = yield* Deferred.make<void>();
@@ -471,7 +540,10 @@ export const makeGate: (
         const claimed = yield* Ref.getAndSet(state, RELEASED);
         if (Option.isSome(claimed.job)) {
           const { snapshot, reply } = claimed.job.value;
-          yield* Deferred.done(reply, yield* Effect.exit(hydrateHeld(counts, store, snapshot)));
+          yield* Deferred.done(
+            reply,
+            yield* Effect.exit(hydrateHeld(counts, store, snapshot, options))
+          );
         }
       })
     )
