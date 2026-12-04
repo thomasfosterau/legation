@@ -56,6 +56,11 @@
     "packages/auth/src/client.ts",
     "packages/devtools/src/index.ts",
     "packages/devtools/src/Sessions.ts",
+    "packages/devtools/src/Agent.ts",
+    "packages/devtools/src/internal.ts",
+    "packages/devtools-node/src/index.ts",
+    "packages/devtools-node/src/DevtoolsServer.ts",
+    "packages/devtools-node/src/DevtoolsVite.ts",
     "packages/devtools/svelte/index.ts",
     "packages/jsonapi/src/index.ts",
     "packages/jsonapi/src/schema.ts",
@@ -139,6 +144,10 @@
         "patterns": ["packages/devtools/**"]
       },
       {
+        "name": "devtools-node",
+        "patterns": ["packages/devtools-node/**"]
+      },
+      {
         "name": "jsonapi",
         "patterns": ["packages/jsonapi/**"]
       },
@@ -167,6 +176,10 @@
       {
         "from": "devtools",
         "allow": ["effect"]
+      },
+      {
+        "from": "devtools-node",
+        "allow": ["effect", "devtools"]
       },
       {
         "from": "jsonapi",

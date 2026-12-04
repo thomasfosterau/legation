@@ -1,0 +1,71 @@
+{
+  "name": "@thomasfosterau/legation-devtools-node",
+  "version": "0.0.0",
+  "description": "The Legation devtools server for coding agents (MCP over loopback HTTP) and a Vite plugin that runs it beside vite dev",
+  "keywords": [
+    "devtools",
+    "effect",
+    "mcp",
+    "sync-engine",
+    "typescript",
+    "vite"
+  ],
+  "homepage": "https://github.com/thomasfosterau/legation/tree/trunk/packages/devtools-node#readme",
+  "bugs": {
+    "url": "https://github.com/thomasfosterau/legation/issues"
+  },
+  "license": "MIT",
+  "author": "Thomas Foster",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thomasfosterau/legation.git",
+    "directory": "packages/devtools-node"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE.md",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./DevtoolsServer": {
+      "types": "./dist/DevtoolsServer.d.ts",
+      "import": "./dist/DevtoolsServer.js"
+    },
+    "./DevtoolsVite": {
+      "types": "./dist/DevtoolsVite.d.ts",
+      "import": "./dist/DevtoolsVite.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "docgen": "docgen"
+  },
+  "dependencies": {
+    "@thomasfosterau/legation": "workspace:^",
+    "@thomasfosterau/legation-devtools": "workspace:^"
+  },
+  "devDependencies": {
+    "@effect/docgen": "catalog:",
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "effect": "catalog:",
+    "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "@effect/platform-node": "catalog:peers",
+    "effect": "catalog:peers"
+  }
+}

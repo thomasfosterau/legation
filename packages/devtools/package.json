@@ -39,6 +39,14 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./Agent": {
+      "types": "./dist/Agent.d.ts",
+      "import": "./dist/Agent.js"
+    },
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js"
+    },
     "./svelte": {
       "svelte": "./svelte/index.ts",
       "types": "./svelte/index.ts",

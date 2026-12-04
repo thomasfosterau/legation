@@ -21,6 +21,7 @@ const packages = [
   "auth",
   "browser",
   "devtools",
+  "devtools-node",
   "jsonapi",
   "svelte",
 ] as const;
@@ -157,7 +158,16 @@ const alias = {
   "@thomasfosterau/legation-svelte/kit": source("packages/svelte/src/kit/index.ts"),
   "@thomasfosterau/legation-svelte": source("packages/svelte/src/index.svelte.ts"),
   "@thomasfosterau/legation-devtools/Sessions": source("packages/devtools/src/Sessions.ts"),
+  "@thomasfosterau/legation-devtools/Agent": source("packages/devtools/src/Agent.ts"),
+  "@thomasfosterau/legation-devtools/internal": source("packages/devtools/src/internal.ts"),
   "@thomasfosterau/legation-devtools": source("packages/devtools/src/index.ts"),
+  "@thomasfosterau/legation-devtools-node/DevtoolsServer": source(
+    "packages/devtools-node/src/DevtoolsServer.ts"
+  ),
+  "@thomasfosterau/legation-devtools-node/DevtoolsVite": source(
+    "packages/devtools-node/src/DevtoolsVite.ts"
+  ),
+  "@thomasfosterau/legation-devtools-node": source("packages/devtools-node/src/index.ts"),
 };
 
 /**
@@ -411,6 +421,56 @@ export default defineConfig({
           "effect/prefer-option-over-null": "off",
         },
       },
+      // legation-devtools-node's Vite plugin is a Vite hook, outside any Effect
+      // runtime: it forks the devtools server with `Effect.runFork`, keeps
+      // `vite dev` going when the server cannot start (a taken port warns),
+      // and leaves Vitest's own dev server alone by its `VITEST` variable.
+      {
+        files: ["packages/devtools-node/src/DevtoolsVite.ts"],
+        rules: {
+          "effect/effect-run-in-body": "off",
+          "effect/effect-catchall-default": "off",
+          "effect/avoid-process-env": "off",
+        },
+      },
+      // `NodeHttpServer.layer` takes Node's `http` server constructor.
+      {
+        files: ["packages/devtools-node/src/internal/listen.ts"],
+        rules: {
+          "effect/use-http-client-service": "off",
+        },
+      },
+      // The agent tools' JSON walks decoded values of any shape (rows, args,
+      // subsets) to turn them into JSON, so it takes them untyped.
+      {
+        files: ["packages/devtools/src/internal/json.ts"],
+        rules: {
+          "effect/no-unknown-parameters": "off",
+          "effect/no-unsafe-dictionary-type": "off",
+        },
+      },
+      // WebMCP's tools take and return untyped JSON through promises: the
+      // bridge adapts the toolkit at that edge.
+      {
+        files: ["packages/devtools/src/internal/webmcp.ts"],
+        rules: {
+          "effect/no-unknown-returns": "off",
+          "effect/no-unknown-parameters": "off",
+        },
+      },
+      // The devtools server tests check the wire itself (an `Origin` header,
+      // a WebSocket upgrade, Streamable HTTP replies), which an `HttpClient`
+      // would set or refuse, so this helper speaks it with `fetch` and
+      // `node:http`.
+      {
+        files: ["packages/devtools-node/src/__tests__/rawHttp.ts"],
+        rules: {
+          "effect/use-http-client-service": "off",
+          "effect/avoid-native-fetch": "off",
+          "effect/avoid-direct-json": "off",
+          "effect/avoid-any": "off",
+        },
+      },
       // A benchmark's console output is its product: it prints the numbers
       // it measured, outside any Effect runtime.
       {
@@ -537,6 +597,7 @@ export default defineConfig({
           "@thomasfosterau/legation-auth#docgen",
           "@thomasfosterau/legation-svelte#docgen",
           "@thomasfosterau/legation-devtools#docgen",
+          "@thomasfosterau/legation-devtools-node#docgen",
         ],
         cache: false,
       },
