@@ -45,6 +45,7 @@ import {
 import * as PgExecutor from "../../sql/PgExecutor.js";
 import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
+import { defined } from "../defined.js";
 import * as Env from "../env.js";
 import { booleanField } from "../shapes.js";
 import { TestFailure } from "../test-failure.js";
@@ -719,17 +720,21 @@ const isSerializationRefusal = (error: BackendError): boolean =>
 const countingRefusals = (
   executor: SqlBackend.SqlExecutor,
   refusals: Ref.Ref<number>
-): SqlBackend.SqlExecutor => ({
-  ...executor,
-  transaction: (effect) =>
-    executor
-      .transaction(effect)
-      .pipe(
-        Effect.tapError((error) =>
-          isSerializationRefusal(error) ? Ref.update(refusals, (n) => n + 1) : Effect.void
-        )
-      ),
-});
+): SqlBackend.SqlExecutor => {
+  const counted = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
+    effect.pipe(
+      Effect.tapError((error) =>
+        isSerializationRefusal(error) ? Ref.update(refusals, (n) => n + 1) : Effect.void
+      )
+    );
+  // Over `PgExecutor`, which has it.
+  const serializable = defined(executor.serializableTransaction);
+  return {
+    ...executor,
+    transaction: (effect) => counted(executor.transaction(effect)),
+    serializableTransaction: (effect) => counted(serializable(effect)),
+  };
+};
 
 /**
  * Whether a contract statement is waiting on a lock: a `pg_stat_activity` check, not a sleep.
