@@ -18,7 +18,7 @@ import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Schema from "effect/Schema";
-import { ClientStore, Mutator, Transport, TransportError } from "@thomasfosterau/legation";
+import { ClientStore, Mutation, Transport, TransportError } from "@thomasfosterau/legation";
 import * as RoomTransport from "../RoomTransport.js";
 import { defined } from "./defined.js";
 import { ClientEngine, Protocol } from "@thomasfosterau/legation/internal";
@@ -492,9 +492,9 @@ describe("RoomTransport status", () => {
   );
 });
 
-const setTodo = Mutator.registry([
+const setTodo = Mutation.registry([
   {
-    mutator: Mutator.make("todo/set", Schema.Unknown),
+    mutator: Mutation.make("todo/set", Schema.Unknown),
     local: () => Effect.void,
   },
 ]);

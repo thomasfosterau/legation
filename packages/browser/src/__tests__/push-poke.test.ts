@@ -12,7 +12,7 @@ import {
   ClientStore,
   type Identity,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -34,9 +34,9 @@ import * as PushPoke from "../PushPoke.js";
 const ALICE: Identity.Fingerprint = "sha256:alice-subject-hash";
 const BOB: Identity.Fingerprint = "sha256:bob-subject-hash";
 
-const mutators = Mutator.registry([
+const mutators = Mutation.registry([
   {
-    mutator: Mutator.make("todo/set", Schema.Struct({ id: Schema.String })),
+    mutator: Mutation.make("todo/set", Schema.Struct({ id: Schema.String })),
     local: () => Effect.void,
   },
 ]);

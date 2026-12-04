@@ -18,8 +18,8 @@ import {
   Collection,
   Edge,
   MemoryBackend,
+  Mutation,
   MutationRejected,
-  Mutator,
   Node,
   Predicate,
   Query,
@@ -66,21 +66,21 @@ export const nodes = Node.registry([
 /** The derived engine registry (store-API tests still consume it). */
 export const collections: Collection.CollectionRegistry = nodes.collections;
 
-export const mutators = Mutator.registry([
+export const mutators = Mutation.registry([
   {
-    mutator: Mutator.make("todo/set", Schema.Unknown),
+    mutator: Mutation.make("todo/set", Schema.Unknown),
     local: (args, writer) =>
       writer.put("todos", Protocol.RowId.make(decodeIdentified(args).id), args),
   },
   {
-    mutator: Mutator.make("user/set", Schema.Unknown),
+    mutator: Mutation.make("user/set", Schema.Unknown),
     local: (args, writer) =>
       writer.put("users", Protocol.RowId.make(decodeIdentified(args).id), args),
   },
   {
     // Optimistically applied, permanently rejected by the backend — the
     // overlay row must disappear on the rebase that observes the rejection.
-    mutator: Mutator.make("todo/reject", Schema.Unknown),
+    mutator: Mutation.make("todo/reject", Schema.Unknown),
     local: (args, writer) =>
       writer.put("todos", Protocol.RowId.make(decodeIdentified(args).id), args),
   },
@@ -291,3 +291,14 @@ export const buttonByLabel = (label: string): HTMLButtonElement => {
   if (button === undefined) throw new TestFailure({ message: `no button labelled "${label}"` });
   return button;
 };
+
+/** The `todo/set` mutation as a class: its body is the registry's, so it only issues. */
+export class SetTodo extends Mutation.Service<SetTodo>()("todo/set", {
+  args: { id: Schema.String, title: Schema.String },
+}) {}
+
+/** Every todo, as a read class keyed by an optional title filter. */
+export class TodosByTitle extends Query.Service<TodosByTitle>()("todos/ByTitle", {
+  args: { title: Schema.String },
+  read: ({ title }) => ({ collection: "todos", where: { title } }),
+}) {}

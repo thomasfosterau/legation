@@ -33,6 +33,7 @@
 import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
@@ -43,11 +44,21 @@ import { identity } from "effect/Function";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { AsyncResult } from "effect/reactivity";
 import type { SyncContext } from "./Backend.js";
+import type * as Client from "./Client.js";
 import type { LocalRow } from "./ClientEngine.js";
 import type * as ClientView from "./ClientView.js";
 import { AuthorizationError, DuplicateNameError, QueryError } from "./Errors.js";
 import type * as Node from "./Node.js";
+import {
+  type ArgsCodec,
+  type ArgsInput,
+  type ArgsSchema,
+  argsSchemaOf,
+  type NoArgs,
+} from "./internal/Args.js";
+import { ClientService } from "./internal/ClientService.js";
 import * as Predicate from "./Predicate.js";
 import * as Related from "./Related.js";
 import * as Subset from "./Subset.js";
@@ -518,6 +529,318 @@ export const observe = (
       edgeSelects(compiled)
     ).pipe(Stream.map((rows) => rows.map((row) => windowRow(row, compiled.edges))));
   });
+
+// ─── Query services ──────────────────────────────────────────────────────────
+
+export type { ArgsCodec, ArgsInput, ArgsSchema } from "./internal/Args.js";
+
+/** The type id of a {@link Service} class. */
+export const TypeId = "~@thomasfosterau/legation/Query" as const;
+
+/** What a {@link Service}'s rows resolve to by default: the rows the registered graph types its read with. */
+export type RowsOf<R extends Read> = ReadonlyArray<Client.ResolvedRow<R>>;
+
+/** A {@link Service}'s answer: its rows and how complete they are (`Client.Answer`). */
+export interface Answer<Success> {
+  /** The rows, as the class's `get` resolves them. */
+  readonly rows: Success;
+  /** Whether {@link rows} are all the rows the read selects, or possibly fewer. */
+  readonly completeness: Client.Completeness;
+}
+
+/**
+ * A read class, as {@link Service} returns it, with the typed statics Effect
+ * UI's `Query.StreamService` has. Each runs through the `Client.Client` in
+ * context; the engine is its fetcher.
+ */
+export interface Service<
+  in out Self,
+  in out Name extends string,
+  in out Args extends ArgsCodec,
+  in out R extends Read,
+  in out Success,
+> {
+  new (_: never): { readonly [TypeId]: Self };
+  readonly [TypeId]: typeof TypeId;
+  /** The read's name. */
+  readonly key: Name;
+  /** The args Schema: the one given, or the struct a fields record makes. */
+  readonly args: Args;
+  /** The Schema the rows are decoded with, when one was given. */
+  readonly success: Schema.Codec<Success, any> | undefined;
+  /** How long the read's windows are held once nothing observes or pins them. */
+  readonly idleTimeToLive: Duration.Duration | undefined;
+  /** **Extension:** the declarative read for one call's args. */
+  read(args: Args["Type"]): R;
+  /** One read, as `Client.query`: from the replica when a subscription covers it, else the server. */
+  get(args: Args["Type"]): Effect.Effect<Success, ClientView.ClientViewError, Client.Client>;
+  /**
+   * Observe the read, as `Client.observe`: each emission a `Success`, and a
+   * failure of the view a `Failure` that ends the stream. Observing
+   * registers the read's windows for the stream's lifetime.
+   */
+  changes(
+    args: Args["Type"]
+  ): Stream.Stream<
+    AsyncResult.AsyncResult<Success, ClientView.ClientViewError>,
+    never,
+    Client.Client
+  >;
+  /**
+   * The replica's current answer, registering no window: a `Success` over
+   * the rows it holds now, or a `Failure` when the view fails to read them.
+   */
+  peek(
+    args: Args["Type"]
+  ): Effect.Effect<
+    AsyncResult.AsyncResult<Success, ClientView.ClientViewError>,
+    never,
+    Client.Client
+  >;
+  /**
+   * Register the read's windows now and hold them for its idle time to live,
+   * so a read that follows within it answers from synced rows.
+   */
+  prefetch(args: Args["Type"]): Effect.Effect<void, ClientView.ClientViewError, Client.Client>;
+  /**
+   * Pull now, so every registered window, this read's included, catches up
+   * with the server. Over a Client connected to an engine elsewhere the host
+   * pulls on its own, and this does nothing. `args` is accepted for Effect
+   * UI's shape; a pull covers every window.
+   */
+  invalidate(args?: Args["Type"]): Effect.Effect<void, ClientView.ClientViewError, Client.Client>;
+  /** **Extension:** {@link get} with its completeness, as `Client.answer`. */
+  answer(
+    args: Args["Type"]
+  ): Effect.Effect<Answer<Success>, ClientView.ClientViewError, Client.Client>;
+  /** **Extension:** {@link changes} with each emission's completeness, as `Client.observeAnswers`. */
+  changesWithCompleteness(
+    args: Args["Type"]
+  ): Stream.Stream<
+    AsyncResult.AsyncResult<Answer<Success>, ClientView.ClientViewError>,
+    never,
+    Client.Client
+  >;
+  /** **Extension:** pin the read's windows beyond any observer, as `Client.subscribe`. */
+  subscribe(args: Args["Type"]): Effect.Effect<void, ClientView.ClientViewError, Client.Client>;
+  /** **Extension:** release one pin, as `Client.unsubscribe`, held for the idle time to live. */
+  unsubscribe(args: Args["Type"]): Effect.Effect<void, ClientView.ClientViewError, Client.Client>;
+  /**
+   * **Extension:** how many rows the read's root window matches on the
+   * server, as the last pull reported it (`Client.totalOf`), or `undefined`.
+   */
+  total(args: Args["Type"]): Effect.Effect<number | undefined, never, Client.Client>;
+  /**
+   * The rows, streamed as `Client.observe` streams them, for `Client.observe`.
+   *
+   * @internal
+   */
+  "~rows"(
+    args: Args["Type"],
+    options?: Client.ReadOptions
+  ): Stream.Stream<Success, ClientView.ClientViewError, Client.Client>;
+  /**
+   * The answers, streamed as `Client.observeAnswers` streams them, for `Client.observeAnswers`.
+   *
+   * @internal
+   */
+  "~answers"(
+    args: Args["Type"],
+    options?: Client.ReadOptions
+  ): Stream.Stream<Answer<Success>, ClientView.ClientViewError, Client.Client>;
+}
+
+/** Any {@link Service} class. */
+export type AnyService = Service<any, any, any, any, any>;
+
+/** Whether a value is a {@link Service} class. */
+export const isService = (u: unknown): u is AnyService => P.hasProperty(u, TypeId);
+
+/** The decoded args of a {@link Service} class. */
+export type ArgsOf<S> = S extends Service<any, any, infer Args, any, any> ? Args["Type"] : never;
+
+/** The declarative read a {@link Service} class makes. */
+export type ReadOf<S> = S extends Service<any, any, any, infer R, any> ? R : never;
+
+/** The rows a {@link Service} class resolves to. */
+export type SuccessOf<S> = S extends Service<any, any, any, any, infer Success> ? Success : never;
+
+/** The options {@link Service} takes. */
+export interface ServiceOptions<In extends ArgsInput, R extends Read, Success> {
+  /** A fields record or any Schema; an empty struct when omitted. */
+  readonly args?: In | undefined;
+  /** **Extension:** the declarative read for one call's args (Effect UI's `toLayer` fetcher). */
+  readonly read: (args: ArgsSchema<In>["Type"]) => R & Validate<Client.Registered, R>;
+  /**
+   * A Schema to decode the rows with. Omitted, the rows are the ones the
+   * registered graph types the read with (`Client.ResolvedRow`), undecoded.
+   * A decode failure is a `QueryError`.
+   */
+  readonly success?: Schema.Codec<Success, any> | undefined;
+  /**
+   * How long the read's windows are held once nothing observes or pins
+   * them, overriding the Client's `idleTimeToLive`.
+   */
+  readonly idleTimeToLive?: Duration.Input | undefined;
+}
+
+/** A stream of values as `AsyncResult`s: a `Success` each, a `Failure` that ends it. */
+const asResults = <A>(
+  stream: Stream.Stream<A, ClientView.ClientViewError, Client.Client>
+): Stream.Stream<AsyncResult.AsyncResult<A, ClientView.ClientViewError>, never, Client.Client> =>
+  stream.pipe(
+    Stream.map((value) => AsyncResult.success<A, ClientView.ClientViewError>(value)),
+    Stream.catch((error) => Stream.make(AsyncResult.fail<ClientView.ClientViewError, A>(error)))
+  );
+
+/** Run with the `Client` in context. */
+const withClient = <A, E>(
+  f: (client: Client.Client) => Effect.Effect<A, E>
+): Effect.Effect<A, E, Client.Client> => Effect.flatMap(ClientService, f);
+
+/** Stream with the `Client` in context. */
+const streamWithClient = <A, E>(
+  f: (client: Client.Client) => Stream.Stream<A, E>
+): Stream.Stream<A, E, Client.Client> => Stream.unwrap(Effect.map(ClientService, f));
+
+/**
+ * Define a read class, shaped like Effect UI's `Query.Service` (its
+ * `StreamService`, since a live read stays fresh while observed):
+ *
+ * ```ts
+ * class OpenTodos extends Query.Service<OpenTodos>()("todos/Open", {
+ *   args: { listId: Schema.String },
+ *   read: ({ listId }) => ({ collection: "todos", where: { listId, done: false } }),
+ * }) {}
+ *
+ * const rows = yield* OpenTodos.get({ listId: "l1" });
+ * ```
+ *
+ * `read` takes the place of Effect UI's `toLayer` fetcher: the engine is the
+ * fetcher, so the class needs no layer. Its result is checked against the
+ * registered graph (`Validate`) and types the rows. Effect UI's `staleTime`,
+ * `refetchInterval` and `persist` have no counterpart: a live read is fresh
+ * while observed, and always persisted.
+ *
+ * `Client.query`, `Client.observe` and the framework hooks take the class
+ * with its args too.
+ */
+export const Service: <Self>() => <
+  const Name extends string,
+  const In extends ArgsInput = NoArgs,
+  const R extends Read = Read,
+  Success = RowsOf<R>,
+>(
+  name: Name,
+  options: ServiceOptions<In, R, Success>
+) => Service<Self, Name, ArgsSchema<In>, R, Success> =
+  () =>
+  (
+    name: string,
+    options: {
+      readonly args?: ArgsInput | undefined;
+      readonly read: (args: any) => Read;
+      readonly success?: Schema.Codec<unknown, any> | undefined;
+      readonly idleTimeToLive?: Duration.Input | undefined;
+    }
+  ): any => {
+    // Built at runtime from the options its declared type reads, as Effect
+    // UI's is, so the implementation is `any` beneath that declaration. Its
+    // rows are the graph's (the trust `Client.query` places in them) or
+    // decoded by `success`.
+    const args = argsSchemaOf(options.args);
+    const success = options.success;
+    const idleTimeToLive =
+      options.idleTimeToLive === undefined
+        ? undefined
+        : Duration.fromInputUnsafe(options.idleTimeToLive);
+    const readOptions = Defined.fields({ idleTimeToLive });
+    const readOf = (value: unknown): Read => options.read(value);
+    const decode = (rows: unknown): Effect.Effect<unknown, QueryError> =>
+      success === undefined
+        ? Effect.succeed(rows)
+        : Schema.decodeUnknownEffect(success)(rows).pipe(
+            Effect.mapError(
+              (cause) =>
+                new QueryError({
+                  message: `Rows of "${name}" failed to decode`,
+                  query: name,
+                  cause,
+                })
+            )
+          );
+    const decodeAnswer = (answer: {
+      readonly rows: unknown;
+      readonly completeness: Client.Completeness;
+    }): Effect.Effect<Answer<unknown>, QueryError> =>
+      Effect.map(decode(answer.rows), (rows) => ({ rows, completeness: answer.completeness }));
+    class QueryService {
+      static readonly [TypeId] = TypeId;
+      static readonly key = name;
+      static readonly args = args;
+      static readonly success = success;
+      static readonly idleTimeToLive = idleTimeToLive;
+      static read(value: unknown): Read {
+        return readOf(value);
+      }
+      static get(value: unknown) {
+        return withClient((client) => client.query(readOf(value)).pipe(Effect.flatMap(decode)));
+      }
+      static answer(value: unknown) {
+        return withClient((client) =>
+          client.answer(readOf(value)).pipe(Effect.flatMap(decodeAnswer))
+        );
+      }
+      static "~rows"(value: unknown, override: Client.ReadOptions = readOptions) {
+        return streamWithClient((client) =>
+          client.observe(readOf(value), override).pipe(Stream.mapEffect(decode))
+        );
+      }
+      static "~answers"(value: unknown, override: Client.ReadOptions = readOptions) {
+        return streamWithClient((client) =>
+          client.observeAnswers(readOf(value), override).pipe(Stream.mapEffect(decodeAnswer))
+        );
+      }
+      static changes(value: unknown) {
+        return asResults(QueryService["~rows"](value));
+      }
+      static changesWithCompleteness(value: unknown) {
+        return asResults(QueryService["~answers"](value));
+      }
+      static peek(value: unknown) {
+        return withClient((client) =>
+          run(client.view, client.nodes, readOf(value)).pipe(
+            Effect.flatMap(decode),
+            Effect.match({
+              onFailure: (error) => AsyncResult.fail<ClientView.ClientViewError, unknown>(error),
+              onSuccess: (rows) => AsyncResult.success<unknown, ClientView.ClientViewError>(rows),
+            })
+          )
+        );
+      }
+      static prefetch(value: unknown) {
+        return withClient((client) => {
+          const read = readOf(value);
+          return client.subscribe(read).pipe(Effect.andThen(client.unsubscribe(read, readOptions)));
+        });
+      }
+      static invalidate(_value?: unknown) {
+        return withClient((client) => client.view.pull ?? Effect.void);
+      }
+      static subscribe(value: unknown) {
+        return withClient((client) => client.subscribe(readOf(value)));
+      }
+      static unsubscribe(value: unknown) {
+        return withClient((client) => client.unsubscribe(readOf(value), readOptions));
+      }
+      static total(value: unknown) {
+        return withClient((client) =>
+          Effect.suspend(() => client.totalOf(plan(client.nodes, readOf(value)).root))
+        );
+      }
+    }
+    return QueryService;
+  };
 
 // ─── Client side ─────────────────────────────────────────────────────────────
 

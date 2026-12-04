@@ -21,7 +21,7 @@ import {
   Authorization,
   Backend,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Predicate,
 } from "@thomasfosterau/legation";
 import {
@@ -319,7 +319,7 @@ const PutArgs = Schema.Struct({
   id: Schema.String,
   ownerId: Schema.String,
 });
-const putPost = Mutator.make("post/put", PutArgs);
+const putPost = Mutation.make("post/put", PutArgs);
 
 /** Each principal reads its own posts; anonymous reads none. */
 const ownPosts: Authorization.AuthFilter = (context) =>

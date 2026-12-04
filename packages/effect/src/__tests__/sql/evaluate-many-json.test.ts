@@ -10,7 +10,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
-import { Mutator, Problems } from "@thomasfosterau/legation";
+import { Mutation, Problems } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
@@ -44,7 +44,7 @@ const makeBackend = (
     },
     dialect: Sql.postgres,
     tables: { items: { table: "items", versionColumn: "version" } },
-    mutators: Mutator.registry([]).mutators,
+    mutators: Mutation.registry([]).mutators,
     handlers: {},
   });
 

@@ -70,12 +70,13 @@ import * as RpcTransport from "./RpcTransport.js";
 import * as Transport from "./Transport.js";
 import * as ClientView from "./ClientView.js";
 import * as Coverage from "./Coverage.js";
+import { ClientService } from "./internal/ClientService.js";
 import * as Grace from "./internal/Grace.js";
 import { QueryError, StoreError, TransportError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as Ids from "./internal/Ids.js";
 import type * as Edge from "./Edge.js";
-import type * as Mutator from "./Mutator.js";
+import * as Mutator from "./Mutator.js";
 import { ClientGroupId, type Mutation, MutationId, type RowId } from "./Protocol.js";
 import type * as MutationState from "./MutationState.js";
 import type * as Node from "./Node.js";
@@ -181,23 +182,50 @@ export type ResolvedRow<
           : Related.RelatedRow
       : never;
 
+/** {@link Client.query} of a read class ({@link Query.Service}) and its args: the class's rows. */
+export type QueryService = <S extends QueryModule.AnyService>(
+  query: S,
+  args: QueryModule.ArgsOf<S>
+) => Effect.Effect<QueryModule.SuccessOf<S>, ClientView.ClientViewError>;
+
+/** {@link Client.observe} of a read class ({@link Query.Service}) and its args. */
+export type ObserveService = <S extends QueryModule.AnyService>(
+  query: S,
+  args: QueryModule.ArgsOf<S>,
+  options?: ReadOptions
+) => Stream.Stream<QueryModule.SuccessOf<S>, ClientView.ClientViewError>;
+
+/** {@link Client.answer} of a read class ({@link Query.Service}) and its args. */
+export type AnswerService = <S extends QueryModule.AnyService>(
+  query: S,
+  args: QueryModule.ArgsOf<S>
+) => Effect.Effect<QueryModule.Answer<QueryModule.SuccessOf<S>>, ClientView.ClientViewError>;
+
+/** {@link Client.observeAnswers} of a read class ({@link Query.Service}) and its args. */
+export type ObserveAnswersService = <S extends QueryModule.AnyService>(
+  query: S,
+  args: QueryModule.ArgsOf<S>,
+  options?: ReadOptions
+) => Stream.Stream<QueryModule.Answer<QueryModule.SuccessOf<S>>, ClientView.ClientViewError>;
+
 /**
- * {@link Client.query} over a graph: generic in the read, its rows typed by
- * the graph, for a graph that carries its types; over an erased graph, a read
- * in and untyped rows out.
+ * {@link Client.query} over a graph: a read class ({@link Query.Service})
+ * with its args, or a declarative read, generic in the read, its rows typed
+ * by the graph, for a graph that carries its types; over an erased graph, a
+ * read in and untyped rows out.
  */
-export type QueryOf<Graph extends Node.NodeRegistry> =
-  Node.IsTyped<Graph> extends false
+export type QueryOf<Graph extends Node.NodeRegistry> = QueryService &
+  (Node.IsTyped<Graph> extends false
     ? (
         read: QueryModule.Read
       ) => Effect.Effect<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError>
     : <const R extends QueryModule.Read>(
         read: R & QueryModule.Validate<Graph, R>
-      ) => Effect.Effect<ReadonlyArray<ResolvedRow<R, Graph>>, ClientView.ClientViewError>;
+      ) => Effect.Effect<ReadonlyArray<ResolvedRow<R, Graph>>, ClientView.ClientViewError>);
 
 /** {@link Client.observe} over a graph: as {@link QueryOf}, streaming the rows. */
-export type ObserveOf<Graph extends Node.NodeRegistry> =
-  Node.IsTyped<Graph> extends false
+export type ObserveOf<Graph extends Node.NodeRegistry> = ObserveService &
+  (Node.IsTyped<Graph> extends false
     ? (
         read: QueryModule.Read,
         options?: ReadOptions
@@ -205,7 +233,7 @@ export type ObserveOf<Graph extends Node.NodeRegistry> =
     : <const R extends QueryModule.Read>(
         read: R & QueryModule.Validate<Graph, R>,
         options?: ReadOptions
-      ) => Stream.Stream<ReadonlyArray<ResolvedRow<R, Graph>>, ClientView.ClientViewError>;
+      ) => Stream.Stream<ReadonlyArray<ResolvedRow<R, Graph>>, ClientView.ClientViewError>);
 
 /**
  * Per-read options for {@link Client.observe}, {@link Client.observeAnswers}
@@ -252,21 +280,21 @@ export interface Answer<
  * {@link Client.answer} over a graph: as {@link QueryOf}, resolving to the
  * rows with their completeness ({@link Answer}).
  */
-export type AnswerOf<Graph extends Node.NodeRegistry> =
-  Node.IsTyped<Graph> extends false
+export type AnswerOf<Graph extends Node.NodeRegistry> = AnswerService &
+  (Node.IsTyped<Graph> extends false
     ? (
         read: QueryModule.Read
       ) => Effect.Effect<Answer<QueryModule.Read, Graph>, ClientView.ClientViewError>
     : <const R extends QueryModule.Read>(
         read: R & QueryModule.Validate<Graph, R>
-      ) => Effect.Effect<Answer<R, Graph>, ClientView.ClientViewError>;
+      ) => Effect.Effect<Answer<R, Graph>, ClientView.ClientViewError>);
 
 /**
  * {@link Client.observeAnswers} over a graph: as {@link ObserveOf}, streaming
  * the rows with their completeness ({@link Answer}).
  */
-export type ObserveAnswersOf<Graph extends Node.NodeRegistry> =
-  Node.IsTyped<Graph> extends false
+export type ObserveAnswersOf<Graph extends Node.NodeRegistry> = ObserveAnswersService &
+  (Node.IsTyped<Graph> extends false
     ? (
         read: QueryModule.Read,
         options?: ReadOptions
@@ -274,7 +302,62 @@ export type ObserveAnswersOf<Graph extends Node.NodeRegistry> =
     : <const R extends QueryModule.Read>(
         read: R & QueryModule.Validate<Graph, R>,
         options?: ReadOptions
-      ) => Stream.Stream<Answer<R, Graph>, ClientView.ClientViewError>;
+      ) => Stream.Stream<Answer<R, Graph>, ClientView.ClientViewError>);
+
+/** {@link Client.subscribe}: a read, a JSON:API URL, or a read class with its args. */
+export interface Subscribe {
+  (read: QueryModule.Read | string): Effect.Effect<void, ClientView.ClientViewError>;
+  <S extends QueryModule.AnyService>(
+    query: S,
+    args: QueryModule.ArgsOf<S>
+  ): Effect.Effect<void, ClientView.ClientViewError>;
+}
+
+/** {@link Client.unsubscribe}: as {@link Subscribe}, with the read's options. */
+export interface Unsubscribe {
+  (
+    read: QueryModule.Read | string,
+    options?: ReadOptions
+  ): Effect.Effect<void, ClientView.ClientViewError>;
+  <S extends QueryModule.AnyService>(
+    query: S,
+    args: QueryModule.ArgsOf<S>,
+    options?: ReadOptions
+  ): Effect.Effect<void, ClientView.ClientViewError>;
+}
+
+/** {@link Client.mutate}: an issued mutation ({@link Mutation.Service}), or a name and its args. */
+export interface Mutate {
+  (mutation: Mutator.AnyIssued): Effect.Effect<void, ClientView.ClientViewError>;
+  /** @deprecated Issue a `Mutation.Service`: `client.mutate(SetTodo.make(args))`. */
+  (mutation: string, args: unknown): Effect.Effect<void, ClientView.ClientViewError>;
+}
+
+/** {@link Client.mutateWithAck}: as {@link Mutate}, resolving with the authoritative outcome. */
+export interface MutateWithAck {
+  (
+    mutation: Mutator.AnyIssued
+  ): Effect.Effect<ClientEngine.MutationOutcome, ClientView.ClientViewError>;
+  /** @deprecated Issue a `Mutation.Service`: `client.mutateWithAck(SetTodo.make(args))`. */
+  (
+    mutation: string,
+    args: unknown
+  ): Effect.Effect<ClientEngine.MutationOutcome, ClientView.ClientViewError>;
+}
+
+/** {@link Client.beginFormMutation}: as {@link Mutate}, under a form client. */
+export interface BeginFormMutation {
+  (
+    form: ClientEngine.FormClient,
+    mutation: Mutator.AnyIssued
+  ): Effect.Effect<ClientEngine.FormSubmission, ClientView.ClientViewError>;
+  /** @deprecated Issue a `Mutation.Service`: `client.beginFormMutation(form, SetTodo.make(args))`. */
+  (
+    form: ClientEngine.FormClient,
+    mutation: string,
+    args: unknown
+  ): Effect.Effect<ClientEngine.FormSubmission, ClientView.ClientViewError>;
+}
 
 /**
  * The one-per-thread object an app reads and writes through (ADR-0022): queries, observed reads,
@@ -338,18 +421,13 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    * view's error when the view refuses the registration; nothing is
    * registered or counted then, so a later subscribe registers afresh.
    */
-  readonly subscribe: (
-    read: QueryModule.Read | string
-  ) => Effect.Effect<void, ClientView.ClientViewError>;
+  readonly subscribe: Subscribe;
   /**
    * Release one pin of a read. When nothing else holds its windows, they are
    * held for the idle time to live ({@link ReadOptions.idleTimeToLive}) and
    * then unsubscribed, unless the read is observed or pinned again first.
    */
-  readonly unsubscribe: (
-    read: QueryModule.Read | string,
-    options?: ReadOptions
-  ) => Effect.Effect<void, ClientView.ClientViewError>;
+  readonly unsubscribe: Unsubscribe;
   /**
    * The canonical URLs of this Client's explicit pins, in registration
    * order — the subscription identities of ADR-0029 section 2, for
@@ -385,16 +463,15 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    * whose host holds the totals (`host.engine.totalOf`).
    */
   readonly totalOf: (subset: Subset.Subset) => Effect.Effect<number | undefined>;
-  /** Journal a mutation and apply it optimistically; resolves on journal. */
-  readonly mutate: (
-    mutation: string,
-    args: unknown
-  ) => Effect.Effect<void, ClientView.ClientViewError>;
+  /**
+   * Journal a mutation and apply it optimistically; resolves on journal. An
+   * issued mutation ({@link Mutation.Service}'s `make`) piped through
+   * `Mutation.afterRefetch(budget)` resolves once the pull that covers it
+   * has revealed its confirmed rows instead, waiting at most the budget.
+   */
+  readonly mutate: Mutate;
   /** Like {@link Client.mutate}, resolving with the authoritative outcome. */
-  readonly mutateWithAck: (
-    mutation: string,
-    args: unknown
-  ) => Effect.Effect<ClientEngine.MutationOutcome, ClientView.ClientViewError>;
+  readonly mutateWithAck: MutateWithAck;
   /**
    * The client half of an enhanced form submit (ADR-0030 §4): apply the
    * Mutation optimistically under the form client's id, without journaling it
@@ -406,11 +483,7 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    * answers with a `TransportError`, as does a view that carries no form
    * submit at all.
    */
-  readonly beginFormMutation: (
-    form: ClientEngine.FormClient,
-    mutation: string,
-    args: unknown
-  ) => Effect.Effect<ClientEngine.FormSubmission, ClientView.ClientViewError>;
+  readonly beginFormMutation: BeginFormMutation;
   /**
    * The keyed mutation-state map — TanStack Query's
    * `useMutationState` analogue: every journaled mutation's current
@@ -655,6 +728,20 @@ const noBoundary = <A>(): Effect.Effect<A, StoreError> =>
         "owns the engine — in the service worker or other host — instead.",
     })
   );
+
+/** A read class's options: the call's, else the class's own idle time to live. */
+const classOptions = (
+  query: QueryModule.AnyService,
+  readOptions: ReadOptions | undefined
+): ReadOptions | undefined =>
+  readOptions ?? Defined.fields({ idleTimeToLive: query.idleTimeToLive });
+
+/** An issued mutation, or the deprecated name and args, as the view's name and args. */
+const mutationOf = (
+  mutation: Mutator.AnyIssued | string,
+  args: unknown
+): readonly [string, unknown] =>
+  Mutator.isIssued(mutation) ? [mutation.name, mutation.args] : [mutation, args];
 
 /**
  * Build a Client over any view. The window ledger lives here, so however
@@ -1232,25 +1319,108 @@ const build = <Graph extends Node.NodeRegistry>(
     readOptions?: ReadOptions
   ): Stream.Stream<UntypedAnswer, ClientView.ClientViewError> => live(read, readOptions, answersOf);
 
+  // A read class runs its own statics over this Client, so its rows are
+  // decoded as the class says wherever it is read.
+  const own = <A, E>(effect: Effect.Effect<A, E, Client>): Effect.Effect<A, E> =>
+    Effect.provideService(effect, ClientService, client);
+  const ownStream = <A, E>(stream: Stream.Stream<A, E, Client>): Stream.Stream<A, E> =>
+    Stream.provideService(stream, ClientService, client);
+  // A read given as a class and its args, or as a read or URL.
+  type ReadInput = QueryModule.Read | string | QueryModule.AnyService;
+
+  const subscribe = (input: ReadInput, args?: unknown) =>
+    targetOf(Query.isService(input) ? input.read(args) : input).pipe(
+      Effect.flatMap(({ registration, url }) => acquire(registration, "explicit", url))
+    );
+  const unsubscribe = (input: ReadInput, argsOrOptions?: unknown, explicit?: ReadOptions) => {
+    const [read, readOptions] = Query.isService(input)
+      ? [input.read(argsOrOptions), classOptions(input, explicit)]
+      : // SAFETY: without a class the second argument is the read's options.
+        [input, argsOrOptions as ReadOptions | undefined];
+    return targetOf(read).pipe(
+      Effect.flatMap(({ registration }) => release(registration, "explicit", ttlOf(readOptions)))
+    );
+  };
+
+  // Hold a mutation until the pull that covers it is applied, at most `budget`:
+  // its acknowledgement, then a pull that starts after it (ADR-0008: a pull
+  // reports what its `lastMutationIds` cover). A view that cannot hand back the
+  // journal's handle waits for its next pull instead. A failed pull, a
+  // rejection or a spent budget ends the wait; the mutation is journaled either way.
+  const mutateAfterRefetch = (
+    name: string,
+    args: unknown,
+    budget: Duration.Duration
+  ): Effect.Effect<void, ClientView.ClientViewError> => {
+    const refetched = Effect.ignore(view.pull ?? Effect.void);
+    const nextPull =
+      view.pulledChanges === undefined ? Effect.void : Stream.runHead(view.pulledChanges);
+    const wait = (waiting: Effect.Effect<unknown>) =>
+      Effect.asVoid(Effect.timeoutOption(waiting, budget));
+    if (view.mutateWithHandle !== undefined) {
+      return view
+        .mutateWithHandle(name, args)
+        .pipe(
+          Effect.flatMap((handle) =>
+            wait(
+              handle.acknowledged.pipe(
+                Effect.flatMap((outcome) => (outcome._tag === "applied" ? refetched : Effect.void))
+              )
+            )
+          )
+        );
+    }
+    return Effect.flatMap(view.mutate(name, args), () => wait(nextPull));
+  };
+
+  const mutate = (mutation: Mutator.AnyIssued | string, args?: unknown) => {
+    const [name, value] = mutationOf(mutation, args);
+    const budget = Mutator.isIssued(mutation) ? mutation.afterRefetch : undefined;
+    return budget === undefined || Duration.isZero(budget)
+      ? view.mutate(name, value)
+      : mutateAfterRefetch(name, value, budget);
+  };
+
   const client: Client<Graph> = {
     nodes,
     // SAFETY: the rows are typed by the graph the reads are planned against,
     // which is this Client's own `nodes`: the trust the engine's typed reads
     // place in rows that passed the row schema on write (ADR-0014). The read
     // itself is checked against the same graph at the call (`Query.Validate`).
-    query: queryOnce,
+    // A read class types its rows itself, and resolves them through its own
+    // statics.
+    query: ((input: QueryModule.Read | QueryModule.AnyService, args?: unknown) =>
+      Query.isService(input) ? own(input.get(args)) : queryOnce(input)) as QueryOf<Graph>,
     // SAFETY: as `query`: the same plan over the same graph, streamed.
-    observe,
-    answer: answerOnce,
-    observeAnswers,
-    subscribe: (input) =>
-      targetOf(input).pipe(
-        Effect.flatMap(({ registration, url }) => acquire(registration, "explicit", url))
-      ),
-    unsubscribe: (input, readOptions) =>
-      targetOf(input).pipe(
-        Effect.flatMap(({ registration }) => release(registration, "explicit", ttlOf(readOptions)))
-      ),
+    observe: ((
+      input: QueryModule.Read | QueryModule.AnyService,
+      argsOrOptions?: unknown,
+      readOptions?: ReadOptions
+    ) =>
+      Query.isService(input)
+        ? ownStream(input["~rows"](argsOrOptions, classOptions(input, readOptions)))
+        : // SAFETY: without a class the second argument is the read's options.
+          observe(input, argsOrOptions as ReadOptions | undefined)) as ObserveOf<Graph>,
+    // SAFETY: as `query`.
+    answer: ((input: QueryModule.Read | QueryModule.AnyService, args?: unknown) =>
+      Query.isService(input) ? own(input.answer(args)) : answerOnce(input)) as AnswerOf<Graph>,
+    // SAFETY: as `observe`.
+    observeAnswers: ((
+      input: QueryModule.Read | QueryModule.AnyService,
+      argsOrOptions?: unknown,
+      readOptions?: ReadOptions
+    ) =>
+      Query.isService(input)
+        ? ownStream(input["~answers"](argsOrOptions, classOptions(input, readOptions)))
+        : // SAFETY: without a class the second argument is the read's options.
+          observeAnswers(
+            input,
+            argsOrOptions as ReadOptions | undefined
+          )) as ObserveAnswersOf<Graph>,
+    // SAFETY: the overloads are this one function, told apart by their first argument.
+    subscribe: subscribe as Subscribe,
+    // SAFETY: as `subscribe`.
+    unsubscribe: unsubscribe as Unsubscribe,
     subscriptions: Ref.get(ledger).pipe(
       Effect.map((interests) =>
         [...interests.values()].flatMap((entry) =>
@@ -1275,9 +1445,17 @@ const build = <Graph extends Node.NodeRegistry>(
       boundary === undefined ? noBoundary() : boundary.quarantinedMutations(identity),
     discardQuarantine: (identity) =>
       boundary === undefined ? noBoundary() : boundary.discardQuarantine(identity),
-    mutate: (mutation, args) => view.mutate(mutation, args),
-    mutateWithAck: (mutation, args) => view.mutateWithAck(mutation, args),
-    beginFormMutation: (form, mutation, args) =>
+    // SAFETY: as `subscribe`.
+    mutate: mutate as Mutate,
+    // SAFETY: as `subscribe`.
+    mutateWithAck: ((mutation: Mutator.AnyIssued | string, args?: unknown) =>
+      view.mutateWithAck(...mutationOf(mutation, args))) as MutateWithAck,
+    // SAFETY: as `subscribe`.
+    beginFormMutation: ((
+      form: ClientEngine.FormClient,
+      mutation: Mutator.AnyIssued | string,
+      args?: unknown
+    ) =>
       view.beginFormMutation === undefined
         ? Effect.fail(
             new TransportError({
@@ -1285,7 +1463,7 @@ const build = <Graph extends Node.NodeRegistry>(
                 "Client.beginFormMutation: this view carries no enhanced form submit (it has neither an engine nor a host to ask)",
             })
           )
-        : view.beginFormMutation(form, mutation, args),
+        : view.beginFormMutation(form, ...mutationOf(mutation, args))) as BeginFormMutation,
     mutationStates: view.mutationStates,
     view,
   };
@@ -1296,14 +1474,47 @@ const build = <Graph extends Node.NodeRegistry>(
  * The Client as a service — for runtimes and bindings that carry "the one
  * per-thread object" in context (ADR-0022).
  */
-export const Client = Context.Service<Client>("@thomasfosterau/legation/Client");
+export const Client: Context.Service<Client, Client> = ClientService;
+
+/**
+ * The mutations a Client runs: a registry, or the {@link Mutation.Service}
+ * classes, whose bodies the Client reads from context where it is made
+ * (`Mutation.registryFrom`).
+ */
+export type Mutations = Mutator.MutatorRegistry | ReadonlyArray<Mutator.AnyService>;
+
+/** The services {@link Mutations} require: each class's identifier, or none for a registry. */
+export type MutationsContext<M extends Mutations> =
+  M extends ReadonlyArray<infer S> ? Mutator.Identifier<S> : never;
+
+/** The registry {@link Mutations} name, each class's body read from context. */
+const registryOf = <M extends Mutations>(
+  mutations: M
+): Effect.Effect<Mutator.MutatorRegistry, never, MutationsContext<M>> =>
+  // SAFETY: a registry needs nothing; classes need exactly their identifiers.
+  (isRegistry(mutations)
+    ? Effect.succeed(mutations)
+    : Mutator.registryFrom(mutations)) as Effect.Effect<
+    Mutator.MutatorRegistry,
+    never,
+    MutationsContext<M>
+  >;
+
+/** Whether {@link Mutations} are a registry rather than classes. */
+const isRegistry = (mutations: Mutations): mutations is Mutator.MutatorRegistry =>
+  P.hasProperty(mutations, "mutators");
 
 /** Options for a Client that owns its engine ({@link make}). */
 export interface MakeOptions<
   Graph extends Node.NodeRegistry = Node.NodeRegistry,
+  M extends Mutations = Mutator.MutatorRegistry,
 > extends ViewOptions {
   readonly nodes: Graph;
-  readonly mutations: Mutator.MutatorRegistry;
+  /**
+   * The mutations this Client runs: a registry, or {@link Mutation.Service}
+   * classes, whose layers are then required where the Client is made.
+   */
+  readonly mutations: M;
   /**
    * The sync-protocol client identity. Defaults to a random id — fine with
    * the default in-memory store; give a stable id alongside a persistent
@@ -1409,11 +1620,14 @@ export interface Made<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
  * an app that needs an engine-level capability (devtools) need not build the
  * engine by hand.
  */
-export const make: <Graph extends Node.NodeRegistry>(
-  options: MakeOptions<Graph>
-) => Effect.Effect<Made<Graph>, never, Scope.Scope> = Effect.fn("legation/Client.make")(function* <
-  Graph extends Node.NodeRegistry,
->(options: MakeOptions<Graph>) {
+export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
+  options: MakeOptions<Graph, M>
+) => Effect.Effect<Made<Graph>, never, Scope.Scope | MutationsContext<M>> = Effect.fn(
+  "legation/Client.make"
+)(function* <Graph extends Node.NodeRegistry, const M extends Mutations>(
+  options: MakeOptions<Graph, M>
+) {
+  const mutators = yield* registryOf(options.mutations);
   const store =
     options.store ??
     Option.getOrUndefined(yield* Effect.serviceOption(ClientStore.ClientStore)) ??
@@ -1434,7 +1648,7 @@ export const make: <Graph extends Node.NodeRegistry>(
   const engine = yield* ClientEngine.make({
     clientId: options.clientId ?? `client-${crypto.randomUUID()}`,
     clientGroupId,
-    mutators: options.mutations,
+    mutators,
     ...Defined.fields({ queries: options.queries, syncLoop: options.syncLoop }),
     ...Defined.fields({ indexes: !R.isEmptyReadonlyRecord(indexes) ? indexes : undefined }),
     ...Defined.fields({ autoIndex: options.autoIndex }),
@@ -1463,9 +1677,11 @@ export const make: <Graph extends Node.NodeRegistry>(
 /** Options for a Client connected to an engine hosted elsewhere. */
 export interface ConnectOptions<
   Graph extends Node.NodeRegistry = Node.NodeRegistry,
+  M extends Mutations = Mutator.MutatorRegistry,
 > extends ViewOptions {
   readonly nodes: Graph;
-  readonly mutations: Mutator.MutatorRegistry;
+  /** As {@link MakeOptions.mutations}. */
+  readonly mutations: M;
   readonly channel: MirrorChannel;
 }
 
@@ -1474,11 +1690,14 @@ export interface ConnectOptions<
  * a daemon), joined over a `MirrorChannel`. Reads and writes cross the
  * channel; relational reads resolve host-side.
  */
-export const connect: <Graph extends Node.NodeRegistry>(
-  options: ConnectOptions<Graph>
-) => Effect.Effect<Client<Graph>, never, Scope.Scope> = Effect.fn("legation/Client.connect")(
-  function* <Graph extends Node.NodeRegistry>(options: ConnectOptions<Graph>) {
-    const mirror = yield* Mirror.make({ channel: options.channel, mutators: options.mutations });
-    return yield* fromViewScoped(options.nodes, mirror, viewOptions(options));
-  }
-);
+export const connect: <Graph extends Node.NodeRegistry, const M extends Mutations>(
+  options: ConnectOptions<Graph, M>
+) => Effect.Effect<Client<Graph>, never, Scope.Scope | MutationsContext<M>> = Effect.fn(
+  "legation/Client.connect"
+)(function* <Graph extends Node.NodeRegistry, const M extends Mutations>(
+  options: ConnectOptions<Graph, M>
+) {
+  const mutators = yield* registryOf(options.mutations);
+  const mirror = yield* Mirror.make({ channel: options.channel, mutators });
+  return yield* fromViewScoped(options.nodes, mirror, viewOptions(options));
+});

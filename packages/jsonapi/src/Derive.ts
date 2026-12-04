@@ -16,7 +16,7 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Collection, Mutator } from "@thomasfosterau/legation";
+import { Collection, Mutation } from "@thomasfosterau/legation";
 import type { RelationshipRef, ResourceValue } from "./CollectionLoader.js";
 import type { Operation, ResourceMap } from "./Convention.js";
 
@@ -122,7 +122,7 @@ export interface OperationInfo {
 export interface Derived {
   readonly collections: ReadonlyArray<Collection.AnyCollection>;
   /** Mutator definitions + client (optimistic) handlers. */
-  readonly registry: Mutator.MutatorRegistry;
+  readonly registry: Mutation.MutatorRegistry;
   /** Mutator name → CRUD operation + type, for the authoritative backend. */
   readonly operations: ReadonlyMap<string, OperationInfo>;
 }
@@ -135,8 +135,8 @@ export interface Derived {
 export const derive = (resources: ResourceMap): Derived => {
   const collections: Array<Collection.AnyCollection> = [];
   const entries: Array<{
-    readonly mutator: Mutator.AnyMutator;
-    readonly local: Mutator.LocalHandler<any>;
+    readonly mutator: Mutation.AnyMutator;
+    readonly local: Mutation.LocalHandler<any>;
   }> = [];
   const operations = new Map<string, OperationInfo>();
 
@@ -144,10 +144,10 @@ export const derive = (resources: ResourceMap): Derived => {
     type: string,
     operation: Operation,
     args: Schema.Codec<any, any>,
-    local: Mutator.LocalHandler<any>
+    local: Mutation.LocalHandler<any>
   ) => {
     const name = mutatorName(type, operation);
-    entries.push({ mutator: Mutator.make(name, args), local });
+    entries.push({ mutator: Mutation.make(name, args), local });
     operations.set(name, { operation, type });
   };
 
@@ -196,7 +196,7 @@ export const derive = (resources: ResourceMap): Derived => {
 
   return {
     collections,
-    registry: Mutator.registry(entries),
+    registry: Mutation.registry(entries),
     operations,
   };
 };

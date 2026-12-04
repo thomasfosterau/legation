@@ -9,7 +9,7 @@ import {
   Backend,
   ClientStore,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -39,8 +39,8 @@ const TodoArgs = Schema.Struct({
   title: Schema.String,
   isDone: Schema.Boolean,
 });
-const todoSet = Mutator.make("todo/set", TodoArgs);
-const mutators = Mutator.registry([
+const todoSet = Mutation.make("todo/set", TodoArgs);
+const mutators = Mutation.registry([
   {
     mutator: todoSet,
     local: (args, writer) =>

@@ -14,7 +14,7 @@ import {
   MemoryBackend,
   Problems,
   StoreError,
-  Mutator,
+  Mutation,
   Node,
   Query,
   Transport,
@@ -56,8 +56,8 @@ interface Todo {
 }
 
 const TodoArgs = Schema.Struct({ id: Schema.String, title: Schema.String, isDone: Schema.Boolean });
-const todoSet = Mutator.make("todo/set", TodoArgs);
-const mutations = Mutator.registry([
+const todoSet = Mutation.make("todo/set", TodoArgs);
+const mutations = Mutation.registry([
   {
     mutator: todoSet,
     local: (args, writer) =>

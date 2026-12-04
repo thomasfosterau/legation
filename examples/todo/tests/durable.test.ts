@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { KeyValueStore } from "effect/persistence";
 import { Client } from "@thomasfosterau/legation";
-import { allTodos } from "../src/lib/domain";
+import { AllTodos, SetTodo } from "../src/lib/domain";
 import { type World, createWorld } from "../src/lib/sync";
 import { fakeLocks } from "./support/locks";
 
@@ -24,7 +24,7 @@ const eventually = (label: string, check: () => Promise<boolean>) =>
 
 const ids = (world: World) =>
   world.runtime.runPromise(
-    Effect.flatMap(Client.Client, (client) => client.query(allTodos)).pipe(
+    AllTodos.get({}).pipe(
       Effect.map((rows) => rows.map((row): string => row.id))
     )
   );
@@ -33,7 +33,7 @@ const mutate = (world: World, id: string) =>
   Effect.promise(() =>
     world.runtime.runPromise(
       Effect.flatMap(Client.Client, (client) =>
-        client.mutate("todo/set", { id, title: id, done: false, createdAt: Date.now() })
+        client.mutate(SetTodo.make({ id, title: id, done: false, createdAt: Date.now() }))
       )
     )
   );

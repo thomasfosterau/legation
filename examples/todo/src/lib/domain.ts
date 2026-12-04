@@ -6,15 +6,18 @@
  *
  * - **Node** — the resource graph. One node here (`todos`); its attributes are
  *   the `Todo` schema minus the id the graph supplies.
- * - **Query** — the read. Declarative `Query.Read`s (collection, `where`,
- *   `order`); the Client compiles each into the sync windows it needs.
- * - **Mutation** — the write. Named, schema-validated intents executed twice:
- *   optimistically by the `local` handlers here, authoritatively by the demo
- *   backend (see `sync.ts`).
+ * - **Query** — the read. A `Query.Service` class names a declarative read
+ *   (collection, `where`, `order`); the Client compiles it into the sync
+ *   windows it needs.
+ * - **Mutation** — the write. `Mutation.Service` classes: named,
+ *   schema-validated intents executed twice, optimistically by the bodies
+ *   their layers attach here and authoritatively by the demo backend (see
+ *   `sync.ts`).
  */
 
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { Client, Mutation, Node, type Query } from "@thomasfosterau/legation";
+import { Client, Mutation, Node, Query } from "@thomasfosterau/legation";
 
 /** A todo row. Same schema drives the node, the mutation args, and the UI. */
 export const Todo = Schema.Struct({
@@ -38,7 +41,7 @@ export type RemoveArgs = typeof RemoveArgs.Type;
 
 const { id: _id, ...todoAttributes } = Todo.fields;
 
-// The filterable set: `activeTodos` filters `done`, `allTodos` orders
+// The filterable set: `activeTodos` filters `done`, `AllTodos` orders
 // by `createdAt`; nothing else is reachable from a client.
 export const todos = Node.make("todos", {
   attributes: todoAttributes,
@@ -61,7 +64,9 @@ declare module "@thomasfosterau/legation" {
 // ─── Reads ───────────────────────────────────────────────────────────────────
 
 /** Every todo, oldest first — what the list observes. */
-export const allTodos = { collection: "todos", order: ["createdAt"] } as const satisfies Query.Read;
+export class AllTodos extends Query.Service<AllTodos>()("todos/All", {
+  read: () => ({ collection: "todos", order: ["createdAt"] }),
+}) {}
 
 /**
  * The incomplete todos. The footer's "active" count is a `Count` aggregate over
@@ -75,18 +80,25 @@ export const activeTodos = {
 
 // ─── Mutations ───────────────────────────────────────────────────────────────
 
-export const setTodo = Mutation.make("todo/set", Todo);
-export const removeTodo = Mutation.make("todo/remove", RemoveArgs);
+// Each layer is the client's optimistic body. It runs once when the mutation
+// is issued and again on every rebase, so it must be idempotent: a `put`
+// keyed by id is.
 
-/**
- * The client's optimistic handlers. They run once when the mutation is issued
- * and again on every rebase, so they must be idempotent — a `put` keyed by id
- * is.
- */
-export const mutations = Mutation.registry([
-  { mutator: setTodo, local: (todo, writer) => writer.put("todos", todo.id, todo) },
-  { mutator: removeTodo, local: (args, writer) => writer.del("todos", args.id) },
-]);
+/** Create or replace a todo. */
+export class SetTodo extends Mutation.Service<SetTodo>()("todo/set", { args: Todo }) {
+  static readonly layer = this.toLayer((todo) => Mutation.put("todos", todo.id, todo));
+}
+
+/** Delete a todo. */
+export class RemoveTodo extends Mutation.Service<RemoveTodo>()("todo/remove", {
+  args: RemoveArgs,
+}) {
+  static readonly layer = this.toLayer((args) => Mutation.del("todos", args.id));
+}
+
+/** The mutations the Client runs, and the layers that attach their bodies. */
+export const mutations = [SetTodo, RemoveTodo] as const;
+export const mutationLayer = Layer.mergeAll(SetTodo.layer, RemoveTodo.layer);
 
 /** This tab's client identity (per-client mutation sequencing) and group. */
 export const CLIENT_ID = "todo-tab";

@@ -13,7 +13,7 @@ import {
   Backend,
   ClientStore,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -30,8 +30,8 @@ import {
 import * as Devtools from "../Devtools.js";
 
 const Todo = Schema.Struct({ id: Schema.String, title: Schema.String });
-const setTodo = Mutator.make("todo/set", Todo);
-const mutators = Mutator.registry([
+const setTodo = Mutation.make("todo/set", Todo);
+const mutators = Mutation.registry([
   { mutator: setTodo, local: (args, writer) => writer.put("todos", args.id, args) },
 ]);
 const backendHandlers = MemoryBackend.validatedHandlers([

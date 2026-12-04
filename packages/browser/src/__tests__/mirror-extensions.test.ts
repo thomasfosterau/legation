@@ -10,7 +10,7 @@ import {
   ClientStore,
   Collection,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Predicate,
   Query,
   Transport,
@@ -41,9 +41,9 @@ import { TestFailure } from "./test-failure.js";
 const decodeIdentified = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 const isNamed = Schema.is(Schema.Struct({ name: Schema.String }));
 
-const todoSet = Mutator.make("todo/set", Schema.Unknown);
-const userSet = Mutator.make("user/set", Schema.Unknown);
-const mutators = Mutator.registry([
+const todoSet = Mutation.make("todo/set", Schema.Unknown);
+const userSet = Mutation.make("user/set", Schema.Unknown);
+const mutators = Mutation.registry([
   {
     mutator: todoSet,
     local: (args, writer) =>

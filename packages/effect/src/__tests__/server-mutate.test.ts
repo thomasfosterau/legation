@@ -20,7 +20,7 @@ import {
   Authorization,
   MemoryBackend,
   MutationRejected,
-  Mutator,
+  Mutation,
   Server,
   type Backend,
 } from "../index.js";
@@ -28,13 +28,13 @@ import { Subset } from "../internal.js";
 import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
 
 // A counter bump: applying it twice would show as `n: 2`.
-const bump = Mutator.make("counter/bump", Schema.Struct({ id: Schema.String }));
+const bump = Mutation.make("counter/bump", Schema.Struct({ id: Schema.String }));
 // A Mutation the backend always rejects, after staging a write it must discard.
-const refuse = Mutator.make("counter/refuse", Schema.Struct({ id: Schema.String }));
+const refuse = Mutation.make("counter/refuse", Schema.Struct({ id: Schema.String }));
 // A Mutation whose args are refined: an empty id is the wrong shape to hand over.
-const named = Mutator.make("counter/named", Schema.Struct({ id: Schema.NonEmptyString }));
+const named = Mutation.make("counter/named", Schema.Struct({ id: Schema.NonEmptyString }));
 // A Mutation whose args carry a transformation, so encoding is observable.
-const stamp = Mutator.make(
+const stamp = Mutation.make(
   "counter/stamp",
   Schema.Struct({ id: Schema.String, at: Schema.FiniteFromString })
 );

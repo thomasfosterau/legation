@@ -66,29 +66,32 @@ import {
   Mutation,
   Node,
   Server,
+  Query,
   Transport,
-  type Query,
 } from "@thomasfosterau/legation";
 
-// 1. The shared vocabulary: a one-node graph, a named mutation, a read.
+// 1. The shared vocabulary: a one-node graph, a mutation class, a read class.
 const Todo = Schema.Struct({ id: Schema.String, title: Schema.String, done: Schema.Boolean });
 const { id: _id, ...attributes } = Todo.fields;
 const nodes = Node.registry([Node.make("todos", { attributes, filterable: { done: ["eq"] } })]);
 
-const setTodo = Mutation.make("todo/set", Todo);
-const mutations = Mutation.registry([
+class SetTodo extends Mutation.Service<SetTodo>()("todo/set", { args: Todo }) {
   // Runs optimistically on the client, and again on every rebase.
-  { mutator: setTodo, local: (todo, writer) => writer.put("todos", todo.id, todo) },
-]);
+  static readonly layer = this.toLayer((todo) => Mutation.put("todos", todo.id, todo));
+}
 
-const open = { collection: "todos", where: { done: false } } as const satisfies Query.Read;
+class OpenTodos extends Query.Service<OpenTodos>()("todos/Open", {
+  read: () => ({ collection: "todos", where: { done: false } }),
+}) {}
 
 const program = Effect.gen(function* () {
   // 2. Server: one per backend. The reference in-memory backend runs the
   //    authoritative handler; read auth is deny-by-default per collection.
   const backend = yield* MemoryBackend.make(
     MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(setTodo, (todo, writer) => writer.put("todos", todo.id, todo)),
+      MemoryBackend.handler(SetTodo.definition, (todo, writer) =>
+        writer.put("todos", todo.id, todo)
+      ),
     ])
   );
   const server = yield* Server.make({
@@ -105,16 +108,16 @@ const program = Effect.gen(function* () {
   const clientGroupId = Client.ClientGroupId.make("g1");
   const { client } = yield* Client.make({
     nodes,
-    mutations,
+    mutations: [SetTodo], // each class's body comes from its layer, below
     clientGroupId,
     transport: yield* Transport.makeInMemory(server.handler, clientGroupId),
   });
-  yield* client.subscribe(open); // pin the read so the replica holds it
-  yield* client.mutate("todo/set", { id: "1", title: "ship it", done: false });
-  return yield* client.query(open);
+  yield* client.subscribe(OpenTodos, {}); // pin the read so the replica holds it
+  yield* client.mutate(SetTodo.make({ id: "1", title: "ship it", done: false }));
+  return yield* client.query(OpenTodos, {});
 });
 
-Effect.runPromise(Effect.scoped(program)).then(console.log);
+Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(SetTodo.layer))).then(console.log);
 ```
 
 ## Diagnostics (Problems)

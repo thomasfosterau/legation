@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { BackendError, Mutator, Predicate } from "@thomasfosterau/legation";
+import { BackendError, Mutation, Predicate } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { ClientGroupId } from "../../Protocol.js";
@@ -65,7 +65,7 @@ const withBackend = <A, E>(
             projects: { table: "projects_raw" },
             todos: { table: "todos" },
           },
-          mutators: Mutator.registry([]).mutators,
+          mutators: Mutation.registry([]).mutators,
           handlers: {},
         })
       );

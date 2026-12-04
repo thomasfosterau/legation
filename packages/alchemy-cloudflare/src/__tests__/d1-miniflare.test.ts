@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { type Backend, MutationRejected, Mutator } from "@thomasfosterau/legation";
+import { type Backend, MutationRejected, Mutation } from "@thomasfosterau/legation";
 import { Protocol, Subset } from "@thomasfosterau/legation/internal";
 import { SqlBackend } from "@thomasfosterau/legation/sql";
 import * as D1Executor from "../D1Executor.js";
@@ -73,8 +73,8 @@ const runRaw = (db: D1Database, statement: string) =>
 
 const TodoArgs = Schema.Struct({ id: Schema.String, title: Schema.String });
 const asArgs = Schema.decodeUnknownSync(TodoArgs);
-const setTodo = Mutator.make("todo/set", TodoArgs);
-const rejectTodo = Mutator.make("todo/reject", TodoArgs);
+const setTodo = Mutation.make("todo/set", TodoArgs);
+const rejectTodo = Mutation.make("todo/reject", TodoArgs);
 
 const DDL = [
   `CREATE TABLE todos (id TEXT PRIMARY KEY, title TEXT)`,
@@ -102,7 +102,7 @@ const backendOver = Effect.fn("backendOver")(function* (db: D1Database) {
   return SqlBackend.make({
     executor,
     tables: { todos: { table: "todos" } },
-    mutators: new Map<string, Mutator.AnyMutator>([
+    mutators: new Map<string, Mutation.AnyMutator>([
       [setTodo.name, setTodo],
       [rejectTodo.name, rejectTodo],
     ]),

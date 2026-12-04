@@ -18,7 +18,7 @@ import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql/SqlClient";
-import { Mutator, Predicate } from "@thomasfosterau/legation";
+import { Mutation, Predicate } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as PgExecutor from "../../sql/PgExecutor.js";
 import * as Sql from "../../sql/Sql.js";
@@ -77,9 +77,9 @@ const counting = (
     ),
 });
 
-const setDone = Mutator.make("todo/done", Schema.Struct({ id: Schema.String }));
+const setDone = Mutation.make("todo/done", Schema.Struct({ id: Schema.String }));
 // Records the isolation level its own transaction runs at, as a `pgx_levels` row.
-const isolation = Mutator.make("isolation/record", Schema.Struct({}));
+const isolation = Mutation.make("isolation/record", Schema.Struct({}));
 
 const backendOver = (executor: SqlBackend.SqlExecutor) =>
   SqlBackend.make({
@@ -91,7 +91,7 @@ const backendOver = (executor: SqlBackend.SqlExecutor) =>
       big: { table: "pgx_big", versionColumn: "version", kinds: { rank: "integer" } },
       levels: { table: "pgx_levels" },
     },
-    mutators: Mutator.registry([
+    mutators: Mutation.registry([
       { mutator: setDone, local: () => Effect.void },
       { mutator: isolation, local: () => Effect.void },
     ]).mutators,

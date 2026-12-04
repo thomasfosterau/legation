@@ -25,7 +25,7 @@ import {
   Client,
   ClientStore,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Server,
   Transport,
@@ -44,8 +44,8 @@ const Product = Node.make("products", {
 });
 const nodes = Node.registry([Product]);
 
-const productSet = Mutator.make("product/set", Schema.Unknown);
-const mutations = Mutator.registry([
+const productSet = Mutation.make("product/set", Schema.Unknown);
+const mutations = Mutation.registry([
   {
     mutator: productSet,
     local: (args: { id: string }, writer) => writer.put("products", RowId.make(args.id), args),

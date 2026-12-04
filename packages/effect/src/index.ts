@@ -43,8 +43,6 @@ export * as Collection from "./Collection.js";
 export * as Query from "./Query.js";
 export * as Aggregate from "./Aggregate.js";
 export * as Mutation from "./Mutator.js";
-/** @deprecated The write concept is {@link Mutation} (ADR-0022). */
-export * as Mutator from "./Mutator.js";
 export * as CrudMutation from "./CrudMutation.js";
 
 // ─── Client ──────────────────────────────────────────────────────────────────

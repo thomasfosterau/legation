@@ -19,7 +19,7 @@ import {
   BackendError,
   Collection,
   MutationRejected,
-  Mutator,
+  Mutation,
   Predicate,
   Server,
 } from "@thomasfosterau/legation";
@@ -219,7 +219,7 @@ const makeMock = (options: { readonly transactional?: boolean } = {}): Mock => {
   };
 };
 
-const setTodo = Mutator.make("todo/set", Schema.Struct({ id: Schema.String }));
+const setTodo = Mutation.make("todo/set", Schema.Struct({ id: Schema.String }));
 const tables = { todos: { table: "todos", versionColumn: "version" } };
 
 const membership = (where: Predicate.Predicate) =>
@@ -540,11 +540,11 @@ describe.each([true, false])("SqlBackend applyMutations (transactional: %s)", (t
           return mock.executor.run(fragment);
         },
       };
-      const rejectTodo = Mutator.make("todo/reject", Schema.Struct({ id: Schema.String }));
+      const rejectTodo = Mutation.make("todo/reject", Schema.Struct({ id: Schema.String }));
       const backend = SqlBackend.make({
         executor,
         tables,
-        mutators: new Map<string, Mutator.AnyMutator>([
+        mutators: new Map<string, Mutation.AnyMutator>([
           [setTodo.name, setTodo],
           [rejectTodo.name, rejectTodo],
         ]),
@@ -797,7 +797,7 @@ const parkMutation = (mutationId: number) => ({
 });
 
 // A mutator whose handler parks on its first call (see `makeParkable`).
-const parkTodo = Mutator.make("todo/park", Schema.Struct({ id: Schema.String }));
+const parkTodo = Mutation.make("todo/park", Schema.Struct({ id: Schema.String }));
 
 /**
  * A backend whose `todo/park` handler counts, then parks on its first call
@@ -814,7 +814,7 @@ const makeParkable = (mock: Mock) =>
     const backend = SqlBackend.make({
       executor: mock.executor,
       tables,
-      mutators: new Map<string, Mutator.AnyMutator>([
+      mutators: new Map<string, Mutation.AnyMutator>([
         [setTodo.name, setTodo],
         [parkTodo.name, parkTodo],
       ]),
@@ -910,7 +910,7 @@ const observeOrder = (transactional: boolean) =>
     const backend = SqlBackend.make({
       executor: mock.executor,
       tables,
-      mutators: new Map<string, Mutator.AnyMutator>([[setTodo.name, setTodo]]),
+      mutators: new Map<string, Mutation.AnyMutator>([[setTodo.name, setTodo]]),
       handlers: {
         "todo/set": () =>
           Effect.sync(() => mock.ledgerOf("g", "c1")).pipe(
@@ -1118,12 +1118,12 @@ const rejection = (mutationId: number) => ({
  */
 describe("SqlBackend rejection memory over the mock ledger", () => {
   const rejectArgs = Schema.Struct({ id: Schema.String });
-  const rejectMutator = Mutator.make("todo/reject", rejectArgs);
+  const rejectMutator = Mutation.make("todo/reject", rejectArgs);
   const rejectingBackend = (mock: Mock) =>
     SqlBackend.make({
       executor: mock.executor,
       tables,
-      mutators: new Map<string, Mutator.AnyMutator>([
+      mutators: new Map<string, Mutation.AnyMutator>([
         [setTodo.name, setTodo],
         [rejectMutator.name, rejectMutator],
       ]),
@@ -1189,7 +1189,7 @@ describe("SqlBackend rejection memory over the mock ledger", () => {
       const backend = SqlBackend.make({
         executor,
         tables,
-        mutators: new Map<string, Mutator.AnyMutator>([
+        mutators: new Map<string, Mutation.AnyMutator>([
           [setTodo.name, setTodo],
           [rejectMutator.name, rejectMutator],
         ]),

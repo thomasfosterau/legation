@@ -20,7 +20,7 @@ import {
   Edge,
   FilterPolicy,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Predicate,
   Transport,
@@ -266,9 +266,9 @@ describe("Node identity attribute", () => {
 
 // ─── The bridge: Node-derived registry drives the existing engine ───────────
 
-const productSet = Mutator.make("product/set", Schema.Unknown);
-const reviewSet = Mutator.make("review/set", Schema.Unknown);
-const mutators = Mutator.registry([
+const productSet = Mutation.make("product/set", Schema.Unknown);
+const reviewSet = Mutation.make("review/set", Schema.Unknown);
+const mutators = Mutation.registry([
   {
     mutator: productSet,
     local: (args: { id: string }, writer) => writer.put("products", RowId.make(args.id), args),
@@ -320,9 +320,9 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
  * each node declares as its identity, so nothing in the journal, the backend
  * or the CVR ever sees an `id` field.
  */
-const authorSet = Mutator.make("author/set", Schema.Unknown);
-const postSet = Mutator.make("post/set", Schema.Unknown);
-const naturalKeyMutators = Mutator.registry([
+const authorSet = Mutation.make("author/set", Schema.Unknown);
+const postSet = Mutation.make("post/set", Schema.Unknown);
+const naturalKeyMutators = Mutation.registry([
   {
     mutator: authorSet,
     local: (args: { username: string }, writer) =>

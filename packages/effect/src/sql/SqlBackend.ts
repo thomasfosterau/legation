@@ -128,14 +128,14 @@ import {
   MutationRejected,
   Predicate,
   Problems,
-  type Mutator,
+  type Mutation,
 } from "../index.js";
 import { Hash, Protocol, Subset, UnknownMutator } from "../internal.js";
 import * as Sql from "./Sql.js";
 
 // Decode pushed args against the mutator's schema (untrusted input).
 const decodeArgs = (
-  definition: Mutator.AnyMutator,
+  definition: Mutation.AnyMutator,
   args: unknown,
   name: string
 ): Effect.Effect<unknown, BackendError> =>
@@ -356,7 +356,7 @@ export interface SqlBackendConfig {
   readonly executor: SqlExecutor;
   readonly tables: Readonly<Record<string, TableMapping>>;
   /** Mutator definitions, for decoding/validating pushed args. */
-  readonly mutators: ReadonlyMap<string, Mutator.AnyMutator>;
+  readonly mutators: ReadonlyMap<string, Mutation.AnyMutator>;
   readonly handlers: Readonly<Record<string, SqlHandler>>;
   /**
    * The SQL dialect. Defaults to SQLite (`Sql.sqlite`). A PostgreSQL app must pass

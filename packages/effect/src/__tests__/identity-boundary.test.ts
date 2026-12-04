@@ -32,7 +32,7 @@ import {
   ClientStore,
   Identity,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Transport,
 } from "../index.js";
@@ -46,8 +46,8 @@ const bodyOf = stringField("body");
 const Secret = Node.make("secrets", { attributes: { body: Schema.String } });
 const nodes = Node.registry([Secret]);
 
-const secretSet = Mutator.make("secret/set", Schema.Unknown);
-const mutations = Mutator.registry([
+const secretSet = Mutation.make("secret/set", Schema.Unknown);
+const mutations = Mutation.registry([
   {
     mutator: secretSet,
     local: (args: { id: string }, writer) => writer.put("secrets", RowId.make(args.id), args),

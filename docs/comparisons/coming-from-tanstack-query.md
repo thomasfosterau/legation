@@ -31,7 +31,7 @@ import {
   Aggregate,
   Authorization,
   Hydration,
-  Mutator,
+  Mutation,
   Predicate,
   Transport,
 } from "@thomasfosterau/legation";
@@ -139,11 +139,12 @@ counterpart is a no-op, so server data (which only ever enters via patches) neve
 contends with it.
 
 ```ts
-// A local-only "ui" collection: written by a mutator, never synced from the server.
-const pin = Mutator.make("ui/pin", Schema.Struct({ id: Schema.String, pinned: Schema.Boolean }));
-const mutators = Mutator.registry([
-  { mutator: pin, local: (args, writer) => writer.put("ui", args.id, args) },
-]);
+// A local-only "ui" collection: written by a mutation, never synced from the server.
+class Pin extends Mutation.Service<Pin>()("ui/pin", {
+  args: { id: Schema.String, pinned: Schema.Boolean },
+}) {
+  static readonly layer = this.toLayer((args) => Mutation.put("ui", args.id, args));
+}
 ```
 
 ## Optimistic updates + rollback

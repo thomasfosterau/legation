@@ -25,10 +25,15 @@ import {
   type TypedRow,
 } from "./ClientEngine.js";
 import * as Aggregate from "./Aggregate.js";
+import * as Client from "./Client.js";
+import * as ClientView from "./ClientView.js";
 import type { MutatorError, QueryError, StoreError } from "./Errors.js";
 import * as Hash from "./Hash.js";
 import * as AtomFamily from "./internal/AtomFamily.js";
 import * as MutationState from "./MutationState.js";
+import * as Mutator from "./Mutator.js";
+import * as Node from "./Node.js";
+import type * as Query from "./Query.js";
 import * as Subset from "./Subset.js";
 
 type Rows = ReadonlyArray<LocalRow>;
@@ -71,11 +76,26 @@ export type GroupedAggregateResult = AsyncResult.AsyncResult<
   StoreError | MutatorError | Cause.NoSuchElementError
 >;
 
-/** What to write to the mutation atom to run a mutator optimistically. */
-export interface MutationArg {
-  readonly mutator: string;
-  readonly args: unknown;
-}
+/**
+ * What to write to the mutation atom to run a mutator optimistically: an
+ * issued mutation (`Mutation.Service`'s `make`), or a name and its args.
+ */
+export type MutationArg =
+  | Mutator.AnyIssued
+  | {
+      readonly mutator: string;
+      readonly args: unknown;
+    };
+
+/** A read class's Atom value: its rows as an `AsyncResult`. */
+export type ServiceQueryResult<A> = AsyncResult.AsyncResult<
+  A,
+  ClientView.ClientViewError | Cause.NoSuchElementError
+>;
+
+/** The name and args a {@link MutationArg} journals. */
+const nameAndArgs = (arg: MutationArg): readonly [string, unknown] =>
+  Mutator.isIssued(arg) ? [arg.name, arg.args] : [arg.mutator, arg.args];
 
 /** The mutation-state map's Atom value: an `AsyncResult` of the current map. */
 export type MutationStatesResult = AsyncResult.AsyncResult<
@@ -108,7 +128,21 @@ export interface EngineAtoms {
     <A>(subset: Subset.TypedSubset<A>): Atom.Atom<TypedLiveQueryResult<A>>;
     (subset: Subset.Subset): Atom.Atom<LiveQueryResult>;
   };
-  /** The Atom for a named query's live results, stable per (name, args). */
+  /**
+   * The Atom for a read class's live rows (`Query.Service`), stable per
+   * (class, args). Observing registers the read's windows, as
+   * `Client.observe` does, through a Client over the engine and the graph
+   * given to {@link fromLayer}.
+   */
+  readonly query: <S extends Query.AnyService>(
+    query: S,
+    args: Query.ArgsOf<S>
+  ) => Atom.Atom<ServiceQueryResult<Query.SuccessOf<S>>>;
+  /**
+   * The Atom for a named query's live results, stable per (name, args).
+   *
+   * @deprecated Define a `Query.Service` and read it with {@link EngineAtoms.query}.
+   */
   readonly namedQuery: (name: string, args: unknown) => Atom.Atom<NamedQueryResult>;
   /**
    * The Atom for a subset's live aggregate value. Stable per
@@ -170,9 +204,7 @@ export interface EngineAtoms {
 /** Run a mutator and wait for its authoritative outcome. */
 const mutateWithAck = (arg: MutationArg) =>
   Effect.flatMap(ClientEngine, (engine) =>
-    engine
-      .mutateWithAck(arg.mutator, arg.args)
-      .pipe(Effect.flatMap((handle) => handle.acknowledged))
+    engine.mutateWithAck(...nameAndArgs(arg)).pipe(Effect.flatMap((handle) => handle.acknowledged))
   );
 
 /**
@@ -182,7 +214,11 @@ const mutateWithAck = (arg: MutationArg) =>
  * built on first use and released when the registry is disposed.
  */
 export const fromLayer = (
-  engineLayer: Layer.Layer<ClientEngine, never, AtomRegistry.AtomRegistry | Reactivity.Reactivity>
+  engineLayer: Layer.Layer<ClientEngine, never, AtomRegistry.AtomRegistry | Reactivity.Reactivity>,
+  options?: {
+    /** The node graph read classes are planned against; needed for a read with `include`. */
+    readonly nodes?: Node.NodeRegistry;
+  }
 ): EngineAtoms => {
   // Kept alive: a plain runtime atom closes the engine's scope when its last
   // atom unmounts, and the next mount builds a fresh engine.
@@ -204,6 +240,32 @@ export const fromLayer = (
   );
   const namedQuery = (name: string, args: unknown): Atom.Atom<NamedQueryResult> =>
     namedQueryFamily({ name, args });
+
+  // One Client per engine, so every read class shares its window ledger.
+  const nodes = options?.nodes ?? Node.registry([]);
+  const clients = new WeakMap<ClientEngine, Client.Client>();
+  const clientOf = (engine: ClientEngine): Client.Client => {
+    const existing = clients.get(engine);
+    if (existing !== undefined) return existing;
+    const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+    clients.set(engine, client);
+    return client;
+  };
+  const queryFamily = AtomFamily.keyed(
+    (entry: { readonly query: Query.AnyService; readonly args: unknown }) =>
+      `${entry.query.key}:${Hash.canonicalJson(entry.args)}`,
+    ({ query, args }): Atom.Atom<ServiceQueryResult<unknown>> =>
+      runtime.atom(
+        Stream.unwrap(
+          Effect.map(ClientEngine, (engine) =>
+            Stream.provideService(query["~rows"](args), Client.Client, clientOf(engine))
+          )
+        )
+      )
+  );
+  // SAFETY: the Atom holds the rows the class's own statics resolve.
+  const serviceQuery = ((service: Query.AnyService, args: unknown) =>
+    queryFamily({ query: service, args })) as EngineAtoms["query"];
 
   const aggregateFamily = AtomFamily.keyed(
     (query: { readonly subset: Subset.Subset; readonly agg: Aggregate.Aggregate }) =>
@@ -239,7 +301,7 @@ export const fromLayer = (
   // the call still running, so one caller's mutation cancels another's.
   const mutation = runtime.fn(
     (arg: MutationArg) =>
-      Effect.flatMap(ClientEngine, (engine) => engine.mutate(arg.mutator, arg.args)),
+      Effect.flatMap(ClientEngine, (engine) => engine.mutate(...nameAndArgs(arg))),
     { concurrent: true }
   );
 
@@ -267,6 +329,7 @@ export const fromLayer = (
   return {
     runtime,
     liveQuery,
+    query: serviceQuery,
     namedQuery,
     aggregate,
     aggregateGrouped,

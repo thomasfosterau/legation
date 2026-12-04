@@ -22,7 +22,7 @@ import {
   ClientStore,
   Identity,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Transport,
 } from "@thomasfosterau/legation";
@@ -43,8 +43,8 @@ import { Protocol } from "@thomasfosterau/legation/internal";
 const Note = Node.make("notes", { attributes: { body: Schema.String } });
 const nodes = Node.registry([Note]);
 const NoteArgs = Schema.Struct({ id: Schema.String, body: Schema.String });
-const noteSet = Mutator.make("note/set", NoteArgs);
-const mutations = Mutator.registry([
+const noteSet = Mutation.make("note/set", NoteArgs);
+const mutations = Mutation.registry([
   { mutator: noteSet, local: (args, writer) => writer.put("notes", args.id, args) },
 ]);
 

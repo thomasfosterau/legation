@@ -10,7 +10,7 @@ import {
   ClientStore,
   Identity,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -250,9 +250,9 @@ const incrementCounter = <E>(
 // The acknowledged-but-unpulled tail is durable in IndexedDB, so a
 // restart between a push acknowledgement and the next pull keeps the effect.
 describe("IndexedDbClientStore: the unpulled tail", () => {
-  const counterMutators = Mutator.registry([
+  const counterMutators = Mutation.registry([
     {
-      mutator: Mutator.make("counter/inc", Schema.Unknown),
+      mutator: Mutation.make("counter/inc", Schema.Unknown),
       local: (args, writer) => incrementCounter(writer, decodeIdentified(args).id),
     },
   ]);

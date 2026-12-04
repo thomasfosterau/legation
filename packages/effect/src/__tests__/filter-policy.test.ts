@@ -19,7 +19,7 @@ import {
   FilterDeclarationError,
   FilterPolicy,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Predicate,
   Query,
@@ -690,7 +690,7 @@ describe("FilterPolicy: on SyncServer", () => {
   it.effect("a declared subscription still syncs end to end", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const productSet = Mutator.make("product/set", Schema.Unknown);
+        const productSet = Mutation.make("product/set", Schema.Unknown);
         const backend = yield* MemoryBackend.make(
           MemoryBackend.validatedHandlers([
             MemoryBackend.handler(productSet, (args, writer) =>

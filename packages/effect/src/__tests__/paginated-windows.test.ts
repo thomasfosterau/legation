@@ -19,7 +19,7 @@ import {
   ClientStore,
   Edge,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Server,
   Transport,
@@ -39,9 +39,9 @@ const Review = Node.make("reviews", {
 });
 const nodes = Node.registry([Product, Review]);
 
-const productSet = Mutator.make("product/set", Schema.Unknown);
-const reviewSet = Mutator.make("review/set", Schema.Unknown);
-const mutations = Mutator.registry([
+const productSet = Mutation.make("product/set", Schema.Unknown);
+const reviewSet = Mutation.make("review/set", Schema.Unknown);
+const mutations = Mutation.registry([
   {
     mutator: productSet,
     local: (args: { id: string }, writer) => writer.put("products", RowId.make(args.id), args),

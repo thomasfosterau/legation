@@ -23,7 +23,7 @@ import * as Schema from "effect/Schema";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
-import { Backend, BackendError, MutationRejected, Mutator } from "@thomasfosterau/legation";
+import { Backend, BackendError, MutationRejected, Mutation } from "@thomasfosterau/legation";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { ClientGroupId, MutationId, RowId } from "../../Protocol.js";
 
@@ -102,8 +102,8 @@ const TodoArgs = Schema.Struct({ id: Schema.String, title: Schema.String });
 type Args = typeof TodoArgs.Type;
 const asArgs = Schema.decodeUnknownSync(TodoArgs);
 const mutatorNames = ["todo/set", "todo/park", "todo/observe", "todo/reject"] as const;
-const mutators = new Map<string, Mutator.AnyMutator>(
-  mutatorNames.map((name) => [name, Mutator.make(name, TodoArgs)])
+const mutators = new Map<string, Mutation.AnyMutator>(
+  mutatorNames.map((name) => [name, Mutation.make(name, TodoArgs)])
 );
 
 const mutation = (mutationId: number, mutator: string = "todo/set") => ({

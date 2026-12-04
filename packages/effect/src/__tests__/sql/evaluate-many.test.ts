@@ -12,7 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { BackendError, Mutator, Predicate } from "@thomasfosterau/legation";
+import { BackendError, Mutation, Predicate } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { defined } from "../defined.js";
@@ -66,7 +66,7 @@ const withBackend = <A, E>(
           projects: { table: "projects", kinds: { archived: "boolean" } },
           todos: { table: "todos", kinds: { project_id: "text", done: "boolean" } },
         },
-        mutators: Mutator.registry([]).mutators,
+        mutators: Mutation.registry([]).mutators,
         handlers: {},
       });
       return yield* use(backend, statements, sql);

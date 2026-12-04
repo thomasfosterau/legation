@@ -59,11 +59,12 @@ import {
   CLIENT_ID,
   type RemoveArgs,
   Todo,
-  allTodos,
+  AllTodos,
+  mutationLayer,
   mutations,
   nodes,
-  removeTodo,
-  setTodo,
+  RemoveTodo,
+  SetTodo,
 } from "./domain";
 import * as DurableBackend from "./durable";
 
@@ -109,8 +110,8 @@ export interface World {
  * pushed args (untrusted input) before applying them.
  */
 const backendHandlers = MemoryBackend.validatedHandlers([
-  MemoryBackend.handler(setTodo, (todo, writer) => writer.put("todos", todo.id, todo)),
-  MemoryBackend.handler(removeTodo, (args, writer) => writer.del("todos", args.id)),
+  MemoryBackend.handler(SetTodo.definition, (todo, writer) => writer.put("todos", todo.id, todo)),
+  MemoryBackend.handler(RemoveTodo.definition, (args, writer) => writer.del("todos", args.id)),
 ]);
 
 /** Public collection: read auth is allow-all (this demo has no identities). */
@@ -224,9 +225,9 @@ const rigLayer = Layer.effect(Rig)(
       // the sync loop itself (pull on poke, push + pull on reconnect),
       // flushing any journal left over from a previous offline session.
       syncLoop: { pushDebounce: "300 millis", pullInterval: "15 seconds" },
-    });
+    }).pipe(Effect.provide(mutationLayer));
     // Pin the list beyond any one observer, so the tab keeps syncing it.
-    yield* client.subscribe(allTodos).pipe(Effect.orDie);
+    yield* client.subscribe(AllTodos, {}).pipe(Effect.orDie);
 
     // Authoritative writes from a "remote" client share the backend; their
     // mutation ids must stay gap-free per client, so they continue from the

@@ -19,6 +19,7 @@ import {
   Client,
   ClientStore,
   Hydration,
+  type Query,
   type StoreError,
   type Transport,
 } from "@thomasfosterau/legation";
@@ -38,7 +39,7 @@ export interface ClientRuntimeOptions extends Omit<Client.MakeOptions, "store" |
   /** The page's SSR snapshot, hydrated into an empty store before the Client boots. */
   readonly snapshot?: Hydration.Snapshot;
   /** Reads to pin for the runtime's lifetime (the app shell's working set). */
-  readonly subscribe?: ReadonlyArray<Parameters<Client.Client["subscribe"]>[0]>;
+  readonly subscribe?: ReadonlyArray<Query.Read | string>;
 }
 
 const hydrated = (

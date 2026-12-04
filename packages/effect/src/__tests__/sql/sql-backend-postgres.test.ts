@@ -28,7 +28,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
-import { Backend, BackendError, MutationRejected, Mutator } from "@thomasfosterau/legation";
+import { Backend, BackendError, MutationRejected, Mutation } from "@thomasfosterau/legation";
 import * as PgExecutor from "../../sql/PgExecutor.js";
 import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
@@ -105,8 +105,8 @@ const executorOver = PgExecutor.make;
 const TodoArgs = Schema.Struct({ id: Schema.String, title: Schema.String });
 type Args = typeof TodoArgs.Type;
 const asArgs = Schema.decodeUnknownSync(TodoArgs);
-const setTodo = Mutator.make("todo/set", TodoArgs);
-const parkTodo = Mutator.make("todo/park", TodoArgs);
+const setTodo = Mutation.make("todo/set", TodoArgs);
+const parkTodo = Mutation.make("todo/park", TodoArgs);
 
 const mutation = (mutationId: number, mutator: string) => ({
   clientId: CLIENT,
@@ -262,7 +262,7 @@ describePostgres("SqlBackend on PostgreSQL: overlapping calls", () => {
           const backend = SqlBackend.make({
             executor: executorOver(sql),
             tables: { todos: { table: "todos" } },
-            mutators: new Map<string, Mutator.AnyMutator>([
+            mutators: new Map<string, Mutation.AnyMutator>([
               [setTodo.name, setTodo],
               [parkTodo.name, parkTodo],
             ]),
@@ -371,7 +371,7 @@ describePostgres("SqlBackend on PostgreSQL: transactional: false bump", () => {
           const backend = SqlBackend.make({
             executor: { ...executorOver(sql), transactional: false },
             tables: { todos: { table: "todos" } },
-            mutators: new Map<string, Mutator.AnyMutator>([[setTodo.name, setTodo]]),
+            mutators: new Map<string, Mutation.AnyMutator>([[setTodo.name, setTodo]]),
             handlers: { "todo/set": (raw, tx) => applyWrite(tx, asArgs(raw)) },
             dialect: Sql.postgres,
           });
@@ -399,7 +399,7 @@ const GROUP_X = ClientGroupId.make("gx");
 const GROUP_Y = ClientGroupId.make("gy");
 
 const incrementArgs = Schema.Struct({ id: Schema.String });
-const incrementCounter = Mutator.make("counter/increment", incrementArgs);
+const incrementCounter = Mutation.make("counter/increment", incrementArgs);
 
 /** One increment of the `counter` row by one client of one group; `id` names its effect row. */
 const incrementMutation = (clientId: string, id: string) => ({
@@ -436,7 +436,7 @@ describePostgres("SqlBackend on PostgreSQL: serialisable isolation across client
           const backend = SqlBackend.make({
             executor: executorOver(sql),
             tables: { todos: { table: "todos" } },
-            mutators: new Map<string, Mutator.AnyMutator>([
+            mutators: new Map<string, Mutation.AnyMutator>([
               [incrementCounter.name, incrementCounter],
             ]),
             handlers: {
@@ -519,7 +519,7 @@ describePostgres("SqlBackend on PostgreSQL: a nested transaction", () => {
           const backend = SqlBackend.make({
             executor: executorOver(sql),
             tables: { todos: { table: "todos" } },
-            mutators: new Map<string, Mutator.AnyMutator>([[setTodo.name, setTodo]]),
+            mutators: new Map<string, Mutation.AnyMutator>([[setTodo.name, setTodo]]),
             handlers: { "todo/set": (raw, tx) => applyWrite(tx, asArgs(raw)) },
             dialect: Sql.postgres,
           });
@@ -583,7 +583,7 @@ describePostgres("SqlBackend on PostgreSQL: rejection memory", () => {
           const backend = SqlBackend.make({
             executor: executorOver(sql),
             tables: { todos: { table: "todos" } },
-            mutators: new Map<string, Mutator.AnyMutator>([
+            mutators: new Map<string, Mutation.AnyMutator>([
               [setTodo.name, setTodo],
               [parkTodo.name, parkTodo],
             ]),
@@ -668,7 +668,7 @@ describePostgres("SqlBackend on PostgreSQL: rejection memory", () => {
           const backend = SqlBackend.make({
             executor: executorOver(sql),
             tables: { todos: { table: "todos" } },
-            mutators: new Map<string, Mutator.AnyMutator>([
+            mutators: new Map<string, Mutation.AnyMutator>([
               [setTodo.name, setTodo],
               [parkTodo.name, parkTodo],
             ]),
@@ -710,7 +710,7 @@ describePostgres("SqlBackend on PostgreSQL: rejection memory", () => {
             const backend = SqlBackend.make({
               executor: executorOver(sql),
               tables: { todos: { table: "todos" } },
-              mutators: new Map<string, Mutator.AnyMutator>([[setTodo.name, setTodo]]),
+              mutators: new Map<string, Mutation.AnyMutator>([[setTodo.name, setTodo]]),
               handlers: { "todo/set": (raw, tx) => applyWrite(tx, asArgs(raw)) },
               dialect: Sql.postgres,
             });
@@ -768,7 +768,7 @@ describePostgres("SqlBackend.ledgerMigrations on PostgreSQL", () => {
               const backend = SqlBackend.make({
                 executor: executorOver(sql),
                 tables: { todos: { table: "todos" } },
-                mutators: new Map<string, Mutator.AnyMutator>([[setTodo.name, setTodo]]),
+                mutators: new Map<string, Mutation.AnyMutator>([[setTodo.name, setTodo]]),
                 handlers: { "todo/set": (raw, tx) => applyWrite(tx, asArgs(raw)) },
                 dialect: Sql.postgres,
               });

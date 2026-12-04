@@ -8,11 +8,11 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { Authorization, type Backend, MemoryBackend, Mutator, Predicate } from "../index.js";
+import { Authorization, type Backend, MemoryBackend, Mutation, Predicate } from "../index.js";
 import { Subset, SyncServer } from "../internal.js";
 import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
 
-const put = Mutator.make("row/put", Schema.Unknown);
+const put = Mutation.make("row/put", Schema.Unknown);
 const decodeRowRef = Schema.decodeUnknownSync(
   Schema.Struct({ collection: Schema.String, id: Schema.String })
 );
