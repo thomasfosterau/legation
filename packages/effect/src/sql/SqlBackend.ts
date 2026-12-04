@@ -111,6 +111,7 @@
 
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
@@ -282,6 +283,20 @@ export interface TableMapping {
    */
   readonly tombstone?: Predicate.Predicate;
 }
+
+/**
+ * The row fields a predicate reads: an `Exists` reads its `localField` (its
+ * `where` reads another collection).
+ */
+const rowFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string> =
+  Match.type<Predicate.Predicate>().pipe(
+    Match.tag("True", () => []),
+    Match.tag("Compare", "In", "NotIn", "IsNull", "InSet", (node) => [node.field]),
+    Match.tag("And", "Or", (node) => node.predicates.flatMap(rowFieldsOf)),
+    Match.tag("Not", (node) => rowFieldsOf(node.predicate)),
+    Match.tag("Exists", (node) => [node.localField]),
+    Match.exhaustive
+  );
 
 /**
  * Derive a `TableMapping` from a `Collection`: column kinds come from its
@@ -542,16 +557,24 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // as `Predicate.existsValues` does for MemoryBackend (ADR-0028 rule (b)):
   // NULL equals nothing, so it must not make `Not(Exists)` unknown. A
   // tombstoned foreign row is excluded the same way: a soft-deleted row
-  // never satisfies a correlation.
+  // never satisfies a correlation. `Predicate.resolveExists` hands this a
+  // node whose `where` is already resolved, so a nested `Exists` reads its
+  // own mapping here too and never reaches `Sql.compileExists`.
   const resolveExistsNode = (
     node: Predicate.ExistsNode
   ): Effect.Effect<ReadonlyArray<Predicate.Literal>, BackendError> => {
     const mapping = config.tables[node.collection];
     if (mapping === undefined) return Effect.succeed([]);
     const where = Sql.compileWhere(node.where, dialect, { kinds: mapping.kinds, foreignKinds });
+    // The tombstone is tested on the rows read back, so its columns are
+    // selected beside the foreign field.
+    const columns = Arr.dedupe([
+      node.foreignField,
+      ...(mapping.tombstone === undefined ? [] : rowFieldsOf(mapping.tombstone)),
+    ]).map(q);
     return executor
       .query({
-        text: `SELECT DISTINCT ${q(node.foreignField)} FROM ${q(readTableOf(mapping))} WHERE ${where.text}`,
+        text: `SELECT DISTINCT ${columns.join(", ")} FROM ${q(readTableOf(mapping))} WHERE ${where.text}`,
         params: where.params,
       })
       .pipe(
@@ -564,7 +587,9 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             // (ADR-0028); the values only feed an `In` over that field.
             return Predicate.isNullish(value) ? [] : [value as Predicate.Literal];
           })
-        )
+        ),
+        // Several tombstone columns can repeat a foreign value.
+        Effect.map(Arr.dedupe)
       );
   };
 

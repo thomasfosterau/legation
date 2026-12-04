@@ -479,6 +479,10 @@ export const test = (predicate: Predicate, row: unknown): boolean =>
  * to materialize the matching `foreignField` values from the related
  * collection. Backends call this before evaluation, turning a correlated join
  * into a flat, locally-evaluable predicate (an allow-set).
+ *
+ * A nested `Exists` (one inside another's `where`) is resolved first, innermost
+ * out, so `resolve` always receives a node whose `where` holds no `Exists` and
+ * every level reads its own collection through the backend (ADR-0028 §3).
  */
 export const resolveExists = <E, R>(
   predicate: Predicate,
@@ -486,7 +490,10 @@ export const resolveExists = <E, R>(
 ): Effect.Effect<Predicate, E, R> =>
   Match.value(predicate).pipe(
     Match.tag("Exists", (node) =>
-      resolve(node).pipe(Effect.map((values) => isIn(node.localField, values)))
+      resolveExists(node.where, resolve).pipe(
+        Effect.flatMap((where) => resolve({ ...node, where })),
+        Effect.map((values) => isIn(node.localField, values))
+      )
     ),
     Match.tag("And", (node) =>
       Effect.forEach(node.predicates, (p) => resolveExists(p, resolve), {
@@ -509,6 +516,8 @@ export const resolveExists = <E, R>(
  * The distinct `foreignField` values among rows matching an Exists `where`.
  * NULL and absent values are left out: NULL equals nothing, so a related row
  * without the field can never satisfy the correlation (ADR-0028 rule (b)).
+ * Pass the node {@link resolveExists} hands its resolver: an `Exists` left in
+ * `where` would evaluate as `Some(true)` and match every row.
  */
 export const existsValues = (node: ExistsNode, rows: Iterable<unknown>): ReadonlyArray<Literal> => {
   const values = new Set<Literal>();

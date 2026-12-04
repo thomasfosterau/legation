@@ -1,7 +1,8 @@
 # ADR-0028: One filter grammar; Postgres-normative three-valued semantics
 
 Date: 2026-09-02
-Status: Accepted (issue #151; amends ADR-0026 in part)
+Status: Accepted (issue #151; amends ADR-0026 in part). Amended 2026-12-04:
+nested `Exists` (issue #854)
 
 ## Context
 
@@ -171,6 +172,17 @@ read: an empty `In` is `Some(false)` and an empty `NotIn` is `Some(true)`
 even when the field is `None`. Postgres agrees, because the compilers
 render an empty list as `1 = 0` / `1 = 1` (section 6), which is definite on
 a NULL row; the differential harness (#153) pins the order (#155).
+
+**Nested `Exists`.** An `Exists` may appear inside another's `where`, to any
+depth. `resolveExists` resolves it innermost first, so every level is an `In`
+over an allow-set by the time its parent is read. Each level reads its own
+collection through the backend, exactly as a top-level `Exists` does: through
+the mapping's relation (`readRelation ?? table`), without tombstoned rows, and
+with NULL foreign values left out of the allow-set (rule (b)). The rules of
+this section then hold at every level, so `Not` inside a nested `where` is
+three-valued like anywhere else. `BackendContract` rule 16 checks it; a
+backend that does not support `Exists` refuses the subset rather than
+answering differently.
 
 Comparison of same-typed operands: numbers numerically, text by code point
 (rule c), booleans with `false < true`. Postgres orders booleans; JS `<` and
