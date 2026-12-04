@@ -369,7 +369,7 @@ const EntryRow = (h: H, model: Model, entry: Entry) =>
   );
 
 const EntryDetail = (h: H, model: Model, entry: Entry) => {
-  const caused = Arr.filter(model.entries, (other) => other.cause === entry.seq);
+  const chain = ActivityLog.chain(model.entries, entry.seq);
   return h.section
     .class("entry")
     .attr("aria-label", `Entry #${entry.seq}`)
@@ -385,17 +385,23 @@ const EntryDetail = (h: H, model: Model, entry: Entry) => {
               .on("click", OverlayMessage.SelectedEntry({ seq: entry.cause }))
               .children(`#${entry.cause}`)
           ),
-      Arr.isReadonlyArrayEmpty(caused)
+      chain.length <= 1
         ? null
-        : h.p.children(
-            "Led to ",
-            ...Arr.map(caused, (other) =>
-              h.button
-                .class("link")
-                .on("click", OverlayMessage.SelectedEntry({ seq: other.seq }))
-                .children(`#${other.seq} ${other._tag}`)
-            )
-          ),
+        : h.ol
+            .class("chain")
+            .attr("aria-label", "Chain")
+            .children(
+              ...Arr.map(chain, (other) =>
+                h.li.children(
+                  other.seq === entry.seq
+                    ? h.strong.attr("aria-current", "true").children(`#${other.seq} ${other._tag}`)
+                    : h.button
+                        .class("link")
+                        .on("click", OverlayMessage.SelectedEntry({ seq: other.seq }))
+                        .children(`#${other.seq} ${other._tag}`)
+                )
+              )
+            ),
       h.pre.children(Option.getOrElse(toJson(entry), () => ""))
     );
 };

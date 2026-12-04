@@ -161,7 +161,7 @@ describe("OverlayView", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.effect("an entry's detail links to its cause and to what it led to", () =>
+  it.effect("an entry's detail links to its cause and lists its chain", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(OverlayView.Overlay, {
         core,
@@ -169,9 +169,12 @@ describe("OverlayView", () => {
       });
       s.subscription("legation/activity", recorded(journaled(1)))
         .subscription("legation/activity", recorded(pulled(2, "todos", 1)))
+        .subscription("legation/activity", recorded(pulled(3, "lists")))
         .click(HtmlLocator.role("button", { name: /^#1\s*MutationJournaled/ }))
         .expect(button("#2 PullCompleted"))
-        .toExist();
+        .toExist()
+        .expect(button("#3 PullCompleted"))
+        .toBeAbsent();
       s.click(button("#2 PullCompleted"))
         .expect(HtmlLocator.role("region", { name: "Entry #2" }))
         .toExist()

@@ -89,7 +89,9 @@ closed, the launcher counts the failures recorded since.
 
 The timeline lists the activity log newest first, filtered by kind (mutations,
 sync, reads, failures) or collection. Opening an entry shows its fields, the
-entry that caused it and the entries it led to.
+entry that caused it and its chain (`ActivityLog.chain`): for a mutation, its
+journal entry, the push that sent it, the acknowledgement or rejection, and the
+pull that confirmed it, with what each of those caused.
 
 Over a mirror, in the worker that hosts the engine and in the tab:
 

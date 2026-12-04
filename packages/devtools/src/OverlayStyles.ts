@@ -46,6 +46,7 @@ select, input { border: 1px solid var(--line); background: var(--bg); border-rad
 .entry h3 { font-size: 13px; margin: 0 0 4px; }
 .entry p { margin: 2px 0; }
 .entry pre { font-family: var(--mono); font-size: 12px; background: var(--hover); padding: 6px; border-radius: 6px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chain { margin: 4px 0; padding-left: 1.6em; font-family: var(--mono); font-size: 12px; }
 .link { border: 0; padding: 0 2px; color: var(--accent); text-decoration: underline; background: none; }
 .note { color: var(--muted); }
 .actions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
