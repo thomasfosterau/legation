@@ -1,5 +1,74 @@
 # @thomasfosterau/legation-svelte
 
+## 0.4.0
+
+### Minor Changes
+
+- f6b0042: The `effect` peer floor rises to `^4.2.0`, to match `@thomasfosterau/legation`, whose Effect UI modules need it.
+- 0927918: Paged reads can be defined as classes shaped like Effect UI's `Query.InfiniteService`. `Query.InfiniteService<Self>()(name, { args, read, pageSize })` is a read class whose success is its pages: `get`, `changes` and `peek` return the window's rows split by `pageSize`, `loadMore(args)` widens the window by a page and resolves with `{ pages, hasMore }`, `reset(args)` collapses it, and `items(pages)` flattens them. Every call at the same args on one Client shares the page count. `changesWithMore(args)` streams `{ items, pages, more }`, where `Query.More` is `End`, `Available`, `Loading` or `Failed { error }`.
+
+  In `@thomasfosterau/legation-svelte`, `useQuery(Def, () => args)` of an infinite class returns `{ items, pages, more }` with `loadMore` and `reset`, and `useQueryMany(Def, () => argsList)` reads one class at many args as keyed results `{ args, result }` with `get(args)`, as Effect UI's `queryMany` entry does. The hooks' `More` is now `Query.More`.
+
+- 8e66e67: Report diagnostics through a `Problems` sink shaped like Effect UI's `Query.Problems`.
+
+  - New `Problems` module (on the root entry and the `./Problems` subpath): `Problems.Any` (`{ _tag, message }`), the `Problems.Problems` reference (`(problem) => void`, defaulting to `console.warn(problem.message)`), `Problems.report`, `Problems.layer(sink)` and `Problems.layerLog`, which logs each problem at `Warning`.
+  - Developer-actionable warnings that were log lines are now problems: `Problems.RelatedWithoutRegistry` (engine host), `Problems.RejectionContradicted` (client engine), `Problems.PullViewUnsettled` (sync server), `SqlBackend.InexactJsonNumber`, `ElectedHost.LocksUnavailable`, `HttpCacheInvalidation.CacheTagBudgetExceeded` and the Svelte `SnapshotNotTaken`. Apps that read them from the log provide `Problems.layerLog`.
+  - `SqlBackend.InexactJsonNumber` is now a problem class (`Schema.TaggedClass`) rather than a tagged error, and its `message` is a getter.
+  - An engine host given two request handlers of one kind reports `Problems.DuplicateName`; the later handler still wins.
+  - The Svelte client reports `SnapshotNotTaken` when the host never answers the snapshot within `hydrateTimeout`, as well as when the offer fails.
+
+- e82e933: `PgExecutor` starts each push's transaction with `BEGIN ISOLATION LEVEL SERIALIZABLE`, through effect's `SqlClient.BeginTransaction`, instead of following `BEGIN` with `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`: one round trip fewer per push (two through Hyperdrive or a pooler).
+
+  - `SqlExecutor` has a new optional `serializableTransaction`. When the dialect has a `serializable` statement (`Sql.postgres`), `SqlBackend` runs each push in it if the executor provides one, and otherwise falls back to `transaction` with the statement first, as before. A wrapper that overrides `transaction` should override `serializableTransaction` too, or drop it.
+  - `PgExecutor` refuses a push nested in a transaction of the same client with a `BackendError` rather than running it as a savepoint at the outer transaction's level, so a nested push still fails as it did.
+  - `PgExecutor.Client` now picks `transactionService` as well as `unsafe` and `withTransaction`. Every `effect/sql` client has it.
+  - The `effect` peer floor rises from `^4.0.0` to `^4.0.6`, the first release with `SqlClient.BeginTransaction`.
+
+- d950c7b: Reads and writes can be defined as classes shaped like Effect UI's. `Query.Service<Self>()(name, { args, read })` names a read with typed args: its statics `get`, `changes` (an `AsyncResult` stream), `peek`, `prefetch` and `invalidate` match Effect UI's `Query.Service`, and `answer`, `changesWithCompleteness`, `subscribe`, `unsubscribe` and `total` extend them; `success` decodes the rows and `idleTimeToLive` holds its windows. `Mutation.Service<Self>()(name, { args, error })` defines a write as Effect UI's `Command.Service` does: `toLayer` attaches the optimistic body (written with `Mutation.put`, `del` and `get`), `make(args)` issues it, and `Mutation.afterRefetch(budget)` holds `Client.mutate`'s success until the pull that covers it lands. `.definition` is the plain record the server's handlers take.
+
+  `Client.query`, `observe`, `answer`, `observeAnswers`, `subscribe` and `unsubscribe` take a read class with its args, and `mutate`, `mutateWithAck` and `beginFormMutation` an issued mutation; their `(name, args)` forms are deprecated. `Client.make` and `Client.connect` take the classes as `mutations`, reading each body from context (`Mutation.registryFrom` builds a registry from them). `EngineAtoms` gains `query(Def, args)`, and its mutation atoms take an issued mutation. In `@thomasfosterau/legation-svelte`, `useQuery(Def, () => args)` and `useAnswer` take a read class, `useMutation(Def)` and `useMutationWithAck(Def)` return a call with `isRunning`, and `useMutationState(Def)` scopes to one class; `useNamedQuery` and the no-argument mutation hooks are deprecated.
+
+  Breaking: the deprecated `Mutator` alias is gone from the root entry; use `Mutation`.
+
+- c956bc5: Align the live hooks with Effect UI's component queries. `useConnection` gains `more` (shaped like Effect UI's `Query.More`: `Available`, `Loading`, `End`, or `Failed` with the `error`), `items` and `pages`; a failed `loadMore` keeps the held pages and the next `loadMore` or `reset` clears it, and a window holding exactly the total a pull reported is at its `End` without an extra empty page. `hasMore` and `loading` stay as derived getters. `loadMore` now widens a read with `include`, and one over a connected Client, which it previously left at the first page. The live hooks take `dropPrevious` (show a waiting `Initial` rather than the previous rows while new inputs load) and `debounce` (a `Duration.Input` to wait after an input change before subscribing). `createClient` passes `idleTimeToLive` to a connected Client.
+
+### Patch Changes
+
+- 92c8528: `useConnection` now holds a subscription for its current window when it pages a plain (non-include) read, so a pull keeps the rows of every page it has loaded. Before, the window was observed locally but never subscribed, and a pull could drop the widened rows.
+- 3814a72: Hydration can check snapshot rows against the client's collections. `Hydration.hydrate`, `hydrateIfEmpty`, `hydrateUnpulled` and `makeGate` take an optional `{ collections }` (`Hydration.HydrateOptions`). Given it, every row is decoded with its collection's row codec before anything is written. A row that fails, or whose collection the client does not declare, fails the whole hydrate as a `StoreError` naming the collection, the row id and the failing paths, never the value. An engine host checks with its `registry` (or `nodes.collections`), and the SvelteKit `clientRuntime` with its `nodes.collections`.
+- 50f0d0b: `Query.InfiniteService` widens and resets its window in place over an engine-backed view, instead of opening a new observation on each load more. It shares this paging with `useConnection` through the new internal `Paging` module (`@thomasfosterau/legation/internal`). A read with `include`, or a mirror-backed view, still resubscribes at each new page count. A failed widen in place now falls back to the pages held before it and reports the failure, as a resubscribing one does.
+- Updated dependencies [d7a527d]
+- Updated dependencies [472b26f]
+- Updated dependencies [4548832]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [448f562]
+- Updated dependencies [f6b0042]
+- Updated dependencies [02eac96]
+- Updated dependencies [d0f6bb6]
+- Updated dependencies [60422ea]
+- Updated dependencies [f1fa963]
+- Updated dependencies [3814a72]
+- Updated dependencies [0927918]
+- Updated dependencies [ae87b30]
+- Updated dependencies [b6a0249]
+- Updated dependencies [8e66e67]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [02eac96]
+- Updated dependencies [38a941f]
+- Updated dependencies [02eac96]
+- Updated dependencies [e82e933]
+- Updated dependencies [d950c7b]
+- Updated dependencies [50f0d0b]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [c956bc5]
+- Updated dependencies [33cf396]
+- Updated dependencies [f47b247]
+  - @thomasfosterau/legation@0.8.0
+
 ## 0.3.0
 
 ### Minor Changes

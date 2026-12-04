@@ -1,5 +1,97 @@
 # @thomasfosterau/legation-devtools
 
+## 0.3.0
+
+### Minor Changes
+
+- d7a527d: Follow an activity entry's chain.
+
+  - `ActivityLog.chain(entries, seq)` returns the chain an entry belongs to, oldest first: what caused it, what it caused, and each mutation it is about with its journal entry, the push that sent it, its acknowledgement or rejection, and the pull that confirmed it, with what each of those caused. Other mutations' entries are left out.
+  - A `PullCompleted` entry names the pushed mutations it confirmed (`confirmed`), taking them out of the overlay, and the rows a mutation reveals when it is journaled are caused by its `MutationJournaled` entry.
+  - The overlay lists the selected entry's chain, each entry a link, and links the rows an entry names to a new Rows tab.
+  - `DevtoolsCore.rows(collection)` lists a collection's rows as reads see them and as the server last confirmed them, as JSON text. Pass `collections` to `Devtools.make` (or to `hostRequests`, whose third argument is now an options object with `log` and `collections`, over a mirror) to decode each value by its collection's Schema, so a `Schema.Redacted` field shows its placeholder. The Rows tab marks the pending mutations still on each row.
+
+- 472b26f: Add `ActivityLog`, an opt-in log of sync activity for devtools, shaped like Effect UI's `MessageLog`.
+
+  - Provide `ActivityLog.layerMemory()` (or `ActivityLog.layer(...sinks)`) where the engine is made. The engine records its events, revealed rows and terminal sync failures. The Client records its window ledger (`ReadRegistered`, `ReadHeld`, `ReadReleased`), and `Problems.report` records each problem. Without a log nothing is built.
+  - Each entry has a `seq` shared by every sink, an `at` time and, where one exists, the `cause` it ran under: a push's acknowledgements and completion point to its `PushStarted`, which names its `trigger` and `mutationIds`; a pull's entries point to its `PullStarted`, and a pull a poke started points to the `PokeReceived`.
+  - `ActivityLog.Entry` and `ActivityLog.Frame` are Schemas for sending entries to a devtools process. Entries carry ids, never row values or mutation args.
+  - `Devtools.make` / `fromMirror` take `log` and expose `activity`, the log's held entries then each new one. `Devtools.hostRequests` takes the host's log to serve it over a mirror, and the Svelte panel lists it.
+
+- e239946: Add tools for coding agents, modelled on Effect UI's devtools MCP server.
+
+  - New package `@thomasfosterau/legation-devtools-node`: `DevtoolsServer`, an MCP server on `127.0.0.1:4775` that also receives `ActivityLog` sessions, and `DevtoolsVite.plugin()`, which starts it in `vite dev` and tells the page where it is. It peers `@effect/platform-node`.
+  - `Agent.layer(core, options)` answers the server's live reads from the page and registers the same tools over WebMCP, prefixed `legation_` and marked `debugging`.
+  - Read tools: `list_sessions`, `list_entries`, `get_entry`, `get_chain`, `list_mutations`, `list_reads`, `get_rows`, `list_problems`, `wait`. The action tools (`force_pull`, `force_push`, `set_offline`, `mutate`) are served only with `actions: true`. Rows and args are decoded through the app's Schemas, so `Redacted` fields stay hidden.
+  - `DevtoolsCore` gains `storedRows(collection)` (a collection's confirmed rows as stored) and `mutate(mutator, args)`, also served over a mirror by `Devtools.hostRequests`. A new `./internal` entry holds the seams the server is built from.
+
+- 28ba360: Add `Overlay`, an in-page devtools overlay built with Effect UI (`effect/ui`), like `@effect/ui-devtools`, and retire the Svelte panel.
+
+  - `Overlay.mount(core, options)` adds a launcher to a corner of the page, in an iframe of its own so the page's styles never reach it, for the scope's lifetime. `Overlay.layer(options)` builds the core over the `ClientEngine` and `ClientStore` in context, reading the `ActivityLog.MemoryLog` when one is provided. Both are also on the `./Overlay` subpath.
+  - The panel has four tabs: the activity timeline (filter by kind or collection, follow the latest entry, and open an entry to follow its cause and what it led to), the journal, subscriptions and collections, and the actions. Clearing the store asks for a confirm.
+  - The launcher counts failures recorded while the panel is closed. The panel remembers whether it was open and which corner it was in. `exclude` hides entries by tag or collection, and `size` bounds the timeline.
+  - **Breaking:** the `./svelte` entry (`DevtoolsPanel`) and the optional `svelte` peer are removed. Mount the overlay instead: it works in any framework.
+
+- 448f562: Add devtools sessions for headless clients and the sync server, as Effect UI's `DevToolsHeadless.layer`.
+
+  - `SyncServer` records to the `ActivityLog` provided where it is made: `PushReceived`, `PushHandled` (each mutation applied, rejected or skipped), `PullServed` (cookie from and to, rows patched, CVR size), `PokeSent`, `ClientGroupCreated` and `RequestFailed`, each naming its client group and never row values, mutation args or credentials. A request's entries go to the server's log even over an in-process transport.
+  - A client engine's log starts with `EngineStarted` (client group and client), and `PushStarted` names its `clientId`.
+  - The wire to a devtools process is now version 2 and session-aware: `ActivityLog.Wire` is a `Hello` (version, session, host) then `Frame`s (`{ session, entry }`), replacing `{ version, entry }`, with `decodeWire` / `encodeWire`.
+  - `ActivityLog.socket`, `layerSocket` and `layerHeadless` stream a session to a devtools server (`DEFAULT_SERVER`, port 4775), replaying the newest frames and the session's start on each reconnection.
+  - `Sessions` (`@thomasfosterau/legation-devtools/Sessions`) holds the sessions a devtools server receives and links a client's push to the server entries that handled it.
+
+- f6b0042: The `effect` peer floor rises to `^4.2.0`, to match `@thomasfosterau/legation`, whose Effect UI modules need it.
+- ae87b30: Show a Client's live reads in the devtools.
+
+  - `Client.ledger` streams the Client's window ledger now and on every change: each read it registers, with its observers and pins, its windows and whether each is pulled, the entry that covers it, and when a released read's idle time to live ends. It never carries rows.
+  - `DevtoolsOptions.client` feeds the new `DevtoolsCore.reads`, and the overlay's Reads tab lists those reads by collection, with "Show active", a find field and each read's lifecycle from the activity log.
+
+- 80707f0: Show a row as it was at an activity entry.
+
+  - `DevtoolsCore.rowsAt(rows)` reads the named rows' values now, confirmed and as reads see them, decoded like `rows`. It is served over a mirror by `hostRequests`.
+  - The overlay keeps the values of the rows each pull or reveal names, as the entry arrives and for as long as the entry stays in the timeline. An entry's detail shows them with the fields that changed since the last kept entry, and a row opened in the Rows tab lists its kept values.
+
+- e82e933: `PgExecutor` starts each push's transaction with `BEGIN ISOLATION LEVEL SERIALIZABLE`, through effect's `SqlClient.BeginTransaction`, instead of following `BEGIN` with `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`: one round trip fewer per push (two through Hyperdrive or a pooler).
+
+  - `SqlExecutor` has a new optional `serializableTransaction`. When the dialect has a `serializable` statement (`Sql.postgres`), `SqlBackend` runs each push in it if the executor provides one, and otherwise falls back to `transaction` with the statement first, as before. A wrapper that overrides `transaction` should override `serializableTransaction` too, or drop it.
+  - `PgExecutor` refuses a push nested in a transaction of the same client with a `BackendError` rather than running it as a savepoint at the outer transaction's level, so a nested push still fails as it did.
+  - `PgExecutor.Client` now picks `transactionService` as well as `unsafe` and `withTransaction`. Every `effect/sql` client has it.
+  - The `effect` peer floor rises from `^4.0.0` to `^4.0.6`, the first release with `SqlClient.BeginTransaction`.
+
+### Patch Changes
+
+- Updated dependencies [d7a527d]
+- Updated dependencies [472b26f]
+- Updated dependencies [4548832]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [448f562]
+- Updated dependencies [f6b0042]
+- Updated dependencies [02eac96]
+- Updated dependencies [d0f6bb6]
+- Updated dependencies [60422ea]
+- Updated dependencies [f1fa963]
+- Updated dependencies [3814a72]
+- Updated dependencies [0927918]
+- Updated dependencies [ae87b30]
+- Updated dependencies [b6a0249]
+- Updated dependencies [8e66e67]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [02eac96]
+- Updated dependencies [38a941f]
+- Updated dependencies [02eac96]
+- Updated dependencies [e82e933]
+- Updated dependencies [d950c7b]
+- Updated dependencies [50f0d0b]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [c956bc5]
+- Updated dependencies [33cf396]
+- Updated dependencies [f47b247]
+  - @thomasfosterau/legation@0.8.0
+
 ## 0.2.5
 
 ### Patch Changes

@@ -1,5 +1,58 @@
 # @thomasfosterau/legation-jsonapi
 
+## 0.8.0
+
+### Minor Changes
+
+- f6b0042: The `effect` peer floor rises to `^4.2.0`, to match `@thomasfosterau/legation`, whose Effect UI modules need it.
+- f1fa963: Bound every HTTP request legation sends, so a server that accepts a request and never answers fails the call instead of holding it. Each adapter takes a `requestTimeout` option (a `Duration.Input`, default 30 seconds) covering the whole exchange, from sending the request to reading its answer:
+
+  - `JsonApiBackend` (and `JsonApiSync.layer`, which passes it through): a read, write or atomic batch past the bound fails with a `BackendError` that says it timed out.
+  - `RoomTransport` and `BindingTransport` (`@thomasfosterau/legation-alchemy-cloudflare`): a push, pull or read past the bound fails with a `TransportError`.
+  - `RpcTransport.fromOrigin`: each call over the HTTP fallback carrier fails with a `TransportError` past the bound. The WebSocket keeps its own `fallback.primaryTimeout`.
+
+### Patch Changes
+
+- 60422ea: Fix HTTP adapter bugs. `JsonApiBackend`'s per-resource `POST` and `PATCH` requests now carry `Content-Type: application/vnd.api+json` (they went out as `application/json`), and `GET` and `DELETE` requests send `Accept` only, so a cross-origin read is no longer preflighted for its content type. `JsonApiBackend` and `CollectionLoader` release every response body, read or not, so a run of error answers no longer holds connections open. `CollectionLoader.loadOne` URL-encodes the resource id. `RpcTransport.fromOrigin`'s HTTP fallback no longer sends `b3` / `traceparent` headers, so a cross-origin sync server needs no CORS allowance for them; `JsonApiSync.layer` and `JsonApiBackend.make` document what a cross-origin REST API needs.
+- f7f95f3: `JsonApiSync`'s `store` doc now says a durable client store has one writer: run it under `ServiceWorkerHost` or `ElectedHost`, or open it in one tab only. It no longer suggests a `localStorage` key/value store without that caveat.
+- d950c7b: Reads and writes can be defined as classes shaped like Effect UI's. `Query.Service<Self>()(name, { args, read })` names a read with typed args: its statics `get`, `changes` (an `AsyncResult` stream), `peek`, `prefetch` and `invalidate` match Effect UI's `Query.Service`, and `answer`, `changesWithCompleteness`, `subscribe`, `unsubscribe` and `total` extend them; `success` decodes the rows and `idleTimeToLive` holds its windows. `Mutation.Service<Self>()(name, { args, error })` defines a write as Effect UI's `Command.Service` does: `toLayer` attaches the optimistic body (written with `Mutation.put`, `del` and `get`), `make(args)` issues it, and `Mutation.afterRefetch(budget)` holds `Client.mutate`'s success until the pull that covers it lands. `.definition` is the plain record the server's handlers take.
+
+  `Client.query`, `observe`, `answer`, `observeAnswers`, `subscribe` and `unsubscribe` take a read class with its args, and `mutate`, `mutateWithAck` and `beginFormMutation` an issued mutation; their `(name, args)` forms are deprecated. `Client.make` and `Client.connect` take the classes as `mutations`, reading each body from context (`Mutation.registryFrom` builds a registry from them). `EngineAtoms` gains `query(Def, args)`, and its mutation atoms take an issued mutation. In `@thomasfosterau/legation-svelte`, `useQuery(Def, () => args)` and `useAnswer` take a read class, `useMutation(Def)` and `useMutationWithAck(Def)` return a call with `isRunning`, and `useMutationState(Def)` scopes to one class; `useNamedQuery` and the no-argument mutation hooks are deprecated.
+
+  Breaking: the deprecated `Mutator` alias is gone from the root entry; use `Mutation`.
+
+- Updated dependencies [d7a527d]
+- Updated dependencies [472b26f]
+- Updated dependencies [4548832]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [448f562]
+- Updated dependencies [f6b0042]
+- Updated dependencies [02eac96]
+- Updated dependencies [d0f6bb6]
+- Updated dependencies [60422ea]
+- Updated dependencies [f1fa963]
+- Updated dependencies [3814a72]
+- Updated dependencies [0927918]
+- Updated dependencies [ae87b30]
+- Updated dependencies [b6a0249]
+- Updated dependencies [8e66e67]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [02eac96]
+- Updated dependencies [38a941f]
+- Updated dependencies [02eac96]
+- Updated dependencies [e82e933]
+- Updated dependencies [d950c7b]
+- Updated dependencies [50f0d0b]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [c956bc5]
+- Updated dependencies [33cf396]
+- Updated dependencies [f47b247]
+  - @thomasfosterau/legation@0.8.0
+
 ## 0.7.0
 
 ### Minor Changes
