@@ -132,20 +132,27 @@ const RETRY_BASE = Duration.millis(200);
 const RETRY_CAP = Duration.seconds(5);
 
 /**
- * The reader's retry policy for one step: exponential back-off from {@link RETRY_BASE}, capped at
- * {@link RETRY_CAP}, forever. The first failure of an outage logs a warning and each further retry
- * logs at debug. A step builds a fresh schedule each run, so the next outage starts over.
+ * Exponential back-off from {@link RETRY_BASE}, capped at {@link RETRY_CAP}, forever. The first
+ * failure of an outage logs `first` at warning and each further one logs `again` at debug.
  */
-const readerRetry = Schedule.exponential(RETRY_BASE).pipe(
-  Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, RETRY_CAP))),
-  Schedule.tap(({ attempt, duration, input }) =>
-    attempt === 1
-      ? Effect.logWarning("Redis broker: reader step failed; retrying with back-off", input)
-      : Effect.logDebug(
-          `Redis broker: reader step failed again; retrying in ${Duration.toMillis(duration)} millis`,
-          input
-        )
-  )
+const loggedBackOff = <I>(first: string, again: string): Schedule.Schedule<Duration.Duration, I> =>
+  Schedule.exponential(RETRY_BASE).pipe(
+    Schedule.setInputType<I>(),
+    Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, RETRY_CAP))),
+    Schedule.tap(({ attempt, duration, input }) =>
+      attempt === 1
+        ? Effect.logWarning(first, input)
+        : Effect.logDebug(`${again}; retrying in ${Duration.toMillis(duration)} millis`, input)
+    )
+  );
+
+/**
+ * The reader's retry policy for one step ({@link loggedBackOff}). A step builds a fresh schedule
+ * each run, so the next outage starts over.
+ */
+const readerRetry = loggedBackOff<unknown>(
+  "Redis broker: reader step failed; retrying with back-off",
+  "Redis broker: reader step failed again"
 );
 
 /**
@@ -321,26 +328,10 @@ export interface WebSocketBrokerOptions {
   readonly timeout?: Duration.Input;
 }
 
-/**
- * The default {@link WebSocketBrokerOptions.retry}: exponential back-off from {@link RETRY_BASE},
- * capped at {@link RETRY_CAP}, forever. The first failure of an outage logs a warning and each
- * further one logs at debug.
- */
-const relayRetry: Schedule.Schedule<Duration.Duration, Socket.SocketError> = Schedule.exponential(
-  RETRY_BASE
-).pipe(
-  Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, RETRY_CAP))),
-  Schedule.tap(({ attempt, duration, input }) =>
-    attempt === 1
-      ? Effect.logWarning(
-          "WebSocket broker: relay connection lost; re-dialling with back-off",
-          input
-        )
-      : Effect.logDebug(
-          `WebSocket broker: re-dial failed; retrying in ${Duration.toMillis(duration)} millis`,
-          input
-        )
-  )
+/** The default {@link WebSocketBrokerOptions.retry} ({@link loggedBackOff}). */
+const relayRetry = loggedBackOff<Socket.SocketError>(
+  "WebSocket broker: relay connection lost; re-dialling with back-off",
+  "WebSocket broker: re-dial failed"
 );
 
 /** How long the WebSocket broker's `subscribe` waits for the relay connection to open. */
