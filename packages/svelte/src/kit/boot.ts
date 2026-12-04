@@ -44,7 +44,8 @@ export interface ClientRuntimeOptions extends Omit<Client.MakeOptions, "store" |
 
 const hydrated = (
   store: Layer.Layer<ClientStore.ClientStore, StoreError>,
-  snapshot?: Hydration.Snapshot
+  snapshot: Hydration.Snapshot | undefined,
+  options: Hydration.HydrateOptions
 ): Layer.Layer<ClientStore.ClientStore, StoreError> =>
   snapshot === undefined
     ? store
@@ -53,7 +54,7 @@ const hydrated = (
           const built = yield* ClientStore.ClientStore;
           // A hydration failure is a boot-integrity defect, not a recoverable
           // runtime error — surface it as such.
-          yield* Hydration.hydrateIfEmpty(built, snapshot).pipe(Effect.orDie);
+          yield* Hydration.hydrateIfEmpty(built, snapshot, options).pipe(Effect.orDie);
           return built;
         })
       ).pipe(Layer.provide(store));
@@ -80,7 +81,9 @@ export const clientRuntime = (options: ClientRuntimeOptions): ClientRuntime => {
     ).pipe(
       Layer.provide(transport),
       // A store the app left uncaught is a boot defect (see `ClientRuntimeOptions.store`).
-      Layer.provide(hydrated(store, snapshot).pipe(Layer.orDie))
+      Layer.provide(
+        hydrated(store, snapshot, { collections: client.nodes.collections }).pipe(Layer.orDie)
+      )
     )
   );
 };

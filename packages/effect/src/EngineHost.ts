@@ -101,7 +101,9 @@ export interface EngineHostOptions {
    * The collection registry `related` registrations resolve against.
    * Defaults to `nodes.collections` when `nodes` is given; without either,
    * `SubscribeRelated` messages are answered with empty results and a
-   * logged warning — pass one whenever mirrors use relational reads.
+   * logged warning — pass one whenever mirrors use relational reads. The
+   * `hydrate` kind checks a snapshot's rows against it too
+   * (`Hydration.HydrateOptions`).
    */
   readonly registry?: Collection.CollectionRegistry;
   /**
@@ -243,7 +245,10 @@ const requestRegistryOf = Effect.fnUntraced(function* (
       : [
           ...Introspection.handlers(Introspection.make(options.engine, store)),
           Hydration.handler(
-            yield* Hydration.makeGate(options.engine, store, { hold: options.hydrationWindow })
+            yield* Hydration.makeGate(options.engine, store, {
+              hold: options.hydrationWindow,
+              collections: options.registry ?? options.nodes?.collections,
+            })
           ),
         ];
   const handlers = [...served, ...(options.requests ?? [])];
