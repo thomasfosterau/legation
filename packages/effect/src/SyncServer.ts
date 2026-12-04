@@ -76,6 +76,7 @@ import type {
   ReadResponse,
 } from "./Protocol.js";
 import * as Predicate from "./Predicate.js";
+import * as Problems from "./Problems.js";
 import * as Query from "./Query.js";
 import * as Telemetry from "./Telemetry.js";
 import * as PokeHub from "./PokeHub.js";
@@ -922,9 +923,11 @@ export const makeWithIntrospectionWith: (
       );
     const view = yield* read(1);
     if (!view.consistent) {
-      yield* Effect.logWarning(
-        "SyncServer.handlePull: a push committed on every view pass; returning the watermark read after the patch, so a client may briefly revert an acknowledged mutation",
-        { attempts: PULL_VIEW_ATTEMPTS, clientGroupId: context.clientGroupId }
+      yield* Problems.report(
+        new Problems.PullViewUnsettled({
+          attempts: PULL_VIEW_ATTEMPTS,
+          clientGroupId: context.clientGroupId,
+        })
       );
     }
     return view;

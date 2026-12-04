@@ -105,6 +105,10 @@
       "types": "./dist/ReplicaReactivity.d.ts",
       "import": "./dist/ReplicaReactivity.js"
     },
+    "./Problems": {
+      "types": "./dist/Problems.d.ts",
+      "import": "./dist/Problems.js"
+    },
     "./Server": {
       "types": "./dist/Server.d.ts",
       "import": "./dist/Server.js"

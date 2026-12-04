@@ -7,7 +7,7 @@
  */
 import type { ClientEngine, HttpCache } from "@thomasfosterau/legation/internal";
 import { Telemetry, Protocol } from "@thomasfosterau/legation/internal";
-import { StoreError } from "@thomasfosterau/legation";
+import { Problems, StoreError } from "@thomasfosterau/legation";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -289,9 +289,23 @@ describe("tagsForObserved", () => {
           { length: HttpCacheInvalidation.FINE_TAG_ROW_BUDGET + 1 },
           (_, i) => `row-${i}`
         );
-        const result = yield* HttpCacheInvalidation.tagsForObserved("notes", overBudget);
+        const problems: Array<Problems.Any> = [];
+        const result = yield* HttpCacheInvalidation.tagsForObserved("notes", overBudget).pipe(
+          Effect.provideService(Problems.Problems, (problem) => {
+            problems.push(problem);
+          })
+        );
         expect(result.budgetExceeded).toBe(true);
         expect((yield* Metric.value(Telemetry.cacheTagBudgetExceededTotal)).count).toBe(before + 1);
+        // The problem names the collection and the counts, never a row id.
+        expect(problems).toEqual([
+          new HttpCacheInvalidation.CacheTagBudgetExceeded({
+            collection: "notes",
+            rows: HttpCacheInvalidation.FINE_TAG_ROW_BUDGET + 1,
+            budget: HttpCacheInvalidation.FINE_TAG_ROW_BUDGET,
+          }),
+        ]);
+        expect(problems[0]?.message).not.toContain("row-");
       })
   );
 });

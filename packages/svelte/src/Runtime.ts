@@ -25,9 +25,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { getContext, hasContext, setContext } from "svelte";
-import { Client, Hydration } from "@thomasfosterau/legation";
+import { Client, Hydration, Problems } from "@thomasfosterau/legation";
 import { HostRequest, Mirror, type MirrorChannel } from "@thomasfosterau/legation/internal";
 import { unavailable } from "./unavailable.js";
 
@@ -107,13 +108,31 @@ export interface ConnectedClientHandle extends ClientHandle {
 /** The hydration settler before the promise has handed over its own. */
 const unsettled = (_outcome: Option.Option<Hydration.HydrateOutcome>): void => {};
 
+/**
+ * The engine host did not take the page's SSR snapshot: it never answered
+ * (`Unanswered`, within the hydrate timeout) or the request failed. The
+ * client boots from the host's own state.
+ */
+export class SnapshotNotTaken extends Schema.TaggedClass<
+  SnapshotNotTaken,
+  { readonly brand: unique symbol }
+>()("SnapshotNotTaken", {
+  /** Why the offer failed (`HostRequestError`'s reason). */
+  reason: Schema.String,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return `legation-svelte: the engine host did not take the snapshot (${this.reason})`;
+  }
+}
+
 /** How long one offer of the snapshot waits for an answer before it is re-sent. */
 const OFFER_ATTEMPT = Duration.millis(500);
 
 /**
  * Offer the snapshot to the host until it answers, `Unanswered` offers re-sent
  * (a host that is not up yet drops them), for at most `timeout`. Any other
- * failure, or no answer, is `None`, logged.
+ * failure, or no answer in time, is `None`, reported as {@link SnapshotNotTaken}.
  */
 const offerSnapshot = (
   mirror: Mirror.Mirror,
@@ -130,11 +149,16 @@ const offerSnapshot = (
       })
     ),
     Effect.retry({ while: (error) => error.reason === "Unanswered" }),
-    Effect.timeoutOption(timeout),
+    Effect.asSome,
+    Effect.timeoutOrElse({
+      duration: timeout,
+      orElse: () =>
+        Effect.fail(HostRequest.unanswered("hydrate", "No answer to the snapshot in time")),
+    }),
     Effect.catch((error) =>
-      Effect.logWarning("legation-svelte: the engine host did not take the snapshot", {
-        error,
-      }).pipe(Effect.as(Option.none<Hydration.HydrateOutcome>()))
+      Problems.report(new SnapshotNotTaken({ reason: error.reason })).pipe(
+        Effect.as(Option.none<Hydration.HydrateOutcome>())
+      )
     )
   );
 

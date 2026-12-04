@@ -71,6 +71,7 @@ import {
   FilterPolicy,
   type Node,
   Predicate,
+  Problems,
 } from "@thomasfosterau/legation";
 import * as Principal from "./Principal.js";
 
@@ -488,12 +489,29 @@ export type Compile = (
   binding: AuthScope.Binding
 ) => Effect.Effect<AuthScope.Compiled, AuthorizationError>;
 
-/** The log line for a narrowed scope: collection and reason, never the identity or a credential. */
+/**
+ * A request's read scope could not be translated exactly, so the auth filter
+ * answered `Deny` for its collection. Names the collection and the reason,
+ * never the identity or a credential.
+ */
+export class ScopeNarrowed extends Schema.TaggedClass<
+  ScopeNarrowed,
+  { readonly brand: unique symbol }
+>()("ScopeNarrowed", {
+  /** The collection whose scope narrowed. */
+  collection: Schema.String,
+  /** Why the scope could not be translated. */
+  reason: ScopeMappingReason,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return `legation-auth: read scope for "${this.collection}" narrowed to Deny (${this.reason})`;
+  }
+}
+
+/** Report a narrowed scope ({@link ScopeNarrowed}) and answer `Deny`. */
 const narrowed = (collection: string, reason: ScopeMappingReason) =>
-  Effect.logWarning("legation-auth: read scope narrowed to Deny").pipe(
-    Effect.annotateLogs({ collection, reason }),
-    Effect.as(Authorization.Deny)
-  );
+  Problems.report(new ScopeNarrowed({ collection, reason })).pipe(Effect.as(Authorization.Deny));
 
 /**
  * The legation auth filter for one collection: compile the request's scope

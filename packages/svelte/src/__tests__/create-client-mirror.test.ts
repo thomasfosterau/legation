@@ -8,6 +8,7 @@
  * runtime and the mirror's waits are real time.
  */
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "../kit/__tests__/await-promise.js";
@@ -20,7 +21,12 @@ import {
   MirrorChannel,
   Protocol,
 } from "@thomasfosterau/legation/internal";
-import { type ClientHandle, type ConnectedClientHandle, createClient } from "../index.svelte.js";
+import {
+  type ClientHandle,
+  type ConnectedClientHandle,
+  createClient,
+  SnapshotNotTaken,
+} from "../index.svelte.js";
 import { mutators, nodes } from "./world.js";
 
 const allTodos = { collection: "todos" };
@@ -111,6 +117,9 @@ describe("createClient over a hosted engine", () => {
 
   it.live("with no host to answer, the handle settles on None and the Client still boots", () =>
     Effect.gen(function* () {
+      // The handle's runtime has no sink of its own, so the problem reaches the default one.
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      yield* Effect.addFinalizer(() => Effect.sync(() => warn.mockRestore()));
       const pair = yield* MirrorChannel.makeLoopbackPair;
       const handle = createClient({
         nodes,
@@ -121,6 +130,7 @@ describe("createClient over a hosted engine", () => {
       });
       yield* boot(handle);
       expect(yield* hydrationOf(handle)).toEqual(Option.none());
+      expect(warn).toHaveBeenCalledWith(new SnapshotNotTaken({ reason: "Unanswered" }).message);
     })
   );
 

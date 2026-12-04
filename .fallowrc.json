@@ -15,6 +15,7 @@
     "packages/effect/src/Transport.ts",
     "packages/effect/src/Hydration.ts",
     "packages/effect/src/ReplicaReactivity.ts",
+    "packages/effect/src/Problems.ts",
     "packages/effect/src/Server.ts",
     "packages/effect/src/Backend.ts",
     "packages/effect/src/MemoryBackend.ts",

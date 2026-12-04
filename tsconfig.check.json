@@ -22,6 +22,7 @@
       "@thomasfosterau/legation/Transport": ["./packages/effect/src/Transport.ts"],
       "@thomasfosterau/legation/Hydration": ["./packages/effect/src/Hydration.ts"],
       "@thomasfosterau/legation/ReplicaReactivity": ["./packages/effect/src/ReplicaReactivity.ts"],
+      "@thomasfosterau/legation/Problems": ["./packages/effect/src/Problems.ts"],
       "@thomasfosterau/legation/Server": ["./packages/effect/src/Server.ts"],
       "@thomasfosterau/legation/Backend": ["./packages/effect/src/Backend.ts"],
       "@thomasfosterau/legation/MemoryBackend": ["./packages/effect/src/MemoryBackend.ts"],

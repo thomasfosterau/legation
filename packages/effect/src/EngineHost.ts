@@ -67,6 +67,7 @@ import * as Hydration from "./Hydration.js";
 import * as Introspection from "./Introspection.js";
 import type * as MutationState from "./MutationState.js";
 import type * as Node from "./Node.js";
+import * as Problems from "./Problems.js";
 import * as PullMarks from "./PullMarks.js";
 import * as Query from "./Query.js";
 import * as Related from "./Related.js";
@@ -245,7 +246,14 @@ const requestRegistryOf = Effect.fnUntraced(function* (
             yield* Hydration.makeGate(options.engine, store, { hold: options.hydrationWindow })
           ),
         ];
-  return HostRequest.registry([...served, ...(options.requests ?? [])]);
+  const handlers = [...served, ...(options.requests ?? [])];
+  const kinds = Arr.map(handlers, (handler) => handler.kind);
+  yield* Effect.forEach(
+    Arr.dedupe(Arr.filter(kinds, (kind, index) => kinds.indexOf(kind) !== index)),
+    (name) => Problems.report(new Problems.DuplicateName({ kind: "host request", name })),
+    { concurrency: 1, discard: true }
+  );
+  return HostRequest.registry(handlers);
 });
 
 /** A `Mutate` or `Read`: what its replies are addressed by. */
@@ -546,9 +554,10 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
       const key = MirrorProtocol.relatedKey(collection, subset, edges);
       const registry = options.registry ?? options.nodes?.collections;
       if (registry === undefined) {
-        return Effect.logWarning(
-          "EngineHost: SubscribeRelated received but no collection registry was configured"
-        ).pipe(Effect.andThen(broadcastRelated(key, [])), Effect.ignore);
+        return Problems.report(new Problems.RelatedWithoutRegistry({ collection })).pipe(
+          Effect.andThen(broadcastRelated(key, [])),
+          Effect.ignore
+        );
       }
       return acquire(
         mirrorId,
