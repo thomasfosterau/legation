@@ -41,6 +41,7 @@ A complete in-process example (server, client and loopback transport) is in [doc
 - [docs/overview.md](docs/overview.md): architecture, the quick start and the example apps.
 - [CONTEXT.md](CONTEXT.md): the glossary. [docs/adr/](docs/adr/): design decisions.
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md): workflow, toolchain and gates.
+- [docs/native-clients.md](docs/native-clients.md): the wire a native (Kotlin, Swift, C#) client speaks, and the prototypes.
 - [docs/PUBLISHING.md](docs/PUBLISHING.md), [docs/SECURITY.md](docs/SECURITY.md).
 
 ## License
