@@ -16,7 +16,7 @@ import {
   ClientStore,
   Edge,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Query,
   Transport,
@@ -126,9 +126,9 @@ const eventually = <A>(
     return yield* eventually(read, until, attemptsLeft - 1);
   });
 
-const productSet = Mutator.make("product/set", Schema.Unknown);
-const reviewSet = Mutator.make("review/set", Schema.Unknown);
-const mutators = Mutator.registry([
+const productSet = Mutation.make("product/set", Schema.Unknown);
+const reviewSet = Mutation.make("review/set", Schema.Unknown);
+const mutators = Mutation.registry([
   {
     mutator: productSet,
     local: (args: { id: string }, writer) => writer.put("products", RowId.make(args.id), args),

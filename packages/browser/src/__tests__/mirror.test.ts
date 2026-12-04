@@ -14,7 +14,7 @@ import {
   ClientStore,
   Edge,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Predicate,
   QueryError,
@@ -72,8 +72,8 @@ const nodes = Node.registry([
   Node.make("users", { attributes: { name: Schema.String } }),
 ]);
 
-const todoSet = Mutator.make("todo/set", TodoArgs);
-const mutators = Mutator.registry([
+const todoSet = Mutation.make("todo/set", TodoArgs);
+const mutators = Mutation.registry([
   {
     mutator: todoSet,
     local: (args, writer) =>

@@ -17,9 +17,9 @@ Add the adapter packages your runtime needs; each package README lists its peers
 
 ```ts
 const { client } = yield * Client.make({ nodes, mutations, clientGroupId, transport });
-yield * client.subscribe(openTodos); // pin a read so the replica holds it
-yield * client.mutate("todo/set", { id: "1", title: "ship it", done: false });
-const rows = yield * client.query(openTodos);
+yield * client.subscribe(OpenTodos, {}); // pin a read so the replica holds it
+yield * client.mutate(SetTodo.make({ id: "1", title: "ship it", done: false }));
+const rows = yield * client.query(OpenTodos, {});
 ```
 
 A complete in-process example (server, client and loopback transport) is in [docs/overview.md](docs/overview.md#quick-start-in-process).

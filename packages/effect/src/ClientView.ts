@@ -115,6 +115,14 @@ export interface ClientView {
    * so a façade answering from a mirror's replica has no totals to give.
    */
   readonly totalOf?: ((subset: Subset.Subset) => Effect.Effect<number | undefined>) | undefined;
+  /**
+   * Pull now: {@link ClientEngineModule.ClientEngine.pull}, resolving once a
+   * pull that started after the call is applied. Present only for an
+   * engine-backed view (`fromEngine`); a `Mirror`'s host pulls for it. A
+   * server that refuses this build's schema version fails it with a
+   * `TransportError`.
+   */
+  readonly pull?: Effect.Effect<void, ClientViewError> | undefined;
   /** Register/release a subscription (synced by the engine host). */
   readonly subscribe: (subset: Subset.Subset) => Effect.Effect<void, ClientViewError>;
   readonly unsubscribe: (subset: Subset.Subset) => Effect.Effect<void, ClientViewError>;
@@ -211,6 +219,18 @@ export interface ClientView {
     args: unknown
   ) => Effect.Effect<MutationOutcome, ClientViewError>;
   /**
+   * Like {@link ClientView.mutate}, resolving on journal with a handle whose
+   * `acknowledged` awaits the backend's outcome
+   * ({@link ClientEngineModule.ClientEngine.mutateWithAck}). Present only for
+   * an engine-backed view (`fromEngine`).
+   */
+  readonly mutateWithHandle?:
+    | ((
+        mutator: string,
+        args: unknown
+      ) => Effect.Effect<ClientEngineModule.MutationHandle, ClientViewError>)
+    | undefined;
+  /**
    * The client half of an enhanced form submit (ADR-0030 §4): see
    * {@link ClientEngineModule.ClientEngine.beginFormMutation}. An
    * engine-backed view (`fromEngine`) begins it on its engine; a `Mirror`
@@ -260,6 +280,11 @@ export const fromEngine = (raw: ClientEngine): ClientView => {
       Stream.as(undefined)
     ),
     totalOf: (subset) => engine.totalOf(subset),
+    pull: engine.pull.pipe(
+      Effect.catchTag("VersionNotSupportedError", (error) =>
+        Effect.fail(new TransportError({ message: error.message, cause: error }))
+      )
+    ),
     subscribe: (subset) => {
       const key = Subset.hash(subset);
       return marks.open(key, subset).pipe(
@@ -319,6 +344,7 @@ export const fromEngine = (raw: ClientEngine): ClientView => {
     mutate: (mutator, args) => engine.mutate(mutator, args),
     mutateWithAck: (mutator, args) =>
       engine.mutateWithAck(mutator, args).pipe(Effect.flatMap((handle) => handle.acknowledged)),
+    mutateWithHandle: (mutator, args) => engine.mutateWithAck(mutator, args),
     beginFormMutation: (form, mutator, args) => engine.beginFormMutation(form, mutator, args),
     mutationStates: engine.mutationStates,
   };

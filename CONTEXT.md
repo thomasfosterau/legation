@@ -6,7 +6,7 @@ Coming from TanStack Query, SwiftData, SWR, or Apollo? [`docs/comparisons/coming
 
 The engine follows the mutation-log/rebase sync model (ADR-0008): named write intents flow up, server-computed state patches flow down, and the client rebases pending intents on top of authoritative state.
 
-> **ADR-0022, landed:** this glossary describes the resource-graph public API — six concepts: **Node, Collection, Query, Mutation, Client, Server** — and `@thomasfosterau/legation`'s root index now exports exactly that surface (plus the Backend contract, Authorization vocabulary, wiring seams, and errors). The pre-0022 machinery (`Subset`, `ClientEngine`, `ClientView`, `Mirror`, `SyncServer`, `InvalidationBus`, …) lives behind `@thomasfosterau/legation/internal` for adapter authors; `Mutator` remains as a deprecated alias of `Mutation`.
+> **ADR-0022, landed:** this glossary describes the resource-graph public API — six concepts: **Node, Collection, Query, Mutation, Client, Server** — and `@thomasfosterau/legation`'s root index now exports exactly that surface (plus the Backend contract, Authorization vocabulary, wiring seams, and errors). The pre-0022 machinery (`Subset`, `ClientEngine`, `ClientView`, `Mirror`, `SyncServer`, `InvalidationBus`, …) lives behind `@thomasfosterau/legation/internal` for adapter authors.
 
 ## Glossary
 
@@ -199,12 +199,12 @@ Package boundaries follow dependency footprint (ADR-0006, ADR-0033): everything 
 
 `effect/ui` (Effect's component data layer) uses four words this glossary defines, with other meanings. An app using both reads both in one file, so say which one is meant; Legation does not rename its terms.
 
-| Word         | Here                                                                                       | In Effect UI                                                            |
-| ------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| Query        | A declarative read compiled to a plan of sync windows                                      | A keyed fetch cache class (`Query.Service`)                             |
-| Subscription | A server-synced window the Client holds, by an observer or a pin                           | A keyed `Stream` a component runs while it asks for it                  |
-| Patch        | The row puts and deletes from one cookie to the next                                       | An optimistic function over a cached value, live while a `Command` runs |
-| Tag          | An HTTP cache label for group invalidation (`collection:{name}`, `collection:{name}:{id}`) | A query invalidation label (`Query.Tag`)                                |
+| Word         | Here                                                                                        | In Effect UI                                                            |
+| ------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Query        | A declarative read compiled to a plan of sync windows; `Query.Service` names one as a class | A keyed fetch cache class (`Query.Service`)                             |
+| Subscription | A server-synced window the Client holds, by an observer or a pin                            | A keyed `Stream` a component runs while it asks for it                  |
+| Patch        | The row puts and deletes from one cookie to the next                                        | An optimistic function over a cached value, live while a `Command` runs |
+| Tag          | An HTTP cache label for group invalidation (`collection:{name}`, `collection:{name}:{id}`)  | A query invalidation label (`Query.Tag`)                                |
 
 ## Avoided terms
 

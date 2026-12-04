@@ -20,7 +20,7 @@ import {
   ClientStore,
   FilterPolicy,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Server,
   Transport,
@@ -224,9 +224,9 @@ describe("a bridged registry over a real engine", () => {
       Effect.gen(function* () {
         const nodes = NodeBridge.registry([Category, Product, Review], bridgeOptions);
 
-        const productSet = Mutator.make("product/set", Schema.Unknown);
-        const reviewSet = Mutator.make("review/set", Schema.Unknown);
-        const mutations = Mutator.registry([
+        const productSet = Mutation.make("product/set", Schema.Unknown);
+        const reviewSet = Mutation.make("review/set", Schema.Unknown);
+        const mutations = Mutation.registry([
           {
             mutator: productSet,
             local: (args, writer) =>

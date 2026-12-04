@@ -26,7 +26,7 @@ import {
   Client,
   Edge,
   FilterPolicy,
-  Mutator,
+  Mutation,
   Node,
   Predicate,
   Query,
@@ -1079,7 +1079,7 @@ describe("JsonApiQuery.urlReads (Client.subscribe(url), ADR-0029 §2)", () => {
   };
   const makeClient = Client.make({
     nodes,
-    mutations: Mutator.registry([]),
+    mutations: Mutation.registry([]),
     urls: JsonApiQuery.urlReads(nodes),
   }).pipe(Effect.map((made) => made.client));
 

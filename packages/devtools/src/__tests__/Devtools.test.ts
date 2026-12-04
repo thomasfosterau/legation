@@ -17,7 +17,7 @@ import {
   Backend,
   ClientStore,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -32,9 +32,9 @@ import * as Devtools from "../Devtools.js";
 
 const decodeIdentified = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 
-const mutators = Mutator.registry([
+const mutators = Mutation.registry([
   {
-    mutator: Mutator.make("todo/set", Schema.Unknown),
+    mutator: Mutation.make("todo/set", Schema.Unknown),
     local: (args, writer) =>
       writer.put("todos", Protocol.RowId.make(decodeIdentified(args).id), args),
   },

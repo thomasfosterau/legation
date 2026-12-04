@@ -39,7 +39,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { AsyncResult } from "effect/reactivity";
-import { Aggregate, Client, Query } from "@thomasfosterau/legation";
+import { Aggregate, Client, Mutation, Query } from "@thomasfosterau/legation";
 import {
   ClientEngine,
   type ClientView,
@@ -246,19 +246,67 @@ const live = <A, E>(
  * stays reactive either way: flipping the condition subscribes/unsubscribes
  * with the same stale-while-revalidate behaviour as any other input change.
  */
-export const useQuery = <const R extends Query.Read>(
+export function useQuery<S extends Query.AnyService>(
+  query: S,
+  args: () => Query.ArgsOf<S> | undefined,
+  options?: LiveOptions<Query.SuccessOf<S>>
+): Live<Query.SuccessOf<S>, ReadError>;
+/** The inline form: a declarative read, from a thunk. */
+export function useQuery<const R extends Query.Read>(
   read: () => (R & Query.Validate<Client.Registered, R>) | undefined,
   options?: LiveOptions<ResolvedRows<R>>
-): Live<ResolvedRows<R>, ReadError> =>
-  live(
+): Live<ResolvedRows<R>, ReadError>;
+export function useQuery(...hookInput: ReadHookInput<any>): Live<any, ReadError> {
+  return liveRead(hookInput, (client, input, args) =>
+    Query.isService(input) ? client.observe(input, args) : client.observe(input)
+  );
+}
+
+/** A read class's args thunk: its args now, or `undefined` to opt out. */
+type ArgsThunk = () => Query.ArgsOf<Query.AnyService> | undefined;
+
+/** A read hook's arguments: a class, its args thunk and options, or a read thunk and options. */
+type ReadHookInput<A> = [
+  first: Query.AnyService | (() => Query.Read | undefined),
+  second?: ArgsThunk | LiveOptions<A>,
+  third?: LiveOptions<A>,
+];
+
+/**
+ * The plumbing the class and inline forms of a read hook share: a class with
+ * an args thunk, or a read thunk, either opting out with `undefined`. After a
+ * class the options come third; after a read thunk, second.
+ */
+const liveRead = <A>(
+  [first, second, third]: ReadHookInput<A>,
+  observe: (
+    client: Client.Client,
+    input: Query.AnyService | Query.Read,
+    args: Query.ArgsOf<Query.AnyService>
+  ) => Stream.Stream<A, ReadError>
+): Live<A, ReadError> => {
+  if (Query.isService(first)) {
+    const args = P.isFunction(second) ? second : () => undefined;
+    return live(
+      getClientRuntime(),
+      () => {
+        const value = args();
+        if (value === undefined) return undefined;
+        return (client) => observe(client, first, value);
+      },
+      third
+    );
+  }
+  return live(
     getClientRuntime(),
     () => {
-      const value = read();
-      if (value === undefined) return undefined;
-      return (client) => client.observe(value);
+      const read = first();
+      if (read === undefined) return undefined;
+      return (client) => observe(client, read, undefined);
     },
-    options
+    P.isFunction(second) ? undefined : second
   );
+};
 
 /**
  * Live answer of a declarative read: {@link useQuery}'s rows with their
@@ -273,19 +321,21 @@ export const useQuery = <const R extends Query.Read>(
  * way. A seed from `initial` is an answer the page already holds, with the
  * completeness it was given.
  */
-export const useAnswer = <const R extends Query.Read>(
+export function useAnswer<S extends Query.AnyService>(
+  query: S,
+  args: () => Query.ArgsOf<S> | undefined,
+  options?: LiveOptions<Query.Answer<Query.SuccessOf<S>>>
+): Live<Query.Answer<Query.SuccessOf<S>>, ReadError>;
+/** The inline form: a declarative read, from a thunk. */
+export function useAnswer<const R extends Query.Read>(
   read: () => (R & Query.Validate<Client.Registered, R>) | undefined,
   options?: LiveOptions<Client.Answer<R>>
-): Live<Client.Answer<R>, ReadError> =>
-  live(
-    getClientRuntime(),
-    () => {
-      const value = read();
-      if (value === undefined) return undefined;
-      return (client) => client.observeAnswers(value);
-    },
-    options
+): Live<Client.Answer<R>, ReadError>;
+export function useAnswer(...hookInput: ReadHookInput<any>): Live<any, ReadError> {
+  return liveRead(hookInput, (client, input, args) =>
+    Query.isService(input) ? client.observeAnswers(input, args) : client.observeAnswers(input)
   );
+}
 
 /**
  * A connection's paging state, shaped like Effect UI's `Query.More`:
@@ -599,6 +649,8 @@ export const useConnection = <const R extends Query.Read>(
 /**
  * Live result of a named query (server-resolved), with reactive name/args.
  * The thunk may return `undefined` to opt out: see {@link useQuery}.
+ *
+ * @deprecated Define a `Query.Service` and read it with `useQuery(Def, () => args)`.
  */
 export const useNamedQuery = (
   query: () => { readonly name: string; readonly args: unknown } | undefined,
@@ -663,29 +715,90 @@ export const useAggregateGrouped = <const R extends Query.Read>(
   );
 
 /**
- * A `mutate(mutation, args)` bound to the context Client, resolving on
- * journal (the write is applied optimistically before the promise settles).
+ * A mutation class's call bound to the context Client: `(args) => Promise`,
+ * plus `isRunning`, true while any call it made is unsettled (Effect UI's
+ * `h.isRunning`).
  */
-export const useMutation = (): ((mutation: string, args: unknown) => Promise<void>) => {
+export interface MutationCall<Args, A> {
+  (...args: Mutation.MakeArgs<Args>): Promise<A>;
+  /** Whether a call is still running. Reactive. */
+  readonly isRunning: boolean;
+}
+
+/** Bind a class's issue to the context Client, counting the calls still running. */
+const useCall = <S extends Mutation.AnyService, A>(
+  mutation: S,
+  run: (client: Client.Client, issued: Mutation.AnyIssued) => Effect.Effect<A, ReadError>
+): MutationCall<Mutation.ArgsOf<S>, A> => {
   const runtime = getClientRuntime();
-  return (mutation, args) =>
-    runtime.runPromise(Effect.flatMap(Client.Client, (client) => client.mutate(mutation, args)));
+  let running = $state(0);
+  const call = Object.assign(
+    (...args: Mutation.MakeArgs<Mutation.ArgsOf<S>>): Promise<A> => {
+      running += 1;
+      const issued = mutation.make(...args);
+      return runtime
+        .runPromise(Effect.flatMap(Client.Client, (client) => run(client, issued)))
+        .finally(() => {
+          running -= 1;
+        });
+    },
+    { isRunning: false }
+  );
+  // Replace the placeholder with a getter, so a read of `isRunning` tracks `running`.
+  return Object.defineProperty(call, "isRunning", { get: () => running > 0 });
 };
+
+/**
+ * A mutation class's call bound to the context Client, resolving on journal
+ * (the write is applied optimistically before the promise settles), or once
+ * the pull that covers it lands when issued with `Mutation.afterRefetch`.
+ */
+export function useMutation<S extends Mutation.AnyService>(
+  mutation: S
+): MutationCall<Mutation.ArgsOf<S>, void>;
+/**
+ * A `mutate(mutation, args)` bound to the context Client.
+ *
+ * @deprecated Pass a `Mutation.Service`: `useMutation(SetTodo)`.
+ */
+export function useMutation(): (mutation: string, args: unknown) => Promise<void>;
+export function useMutation(
+  mutation?: Mutation.AnyService
+): MutationCall<any, void> | ((mutation: string, args: unknown) => Promise<void>) {
+  if (mutation !== undefined) return useCall(mutation, (client, issued) => client.mutate(issued));
+  const runtime = getClientRuntime();
+  return (name: string, args: unknown) =>
+    runtime.runPromise(Effect.flatMap(Client.Client, (client) => client.mutate(name, args)));
+}
 
 /**
  * Like {@link useMutation}, but resolving with the mutation's authoritative
  * outcome once the backend settles it.
  */
-export const useMutationWithAck = (): ((
+export function useMutationWithAck<S extends Mutation.AnyService>(
+  mutation: S
+): MutationCall<Mutation.ArgsOf<S>, ClientEngine.MutationOutcome>;
+/**
+ * A `mutateWithAck(mutation, args)` bound to the context Client.
+ *
+ * @deprecated Pass a `Mutation.Service`: `useMutationWithAck(SetTodo)`.
+ */
+export function useMutationWithAck(): (
   mutation: string,
   args: unknown
-) => Promise<ClientEngine.MutationOutcome>) => {
+) => Promise<ClientEngine.MutationOutcome>;
+export function useMutationWithAck(
+  mutation?: Mutation.AnyService
+):
+  | MutationCall<any, ClientEngine.MutationOutcome>
+  | ((mutation: string, args: unknown) => Promise<ClientEngine.MutationOutcome>) {
+  if (mutation !== undefined) {
+    return useCall(mutation, (client, issued) => client.mutateWithAck(issued));
+  }
   const runtime = getClientRuntime();
-  return (mutation, args) =>
-    runtime.runPromise(
-      Effect.flatMap(Client.Client, (client) => client.mutateWithAck(mutation, args))
-    );
-};
+  return (name: string, args: unknown) =>
+    runtime.runPromise(Effect.flatMap(Client.Client, (client) => client.mutateWithAck(name, args)));
+}
 
 /**
  * Reactive mutation-state list — TanStack Query's `useMutationState`
@@ -697,12 +810,12 @@ export const useMutationWithAck = (): ((
  * way.
  */
 export const useMutationState = (
-  mutator?: () => string | undefined
+  mutator?: Mutation.AnyService | (() => string | undefined)
 ): Live<ReadonlyArray<MutationState.MutationState>> =>
   live(
     getClientRuntime(),
     () => {
-      const scope = mutator?.();
+      const scope = Mutation.isService(mutator) ? mutator.key : mutator?.();
       return (client) =>
         client.mutationStates.pipe(
           Stream.map((states) =>

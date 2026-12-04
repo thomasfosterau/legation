@@ -332,6 +332,16 @@ export default defineConfig({
       // `Record<never, Edge>` is the same `{}` under another spelling. The
       // `Edges extends Record<string, Edge>` bound rules out the hazard the
       // rule names.
+      // `Query.Service` and `Mutation.Service` take no args by default, and
+      // their `make` makes args optional when `{}` satisfies them, as Effect
+      // UI's do: `{}` is the empty fields record, and `{} extends Args` is the
+      // test for "every field optional", which `Record<string, never>` fails.
+      {
+        files: ["packages/effect/src/internal/Args.ts"],
+        rules: {
+          "effect/avoid-object-type": "off",
+        },
+      },
       {
         files: ["packages/effect/src/internal/NoEdges.ts"],
         rules: {

@@ -15,7 +15,7 @@ import {
   Backend,
   ClientStore,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -102,7 +102,7 @@ describe("BackgroundSync without Background Sync", () => {
       () =>
         Effect.gen(function* () {
           const logs = yield* Logs;
-          const setTodo = Mutator.make("todo/set", Schema.Unknown);
+          const setTodo = Mutation.make("todo/set", Schema.Unknown);
           const backend = yield* MemoryBackend.make({
             "todo/set": (args, writer) =>
               Effect.asVoid(
@@ -133,7 +133,7 @@ describe("BackgroundSync without Background Sync", () => {
           const engine = yield* ClientEngine.make({
             clientId: "client-degrade",
             clientGroupId: Protocol.ClientGroupId.make("group-degrade"),
-            mutators: Mutator.registry([
+            mutators: Mutation.registry([
               {
                 mutator: setTodo,
                 local: (args, writer) =>

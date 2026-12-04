@@ -32,7 +32,7 @@ import {
   ClientStore,
   Edge,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Node,
   Query,
   QueryError,
@@ -122,8 +122,8 @@ const api = HttpApi.make("shop")
 // ─── The replica ─────────────────────────────────────────────────────────────
 
 const ProductRename = Schema.Struct({ id: Schema.String, name: Schema.String });
-const productRename = Mutator.make("product/rename", ProductRename);
-const mutators = Mutator.registry([
+const productRename = Mutation.make("product/rename", ProductRename);
+const mutators = Mutation.registry([
   {
     mutator: productRename,
     local: (args, writer) =>

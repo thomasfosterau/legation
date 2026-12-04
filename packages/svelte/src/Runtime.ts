@@ -28,7 +28,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { getContext, hasContext, setContext } from "svelte";
-import { Client, Hydration, Problems } from "@thomasfosterau/legation";
+import { Client, Hydration, type Mutation, Problems, type Query } from "@thomasfosterau/legation";
 import { HostRequest, Mirror, type MirrorChannel } from "@thomasfosterau/legation/internal";
 import { unavailable } from "./unavailable.js";
 
@@ -62,7 +62,9 @@ export interface ClientHandle {
  * service worker or an elected tab, reached over `channel`. `Client.connect`'s
  * options, plus the page's server-rendered snapshot to offer the host.
  */
-export interface ConnectClientOptions extends Omit<Client.ConnectOptions, "channel"> {
+export interface ConnectClientOptions extends Omit<Client.ConnectOptions, "channel" | "mutations"> {
+  /** The mutations the Client runs (`Mutation.registryFrom` builds one from `Mutation.Service` classes). */
+  readonly mutations: Mutation.MutatorRegistry;
   /**
    * The channel to the host: a channel, or the effect that opens one in the
    * Client's scope (`BroadcastMirrorChannel.make(name)` from
@@ -90,7 +92,7 @@ export interface ConnectClientOptions extends Omit<Client.ConnectOptions, "chann
    */
   readonly hydrateTimeout?: Duration.Input | undefined;
   /** Reads to pin for the Client's lifetime (the app shell's working set), made once the snapshot is settled. */
-  readonly subscribe?: ReadonlyArray<Parameters<Client.Client["subscribe"]>[0]> | undefined;
+  readonly subscribe?: ReadonlyArray<Query.Read | string> | undefined;
 }
 
 /** A {@link ClientHandle} over a hosted engine, with the host's answer to the snapshot. */

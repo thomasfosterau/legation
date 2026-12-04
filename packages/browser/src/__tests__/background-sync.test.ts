@@ -27,7 +27,7 @@ import {
   Identity,
   MemoryBackend,
   MutationRejected,
-  Mutator,
+  Mutation,
   StoreError,
   Transport,
   TransportError,
@@ -66,14 +66,14 @@ import { TestFailure } from "./test-failure.js";
 const decodeIdentified = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 const decodeTitled = Schema.decodeUnknownSync(Schema.Struct({ title: Schema.String }));
 
-const mutators = Mutator.registry([
+const mutators = Mutation.registry([
   {
-    mutator: Mutator.make("todo/set", Schema.Unknown),
+    mutator: Mutation.make("todo/set", Schema.Unknown),
     local: (args, writer) =>
       writer.put("todos", Protocol.RowId.make(decodeIdentified(args).id), args),
   },
   {
-    mutator: Mutator.make("todo/refused", Schema.Unknown),
+    mutator: Mutation.make("todo/refused", Schema.Unknown),
     local: (args, writer) =>
       writer.put("todos", Protocol.RowId.make(decodeIdentified(args).id), args),
   },

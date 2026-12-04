@@ -25,7 +25,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { BackendError, Mutator } from "@thomasfosterau/legation";
+import { BackendError, Mutation } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { TestFailure } from "../test-failure.js";
@@ -35,7 +35,7 @@ const context = { clientGroupId: ClientGroupId.make("visibility-group") };
 const clientId = "visibility-client";
 
 /** A pushed mutation that parks after its write (the handler below). */
-const park = Mutator.make(
+const park = Mutation.make(
   "visibility/park",
   Schema.Struct({ id: Schema.String, n: Schema.Finite })
 );

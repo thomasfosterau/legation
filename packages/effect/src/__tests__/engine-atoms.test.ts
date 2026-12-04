@@ -17,6 +17,7 @@ import * as EngineAtoms from "../EngineAtoms.js";
 import { MutationRejected } from "../Errors.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
+import * as Query from "../Query.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
 import * as Subset from "../Subset.js";
 import * as SyncRoom from "../SyncRoom.js";
@@ -46,6 +47,15 @@ const handlers = {
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
 const allTodos = Subset.make({ collection: "todos" });
+
+class SetTodo extends Mutator.Service<SetTodo>()("todo/set", {
+  args: { id: Schema.String, title: Schema.String },
+}) {}
+
+class TodosTitled extends Query.Service<TodosTitled>()("todos/Titled", {
+  args: { title: Schema.String },
+  read: ({ title }) => ({ collection: "todos", where: { title } }),
+}) {}
 
 /** One in-process server; each call to `client` is another client group on it. */
 const makeServer = Effect.fn("makeServer")(function* () {
@@ -267,6 +277,26 @@ describe("EngineAtoms", () => {
       yield* otherEngine.push;
       yield* engine.pull;
       expect((yield* titles(2)).toSorted()).toEqual(["local", "remote"]);
+    })
+  );
+
+  it.live("a read class's atom follows an issued mutation written to the mutation atom", () =>
+    Effect.gen(function* () {
+      const { client } = yield* makeServer();
+      const atoms = EngineAtoms.fromLayer(client("classes"));
+      const registry = AtomRegistry.make();
+      const titled = atoms.query(TodosTitled, { title: "classy" });
+      // The same class and args share one Atom.
+      expect(atoms.query(TodosTitled, { title: "classy" })).toBe(titled);
+      const unmount = registry.mount(titled);
+      registry.set(atoms.mutation, SetTodo.make({ id: "1", title: "classy" }));
+      const rows = yield* eventually(
+        () => registry.get(titled),
+        (result) => AsyncResult.isSuccess(result) && result.value.length === 1
+      );
+      expect(AsyncResult.isSuccess(rows) && rows.value.map((row) => row.id)).toEqual(["1"]);
+      unmount();
+      registry.dispose();
     })
   );
 });

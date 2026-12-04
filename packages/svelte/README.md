@@ -87,8 +87,10 @@ Results are exposed as a reactive `current`
 re-subscribing the previous value stays visible with `waiting: true`
 (stale-while-revalidate).
 
-- **`useQuery(() => read)`** / **`useAnswer(() => read)`** /
-  **`useNamedQuery(() => ({ name, args }))`** —
+- **`useQuery(OpenTodos, () => args)`** / **`useAnswer(OpenTodos, () => args)`**
+  — a `Query.Service` class with an args thunk, as Effect UI's component
+  entry takes a query and its args; `undefined` args opt out.
+- **`useQuery(() => read)`** / **`useAnswer(() => read)`** — the inline form:
   a declarative `Query.Read`; `include`d edges resolve onto each row's
   `related`, so a join needs no separate hook. The thunk may return
   `undefined` to opt out of reading entirely — no window is registered and
@@ -102,10 +104,13 @@ re-subscribing the previous value stays visible with `waiting: true`
 - **`useConnection(() => read, { pageSize })`** — connection-style paging that
   _grows_ one window rather than jumping between detached pages.
 - **`useAggregate(() => read, agg)`** / **`useAggregateGrouped(() => read, agg, groupBy)`**
-- **`useMutation()`** / **`useMutationWithAck()`** — a promise-returning
-  `mutate(name, args)`, optimistic on resolve; the `WithAck` form settles with
-  the backend's authoritative outcome.
-- **`useMutationState(() => mutator?)`** — every journaled mutation's lifecycle.
+- **`useMutation(SetTodo)`** / **`useMutationWithAck(SetTodo)`** — a
+  `Mutation.Service` class's `(args) => Promise`, optimistic on resolve, with
+  `isRunning` as Effect UI's `h.isRunning`; the `WithAck` form settles with
+  the backend's authoritative outcome. The no-argument forms, taking
+  `(name, args)`, are deprecated, as is `useNamedQuery`.
+- **`useMutationState(SetTodo)`** / **`useMutationState(() => mutator?)`** —
+  every journaled mutation's lifecycle, for one class or name, or all.
 - **`useUndo(manager)`** — `canUndo` / `canRedo` / `undo` / `redo` over an
   `Undo.UndoManager`.
 - **`setClient(client)`** / **`getClient()`** — the `Client` in Svelte context

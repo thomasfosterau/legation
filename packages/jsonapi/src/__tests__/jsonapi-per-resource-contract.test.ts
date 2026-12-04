@@ -26,7 +26,7 @@ import { KeyValueStore } from "effect/persistence";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { BackendError, type Mutator } from "@thomasfosterau/legation";
+import { BackendError, type Mutation } from "@thomasfosterau/legation";
 import { BackendContract, Defined, Protocol } from "@thomasfosterau/legation/internal";
 import type { EndpointRef, ResourceEndpoints, ResourceMap } from "../Convention.js";
 import * as JsonApiBackend from "../JsonApiBackend.js";
@@ -216,7 +216,7 @@ const makeInProcessClient = (store: Store) =>
 // ─── The backend under test ──────────────────────────────────────────────────
 
 /** The contract mutators, for decoding pushed args. */
-const mutators = new Map<string, Mutator.AnyMutator>(
+const mutators = new Map<string, Mutation.AnyMutator>(
   [
     BackendContract.putRow,
     BackendContract.delRow,

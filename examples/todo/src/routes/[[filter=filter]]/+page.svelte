@@ -2,7 +2,7 @@
   /**
    * The todo list.
    *
-   * Todos come from `useQuery(() => allTodos)` — a live read whose `current` is
+   * Todos come from `useQuery(AllTodos, () => ({}))` — a live read whose `current` is
    * an `AsyncResult` that re-renders on every mutation, push ack, and
    * pull/rebase. Writes go through the undo manager, which replays them through
    * the same optimistic `mutate` pipeline. The demo knobs (offline, remote
@@ -15,7 +15,7 @@
   import { AsyncResult } from "effect/reactivity";
   import { useAggregate, useQuery, useUndo } from "@thomasfosterau/legation-svelte";
   import { Aggregate } from "@thomasfosterau/legation";
-  import { type Todo, allTodos, activeTodos } from "#lib/domain.js";
+  import { type Todo, AllTodos, activeTodos } from "#lib/domain.js";
   import { connectionState, getDemo, getUndo, pendingState } from "#lib/demo.svelte.js";
 
   const { data } = $props();
@@ -25,7 +25,7 @@
   const demo = getDemo();
   const manager = getUndo();
 
-  const rows = useQuery(() => allTodos);
+  const rows = useQuery(AllTodos, () => ({}));
   // The "active" tally is a live Count aggregate over the incomplete-todos
   // read — derived by the engine, deduped so an edit that leaves the count
   // unchanged doesn't re-render the footer.
@@ -45,8 +45,8 @@
   let draft = $state("");
   let remoteAgent = $state(false);
 
-  // Each row's `value` is a todo: `allTodos` is declared `as const satisfies
-  // Query.Read`, so its rows are typed by the graph `domain.ts` registers.
+  // Each row's `value` is a todo: `AllTodos` reads the `todos` node, so its
+  // rows are typed by the graph `domain.ts` registers.
   const todos = $derived(AsyncResult.getOrElse(rows.current, () => []).map((row) => row.value));
   const offline = $derived(connection.current === "disconnected");
   const total = $derived(todos.length);

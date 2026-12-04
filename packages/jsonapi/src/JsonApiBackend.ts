@@ -140,7 +140,7 @@ import {
   Defined,
 } from "@thomasfosterau/legation/internal";
 import { Subset } from "@thomasfosterau/legation/internal";
-import type { Mutator } from "@thomasfosterau/legation";
+import type { Mutation } from "@thomasfosterau/legation";
 import {
   documentToRows,
   parseResponse,
@@ -180,7 +180,7 @@ export interface JsonApiBackendConfig {
   readonly baseUrl: string;
   readonly resources: ResourceMap;
   /** Mutator definitions, for decoding/validating pushed args. */
-  readonly mutators: ReadonlyMap<string, Mutator.AnyMutator>;
+  readonly mutators: ReadonlyMap<string, Mutation.AnyMutator>;
   /** Mutator name → CRUD operation + type. */
   readonly operations: ReadonlyMap<string, OperationInfo>;
   /**

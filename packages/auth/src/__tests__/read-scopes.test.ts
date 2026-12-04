@@ -22,7 +22,7 @@ import {
   Backend,
   BackendError,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Predicate,
   Problems,
 } from "@thomasfosterau/legation";
@@ -531,7 +531,7 @@ const PutArgs = Schema.Struct({
   ownerId: Schema.String,
   visibility: Schema.String,
 });
-const putPost = Mutator.make("post/put", PutArgs);
+const putPost = Mutation.make("post/put", PutArgs);
 
 const putIds = (patch: ReadonlyArray<{ readonly _tag: string }>) =>
   patch.flatMap((op) => (P.isTagged(op, "Put") && P.hasProperty(op, "id") ? [op.id] : []));
@@ -614,7 +614,7 @@ describe("ReadScopes behind SyncServer", () => {
   );
 });
 
-const putFollow = Mutator.make(
+const putFollow = Mutation.make(
   "follow/put",
   Schema.Struct({ id: Schema.String, followerId: Schema.String, followeeId: Schema.String })
 );

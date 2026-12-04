@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { BackendError, type Collection, MutationRejected, Mutator } from "@thomasfosterau/legation";
+import { BackendError, type Collection, MutationRejected, Mutation } from "@thomasfosterau/legation";
 import { BackendContract } from "@thomasfosterau/legation/internal";
 import { SqlBackend } from "@thomasfosterau/legation/sql";
 import { makeExecutor } from "../server/db.js";
@@ -44,7 +44,7 @@ const tableFor = (collection: string): Effect.Effect<string, BackendError> => {
     : Effect.succeed(table);
 };
 
-const contractMutators = new Map<string, Mutator.AnyMutator>([
+const contractMutators = new Map<string, Mutation.AnyMutator>([
   [BackendContract.putRow.name, BackendContract.putRow],
   [BackendContract.delRow.name, BackendContract.delRow],
   [BackendContract.failAlways.name, BackendContract.failAlways],

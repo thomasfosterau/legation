@@ -11,7 +11,7 @@ import {
   Backend,
   ClientStore,
   MemoryBackend,
-  Mutator,
+  Mutation,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -39,8 +39,8 @@ import { TestFailure } from "./test-failure.js";
 const decodeIdentified = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 
 const TodoArgs = Schema.Struct({ id: Schema.String, title: Schema.String });
-const todoSet = Mutator.make("todo/set", TodoArgs);
-const mutators = Mutator.registry([
+const todoSet = Mutation.make("todo/set", TodoArgs);
+const mutators = Mutation.registry([
   {
     mutator: todoSet,
     local: (args, writer) =>

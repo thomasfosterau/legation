@@ -29,7 +29,7 @@ import {
   BackendError,
   ClientStore,
   MutationRejected,
-  Mutator,
+  Mutation,
   Server,
   Transport,
 } from "@thomasfosterau/legation";
@@ -122,7 +122,7 @@ const tableFor = (collection: string): Effect.Effect<string, BackendError> => {
     : Effect.succeed(table);
 };
 
-const contractMutators = new Map<string, Mutator.AnyMutator>([
+const contractMutators = new Map<string, Mutation.AnyMutator>([
   [BackendContract.putRow.name, BackendContract.putRow],
   [BackendContract.delRow.name, BackendContract.delRow],
   [BackendContract.failAlways.name, BackendContract.failAlways],
@@ -232,7 +232,7 @@ const contractBackendOver = (executor: SqlBackend.SqlExecutor, gates: BackendCon
 /** A SqlBackend over a fresh SQLite database with the contract tables; needs a scope. */
 const makeContractBackend = (
   registeredHandlers: Record<string, SqlBackend.SqlHandler>,
-  registeredMutators: Map<string, Mutator.AnyMutator>
+  registeredMutators: Map<string, Mutation.AnyMutator>
 ) =>
   Effect.gen(function* () {
     const sql = yield* makeContractDatabase();
@@ -373,7 +373,7 @@ layer(BackendContract.layerParkGates)("Backend.perRequest over SqlBackend", (gat
 });
 
 // A counter bump on the contract table: applying it twice would read `n: 2`.
-const formBump = Mutator.make("form/bump", Schema.Struct({ id: Schema.String }));
+const formBump = Mutation.make("form/bump", Schema.Struct({ id: Schema.String }));
 
 layer(BackendContract.layerParkGates)("Server.mutate over SqlBackend", (gated) => {
   const makeServer = Effect.fn("makeServer")(function* () {
@@ -485,8 +485,8 @@ const decodeTitled = Schema.decodeUnknownSync(
 );
 const doneOf = booleanField("done");
 
-const todoSet = Mutator.make("todo/set", Schema.Unknown);
-const todoMutators = Mutator.registry([
+const todoSet = Mutation.make("todo/set", Schema.Unknown);
+const todoMutators = Mutation.registry([
   {
     mutator: todoSet,
     local: (args: Todo, writer) => writer.put("todos", RowId.make(args.id), args),
