@@ -24,6 +24,9 @@
  * ({@link setClientRuntime}) and register a `$effect`.
  */
 import { useLiveStream } from "@thomasfosterau/effect-svelte";
+import { untrack } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -246,6 +249,12 @@ const live = <A, E>(
  * stays reactive either way: flipping the condition subscribes/unsubscribes
  * with the same stale-while-revalidate behaviour as any other input change.
  */
+export function useQuery<S extends Query.AnyInfiniteService>(
+  query: S,
+  args: () => Query.ArgsOf<S> | undefined,
+  options?: LiveOptions<Query.InfiniteData<Query.ItemOf<S>>>
+): Infinite<Query.ItemOf<S>>;
+/** A read class ({@link Query.Service}) with its args, from a thunk. */
 export function useQuery<S extends Query.AnyService>(
   query: S,
   args: () => Query.ArgsOf<S> | undefined,
@@ -257,6 +266,10 @@ export function useQuery<const R extends Query.Read>(
   options?: LiveOptions<ResolvedRows<R>>
 ): Live<ResolvedRows<R>, ReadError>;
 export function useQuery(...hookInput: ReadHookInput<any>): Live<any, ReadError> {
+  const [first, second, third] = hookInput;
+  if (Query.isInfiniteService(first)) {
+    return useInfinite(first, P.isFunction(second) ? second : () => undefined, third);
+  }
   return liveRead(hookInput, (client, input, args) =>
     Query.isService(input) ? client.observe(input, args) : client.observe(input)
   );
@@ -338,22 +351,198 @@ export function useAnswer(...hookInput: ReadHookInput<any>): Live<any, ReadError
 }
 
 /**
- * A connection's paging state, shaped like Effect UI's `Query.More`:
- *
- * - `Available`: another page may exist; `loadMore` fetches it.
- * - `Loading`: a page (the first or a widen) is resolving.
- * - `End`: every row is held.
- * - `Failed`: the last `loadMore` failed with `error`. The pages held before
- *   it stay on screen; the next `loadMore` or `reset` clears it.
+ * An infinite read class's live result (Effect UI's infinite query entry):
+ * `current` is an `AsyncResult` of its {@link Query.InfiniteData}
+ * (`{ items, pages, more }`), with `loadMore` and `reset` bound to its args.
  */
-export type More<E = ReadError> =
-  | { readonly _tag: "Available" }
-  | { readonly _tag: "Loading" }
-  | { readonly _tag: "End" }
-  | { readonly _tag: "Failed"; readonly error: E };
+export interface Infinite<Item> extends Live<Query.InfiniteData<Item>, ReadError> {
+  /**
+   * Load the next page: widen the window by one (ADR-0024). A no-op while a
+   * page is loading, at the `End`, or while the args thunk opts out; after a
+   * failed load more it tries again.
+   */
+  readonly loadMore: () => void;
+  /** Collapse the read back to its first page. */
+  readonly reset: () => void;
+}
+
+const LOADING: More<never> = { _tag: "Loading" };
+
+/**
+ * {@link useQuery} of an infinite read class: the class's
+ * `changesWithMore`, re-subscribed when the args change. A kept result,
+ * while new args load, reports `more: Loading`, as Effect UI's does.
+ */
+const useInfinite = <S extends Query.AnyInfiniteService>(
+  query: S,
+  args: () => Query.ArgsOf<S> | undefined,
+  options?: LiveOptions<Query.InfiniteData<Query.ItemOf<S>>>
+): Infinite<Query.ItemOf<S>> => {
+  const runtime = getClientRuntime();
+  const result = live(
+    runtime,
+    () => {
+      const value = args();
+      if (value === undefined) return undefined;
+      return (client) => Stream.provideService(query["~infinite"](value), Client.Client, client);
+    },
+    options
+  );
+  const current = $derived.by(() => {
+    const now = result.current;
+    return AsyncResult.isSuccess(now) && now.waiting
+      ? AsyncResult.success<Query.InfiniteData<Query.ItemOf<S>>, ReadError>(
+          { ...now.value, more: LOADING },
+          { waiting: true }
+        )
+      : now;
+  });
+  // Run one of the class's paging effects at the args the thunk gives now.
+  const page = <A, E>(op: (value: Query.ArgsOf<S>) => Effect.Effect<A, E, Client.Client>) => {
+    const value = untrack(args);
+    if (value !== undefined) runtime.runFork(Effect.ignore(op(value)));
+  };
+  return {
+    get current() {
+      return current;
+    },
+    get promise() {
+      return result.promise;
+    },
+    loadMore: () => {
+      const more = AsyncResult.isSuccess(current) ? current.value.more : undefined;
+      if (more?._tag === "Available" || more?._tag === "Failed") {
+        page((value) => query.loadMore(value));
+      }
+    },
+    reset: () => page((value) => query.reset(value)),
+  };
+};
+
+/** One args of a {@link useQueryMany} read: the args, and their result (Effect UI's `KeyedEntry`). */
+export interface KeyedEntry<S extends Query.AnyService> {
+  readonly args: Query.ArgsOf<S>;
+  readonly result: AsyncResult.AsyncResult<Query.SuccessOf<S>, ReadError>;
+}
+
+/**
+ * A {@link useQueryMany} read's results (Effect UI's `KeyedResults`): an
+ * entry per unique args, in the thunk's order, and `get` to find one by its
+ * args (`None` for args the thunk doesn't return now).
+ */
+export interface KeyedResults<S extends Query.AnyService> extends ReadonlyArray<KeyedEntry<S>> {
+  readonly get: (args: Query.ArgsOf<S>) => Option.Option<KeyedEntry<S>>;
+}
+
+/** Options for {@link useQueryMany}. */
+export interface ManyOptions {
+  /**
+   * Wait this long before observing args that join the list after the
+   * first, each on its own; the args already observed are not disturbed.
+   */
+  readonly debounce?: Duration.Input;
+}
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/**
+ * One read class at many args (Effect UI's `queryMany` entry): `current` is
+ * its {@link KeyedResults}. Each unique args is observed on its own, so args
+ * joining or leaving the list start or stop only their own observation; an
+ * args with no result yet is a waiting `Initial`. Args are told apart by their
+ * encoding. An empty list observes nothing.
+ */
+export const useQueryMany = <S extends Query.AnyService>(
+  query: S,
+  args: () => ReadonlyArray<Query.ArgsOf<S>>,
+  options?: ManyOptions
+): { readonly current: KeyedResults<S> } => {
+  const runtime = getClientRuntime();
+  const keyOf = (value: unknown): string => encodeJson(Schema.encodeUnknownSync(query.args)(value));
+  const debounce =
+    options?.debounce === undefined ? undefined : Duration.fromInputUnsafe(options.debounce);
+  type Result = AsyncResult.AsyncResult<Query.SuccessOf<S>, ReadError>;
+  let listed = $state.raw<ReadonlyArray<{ readonly key: string; readonly args: Query.ArgsOf<S> }>>(
+    []
+  );
+  const results = new SvelteMap<string, Result>();
+  // The observed keys, each with its fiber once its fork returns: a fork can
+  // emit before then, and an emission for a key that left is dropped.
+  const fibers = new SvelteMap<string, Option.Option<Fiber.Fiber<void>>>();
+  let started = false;
+  const settle = (key: string, result: Result) =>
+    Effect.sync(() => {
+      if (fibers.has(key)) results.set(key, result);
+    });
+  const observe = (key: string, value: Query.ArgsOf<S>, wait: boolean) =>
+    Stream.runForEach(query.changes(value), (result) => settle(key, result)).pipe(
+      Effect.catchCause((cause) => settle(key, AsyncResult.failure(cause))),
+      (observing) =>
+        wait && debounce !== undefined
+          ? Effect.andThen(Effect.sleep(debounce), observing)
+          : observing
+    );
+  const stop = (key: string) => {
+    Option.map(fibers.get(key) ?? Option.none(), (fiber) =>
+      runtime.runFork(Fiber.interrupt(fiber))
+    );
+    fibers.delete(key);
+    results.delete(key);
+  };
+  $effect(() => {
+    const unique = Arr.dedupeWith(
+      args().map((value) => ({ key: keyOf(value), args: value })),
+      (a, b) => a.key === b.key
+    );
+    untrack(() => {
+      Arr.forEach(
+        [...fibers.keys()].filter((key) => !unique.some((entry) => entry.key === key)),
+        stop
+      );
+      Arr.forEach(
+        unique.filter((entry) => !fibers.has(entry.key)),
+        (entry) => {
+          fibers.set(entry.key, Option.none());
+          results.set(entry.key, AsyncResult.initial(true));
+          const fiber = runtime.runFork(observe(entry.key, entry.args, started));
+          if (fibers.has(entry.key)) fibers.set(entry.key, Option.some(fiber));
+        }
+      );
+      listed = unique;
+      started = true;
+    });
+  });
+  $effect(() => () => {
+    Arr.forEach([...fibers.keys()], stop);
+  });
+  const current = $derived.by((): KeyedResults<S> => {
+    const entries = listed.map((entry): KeyedEntry<S> => ({
+      args: entry.args,
+      result: results.get(entry.key) ?? AsyncResult.initial(true),
+    }));
+    return Object.assign(entries, {
+      get: (value: Query.ArgsOf<S>) => {
+        const key = keyOf(value);
+        return Arr.findFirst(entries, (_, i) => listed[i]?.key === key);
+      },
+    });
+  });
+  return {
+    get current() {
+      return current;
+    },
+  };
+};
+
+/**
+ * A paging state, Effect UI's `Query.More` (`Query.More`): `Available`
+ * (another page may exist), `Loading` (a page is resolving), `End` (every row
+ * is held) or `Failed` (the last load more failed with `error`; the pages held
+ * before it stay, and the next load more or reset clears it).
+ */
+export type More<E = ReadError> = Query.More<E>;
 
 const AVAILABLE: More<never> = { _tag: "Available" };
-const LOADING: More<never> = { _tag: "Loading" };
 const END: More<never> = { _tag: "End" };
 
 /** A live, growing connection over a read's root window (ADR-0024). */
@@ -397,8 +586,6 @@ export interface ConnectionOptions<R extends Query.Read = Query.Read> extends Li
   /** Rows per page — the window grows by this on each `loadMore`. Default 20. */
   readonly pageSize?: number;
 }
-
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /** The base read minus its window — the hook owns `first`/`after`. */
 const connectionKey = (read: Query.Read): string => {

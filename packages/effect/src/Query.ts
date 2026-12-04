@@ -43,7 +43,9 @@ import * as R from "effect/Record";
 import { identity } from "effect/Function";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult } from "effect/reactivity";
 import type { SyncContext } from "./Backend.js";
 import type * as Client from "./Client.js";
@@ -735,112 +737,493 @@ export const Service: <Self>() => <
   options: ServiceOptions<In, R, Success>
 ) => Service<Self, Name, ArgsSchema<In>, R, Success> =
   () =>
-  (
-    name: string,
-    options: {
-      readonly args?: ArgsInput | undefined;
-      readonly read: (args: any) => Read;
-      readonly success?: Schema.Codec<unknown, any> | undefined;
-      readonly idleTimeToLive?: Duration.Input | undefined;
-    }
-  ): any => {
+  (name: string, options: ClassOptions): any => {
     // Built at runtime from the options its declared type reads, as Effect
     // UI's is, so the implementation is `any` beneath that declaration. Its
     // rows are the graph's (the trust `Client.query` places in them) or
     // decoded by `success`.
-    const args = argsSchemaOf(options.args);
-    const success = options.success;
-    const idleTimeToLive =
-      options.idleTimeToLive === undefined
-        ? undefined
-        : Duration.fromInputUnsafe(options.idleTimeToLive);
-    const readOptions = Defined.fields({ idleTimeToLive });
     const readOf = (value: unknown): Read => options.read(value);
-    const decode = (rows: unknown): Effect.Effect<unknown, QueryError> =>
-      success === undefined
-        ? Effect.succeed(rows)
-        : Schema.decodeUnknownEffect(success)(rows).pipe(
-            Effect.mapError(
-              (cause) =>
-                new QueryError({
-                  message: `Rows of "${name}" failed to decode`,
-                  query: name,
-                  cause,
-                })
+    return queryClass(name, options, readOf, {
+      now: (_client, value) => Effect.sync(() => readOf(value)),
+      follow: (_client, value, f) => Stream.unwrap(Effect.sync(() => f(readOf(value)))),
+    });
+  };
+
+/** The options of a read class, as its builders see them beneath their declared types. */
+interface ClassOptions {
+  readonly args?: ArgsInput | undefined;
+  readonly read: (args: any) => Read;
+  readonly success?: Schema.Codec<unknown, any> | undefined;
+  readonly idleTimeToLive?: Duration.Input | undefined;
+}
+
+/** Where a read class's statics find the read for a call: now, or followed as it changes. */
+interface ReadSource {
+  readonly now: (client: Client.Client, args: unknown) => Effect.Effect<Read>;
+  readonly follow: <A, E>(
+    client: Client.Client,
+    args: unknown,
+    f: (read: Read) => Stream.Stream<A, E>
+  ) => Stream.Stream<A, E>;
+}
+
+/** The rows a read resolved to, as the array they always are. */
+const rowsOf = (rows: unknown): ReadonlyArray<unknown> => (Arr.isArray(rows) ? rows : []);
+
+/** Split rows into pages. */
+type Paginate = (rows: unknown) => ReadonlyArray<ReadonlyArray<unknown>>;
+
+/** The decoders a read class shares: rows through `success`, then split into pages when paged. */
+const decoders = (
+  name: string,
+  success: Schema.Codec<unknown, any> | undefined,
+  paginate: Option.Option<Paginate>
+) => {
+  const decodeRows = (rows: unknown): Effect.Effect<unknown, QueryError> =>
+    success === undefined
+      ? Effect.succeed(rows)
+      : Schema.decodeUnknownEffect(success)(rows).pipe(
+          Effect.mapError(
+            (cause) =>
+              new QueryError({
+                message: `Rows of "${name}" failed to decode`,
+                query: name,
+                cause,
+              })
+          )
+        );
+  const decode = (rows: unknown): Effect.Effect<unknown, QueryError> =>
+    Option.match(paginate, {
+      onNone: () => decodeRows(rows),
+      onSome: (split) => Effect.map(decodeRows(rows), split),
+    });
+  const decodeAnswer = (answer: {
+    readonly rows: unknown;
+    readonly completeness: Client.Completeness;
+  }): Effect.Effect<Answer<unknown>, QueryError> =>
+    Effect.map(decode(answer.rows), (rows) => ({ rows, completeness: answer.completeness }));
+  return { decodeRows, decode, decodeAnswer };
+};
+
+/** The idle time to live a class was given, and the read options that carry it. */
+const idleOf = (input: Duration.Input | undefined) => {
+  const idleTimeToLive = input === undefined ? undefined : Duration.fromInputUnsafe(input);
+  return { idleTimeToLive, readOptions: Defined.fields({ idleTimeToLive }) };
+};
+
+/**
+ * A read class's statics, over a {@link ReadSource}: the plain class reads
+ * one fixed read, an infinite class the window its page count asks for.
+ */
+const queryClass = (
+  name: string,
+  options: ClassOptions,
+  readOf: (args: unknown) => Read,
+  source: ReadSource,
+  paginate: Option.Option<Paginate> = Option.none()
+) => {
+  const args = argsSchemaOf(options.args);
+  const success = options.success;
+  const { idleTimeToLive, readOptions } = idleOf(options.idleTimeToLive);
+  const { decode, decodeAnswer } = decoders(name, success, paginate);
+  const withRead = <A, E>(
+    value: unknown,
+    f: (client: Client.Client, read: Read) => Effect.Effect<A, E>
+  ): Effect.Effect<A, E, Client.Client> =>
+    withClient((client) => Effect.flatMap(source.now(client, value), (read) => f(client, read)));
+  class QueryService {
+    static readonly [TypeId] = TypeId;
+    static readonly key = name;
+    static readonly args = args;
+    static readonly success = success;
+    static readonly idleTimeToLive = idleTimeToLive;
+    static read(value: unknown): Read {
+      return readOf(value);
+    }
+    static get(value: unknown) {
+      return withRead(value, (client, read) => client.query(read).pipe(Effect.flatMap(decode)));
+    }
+    static answer(value: unknown) {
+      return withRead(value, (client, read) =>
+        client.answer(read).pipe(Effect.flatMap(decodeAnswer))
+      );
+    }
+    static "~rows"(value: unknown, override: Client.ReadOptions = readOptions) {
+      return streamWithClient((client) =>
+        source.follow(client, value, (read) =>
+          client.observe(read, override).pipe(Stream.mapEffect(decode))
+        )
+      );
+    }
+    static "~answers"(value: unknown, override: Client.ReadOptions = readOptions) {
+      return streamWithClient((client) =>
+        source.follow(client, value, (read) =>
+          client.observeAnswers(read, override).pipe(Stream.mapEffect(decodeAnswer))
+        )
+      );
+    }
+    static changes(value: unknown) {
+      return asResults(QueryService["~rows"](value));
+    }
+    static changesWithCompleteness(value: unknown) {
+      return asResults(QueryService["~answers"](value));
+    }
+    static peek(value: unknown) {
+      return withRead(value, (client, read) =>
+        run(client.view, client.nodes, read).pipe(
+          Effect.flatMap(decode),
+          Effect.match({
+            onFailure: (error) => AsyncResult.fail<ClientView.ClientViewError, unknown>(error),
+            onSuccess: (rows) => AsyncResult.success<unknown, ClientView.ClientViewError>(rows),
+          })
+        )
+      );
+    }
+    static prefetch(value: unknown) {
+      return withRead(value, (client, read) =>
+        client.subscribe(read).pipe(Effect.andThen(client.unsubscribe(read, readOptions)))
+      );
+    }
+    static invalidate(_value?: unknown) {
+      return withClient((client) => client.view.pull ?? Effect.void);
+    }
+    static subscribe(value: unknown) {
+      return withRead(value, (client, read) => client.subscribe(read));
+    }
+    static unsubscribe(value: unknown) {
+      return withRead(value, (client, read) => client.unsubscribe(read, readOptions));
+    }
+    static total(value: unknown) {
+      return withClient((client) =>
+        Effect.suspend(() => client.totalOf(plan(client.nodes, readOf(value)).root))
+      );
+    }
+  }
+  return QueryService;
+};
+
+// ─── Infinite reads ──────────────────────────────────────────────────────────
+
+/** The type id an {@link InfiniteService} class carries beside {@link TypeId}. */
+export const InfiniteTypeId = "~@thomasfosterau/legation/Query/Infinite" as const;
+
+/**
+ * Whether an infinite read holds more pages to load, shaped like Effect UI's
+ * `Query.More`:
+ *
+ * - `End`: the window holds every row the read selects.
+ * - `Available`: another page may exist, and nothing is loading it.
+ * - `Loading`: a load more is resolving.
+ * - `Failed`: the last load more failed with `error`. The pages held before
+ *   it stay; the next load more or reset clears it.
+ */
+export type More<E> =
+  | { readonly _tag: "End" }
+  | { readonly _tag: "Available" }
+  | { readonly _tag: "Loading" }
+  | { readonly _tag: "Failed"; readonly error: E };
+
+/** What an infinite read's `loadMore` resolves with: every page held, and whether there is a next one. */
+export interface LoadedMore<Page> {
+  readonly pages: ReadonlyArray<Page>;
+  readonly hasMore: boolean;
+}
+
+/** An infinite read as a view shows it (Effect UI's `InfiniteData`): its rows, its pages and its paging state. */
+export interface InfiniteData<Item, E = ClientView.ClientViewError> {
+  /** Every page's rows, in order. */
+  readonly items: ReadonlyArray<Item>;
+  /** The rows split by page size. */
+  readonly pages: ReadonlyArray<ReadonlyArray<Item>>;
+  readonly more: More<E>;
+}
+
+/**
+ * An infinite read class, as {@link InfiniteService} returns it: a
+ * {@link Service} whose success is its pages, with Effect UI's
+ * `Query.InfiniteService` statics `loadMore`, `reset` and `items`.
+ */
+export interface InfiniteService<
+  in out Self,
+  in out Name extends string,
+  in out Args extends ArgsCodec,
+  in out R extends Read,
+  in out Item,
+> extends Service<Self, Name, Args, R, ReadonlyArray<ReadonlyArray<Item>>> {
+  readonly [InfiniteTypeId]: typeof InfiniteTypeId;
+  /** Rows per page: the window grows by this on each load more. */
+  readonly pageSize: number;
+  /**
+   * Widen the read's window by one page, and resolve with every page it
+   * then holds and whether there is a next one. **Extension:** a load more
+   * widens one window (ADR-0024) instead of fetching a separate page, so
+   * every observer of the read at these args sees the new page.
+   *
+   * It fails with the read's error, keeping the pages held before it; the
+   * next load more tries again. At the end it widens past the last row,
+   * which costs a read and changes nothing.
+   */
+  loadMore(
+    args: Args["Type"]
+  ): Effect.Effect<LoadedMore<ReadonlyArray<Item>>, ClientView.ClientViewError, Client.Client>;
+  /** Collapse the read at these args back to its first page. */
+  reset(args: Args["Type"]): Effect.Effect<void, never, Client.Client>;
+  /** The rows of a page array, in order. */
+  items(pages: ReadonlyArray<ReadonlyArray<Item>>): ReadonlyArray<Item>;
+  /**
+   * **Extension:** observe the read with its paging state, each emission
+   * its {@link InfiniteData}, following the window as loads more and resets
+   * resize it. A failed first page is a `Failure` that ends the stream.
+   */
+  changesWithMore(
+    args: Args["Type"]
+  ): Stream.Stream<
+    AsyncResult.AsyncResult<InfiniteData<Item>, ClientView.ClientViewError>,
+    never,
+    Client.Client
+  >;
+  /**
+   * {@link changesWithMore}'s values, failing where it emits a `Failure`, for the framework hooks.
+   *
+   * @internal
+   */
+  "~infinite"(
+    args: Args["Type"]
+  ): Stream.Stream<InfiniteData<Item>, ClientView.ClientViewError, Client.Client>;
+}
+
+/** Any {@link InfiniteService} class. */
+export type AnyInfiniteService = InfiniteService<any, any, any, any, any>;
+
+/** Whether a value is an {@link InfiniteService} class. */
+export const isInfiniteService = (u: unknown): u is AnyInfiniteService =>
+  P.hasProperty(u, InfiniteTypeId);
+
+/** The row an {@link InfiniteService} class's pages hold. */
+export type ItemOf<S> = S extends InfiniteService<any, any, any, any, infer Item> ? Item : never;
+
+/** The options {@link InfiniteService} takes. */
+export interface InfiniteServiceOptions<In extends ArgsInput, R extends Read, Item> {
+  /** A fields record or any Schema; an empty struct when omitted. */
+  readonly args?: In | undefined;
+  /**
+   * **Extension:** the declarative read for one call's args. Its window
+   * (`first`, `after`, `offset`) is the class's to set, so it is ignored.
+   */
+  readonly read: (args: ArgsSchema<In>["Type"]) => R & Validate<Client.Registered, R>;
+  /** Rows per page. Default 20. */
+  readonly pageSize?: number | undefined;
+  /** A Schema to decode the window's rows with, as {@link ServiceOptions.success}. */
+  readonly success?: Schema.Codec<ReadonlyArray<Item>, any> | undefined;
+  /** How long the read's windows are held once nothing observes or pins them. */
+  readonly idleTimeToLive?: Duration.Input | undefined;
+}
+
+/** One infinite read's page count, and the last load more's failure. */
+interface PagingState {
+  readonly pages: number;
+  readonly failure: { readonly error: ClientView.ClientViewError } | undefined;
+}
+
+/** One infinite read's shared paging state, and the lock its loads more take in turn. */
+interface Paging {
+  readonly state: SubscriptionRef.SubscriptionRef<PagingState>;
+  readonly lock: Semaphore.Semaphore;
+}
+
+/**
+ * Each Client's paging states, by class and encoded args: every observer of
+ * an infinite read at the same args shares its page count, as Effect UI's
+ * cache entry does. A state lives as long as its Client.
+ */
+const pagingStates = new WeakMap<Client.Client, Map<string, Paging>>();
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** An infinite read's page count, as it changes. */
+const pagesOf = (paging: Paging) =>
+  SubscriptionRef.changes(paging.state).pipe(
+    Stream.map((state) => state.pages),
+    Stream.changes
+  );
+
+/**
+ * A widen to `pages` failed: keep the error, and fall back to the pages
+ * held before it, unless a reset or another load more moved on.
+ */
+const widenFailed = (paging: Paging, pages: number, error: ClientView.ClientViewError) =>
+  SubscriptionRef.update(paging.state, (state) =>
+    state.pages === pages ? { pages: Math.max(1, pages - 1), failure: { error } } : state
+  );
+
+/**
+ * Define an infinite read class, shaped like Effect UI's
+ * `Query.InfiniteService`: a read whose window grows a page at a time, for a
+ * feed or a "load more" button.
+ *
+ * ```ts
+ * class ListTodos extends Query.InfiniteService<ListTodos>()("todos/List", {
+ *   args: { listId: Schema.String },
+ *   read: ({ listId }) => ({ collection: "todos", where: { listId }, order: ["id"] }),
+ *   pageSize: 20,
+ * }) {}
+ *
+ * const { pages, hasMore } = yield* ListTodos.loadMore({ listId: "l1" });
+ * ```
+ *
+ * Its success is the page array: `get`, `changes` and `peek` return the
+ * window's rows split by `pageSize`. Effect UI's `page`, `items`, `key`,
+ * `cursor` and `next` have no counterpart: a page is a slice of one window
+ * over the read's `order` (ADR-0024), and the window holds no duplicates.
+ * Every call at the same args, on the same Client, shares one page count,
+ * which `loadMore` raises and `reset` drops to one. `read`, `subscribe` and
+ * `total` name the first page's window.
+ */
+export const InfiniteService: <Self>() => <
+  const Name extends string,
+  const In extends ArgsInput = NoArgs,
+  const R extends Read = Read,
+  Item = Client.ResolvedRow<R>,
+>(
+  name: Name,
+  options: InfiniteServiceOptions<In, R, Item>
+) => InfiniteService<Self, Name, ArgsSchema<In>, R, Item> =
+  () =>
+  (name: string, options: ClassOptions & { readonly pageSize?: number | undefined }): any => {
+    const pageSize = options.pageSize ?? 20;
+    const argsSchema = argsSchemaOf(options.args);
+    const encodeArgs = Schema.encodeUnknownSync(argsSchema);
+    const { readOptions } = idleOf(options.idleTimeToLive);
+    const { decodeRows } = decoders(name, options.success, Option.none());
+    const windowOf = (value: unknown, pages: number): Read => {
+      const { first: _first, after: _after, offset: _offset, ...base } = options.read(value);
+      return { ...base, first: pages * pageSize };
+    };
+    const chunk: Paginate = (rows) => Arr.chunksOf(rowsOf(rows), pageSize);
+    const pagingOf = (client: Client.Client, value: unknown) =>
+      Effect.gen(function* () {
+        const key = encodeJson(encodeArgs(value));
+        const byArgs = pagingStates.get(client) ?? new Map<string, Paging>();
+        pagingStates.set(client, byArgs);
+        const found = byArgs.get(key);
+        if (found !== undefined) return found;
+        const state = yield* SubscriptionRef.make<PagingState>({ pages: 1, failure: undefined });
+        // Another fiber may have made it while this one yielded.
+        const raced = byArgs.get(key);
+        if (raced !== undefined) return raced;
+        const paging: Paging = { state, lock: Semaphore.makeUnsafe(1) };
+        byArgs.set(key, paging);
+        return paging;
+      });
+    const hasMore = (rows: ReadonlyArray<unknown>, pages: number, total: number | undefined) =>
+      rows.length >= pages * pageSize && rows.length !== total;
+    const totalOf = (client: Client.Client, value: unknown) =>
+      Effect.suspend(() => client.totalOf(plan(client.nodes, windowOf(value, 1)).root));
+    const Base = queryClass(
+      name,
+      options,
+      (value) => windowOf(value, 1),
+      {
+        now: (client, value) =>
+          pagingOf(client, value).pipe(
+            Effect.flatMap((paging) => SubscriptionRef.get(paging.state)),
+            Effect.map((state) => windowOf(value, state.pages))
+          ),
+        follow: (client, value, f) =>
+          Stream.unwrap(
+            Effect.map(pagingOf(client, value), (paging) =>
+              pagesOf(paging).pipe(Stream.switchMap((pages) => f(windowOf(value, pages))))
+            )
+          ),
+      },
+      Option.some(chunk)
+    );
+    const infinite = (client: Client.Client, value: unknown) =>
+      Stream.unwrap(
+        Effect.map(pagingOf(client, value), (paging) => {
+          const loaded = pagesOf(paging).pipe(
+            Stream.switchMap((pages) =>
+              client.observe(windowOf(value, pages), readOptions).pipe(
+                Stream.mapEffect(decodeRows),
+                Stream.mapEffect((rows) =>
+                  Effect.map(totalOf(client, value), (total) => ({
+                    rows: rowsOf(rows),
+                    pages,
+                    total,
+                  }))
+                ),
+                // A widened window that fails falls back to the pages held
+                // before it, so the failure is the load more's, not the read's.
+                Stream.catch((error) =>
+                  pages === 1
+                    ? Stream.fail(error)
+                    : Stream.fromEffectDrain(widenFailed(paging, pages, error))
+                )
+              )
             )
           );
-    const decodeAnswer = (answer: {
-      readonly rows: unknown;
-      readonly completeness: Client.Completeness;
-    }): Effect.Effect<Answer<unknown>, QueryError> =>
-      Effect.map(decode(answer.rows), (rows) => ({ rows, completeness: answer.completeness }));
-    class QueryService {
-      static readonly [TypeId] = TypeId;
-      static readonly key = name;
-      static readonly args = args;
-      static readonly success = success;
-      static readonly idleTimeToLive = idleTimeToLive;
-      static read(value: unknown): Read {
-        return readOf(value);
-      }
-      static get(value: unknown) {
-        return withClient((client) => client.query(readOf(value)).pipe(Effect.flatMap(decode)));
-      }
-      static answer(value: unknown) {
+          return Stream.zipLatest(loaded, SubscriptionRef.changes(paging.state)).pipe(
+            Stream.map(([held, state]): InfiniteData<unknown> => ({
+              items: held.rows,
+              pages: chunk(held.rows),
+              more:
+                state.failure !== undefined
+                  ? { _tag: "Failed", error: state.failure.error }
+                  : state.pages !== held.pages
+                    ? MORE_LOADING
+                    : hasMore(held.rows, held.pages, held.total)
+                      ? MORE_AVAILABLE
+                      : MORE_END,
+            }))
+          );
+        })
+      );
+    return class extends Base {
+      static readonly [InfiniteTypeId] = InfiniteTypeId;
+      static readonly pageSize = pageSize;
+      static loadMore(value: unknown) {
         return withClient((client) =>
-          client.answer(readOf(value)).pipe(Effect.flatMap(decodeAnswer))
-        );
-      }
-      static "~rows"(value: unknown, override: Client.ReadOptions = readOptions) {
-        return streamWithClient((client) =>
-          client.observe(readOf(value), override).pipe(Stream.mapEffect(decode))
-        );
-      }
-      static "~answers"(value: unknown, override: Client.ReadOptions = readOptions) {
-        return streamWithClient((client) =>
-          client.observeAnswers(readOf(value), override).pipe(Stream.mapEffect(decodeAnswer))
-        );
-      }
-      static changes(value: unknown) {
-        return asResults(QueryService["~rows"](value));
-      }
-      static changesWithCompleteness(value: unknown) {
-        return asResults(QueryService["~answers"](value));
-      }
-      static peek(value: unknown) {
-        return withClient((client) =>
-          run(client.view, client.nodes, readOf(value)).pipe(
-            Effect.flatMap(decode),
-            Effect.match({
-              onFailure: (error) => AsyncResult.fail<ClientView.ClientViewError, unknown>(error),
-              onSuccess: (rows) => AsyncResult.success<unknown, ClientView.ClientViewError>(rows),
-            })
+          Effect.flatMap(pagingOf(client, value), (paging) =>
+            Semaphore.withPermit(
+              paging.lock,
+              Effect.gen(function* () {
+                const pages = (yield* SubscriptionRef.get(paging.state)).pages + 1;
+                yield* SubscriptionRef.set(paging.state, { pages, failure: undefined });
+                const rows = rowsOf(
+                  yield* client.query(windowOf(value, pages)).pipe(
+                    Effect.flatMap(decodeRows),
+                    Effect.tapError((error) => widenFailed(paging, pages, error))
+                  )
+                );
+                const total = yield* totalOf(client, value);
+                return { pages: chunk(rows), hasMore: hasMore(rows, pages, total) };
+              })
+            )
           )
         );
       }
-      static prefetch(value: unknown) {
-        return withClient((client) => {
-          const read = readOf(value);
-          return client.subscribe(read).pipe(Effect.andThen(client.unsubscribe(read, readOptions)));
-        });
-      }
-      static invalidate(_value?: unknown) {
-        return withClient((client) => client.view.pull ?? Effect.void);
-      }
-      static subscribe(value: unknown) {
-        return withClient((client) => client.subscribe(readOf(value)));
-      }
-      static unsubscribe(value: unknown) {
-        return withClient((client) => client.unsubscribe(readOf(value), readOptions));
-      }
-      static total(value: unknown) {
+      static reset(value: unknown) {
         return withClient((client) =>
-          Effect.suspend(() => client.totalOf(plan(client.nodes, readOf(value)).root))
+          Effect.flatMap(pagingOf(client, value), (paging) =>
+            SubscriptionRef.set(paging.state, { pages: 1, failure: undefined })
+          )
         );
       }
-    }
-    return QueryService;
+      static items(pages: ReadonlyArray<ReadonlyArray<unknown>>) {
+        return Arr.flatten(pages);
+      }
+      static "~infinite"(value: unknown) {
+        return streamWithClient((client) => infinite(client, value));
+      }
+      static changesWithMore(value: unknown) {
+        return asResults(streamWithClient((client) => infinite(client, value)));
+      }
+    };
   };
+
+const MORE_AVAILABLE: More<never> = { _tag: "Available" };
+const MORE_LOADING: More<never> = { _tag: "Loading" };
+const MORE_END: More<never> = { _tag: "End" };
 
 // ─── Client side ─────────────────────────────────────────────────────────────
 

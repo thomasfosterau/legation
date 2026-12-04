@@ -302,3 +302,9 @@ export class TodosByTitle extends Query.Service<TodosByTitle>()("todos/ByTitle",
   args: { title: Schema.String },
   read: ({ title }) => ({ collection: "todos", where: { title } }),
 }) {}
+
+/** Every todo with its author, a page of two at a time. */
+export class PagedTodos extends Query.InfiniteService<PagedTodos>()("todos/Paged", {
+  read: () => ({ collection: "todos", include: { author: true }, order: ["id"] }),
+  pageSize: 2,
+}) {}

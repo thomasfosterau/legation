@@ -12,6 +12,8 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { Client, type Query, StoreError } from "@thomasfosterau/legation";
 import { ClientEngine, ClientView } from "@thomasfosterau/legation/internal";
+import InfiniteHarness from "./fixtures/InfiniteHarness.svelte";
+import ManyHarness from "./fixtures/ManyHarness.svelte";
 import RunesMoreHarness from "./fixtures/RunesMoreHarness.svelte";
 import RunesSwitchHarness from "./fixtures/RunesSwitchHarness.svelte";
 import {
@@ -215,6 +217,83 @@ describe("dropPrevious and debounce", () => {
       props: { runtime, debounce: "1 hour" },
     });
     await until(() => text().includes("titles:[u1-1]"), 5_000);
+
+    await unmount(app);
+    await runtime.dispose();
+  });
+});
+
+describe("useQuery of an infinite read class", () => {
+  it("moves Available → Loading → End as a load more resolves", async () => {
+    const runtime = makeClientRuntime();
+    await seed(runtime, 3);
+    await run(runtime, (engine) => engine.push);
+    const app = mount(InfiniteHarness, { target: document.body, props: { runtime } });
+    await until(() => text().includes("items:2/pages:1") && text().includes("more:Available"));
+
+    buttonByLabel("more").click();
+    await until(() => text().includes("items:3/pages:2") && text().includes("more:End"));
+    expect(text()).toMatch(/history:.*Available>Loading>End/);
+
+    buttonByLabel("reset").click();
+    await until(() => text().includes("items:2/pages:1") && text().includes("more:Available"));
+
+    await unmount(app);
+    await runtime.dispose();
+  });
+
+  it("reaches End at an exact multiple of the page size when a pull reports the total", async () => {
+    const runtime = makeClientRuntime();
+    await seed(runtime, 4);
+    await run(runtime, (engine) => engine.push);
+    const app = mount(InfiniteHarness, { target: document.body, props: { runtime } });
+    await until(() => text().includes("items:2"));
+    await run(runtime, (engine) => engine.pull);
+
+    buttonByLabel("more").click();
+    await until(() => text().includes("items:4/pages:2") && text().includes("more:End"));
+
+    await unmount(app);
+    await runtime.dispose();
+  });
+
+  it("a failed load more keeps the held pages, and the next one clears it", async () => {
+    const runtime = makeFailingWidenRuntime(2);
+    await seed(runtime, 5);
+    const app = mount(InfiniteHarness, { target: document.body, props: { runtime } });
+    await until(() => text().includes("items:2/pages:1"));
+
+    buttonByLabel("more").click();
+    await until(() => text().includes("more:Failed"));
+    expect(text()).toContain("error:StoreError");
+    expect(text()).toContain("items:2/pages:1");
+
+    buttonByLabel("more").click();
+    await until(() => text().includes("items:4/pages:2") && text().includes("more:Available"));
+    expect(text()).toContain("error:none");
+
+    await unmount(app);
+    await runtime.dispose();
+  });
+});
+
+describe("useQueryMany", () => {
+  it("keys results by unique args, and observes only the args that join", async () => {
+    const runtime = makeClientRuntime();
+    await run(runtime, (engine) =>
+      Effect.forEach(
+        ["a", "b", "b", "c"],
+        (title, i) => engine.mutate("todo/set", { id: `m${i}`, title }),
+        { concurrency: 1, discard: true }
+      )
+    );
+    const app = mount(ManyHarness, { target: document.body, props: { runtime } });
+    await until(() => text().includes("entries:a=1,b=2"));
+    expect(text()).toContain("getB:2");
+
+    buttonByLabel("swap").click();
+    await until(() => text().includes("entries:b=2,c=1"));
+    expect(text()).toContain("getB:2");
 
     await unmount(app);
     await runtime.dispose();

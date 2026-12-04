@@ -101,8 +101,18 @@ re-subscribing the previous value stays visible with `waiting: true`
   The rows are typed from the read and the app's registered graph (see
   [Typed rows](#typed-rows)). `useAnswer` gives the same rows with their
   completeness beside them (see below).
-- **`useConnection(() => read, { pageSize })`** — connection-style paging that
-  _grows_ one window rather than jumping between detached pages.
+- **`useQuery(ListTodos, () => args)`** of a `Query.InfiniteService` class —
+  as Effect UI's infinite query entry: `current` is an `AsyncResult` of
+  `{ items, pages, more }`, with `loadMore()` and `reset()`. A load more
+  widens the one window by a page, and `more` is `Available`, `Loading`,
+  `End` or `Failed { error }` (a failed load more keeps the held pages).
+- **`useQueryMany(OpenTodos, () => argsList)`** — one read class at many
+  args, as Effect UI's `queryMany` entry: `current` is an entry
+  `{ args, result }` per unique args, in order, with `get(args)`. Each args is
+  observed on its own, so one joining or leaving disturbs no other.
+- **`useConnection(() => read, { pageSize })`** — the inline form of paging,
+  over a `Query.Read`: it _grows_ one window rather than jumping between
+  detached pages.
 - **`useAggregate(() => read, agg)`** / **`useAggregateGrouped(() => read, agg, groupBy)`**
 - **`useMutation(SetTodo)`** / **`useMutationWithAck(SetTodo)`** — a
   `Mutation.Service` class's `(args) => Promise`, optimistic on resolve, with
