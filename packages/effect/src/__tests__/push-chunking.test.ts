@@ -679,19 +679,24 @@ describe("a push larger than the pull-ahead threshold", () => {
         const store = yield* ClientStoreModule.makeMemory;
         const inner = yield* makeInMemory(server, ClientGroupId.make("group-a"));
         const refusing = yield* Ref.make(true);
-        // Written under a bound of 16: eight pushed and acknowledged, then four more, the tail at 12.
-        const wide = yield* engineOver(refusingPulls(inner, refusing), store, {
-          unpulledLimit: 16,
-        });
-        yield* wide.subscribe(countersSubset);
-        yield* Effect.replicateEffect(wide.mutate("counter/inc", { id: "c" }), 8, {
-          discard: true,
-        });
-        yield* wide.push;
-        yield* Effect.replicateEffect(wide.mutate("counter/inc", { id: "c" }), 4, {
-          discard: true,
-        });
-        yield* wide.push;
+        // Written under a bound of 16: eight pushed and acknowledged, then four more, the tail at
+        // 12. The engine closes before the next opens, as one store has one engine at a time.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const wide = yield* engineOver(refusingPulls(inner, refusing), store, {
+              unpulledLimit: 16,
+            });
+            yield* wide.subscribe(countersSubset);
+            yield* Effect.replicateEffect(wide.mutate("counter/inc", { id: "c" }), 8, {
+              discard: true,
+            });
+            yield* wide.push;
+            yield* Effect.replicateEffect(wide.mutate("counter/inc", { id: "c" }), 4, {
+              discard: true,
+            });
+            yield* wide.push;
+          })
+        );
         expect(yield* tailIds(store)).toHaveLength(12);
 
         // A lower bound, opened over the same store: the tail is already above it.

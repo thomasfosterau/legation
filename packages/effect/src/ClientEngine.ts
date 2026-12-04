@@ -26,12 +26,15 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import * as Eq from "effect/Equal";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
+import * as MutableHashMap from "effect/MutableHashMap";
+import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
@@ -371,6 +374,9 @@ type OverlayOp =
   | { readonly _tag: "Del"; readonly collection: string; readonly id: RowId };
 
 /** Narrows an op to the patch's `Clear`, the one variant that names no row. */
+// One key for a row of a collection, for maps over rows of several collections.
+const rowKey = (collection: string, id: RowId): string => JSON.stringify([collection, id]);
+
 const isClear = (op: PatchOp | OverlayOp): op is Extract<PatchOp, { readonly _tag: "Clear" }> =>
   P.isTagged(op, "Clear");
 
@@ -1988,6 +1994,76 @@ export const make: (
       (collection, id) => ops.push({ _tag: "Del", collection, id })
     );
 
+  // A `LocalWriter` that reads through `view` and records its writes in
+  // `ops` without applying them to `view`: its own writes shadow `view` for
+  // its later reads, so a read-modify-write handler sees what it wrote.
+  const recordingWriter = (
+    view: Map<string, Map<RowId, LocalRow>>,
+    ops: Array<OverlayOp>
+  ): LocalWriter => {
+    // Each row this run wrote, keyed by collection and id: its value, or none once deleted.
+    const written = MutableHashMap.empty<string, Option.Option<unknown>>();
+    const record = (collection: string, id: RowId, value: Option.Option<unknown>) =>
+      void MutableHashMap.set(written, rowKey(collection, id), value);
+    return {
+      put: (collection, raw, value) =>
+        Effect.sync(() => {
+          const id = Ids.rowId(raw);
+          record(collection, id, Option.some(value));
+          ops.push({ _tag: "Put", collection, id, value });
+        }),
+      del: (collection, raw) =>
+        Effect.sync(() => {
+          const id = Ids.rowId(raw);
+          record(collection, id, Option.none());
+          ops.push({ _tag: "Del", collection, id });
+        }),
+      get: (collection, raw) => {
+        const id = Ids.rowId(raw);
+        return Option.match(MutableHashMap.get(written, rowKey(collection, id)), {
+          onSome: (shadow) => Effect.succeed(Option.getOrUndefined(shadow)),
+          onNone: () =>
+            ensureCollectionMap(view, collection).pipe(Effect.map((rows) => rows.get(id)?.value)),
+        });
+      },
+    };
+  };
+
+  // Mutators already reported as not replayable, by mutator and kind, so a
+  // handler that differs on every mutate reports once.
+  const notReplayable = MutableHashSet.empty<string>();
+  const reportNotReplayable = (mutator: string, kind: Problems.HandlerNotReplayable["kind"]) =>
+    Effect.suspend(() => {
+      const key = `${kind}:${mutator}`;
+      if (MutableHashSet.has(notReplayable, key)) return Effect.void;
+      MutableHashSet.add(notReplayable, key);
+      return Problems.report(new Problems.HandlerNotReplayable({ mutator, kind }));
+    });
+
+  // Compare a handler's two optimistic runs: its args, re-encoded after both
+  // runs, against the journal's encoding, and the writes of the two runs when
+  // both succeeded. A handler that fails is left to the fallback below.
+  const checkReplayable = Effect.fnUntraced(function* (
+    mutator: string,
+    encodedArgs: unknown,
+    decodedArgs: unknown,
+    rehearsed: Exit.Exit<void, unknown>,
+    recorded: ReadonlyArray<OverlayOp>,
+    ran: Exit.Exit<void, unknown>,
+    ops: ReadonlyArray<PatchOp | OverlayOp>
+  ) {
+    const definition = options.mutators.mutators.get(mutator);
+    if (definition !== undefined) {
+      const after = yield* Effect.exit(Schema.encodeUnknownEffect(definition.args)(decodedArgs));
+      if (Exit.isFailure(after) || !Eq.equals(after.value, encodedArgs)) {
+        yield* reportNotReplayable(mutator, "MutatedArgs");
+      }
+    }
+    if (Exit.isSuccess(rehearsed) && Exit.isSuccess(ran) && !Eq.equals(recorded, ops)) {
+      yield* reportNotReplayable(mutator, "DifferentWrites");
+    }
+  });
+
   // Apply a journaled mutation's local effects onto the cached overlay in
   // place instead of invalidating it: the
   // mutate path then costs one `trackedWriter` run over the rows it
@@ -2016,6 +2092,7 @@ export const make: (
   // and a warm cache costs no journal read at all.
   const applyMutationToOverlayLocked = Effect.fnUntraced(function* (
     mutator: string,
+    encodedArgs: unknown,
     decodedArgs: unknown,
     base: OverlayBase
   ): Effect.fn.Return<ViewChange> {
@@ -2044,8 +2121,13 @@ export const make: (
       }
       view = filled.value;
     }
+    // The replay check's first run records over `view` without touching it,
+    // so the real run below sees the same rows.
+    const recorded: Array<OverlayOp> = [];
+    const rehearsed = yield* Effect.exit(handler(decodedArgs, recordingWriter(view, recorded)));
     const ops: Array<PatchOp | OverlayOp> = [];
     const ran = yield* Effect.exit(handler(decodedArgs, trackedWriter(view, ops)));
+    yield* checkReplayable(mutator, encodedArgs, decodedArgs, rehearsed, recorded, ran, ops);
     if (Exit.isFailure(ran)) {
       yield* Ref.set(overlayCache, Option.none());
       const touched = yield* collectionsTouchedBy(mutator, decodedArgs);
@@ -3628,7 +3710,7 @@ export const make: (
         // Apply the handler's effects onto the cached overlay in place and
         // publish exactly what it did as a Patch, rather than invalidating
         // the cache and forcing every observer to re-materialize.
-        const change = yield* applyMutationToOverlayLocked(mutator, decodedArgs, base);
+        const change = yield* applyMutationToOverlayLocked(mutator, encoded, decodedArgs, base);
         yield* publishChange(change);
         yield* signalPush; // the sync loop may auto-push this (debounced)
         return mutationId;
@@ -3693,7 +3775,7 @@ export const make: (
           ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked() }
           : { _tag: "Warm", view: cachedBefore.value };
         yield* Ref.update(formsInFlight, (forms) => [...forms, entry]);
-        return yield* applyMutationToOverlayLocked(mutator, args.decoded, base);
+        return yield* applyMutationToOverlayLocked(mutator, args.encoded, args.decoded, base);
       })
     ).pipe(Effect.onError(() => releaseChunk(reserved)));
     yield* publishChange(change);

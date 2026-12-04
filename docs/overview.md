@@ -142,8 +142,9 @@ const AppProblems = Problems.layer((problem) => {
 // or: Effect.provide(program, Problems.layerLog)
 ```
 
-Core reports `DuplicateName`, `RelatedWithoutRegistry`, `RejectionContradicted`
-and `PullViewUnsettled` (on `Problems`) and `SqlBackend.InexactJsonNumber`;
+Core reports `DuplicateName`, `RelatedWithoutRegistry`, `RejectionContradicted`,
+`PullViewUnsettled` and `HandlerNotReplayable` (on `Problems`) and
+`SqlBackend.InexactJsonNumber`;
 `legation-browser` reports `ElectedHost.LocksUnavailable` and
 `HttpCacheInvalidation.CacheTagBudgetExceeded`; `legation-svelte` reports
 `SnapshotNotTaken`; `legation-auth` reports `ReadScopes.ScopeNarrowed`.
