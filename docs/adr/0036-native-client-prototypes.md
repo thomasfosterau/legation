@@ -10,7 +10,7 @@ The owner asked (2026-12-04) for Swift(UI), Kotlin (Compose) and C# (Windows) cl
 ## Decision
 
 - Each native client is a **prototype** of the client's correctness path only: a persisted replica and cookie, a journal, mutators with an optimistic body in the client's language replayed on every pull (rebase), push/pull over the stock NDJSON carrier, pokes as a wake-up hint, and local subset evaluation with `Predicate.evaluate`'s and `Subset.comparator`'s semantics. Mirrors, the façade, edges and named subscriptions are out of scope.
-- The clients live outside the pnpm workspace under `clients/<platform>` (`clients/kotlin`, `clients/dotnet`; Swift's in its own PR), with their example apps under `examples/`. The repository scripts treat every directory of `packages/` as an npm package, so a Gradle or Swift build cannot sit there.
+- The clients live outside the pnpm workspace under `clients/<platform>` (`clients/kotlin`, `clients/dotnet`, `clients/swift`), with their example apps under `examples/`. The repository scripts treat every directory of `packages/` as an npm package, so a Gradle or Swift build cannot sit there.
 - They share one server, `examples/native-server`, and one description of the wire, [docs/native-clients.md](../native-clients.md), captured from that server. A change to `Protocol.ts`, `Predicate.ts`'s evaluation or `Subset.ts`'s order updates that page.
 - Nothing is published, versioned or gated by CI beyond each client's own build.
 
