@@ -2249,23 +2249,23 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
           { concurrency: 1, discard: true }
         );
 
-        // The connection returns. A push that starts a pull after the failed one has ended releases the
-        // tail; a push that lands while it is still ending starts none, so keep pushing until one does.
+        // The connection returns. A pull forked before it, or while the failed one is still ending, may
+        // reach the transport only now, and release no push that lands after it reads. So each push
+        // gives the pull it may have started time to land, and the pushes run on until a pull releases
+        // the tail: at the latest the next crossing of the threshold starts one.
         yield* Ref.set(probe.failing, false);
+        const tailEmpty = store.unpulled.pipe(Effect.map((tail) => Arr.isReadonlyArrayEmpty(tail)));
         const pushUntilReleased = (
           pushesLeft: number
         ): Effect.Effect<void, Effect.Error<ReturnType<typeof pushOne>> | StoreError> =>
           Effect.gen(function* () {
-            if (pushesLeft === 0 || !Arr.isReadonlyArrayNonEmpty(yield* store.unpulled)) return;
+            if (pushesLeft === 0) return;
             yield* pushOne();
-            yield* Effect.yieldNow;
+            if (yield* settles(tailEmpty, 50)) return;
             yield* pushUntilReleased(pushesLeft - 1);
           });
-        yield* pushUntilReleased(16);
-        expect(
-          yield* settles(store.unpulled.pipe(Effect.map((tail) => Arr.isReadonlyArrayEmpty(tail)))),
-          "a later pull to release the tail"
-        ).toBe(true);
+        yield* pushUntilReleased(BURST_LIMIT);
+        expect(yield* settles(tailEmpty), "a later pull to release the tail").toBe(true);
 
         expect(yield* Ref.get(probe.failed)).toBeGreaterThanOrEqual(1);
         expect(yield* counterValue(engine)).toBe(total);

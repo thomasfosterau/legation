@@ -9,6 +9,8 @@
     "packages/effect/src/Aggregate.ts",
     "packages/effect/src/Mutator.ts",
     "packages/effect/src/CrudMutation.ts",
+    "packages/effect/src/StreamQuery.ts",
+    "packages/effect/src/MutationCommand.ts",
     "packages/effect/src/Client.ts",
     "packages/effect/src/ClientStore.ts",
     "packages/effect/src/Identity.ts",

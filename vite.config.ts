@@ -49,6 +49,8 @@ const alias = {
   "@thomasfosterau/legation/Aggregate": source("packages/effect/src/Aggregate.ts"),
   "@thomasfosterau/legation/Mutation": source("packages/effect/src/Mutator.ts"),
   "@thomasfosterau/legation/CrudMutation": source("packages/effect/src/CrudMutation.ts"),
+  "@thomasfosterau/legation/StreamQuery": source("packages/effect/src/StreamQuery.ts"),
+  "@thomasfosterau/legation/MutationCommand": source("packages/effect/src/MutationCommand.ts"),
   "@thomasfosterau/legation/Client": source("packages/effect/src/Client.ts"),
   "@thomasfosterau/legation/ClientStore": source("packages/effect/src/ClientStore.ts"),
   "@thomasfosterau/legation/Identity": source("packages/effect/src/Identity.ts"),
@@ -710,9 +712,8 @@ export default defineConfig({
       },
       {
         // legation-jsonapi's suite, apart for the same reason as the two
-        // below: its `effect` floor is `catalogs.jsonapi-peers` (4.1.0, which
-        // effect-jsonapi 0.22 requires), so the core floor (4.0.0) must not
-        // select it. The commerce example drives the façade over
+        // below: its `effect` floor is `catalogs.jsonapi-peers`, which can
+        // differ from the core's, so the core floor must not select it. The commerce example drives the façade over
         // effect-jsonapi, so its tests share the floor and the project (its
         // browser tests run in `commerce-browser`, after its build).
         extends: true,
@@ -732,7 +733,7 @@ export default defineConfig({
       },
       {
         // The Alchemy adapter's suite, apart because it has its own `effect`
-        // floor (`catalogs.alchemy-peers`, 4.1.4, which Alchemy requires):
+        // floor (`catalogs.alchemy-peers`):
         // `vp run ci:floor` runs it at that floor and every other
         // project at the core's.
         extends: true,
@@ -745,8 +746,8 @@ export default defineConfig({
       },
       {
         // The effect-auth bridge's suite, apart for the same reason: its
-        // `effect` floor is `catalogs.auth-peers` (4.1.5, which effect-auth
-        // requires), so `vp run ci:floor` runs it at that floor.
+        // `effect` floor is `catalogs.auth-peers`, so `vp run ci:floor` runs
+        // it at that floor.
         // The audience example composes effect-auth with the engine
         // and the façade, so its tests share the floor and the project.
         extends: true,

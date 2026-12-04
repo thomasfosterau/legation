@@ -45,6 +45,10 @@ export * as Aggregate from "./Aggregate.js";
 export * as Mutation from "./Mutator.js";
 export * as CrudMutation from "./CrudMutation.js";
 
+// ─── Effect UI ───────────────────────────────────────────────────────────────
+export * as StreamQuery from "./StreamQuery.js";
+export * as MutationCommand from "./MutationCommand.js";
+
 // ─── Client ──────────────────────────────────────────────────────────────────
 export * as Client from "./Client.js";
 /** The app's node graph, registered by declaration merging for the framework hooks (`Client.Register`). */

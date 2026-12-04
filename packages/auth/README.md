@@ -26,8 +26,8 @@ npm install @thomasfosterau/legation-auth @thomasfosterau/legation \
   @thomasfosterau/effect-auth effect
 ```
 
-Peers: `@thomasfosterau/effect-auth ^0.8.0` and `effect ^4.1.5` (effect-auth
-0.8 requires Effect 4.1.5). ESM only. Tested against `effect` 4.1.5 (the floor)
+Peers: `@thomasfosterau/effect-auth ^0.8.0` and `effect ^4.2.0` (the core's floor;
+effect-auth 0.8 requires Effect 4.1.5). ESM only. Tested against `effect` 4.2.0 (the floor)
 and the workspace pin.
 
 ## Identity: `Resolver`

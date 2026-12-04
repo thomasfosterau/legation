@@ -15,6 +15,8 @@ export default packageConfig({
     Aggregate: "src/Aggregate.ts",
     Mutator: "src/Mutator.ts",
     CrudMutation: "src/CrudMutation.ts",
+    StreamQuery: "src/StreamQuery.ts",
+    MutationCommand: "src/MutationCommand.ts",
     Client: "src/Client.ts",
     ClientStore: "src/ClientStore.ts",
     Identity: "src/Identity.ts",

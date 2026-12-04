@@ -21,14 +21,14 @@ catalog:
   # The Effect dev pin: `effect` and every `@effect/*` runtime package at one
   # version. `vp run ci:floor` (scripts/effect-floor.mjs) rewrites these
   # entries to a published floor.
-  effect: 4.1.5
+  effect: 4.2.0
   # Loaded by oxlint as a JS plugin: only its script-level rules run there.
   eslint-plugin-svelte: 3.24.1
-  "@effect/platform-browser": 4.1.5
-  "@effect/platform-node": 4.1.5
-  "@effect/sql-pg": 4.1.5
-  "@effect/sql-sqlite-node": 4.1.5
-  "@effect/vitest": 4.1.5
+  "@effect/platform-browser": 4.2.0
+  "@effect/platform-node": 4.2.0
+  "@effect/sql-pg": 4.2.0
+  "@effect/sql-sqlite-node": 4.2.0
+  "@effect/vitest": 4.2.0
   "@effect/language-service": ^0.87.3
   # `effect-tsgo patch` replaces the native `tsc` and vite-plus's oxlint /
   # tsrs with Effect-patched builds and fails `pnpm install` on versions it
@@ -78,26 +78,29 @@ catalog:
 # exact. `effect` is `^4.0.0` unless a package's own dependency requires more;
 # raising a floor is a `minor` changeset.
 catalogs:
-  # `PgExecutor` (`@thomasfosterau/legation/sql`) needs `SqlClient.BeginTransaction`,
-  # added in effect 4.0.6.
+  # The core's `StreamQuery` and `MutationCommand`, and legation-browser's
+  # `BrowserConnectivity`, use `effect/ui`, which first ships in effect 4.2.0.
   peers:
-    effect: ^4.0.6
+    effect: ^4.2.0
     "@effect/platform-browser": ^4.0.0
     svelte: ">=5.40"
     "@sveltejs/kit": ^2.0.0 || ^3.0.0
   # legation-alchemy-cloudflare: Alchemy beta.87 peers `effect ^4.1.4`, and
-  # each `@alchemy.run/*` release pins `alchemy` exactly.
+  # each `@alchemy.run/*` release pins `alchemy` exactly. Its `effect` floor
+  # is the core's, 4.2.0, which is higher.
   alchemy-peers:
-    effect: ^4.1.4
+    effect: ^4.2.0
     alchemy: 2.0.0-beta.87
     "@alchemy.run/cloudflare": 2.0.0-beta.87
-  # legation-auth: effect-auth 0.8.x peers `effect ^4.1.5`.
+  # legation-auth: effect-auth 0.8.x peers `effect ^4.1.5`; the core's
+  # floor, 4.2.0, is higher.
   auth-peers:
-    effect: ^4.1.5
+    effect: ^4.2.0
     "@thomasfosterau/effect-auth": ^0.8.0
-  # legation-jsonapi: effect-jsonapi 0.22.x peers `effect ^4.1.0`.
+  # legation-jsonapi: effect-jsonapi 0.22.x peers `effect ^4.1.0`; the
+  # core's floor, 4.2.0, is higher.
   jsonapi-peers:
-    effect: ^4.1.0
+    effect: ^4.2.0
     "@thomasfosterau/effect-jsonapi": ^0.22.2
 
 overrides:
@@ -106,8 +109,8 @@ overrides:
   # Transitive only (of `@effect/platform-node` and `@alchemy.run/cloudflare`),
   # so pinned here rather than in `catalog`: they stay off Dependabot's list
   # and move by hand with the Effect pin, keeping one Effect line in the lockfile.
-  "@effect/platform-node-shared": 4.1.5
-  "@effect/sql-d1": 4.1.5
+  "@effect/platform-node-shared": 4.2.0
+  "@effect/sql-d1": 4.2.0
   # `@effect/sql-d1` pins an exact release; one copy keeps `DurableObjectState` assignable.
   "@cloudflare/workers-types": "catalog:"
   # Transitive (of `eslint`, via `eslint-plugin-svelte`): 7.0.x has a critical

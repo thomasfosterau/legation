@@ -33,6 +33,12 @@
  * reconnect edge it can read `connected` while `status` reads `disconnected`.
  * A connection label should read `status`.
  *
+ * Where the context provides Effect UI's `Query.Connectivity` or
+ * `Query.Visibility` (or the `online` / `visible` options pass a signal), that
+ * signal is followed instead, so the engine and Effect UI's query cache agree
+ * on when the page is online and visible. A signal replaces the navigator's
+ * events or probe, or the `visibilitychange` listener.
+ *
  * Auto-push does not consult this status, by design. A push attempted
  * while `disconnected` goes out anyway: `navigator.onLine` is a hint and can be
  * wrong (it has read `false` while the worker's WebSocket still worked),
@@ -44,14 +50,17 @@
 
 import { Transport } from "@thomasfosterau/legation";
 import type { Protocol } from "@thomasfosterau/legation/internal";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { Query } from "effect/ui";
 
 /**
  * Options for {@link withBrowserConnectivity}.
@@ -64,7 +73,38 @@ export interface BrowserConnectivityOptions {
    * reconnect takes to reach the sync loop. Ignored where `window` exists.
    */
   readonly pollInterval?: Duration.Input | undefined;
+  /**
+   * Whether the host is online, in place of `navigator.onLine` and its
+   * events or probe. Read at construction, then followed. Defaults to Effect
+   * UI's `Query.Connectivity` when the context provides one.
+   */
+  readonly online?: Query.Signal | undefined;
+  /**
+   * Whether the host is visible, in place of `document.visibilityState`.
+   * Each change to visible surfaces a poke. Defaults to Effect UI's
+   * `Query.Visibility` when the context provides one.
+   */
+  readonly visible?: Query.Signal | undefined;
 }
+
+/**
+ * A signal's changes, listened for while the stream runs. With `current`, its
+ * value is emitted once it is subscribed, so a change between an earlier read
+ * and the subscription is not missed.
+ */
+const signalChanges = (signal: Query.Signal, current: boolean): Stream.Stream<boolean> =>
+  Stream.callback<boolean>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const unsubscribe = signal.subscribe((value) => {
+          Queue.offerUnsafe(queue, value);
+        });
+        if (current) Queue.offerUnsafe(queue, signal.get());
+        return unsubscribe;
+      }),
+      (unsubscribe) => Effect.sync(unsubscribe)
+    )
+  );
 
 /** The global `navigator` when it reports `onLine`, else `None` (SSR, or a runtime without it). */
 const globalNavigator = (): Option.Option<Navigator> =>
@@ -110,9 +150,21 @@ export const withBrowserConnectivity: (
   const doc: Option.Option<EventTarget & { readonly visibilityState?: string }> =
     Option.fromUndefinedOr(globalThis.document);
 
+  // A raw lookup: the references' defaults (always true) are no signal at all.
+  const context = yield* Effect.context();
+  const onlineSignal = Option.fromUndefinedOr(
+    options.online ?? Context.getOrUndefined(context, Query.Connectivity)
+  );
+  const visibleSignal = Option.fromUndefinedOr(
+    options.visible ?? Context.getOrUndefined(context, Query.Visibility)
+  );
+
   // Read once, at construction: the initial status and the probe's baseline
   // are the same reading.
-  const initialOnline = navigatorOnline();
+  const initialOnline = Option.match(onlineSignal, {
+    onNone: navigatorOnline,
+    onSome: (signal) => signal.get(),
+  });
   const status = yield* SubscriptionRef.make<Transport.ConnectionStatus>(
     initialOnline ? "connected" : "disconnected"
   );
@@ -124,7 +176,10 @@ export const withBrowserConnectivity: (
       { startImmediately: true }
     );
 
-  if (Option.isSome(win)) {
+  if (Option.isSome(onlineSignal)) {
+    // The host's signal replaces the navigator's events and probe.
+    yield* follow(signalChanges(onlineSignal.value, true).pipe(Stream.map(toStatus)));
+  } else if (Option.isSome(win)) {
     // One fibre per event: a single `fromEventListener` registers its
     // listener synchronously, which a `Stream.merge` of the two would not.
     yield* follow(Stream.fromEventListener(win.value, "online").pipe(Stream.as("connected")));
@@ -146,13 +201,22 @@ export const withBrowserConnectivity: (
 
   // A return-to-visible, as a poke; listened for while the pokes are read.
   // The state is read as the stream takes the event, a moment after it fired.
-  const focusPokes: Stream.Stream<Protocol.Poke> = Option.match(doc, {
-    onNone: () => Stream.empty,
-    onSome: (document) =>
-      Stream.fromEventListener(document, "visibilitychange").pipe(
-        Stream.filter(() => document.visibilityState === "visible"),
+  // A host signal reports only changes, so each `true` it reports is a return.
+  const focusPokes: Stream.Stream<Protocol.Poke> = Option.match(visibleSignal, {
+    onSome: (signal) =>
+      signalChanges(signal, false).pipe(
+        Stream.filter((value) => value),
         Stream.as<Protocol.Poke>({ reason: "visibilitychange" })
       ),
+    onNone: () =>
+      Option.match(doc, {
+        onNone: () => Stream.empty,
+        onSome: (document) =>
+          Stream.fromEventListener(document, "visibilitychange").pipe(
+            Stream.filter(() => document.visibilityState === "visible"),
+            Stream.as<Protocol.Poke>({ reason: "visibilitychange" })
+          ),
+      }),
   });
 
   return {

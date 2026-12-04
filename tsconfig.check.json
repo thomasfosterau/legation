@@ -16,6 +16,8 @@
       "@thomasfosterau/legation/Aggregate": ["./packages/effect/src/Aggregate.ts"],
       "@thomasfosterau/legation/Mutation": ["./packages/effect/src/Mutator.ts"],
       "@thomasfosterau/legation/CrudMutation": ["./packages/effect/src/CrudMutation.ts"],
+      "@thomasfosterau/legation/StreamQuery": ["./packages/effect/src/StreamQuery.ts"],
+      "@thomasfosterau/legation/MutationCommand": ["./packages/effect/src/MutationCommand.ts"],
       "@thomasfosterau/legation/Client": ["./packages/effect/src/Client.ts"],
       "@thomasfosterau/legation/ClientStore": ["./packages/effect/src/ClientStore.ts"],
       "@thomasfosterau/legation/Identity": ["./packages/effect/src/Identity.ts"],
