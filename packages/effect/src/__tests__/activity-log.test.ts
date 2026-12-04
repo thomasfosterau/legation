@@ -7,6 +7,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -247,13 +248,20 @@ describe("ActivityLog", () => {
         yield* engine.push;
         yield* engine.pull;
         const entries = yield* entriesOf(memory);
-        const frames = Arr.map(entries, (entry): ActivityLog.Frame => ({
-          version: ActivityLog.WIRE_VERSION,
+        const frames = Arr.map(entries, (entry): ActivityLog.Wire => ({
+          _tag: "Frame",
+          session: "s",
           entry,
         }));
-        const encoded = yield* Schema.encodeEffect(Schema.Array(ActivityLog.Frame))(frames);
-        const decoded = yield* Schema.decodeEffect(Schema.Array(ActivityLog.Frame))(encoded);
-        expect(decoded).toEqual(frames);
+        const decoded = Arr.map(frames, (frame) =>
+          ActivityLog.decodeWire(ActivityLog.encodeWire(frame))
+        );
+        expect(decoded).toEqual(Arr.map(frames, Option.some));
+        expect(
+          ActivityLog.decodeWire(
+            JSON.stringify({ _tag: "Hello", version: 1, session: "s", host: "test" })
+          )
+        ).toEqual(Option.none());
       })
     )
   );

@@ -44,6 +44,10 @@
       "types": "./svelte/index.ts",
       "default": "./svelte/index.ts"
     },
+    "./Sessions": {
+      "types": "./dist/Sessions.d.ts",
+      "import": "./dist/Sessions.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {

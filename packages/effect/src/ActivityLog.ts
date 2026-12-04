@@ -7,6 +7,7 @@
  */
 
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -14,9 +15,12 @@ import type { LazyArg } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
+import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as Protocol from "./Protocol.js";
 
@@ -30,6 +34,24 @@ const RowRef = Schema.Struct({ collection: Schema.String, id: Protocol.RowId });
 
 /** What started a pull or push, as `Telemetry.Trigger` names it. */
 const Trigger = Schema.String;
+
+/** An error an entry names: its tag and message, never its fields. */
+const ErrorRef = Schema.Struct({ _tag: Schema.String, message: Schema.String });
+
+/** A mutation a server entry names: its client, id and mutator, never its args. */
+const MutationRef = Schema.Struct({
+  clientId: Schema.String,
+  mutationId: MutationId,
+  mutator: Schema.String,
+});
+
+/** What the server did with one pushed mutation. */
+const Outcome = Schema.Struct({
+  clientId: Schema.String,
+  mutationId: MutationId,
+  /** `skipped` when the watermark did not reach it: a gap, or a later mutation in a failed push. */
+  outcome: Schema.Literals(["applied", "rejected", "skipped"]),
+});
 
 /** The fields every entry carries beside its own. */
 const base = {
@@ -61,7 +83,13 @@ const kinds = [
     previousMutationId: MutationId,
     mutationId: MutationId,
   }),
-  kind("PushStarted", { trigger: Trigger, mutationIds: Schema.Array(MutationId) }),
+  kind("EngineStarted", { clientGroupId: Schema.String, clientId: Schema.String }),
+  kind("PushStarted", {
+    trigger: Trigger,
+    mutationIds: Schema.Array(MutationId),
+    /** The client the mutations belong to, when they all belong to one. */
+    clientId: Schema.optionalKey(Schema.String),
+  }),
   kind("PushCompleted", { mutations: Schema.Finite }),
   kind("PullStarted", { trigger: Trigger }),
   kind("PullCompleted", {
@@ -81,11 +109,9 @@ const kinds = [
   }),
   kind("SyncFailed", {
     operation: Schema.Literals(["push", "pull", "pokes"]),
-    error: Schema.Struct({ _tag: Schema.String, message: Schema.String }),
+    error: ErrorRef,
   }),
-  kind("ProblemReported", {
-    problem: Schema.Struct({ _tag: Schema.String, message: Schema.String }),
-  }),
+  kind("ProblemReported", { problem: ErrorRef }),
   kind("ReadRegistered", { key: Schema.String, collection: Schema.String }),
   kind("ReadHeld", {
     key: Schema.String,
@@ -93,12 +119,40 @@ const kinds = [
     idleTimeToLive: Schema.Finite,
   }),
   kind("ReadReleased", { key: Schema.String, collection: Schema.String }),
+  // The sync server's entries, each naming the client group it served.
+  kind("ClientGroupCreated", { clientGroupId: Schema.String }),
+  kind("PushReceived", { clientGroupId: Schema.String, mutations: Schema.Array(MutationRef) }),
+  kind("PushHandled", {
+    clientGroupId: Schema.String,
+    outcomes: Schema.Array(Outcome),
+    lastMutationIds: Schema.Record(Schema.String, MutationId),
+  }),
+  kind("PullServed", {
+    clientGroupId: Schema.String,
+    /** The cookie the client presented, absent on its first pull. */
+    cookieFrom: Schema.optionalKey(Schema.String),
+    cookie: Schema.String,
+    /** Whether the patch is a reset: the presented cookie named no CVR the server could diff against. */
+    reset: Schema.Boolean,
+    ops: Schema.Finite,
+    rows: Schema.Array(RowRef),
+    /** Rows the new CVR tracks, summed across collections. */
+    cvrRows: Schema.Finite,
+  }),
+  kind("PokeSent", { clientGroupId: Schema.String }),
+  kind("RequestFailed", {
+    clientGroupId: Schema.String,
+    operation: Schema.Literals(["push", "pull", "read"]),
+    error: ErrorRef,
+  }),
 ] as const;
 
 /**
  * One entry of the log, as a Schema. Entries name ids, subsets and
- * collections, never row values or mutation args, so a recorded log carries
- * nothing an app's Schemas would redact.
+ * collections, never row values, mutation args or credentials, so a recorded
+ * log carries nothing an app's Schemas would redact. A client engine's log
+ * starts with `EngineStarted`; the sync server's entries name the client group
+ * they served.
  */
 export const Entry: Schema.Codec<EntryType, EntryEncoded> = Schema.Union(kinds);
 
@@ -114,14 +168,48 @@ type OmitEach<A, K extends PropertyKey> = A extends unknown ? Omit<A, K> : never
 /** An entry as a recorder builds it: the log numbers it and stamps its time and cause. */
 export type Input = OmitEach<Entry, "seq" | "at" | "cause">;
 
-/** The version of {@link Frame}; a reader refuses another. */
-export const WIRE_VERSION = 1;
+/** The version of the {@link Wire}, sent in every {@link Hello}; a reader refuses another. */
+export const WIRE_VERSION = 2;
 
-/** One entry on the wire to a devtools process, with the wire's version. */
-export const Frame = Schema.Struct({ version: Schema.Literal(WIRE_VERSION), entry: Entry });
+/** Where a log comes from, as {@link Hello} reports it, as Effect UI's `WireHost`. */
+export const Host = Schema.Literals(["browser", "native", "server", "terminal", "test"]);
+
+/** The type {@link Host} decodes to. */
+export type Host = typeof Host.Type;
+
+/** The first frame of each connection to a devtools process: the wire's version and the session it carries. */
+export const Hello = Schema.TaggedStruct("Hello", {
+  version: Schema.Literal(WIRE_VERSION),
+  /** The session's id, the same on every reconnection. */
+  session: Schema.String,
+  host: Host,
+});
+
+/** The type {@link Hello} decodes to. */
+export type Hello = typeof Hello.Type;
+
+/** One entry of a session on the wire to a devtools process. */
+export const Frame = Schema.TaggedStruct("Frame", { session: Schema.String, entry: Entry });
 
 /** The type {@link Frame} decodes to. */
 export type Frame = typeof Frame.Type;
+
+/** What a log sends a devtools process: a {@link Hello}, then its {@link Frame}s. */
+export const Wire = Schema.Union([Hello, Frame]);
+
+/** The type {@link Wire} decodes to. */
+export type Wire = typeof Wire.Type;
+
+const WireJson = Schema.fromJsonString(Wire);
+
+const decodeWireJson = Schema.decodeUnknownOption(WireJson);
+const encodeWireJson = Schema.encodeSync(WireJson);
+
+/** Decode one text frame, or `None` when it is not this version's {@link Wire}. */
+export const decodeWire = (text: string): Option.Option<Wire> => decodeWireJson(text);
+
+/** Encode one {@link Wire} frame as the text a socket sends. */
+export const encodeWire = (wire: Wire): string => encodeWireJson(wire);
 
 // ─── The log ──────────────────────────────────────────────────────────
 
@@ -277,4 +365,137 @@ export const layerMemory = (
     Effect.map(memory(options), (buffer) =>
       Context.make(MemoryLog, buffer).pipe(Context.add(ActivityLog, make(buffer, ...sinks)))
     )
+  );
+
+// ─── The socket sink ──────────────────────────────────────────────────
+
+/** The port a devtools server listens on by default: one past Effect UI's 4774, so both can run. */
+export const DEFAULT_PORT = 4775;
+
+/** The devtools server a {@link socket} sink connects to by default. */
+export const DEFAULT_SERVER = `http://127.0.0.1:${DEFAULT_PORT}`;
+
+/** Options for {@link socket}. */
+export interface SocketOptions {
+  /** The devtools server, as an `http(s)` or `ws(s)` URL; frames go to its `/log`. {@link DEFAULT_SERVER} by default. */
+  readonly server?: string;
+  /** Where the log comes from; `"browser"` by default. */
+  readonly host?: Host;
+  /** The session's id; a random UUID by default. */
+  readonly session?: string;
+  /** How many of the newest frames each new connection replays; 1,000 by default. */
+  readonly size?: number;
+}
+
+/** The WebSocket URL of a devtools server's `/log`. */
+const logUrl = (server: string): string => {
+  const url = new URL("/log", server);
+  if (url.protocol === "http:") url.protocol = "ws:";
+  if (url.protocol === "https:") url.protocol = "wss:";
+  return url.toString();
+};
+
+/**
+ * A sink that streams entries to a devtools server as {@link Wire} frames, as
+ * Effect UI's `MessageLog.socket`. Each connection gets a {@link Hello}, the
+ * session's `EngineStarted` entries, then the newest `size` frames, so the
+ * server can start after the app; a lost connection is retried with backoff
+ * for the scope's lifetime, and one warning is logged.
+ */
+export const socket: (
+  options?: SocketOptions
+) => Effect.Effect<Sink, never, Scope.Scope | Socket.WebSocketConstructor> = Effect.fn(
+  "legation/ActivityLog.socket"
+)(function* (options?: SocketOptions) {
+  const url = logUrl(options?.server ?? DEFAULT_SERVER);
+  const size = Math.max(1, options?.size ?? DEFAULT_SIZE);
+  const session = options?.session ?? crypto.randomUUID();
+  const hello = encodeWire({
+    _tag: "Hello",
+    version: WIRE_VERSION,
+    session,
+    host: options?.host ?? "browser",
+  });
+  // A session's starts outlive the replay buffer, so a late server still learns its client group.
+  const started: Array<string> = [];
+  let replay: Array<string> = [];
+  let outbox: Queue.Queue<string> | undefined;
+
+  const connection = Effect.gen(function* () {
+    const ws = yield* Socket.makeWebSocket(url);
+    const writer = yield* ws.writer;
+    const reader = yield* ws.reader;
+    const queue = yield* Queue.unbounded<string>();
+    // Attach the queue and snapshot the replay without yielding between, so no frame is missed or sent twice.
+    outbox = queue;
+    const backlog = [
+      hello,
+      ...Arr.filter(started, (frame) => !Arr.contains(replay, frame)),
+      ...replay,
+    ];
+    yield* Effect.forEach(backlog, (frame) => writer.write(frame), {
+      concurrency: 1,
+      discard: true,
+    });
+    return yield* Effect.raceFirst(
+      Effect.forever(Effect.flatMap(Queue.take(queue), (frame) => writer.write(frame))),
+      Effect.forever(reader.pull)
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.ensuring(
+      Effect.sync(() => {
+        outbox = undefined;
+      })
+    )
+  );
+
+  let warned = false;
+  yield* connection.pipe(
+    Effect.tapCause((cause) => {
+      if (warned || Cause.hasDies(cause) || !Cause.hasFails(cause)) return Effect.void;
+      warned = true;
+      return Effect.logWarning(`ActivityLog: lost the connection to ${url}, retrying`, cause);
+    }),
+    Effect.retry(Schedule.min([Schedule.exponential("200 millis"), Schedule.spaced("10 seconds")])),
+    Effect.forever,
+    Effect.catchDefect((defect) =>
+      Effect.logWarning(`ActivityLog: the connection to ${url} failed, not retrying`, defect)
+    ),
+    Effect.forkScoped
+  );
+
+  return {
+    record: (entry) => {
+      const frame = encodeWire({ _tag: "Frame", session, entry });
+      if (entry._tag === "EngineStarted") started.push(frame);
+      replay.push(frame);
+      if (replay.length > size) replay = replay.slice(-size);
+      if (outbox !== undefined) Queue.offerUnsafe(outbox, frame);
+    },
+  } satisfies Sink;
+});
+
+/**
+ * A layer that records to a {@link socket} sink (and any other `sinks`), over
+ * the `WebSocketConstructor` provided. Provide it where the engine or the sync
+ * server is made.
+ */
+export const layerSocket = (
+  options?: SocketOptions,
+  ...sinks: ReadonlyArray<Sink>
+): Layer.Layer<never, never, Socket.WebSocketConstructor> =>
+  Layer.effect(ActivityLog)(Effect.map(socket(options), (sink) => make(sink, ...sinks)));
+
+/**
+ * {@link layerSocket} over the global `WebSocket`, with the host `"terminal"`
+ * by default: a client or server with no DOM (Node, a test, a worker) sends
+ * its session to a devtools server, as Effect UI's `DevToolsHeadless.layer`.
+ */
+export const layerHeadless = (
+  options?: SocketOptions,
+  ...sinks: ReadonlyArray<Sink>
+): Layer.Layer<never> =>
+  layerSocket({ host: "terminal", ...options }, ...sinks).pipe(
+    Layer.provide(Socket.layerWebSocketConstructorGlobal)
   );

@@ -65,6 +65,29 @@ const devtools = Devtools.make(engine, store, { log });
 
 Over a mirror, pass the host's log to `Devtools.hostRequests(engine, store, log)`.
 
+### Sessions: headless clients and the sync server
+
+A log can also stream to a devtools server (port 4775 by default) as
+`ActivityLog.Wire` frames, one session per log, as Effect UI's
+`DevToolsHeadless.layer` and `MessageLog.socket` do. Provide
+`ActivityLog.layerHeadless()` (Node, tests, workers: the global `WebSocket`) or
+`ActivityLog.layerSocket(options)` (your own `WebSocketConstructor`) where the
+engine or the sync server is made. The sync server records `PushReceived`,
+`PushHandled` (each mutation's outcome), `PullServed` (cookies, rows patched,
+CVR size), `PokeSent`, `ClientGroupCreated` and `RequestFailed`, keyed by client
+group; a client engine's session starts with `EngineStarted`.
+
+The server holds them in a `Sessions` store, which links a client's
+`PushStarted` to the server entries that handled it by the push's mutation ids:
+
+```ts
+import { Sessions } from "@thomasfosterau/legation-devtools";
+
+const sessions = yield * Sessions.make();
+// from each socket: Option.map(ActivityLog.decodeWire(text), sessions.ingest)
+const handled = yield * sessions.handledBy(clientSession, push.seq);
+```
+
 Svelte:
 
 ```svelte

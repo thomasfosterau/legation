@@ -360,17 +360,28 @@ export const EngineEvent: Pick<Data.TaggedEnum.Constructor<EngineEvent>, "$is" |
   $match: Data.taggedEnum<EngineEvent>().$match,
 };
 
-/** An engine event as an activity entry: a push or pull names its trigger, and a push its mutations. */
+/** An engine event as an activity entry: a push or pull names its trigger, and a push its mutations and their client. */
 const activityOf = (
   event: EngineEvent,
   trigger: Telemetry.Trigger,
-  mutationIds: ReadonlyArray<number>
+  pushed: ReadonlyArray<Mutation>
 ): ActivityLog.Input =>
   event._tag === "PushStarted"
-    ? { _tag: "PushStarted", trigger, mutationIds }
+    ? {
+        _tag: "PushStarted",
+        trigger,
+        mutationIds: Arr.map(pushed, (mutation) => mutation.mutationId),
+        ...Defined.fields({ clientId: soleClientId(pushed) }),
+      }
     : event._tag === "PullStarted"
       ? { _tag: "PullStarted", trigger }
       : event;
+
+/** The client every mutation belongs to, or `undefined` when there are none or several. */
+const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined => {
+  const clientId = mutations[0]?.clientId;
+  return Arr.every(mutations, (mutation) => mutation.clientId === clientId) ? clientId : undefined;
+};
 
 /**
  * A row-level delta produced by a mutator's local handler: unlike a
@@ -1376,6 +1387,14 @@ export const make: (
     )
   );
   const currentClientId: Effect.Effect<string> = Ref.get(clientIdRef);
+  // The session's first entry: a devtools server keys the session by its client group.
+  yield* Effect.flatMap(currentClientId, (clientId) =>
+    ActivityLog.recordTo(activity, () => ({
+      _tag: "EngineStarted",
+      clientGroupId: options.clientGroupId,
+      clientId,
+    }))
+  );
   const subscriptions = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
   // The last applied pull's totals, beside the subscriptions it sent.
   const totals = yield* Ref.make<
@@ -1421,11 +1440,11 @@ export const make: (
   // its `seq` is known to what it causes. A push names the mutations it sends.
   const emitEngineEventSeq = (
     event: EngineEvent,
-    mutationIds: ReadonlyArray<number> = []
+    pushed: ReadonlyArray<Mutation> = []
   ): Effect.Effect<Option.Option<number>> =>
     (activity.enabled
       ? Effect.flatMap(Effect.service(Telemetry.CurrentTrigger), (trigger) =>
-          ActivityLog.recordTo(activity, () => activityOf(event, trigger, mutationIds))
+          ActivityLog.recordTo(activity, () => activityOf(event, trigger, pushed))
         )
       : Effect.succeedNone
     ).pipe(Effect.tap(() => PubSub.publish(engineEventsHub, event)));
@@ -2748,10 +2767,7 @@ export const make: (
   const pushClaimed = Effect.fn("legation/ClientEngine.pushClaimed")(function* (
     pending: ReadonlyArray<Mutation>
   ) {
-    const started = yield* emitEngineEventSeq(
-      { _tag: "PushStarted" },
-      pending.map((mutation) => mutation.mutationId)
-    );
+    const started = yield* emitEngineEventSeq({ _tag: "PushStarted" }, pending);
     return yield* pushSent(pending).pipe(ActivityLog.causedBy(started));
   });
 

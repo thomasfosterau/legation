@@ -6,3 +6,4 @@
  * points; today that is `@thomasfosterau/legation-devtools/svelte`.
  */
 export * from "./Devtools.js";
+export * as Sessions from "./Sessions.js";

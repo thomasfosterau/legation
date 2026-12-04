@@ -156,6 +156,7 @@ const alias = {
   "@thomasfosterau/legation-jsonapi": source("packages/jsonapi/src/index.ts"),
   "@thomasfosterau/legation-svelte/kit": source("packages/svelte/src/kit/index.ts"),
   "@thomasfosterau/legation-svelte": source("packages/svelte/src/index.svelte.ts"),
+  "@thomasfosterau/legation-devtools/Sessions": source("packages/devtools/src/Sessions.ts"),
   "@thomasfosterau/legation-devtools": source("packages/devtools/src/index.ts"),
 };
 
