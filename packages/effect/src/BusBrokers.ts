@@ -4,20 +4,23 @@
  * Concrete {@link BusBroker} implementations for the distributed
  * invalidation bus (ADR-0009). A broker is one string pub/sub channel;
  * `InvalidationBus.makeSerialized` runs the whole bus over it. These add no
- * dependency footprint (Redis ships inside `effect`; the WebSocket broker is
- * structural), so they live in core per ADR-0006.
+ * dependency footprint (Redis and the WebSocket `Socket` ship inside `effect`), so they live in core per ADR-0006.
  *
  * - `makeRedisBroker`: over Redis **Streams** (`XADD` / `XREAD BLOCK`) using
  *   `effect/persistence` Redis. Streams give durable, replayable
  *   fan-out; point every instance's subscriber at the same stream key.
- * - `makeWebSocketBroker`: over any `WebSocketLike` whose far end broadcasts
+ * - `makeWebSocketBroker`: over an Effect `Socket` to a relay that broadcasts
  *   every frame to all peers — the shape of a Cloudflare Durable Object
  *   relay (each Worker isolate holds a socket to the DO; the DO rebroadcasts).
+ *   It re-dials a dropped relay and fails with a typed error when it gives up.
  */
 
 import * as Arr from "effect/Array";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
@@ -27,6 +30,8 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { Redis } from "effect/persistence";
+import * as Socket from "effect/socket/Socket";
+import * as Background from "./internal/Background.js";
 import * as Subscribe from "./internal/Subscribe.js";
 import type { BusBroker } from "./InvalidationBus.js";
 
@@ -127,20 +132,27 @@ const RETRY_BASE = Duration.millis(200);
 const RETRY_CAP = Duration.seconds(5);
 
 /**
- * The reader's retry policy for one step: exponential back-off from {@link RETRY_BASE}, capped at
- * {@link RETRY_CAP}, forever. The first failure of an outage logs a warning and each further retry
- * logs at debug. A step builds a fresh schedule each run, so the next outage starts over.
+ * Exponential back-off from {@link RETRY_BASE}, capped at {@link RETRY_CAP}, forever. The first
+ * failure of an outage logs `first` at warning and each further one logs `again` at debug.
  */
-const readerRetry = Schedule.exponential(RETRY_BASE).pipe(
-  Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, RETRY_CAP))),
-  Schedule.tap(({ attempt, duration, input }) =>
-    attempt === 1
-      ? Effect.logWarning("Redis broker: reader step failed; retrying with back-off", input)
-      : Effect.logDebug(
-          `Redis broker: reader step failed again; retrying in ${Duration.toMillis(duration)} millis`,
-          input
-        )
-  )
+const loggedBackOff = <I>(first: string, again: string): Schedule.Schedule<Duration.Duration, I> =>
+  Schedule.exponential(RETRY_BASE).pipe(
+    Schedule.setInputType<I>(),
+    Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, RETRY_CAP))),
+    Schedule.tap(({ attempt, duration, input }) =>
+      attempt === 1
+        ? Effect.logWarning(first, input)
+        : Effect.logDebug(`${again}; retrying in ${Duration.toMillis(duration)} millis`, input)
+    )
+  );
+
+/**
+ * The reader's retry policy for one step ({@link loggedBackOff}). A step builds a fresh schedule
+ * each run, so the next outage starts over.
+ */
+const readerRetry = loggedBackOff<unknown>(
+  "Redis broker: reader step failed; retrying with back-off",
+  "Redis broker: reader step failed again"
 );
 
 /**
@@ -291,32 +303,162 @@ export const makeRedisBroker: (
 
 // ─── WebSocket / Durable Object broker ───────────────────────────────────────
 
-/** The minimal WebSocket surface this broker uses (browser/DO/ws-compatible). */
-export interface WebSocketLike {
-  readonly send: (data: string) => void;
-  readonly addEventListener: (
-    type: "message",
-    listener: (event: { readonly data: unknown }) => void
-  ) => void;
-  readonly removeEventListener: (
-    type: "message",
-    listener: (event: { readonly data: unknown }) => void
-  ) => void;
+/** The WebSocket relay broker could not carry a hint: a publish was not sent, or the relay is gone. */
+export class WebSocketBrokerError extends Schema.TaggedError<
+  WebSocketBrokerError,
+  { readonly brand: unique symbol }
+>()("WebSocketBrokerError", {
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** Options for {@link makeWebSocketBroker}. */
+export interface WebSocketBrokerOptions {
+  /**
+   * When to re-dial the relay after a connection fails to open or drops. A drop counts as the first
+   * failure of an outage, and each outage starts the schedule over. Defaults to exponential back-off
+   * from 200 ms, capped at 5 s, forever. When the schedule ends, the broker gives up: every
+   * subscription fails with a {@link WebSocketBrokerError}, and so does every later publish.
+   */
+  readonly retry?: Schedule.Schedule<unknown, Socket.SocketError>;
+  /**
+   * How long a publish waits for the relay connection to be open and the frame to be sent before it
+   * fails with a {@link WebSocketBrokerError}. Defaults to 5 seconds.
+   */
+  readonly timeout?: Duration.Input;
 }
 
+/** The default {@link WebSocketBrokerOptions.retry} ({@link loggedBackOff}). */
+const relayRetry = loggedBackOff<Socket.SocketError>(
+  "WebSocket broker: relay connection lost; re-dialling with back-off",
+  "WebSocket broker: re-dial failed"
+);
+
+/** How long the WebSocket broker's `subscribe` waits for the relay connection to open. */
+const RELAY_OPEN_BOUND = Duration.millis(500);
+
 /**
- * A BusBroker over a `WebSocketLike` whose far end rebroadcasts every frame
- * to all connected peers — the Durable Object relay pattern. `publish` sends
- * a frame; `subscribe` collects inbound string frames.
+ * A BusBroker over a relay whose far end rebroadcasts every frame to all connected peers: the
+ * Durable Object relay pattern (ADR-0011), where each Worker isolate holds a socket to the DO.
+ *
+ * The broker owns the reader of the `Socket` in context (build it with `Socket.makeWebSocket`,
+ * which dials on each reader acquisition and takes the runtime's `WebSocketConstructor` from
+ * context). It holds one connection for the life of its scope and fans the string frames it
+ * receives out to every subscription; binary frames are ignored. A connection that fails to open
+ * or drops is re-dialled on {@link WebSocketBrokerOptions.retry}; when that schedule ends, every
+ * subscription fails with a {@link WebSocketBrokerError}. Frames the relay sends while the
+ * connection is down are lost: delivery is best-effort (ADR-0009) and the next pull repairs it.
+ *
+ * `subscribe` waits at most 500 ms for the connection to open and returns either way. `publish`
+ * sends through the socket's writer once the connection is open, and fails with a
+ * {@link WebSocketBrokerError} when it is not sent within {@link WebSocketBrokerOptions.timeout},
+ * when the send throws, or once the broker has given up.
  */
-export const makeWebSocketBroker = (socket: WebSocketLike): BusBroker => ({
-  publish: (payload) => Effect.sync(() => socket.send(payload)),
-  subscribe: Subscribe.subscribeNow(
-    Stream.fromEventListener<{ readonly data: unknown }>(socket, "message").pipe(
-      Stream.map((event) => event.data),
-      Stream.filter(P.isString)
+export const makeWebSocketBroker: (
+  options?: WebSocketBrokerOptions
+) => Effect.Effect<BusBroker<WebSocketBrokerError>, never, Socket.Socket | Scope.Scope> = Effect.fn(
+  "legation/BusBrokers.makeWebSocketBroker"
+)(function* (options) {
+  const socket = yield* Socket.Socket;
+  const retry = options?.retry ?? relayRetry;
+  const timeout = options?.timeout ?? "5 seconds";
+  const hub = yield* Effect.acquireRelease(PubSub.unbounded<string>(), (created) =>
+    PubSub.shutdown(created)
+  );
+  // Open while a connection is up; publishes wait on it.
+  const connected = yield* Latch.make(false);
+  // Fails once the retry schedule ends; subscriptions and publishes see it.
+  const gaveUp = yield* Deferred.make<never, WebSocketBrokerError>();
+  const writer = yield* socket.writer;
+
+  // One dial, in a child scope of the connection's, closed at once if the dial fails so a long
+  // outage does not pile up the finalizers of dead sockets.
+  const dial = Effect.fnUntraced(function* (parent: Scope.Scope) {
+    const attempt = yield* Scope.fork(parent);
+    return yield* Scope.provide(socket.reader, attempt).pipe(
+      Effect.onError((cause) => Scope.close(attempt, Exit.failCause(cause)))
+    );
+  });
+  // Dial until a connection opens, on a fresh run of the schedule. A drop that ended the last
+  // connection is the outage's first failure, so the first re-dial waits the first delay.
+  const redial = (parent: Scope.Scope, dropped: Option.Option<Socket.SocketError>) => {
+    let pending = dropped;
+    return Effect.suspend(() => {
+      if (Option.isNone(pending)) return dial(parent);
+      const error = pending.value;
+      pending = Option.none();
+      return Effect.fail(error);
+    }).pipe(Effect.retry(retry));
+  };
+  // Publish each string frame of every batch until the connection fails; returns that failure.
+  const readUntilDropped = (reader: Socket.Reader) =>
+    reader.pull.pipe(
+      Effect.flatMap((frames) =>
+        Effect.forEach(Arr.filter(frames, P.isString), (frame) => PubSub.publish(hub, frame), {
+          concurrency: 1,
+          discard: true,
+        })
+      ),
+      Effect.forever,
+      Effect.flip
+    );
+  // One connection: (re-)dial, read until it drops, and return the drop.
+  const connection = (dropped: Option.Option<Socket.SocketError>) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reader = yield* redial(yield* Effect.scope, dropped);
+        if (Option.isSome(dropped)) yield* Effect.logInfo("WebSocket broker: relay reconnected");
+        yield* connected.open;
+        return yield* readUntilDropped(reader).pipe(Effect.ensuring(connected.close));
+      })
+    );
+  // Connection after connection, each told how the last one dropped, until a re-dial gives up.
+  const connectionsFrom = (
+    dropped: Option.Option<Socket.SocketError>
+  ): Effect.Effect<never, Socket.SocketError> =>
+    Effect.flatMap(connection(dropped), (drop) => connectionsFrom(Option.some(drop)));
+  const run = connectionsFrom(Option.none()).pipe(
+    Effect.catch((cause) =>
+      Effect.logError("WebSocket broker: gave up re-dialling the relay", cause).pipe(
+        Effect.andThen(
+          Deferred.fail(
+            gaveUp,
+            new WebSocketBrokerError({ message: "The relay connection was lost", cause })
+          )
+        )
+      )
     )
-  ),
+  );
+  yield* Effect.forkScoped(Background.reported("WebSocket broker relay reader")(run));
+
+  const send = (payload: string) =>
+    connected.await.pipe(
+      Effect.andThen(writer.write(payload)),
+      Effect.mapError(
+        (cause) => new WebSocketBrokerError({ message: "The relay send failed", cause })
+      ),
+      Effect.raceFirst(Deferred.await(gaveUp)),
+      Effect.timeoutOrElse({
+        duration: timeout,
+        orElse: () =>
+          Effect.fail(
+            new WebSocketBrokerError({ message: "The relay connection did not open in time" })
+          ),
+      })
+    );
+  return {
+    publish: send,
+    subscribe: Effect.gen(function* () {
+      const subscription = yield* PubSub.subscribe(hub);
+      // Wait for the connection, but not past the bound, nor once the broker has given up.
+      yield* Effect.raceFirst(connected.await, Effect.ignore(Deferred.await(gaveUp))).pipe(
+        Effect.timeoutOption(RELAY_OPEN_BOUND)
+      );
+      return Stream.fromSubscription(subscription).pipe(
+        Stream.interruptWhen(Deferred.await(gaveUp))
+      );
+    }),
+  };
 });
 
 // ─── BroadcastChannel broker ─────────────────────────────────────────────────

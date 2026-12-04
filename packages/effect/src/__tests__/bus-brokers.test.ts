@@ -15,6 +15,8 @@ import * as MutableHashSet from "effect/MutableHashSet";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
+import * as Schedule from "effect/Schedule";
+import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as Ref from "effect/Ref";
 import { Redis } from "effect/persistence";
@@ -32,27 +34,87 @@ const hint: ChangeHint = { collection: "todos", ids: [RowId.make("1")] };
 
 // ─── WebSocket (Durable Object) broker ───────────────────────────────────────
 
-/** A relay hub: every connected socket receives every sent frame (incl. sender). */
+type Listener = (event: Socket.WebSocketEvent) => void;
+
+/**
+ * A relay hub: every open socket receives every sent frame (incl. the sender's). While the hub is
+ * up a dialled socket is open at once; while it is down it is born closed, so the dial fails.
+ * `drop` closes every open socket abnormally; `failSends` makes `send` throw, as a socket that
+ * closed under the writer does.
+ */
 const makeHub = () => {
-  const listeners = MutableHashSet.empty<(event: { readonly data: unknown }) => void>();
-  const connect = (): BusBrokers.WebSocketLike => ({
-    send: (data) => {
-      Arr.forEach(listeners, (listener) => {
-        listener({ data });
+  const sockets = MutableHashSet.empty<RelaySocket>();
+  let up = true;
+  let failSends = false;
+
+  class RelaySocket implements Socket.WebSocketLike {
+    readyState = up ? 1 : 3;
+    private listeners: ReadonlyArray<readonly [string, Listener]> = [];
+    addEventListener(type: string, listener: Listener) {
+      this.listeners = [...this.listeners, [type, listener]];
+    }
+    removeEventListener(type: string, listener: Listener) {
+      this.listeners = Arr.filter(this.listeners, ([t, l]) => t !== type || l !== listener);
+    }
+    send(data: string | Uint8Array) {
+      if (this.readyState !== 1 || failSends)
+        throw new DOMException("The socket is not open", "InvalidStateError");
+      Arr.forEach(Arr.fromIterable(sockets), (socket) => socket.emit("message", { data }));
+    }
+    close(code = 1000) {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      MutableHashSet.remove(sockets, this);
+      this.emit("close", { code });
+    }
+    emit(type: string, event: Socket.WebSocketEvent) {
+      Arr.forEach(this.listeners, ([t, listener]) => {
+        if (t === type) listener(event);
       });
+    }
+  }
+
+  const construct = (_url: string) => {
+    const socket = new RelaySocket();
+    if (socket.readyState === 1) MutableHashSet.add(sockets, socket);
+    return socket;
+  };
+  /** Send a raw frame to every open socket, as another peer's publish would. */
+  const broadcast = (data: string | Uint8Array) =>
+    Arr.forEach(Arr.fromIterable(sockets), (socket) => socket.emit("message", { data }));
+  return {
+    broadcast,
+    construct,
+    /** How many sockets are open now. */
+    open: () => MutableHashSet.size(sockets),
+    drop: () => Arr.forEach(Arr.fromIterable(sockets), (socket) => socket.close(1006)),
+    setUp: (value: boolean) => {
+      up = value;
     },
-    addEventListener: (_type, listener) => MutableHashSet.add(listeners, listener),
-    removeEventListener: (_type, listener) => MutableHashSet.remove(listeners, listener),
-  });
-  return { connect };
+    setFailSends: (value: boolean) => {
+      failSends = value;
+    },
+  };
 };
+
+type Hub = ReturnType<typeof makeHub>;
+
+/** A broker over its own `Socket.makeWebSocket` to the hub. */
+const brokerOn = (hub: Hub, options?: BusBrokers.WebSocketBrokerOptions) =>
+  BusBrokers.makeWebSocketBroker(options).pipe(
+    Effect.provideServiceEffect(Socket.Socket, Socket.makeWebSocket("wss://relay.example.com/bus")),
+    Effect.provideService(Socket.WebSocketConstructor, hub.construct)
+  );
+
+/** Let forked fibres run to their next suspension. */
+const settle = Effect.repeat(Effect.yieldNow, { times: 20 });
 
 describe("makeWebSocketBroker (Durable Object relay pattern)", () => {
   it.effect("carries a hint from one instance's bus to another's", () =>
     Effect.gen(function* () {
       const hub = makeHub();
-      const busA = InvalidationBus.makeSerialized(BusBrokers.makeWebSocketBroker(hub.connect()));
-      const busB = InvalidationBus.makeSerialized(BusBrokers.makeWebSocketBroker(hub.connect()));
+      const busA = InvalidationBus.makeSerialized(yield* brokerOn(hub));
+      const busB = InvalidationBus.makeSerialized(yield* brokerOn(hub));
 
       const subscription = yield* takes(busB.subscribe);
       yield* busA.publish([hint]);
@@ -60,16 +122,16 @@ describe("makeWebSocketBroker (Durable Object relay pattern)", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.effect("malformed frames are skipped, not delivered as hints", () =>
+  it.effect("malformed and binary frames are skipped, not delivered as hints", () =>
     Effect.gen(function* () {
       const hub = makeHub();
-      const raw = hub.connect();
-      const busB = InvalidationBus.makeSerialized(BusBrokers.makeWebSocketBroker(hub.connect()));
+      const busB = InvalidationBus.makeSerialized(yield* brokerOn(hub));
       const subscription = yield* takes(busB.subscribe);
 
-      raw.send("not json at all");
-      raw.send(Json.stringify({ not: "an array of hints" }));
-      raw.send(Json.stringify([hint]));
+      hub.broadcast("not json at all");
+      hub.broadcast(new Uint8Array([1, 2, 3]));
+      hub.broadcast(Json.stringify({ not: "an array of hints" }));
+      hub.broadcast(Json.stringify([hint]));
       expect(yield* subscription.take).toEqual([hint]);
     }).pipe(Effect.scoped)
   );
@@ -77,12 +139,118 @@ describe("makeWebSocketBroker (Durable Object relay pattern)", () => {
   it.effect("delivers frames sent after subscribe completes but before the stream runs", () =>
     Effect.gen(function* () {
       const hub = makeHub();
-      const raw = hub.connect();
-      const frames = yield* BusBrokers.makeWebSocketBroker(hub.connect()).subscribe;
+      const frames = yield* (yield* brokerOn(hub)).subscribe;
 
-      raw.send("first");
-      raw.send("second");
+      hub.broadcast("first");
+      hub.broadcast("second");
       expect(yield* Stream.runCollect(Stream.take(frames, 2))).toEqual(["first", "second"]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("re-dials a dropped relay with back-off and keeps delivering", () =>
+    Effect.gen(function* () {
+      const hub = makeHub();
+      const broker = yield* brokerOn(hub);
+      const subscription = yield* takes(Effect.map(broker.subscribe, Stream.orDie));
+      hub.broadcast("before");
+      expect(yield* subscription.take).toBe("before");
+
+      hub.drop();
+      hub.setUp(false);
+      yield* settle;
+      expect(hub.open()).toBe(0);
+      // The drop waits the first delay (200 ms); that dial fails, and the next waits 400 ms.
+      yield* TestClock.adjust(Duration.millis(200));
+      yield* settle;
+      expect(hub.open()).toBe(0);
+      hub.setUp(true);
+      yield* TestClock.adjust(Duration.millis(399));
+      yield* settle;
+      expect(hub.open()).toBe(0);
+      yield* TestClock.adjust(Duration.millis(1));
+      yield* settle;
+      expect(hub.open()).toBe(1);
+
+      hub.broadcast("after");
+      expect(yield* subscription.take).toBe("after");
+      yield* broker.publish("mine");
+      expect(yield* subscription.take).toBe("mine");
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a later outage starts the schedule over", () =>
+    Effect.gen(function* () {
+      const hub = makeHub();
+      const broker = yield* brokerOn(hub, {
+        retry: Schedule.recurs(1).pipe(Schedule.addDelay(() => Effect.succeed("100 millis"))),
+      });
+      const frames = yield* broker.subscribe;
+      // Two outages, each within the one retry the schedule allows.
+      const outage = Effect.andThen(
+        Effect.sync(() => hub.drop()),
+        Effect.andThen(Effect.andThen(settle, TestClock.adjust(Duration.millis(100))), settle)
+      );
+      yield* outage;
+      expect(hub.open()).toBe(1);
+      yield* outage;
+      expect(hub.open()).toBe(1);
+      hub.broadcast("still here");
+      expect(yield* Stream.runCollect(Stream.take(frames, 1))).toEqual(["still here"]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("fails every subscription and publish with a typed error once the schedule ends", () =>
+    Effect.gen(function* () {
+      const hub = makeHub();
+      const broker = yield* brokerOn(hub, {
+        retry: Schedule.recurs(2).pipe(Schedule.addDelay(() => Effect.succeed("100 millis"))),
+      });
+      const frames = yield* broker.subscribe;
+      const collected = yield* Effect.forkChild(Stream.runCollect(frames));
+      hub.setUp(false);
+      hub.drop();
+      yield* settle;
+      const step = Effect.andThen(TestClock.adjust(Duration.millis(100)), settle);
+      yield* step;
+      yield* step;
+
+      expect(yield* Effect.flip(Fiber.join(collected))).toBeInstanceOf(
+        BusBrokers.WebSocketBrokerError
+      );
+      const published = yield* Effect.flip(broker.publish("late"));
+      expect(published).toBeInstanceOf(BusBrokers.WebSocketBrokerError);
+      const late = yield* Effect.flip(Stream.runCollect(yield* broker.subscribe));
+      expect(late).toBeInstanceOf(BusBrokers.WebSocketBrokerError);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a publish while the relay is down fails with a typed error after its timeout", () =>
+    Effect.gen(function* () {
+      const hub = makeHub();
+      const broker = yield* brokerOn(hub, { timeout: "1 second" });
+      hub.setUp(false);
+      hub.drop();
+      yield* settle;
+      const publish = yield* Effect.forkChild(Effect.flip(broker.publish("lost")));
+      yield* settle;
+      yield* TestClock.adjust(Duration.seconds(1));
+      const error = yield* Fiber.join(publish);
+      expect(error).toBeInstanceOf(BusBrokers.WebSocketBrokerError);
+      expect(error.message).toBe("The relay connection did not open in time");
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a send that throws fails the publish with a typed error, and the bus drops it", () =>
+    Effect.gen(function* () {
+      const hub = makeHub();
+      const broker = yield* brokerOn(hub);
+      yield* settle;
+      hub.setFailSends(true);
+      const error = yield* Effect.flip(broker.publish("refused"));
+      expect(error).toBeInstanceOf(BusBrokers.WebSocketBrokerError);
+      expect(error.message).toBe("The relay send failed");
+      // The serialized bus has no error channel: it logs the failure and moves on.
+      yield* InvalidationBus.makeSerialized(broker).publish([hint]);
     }).pipe(Effect.scoped)
   );
 });

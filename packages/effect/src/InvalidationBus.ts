@@ -147,17 +147,23 @@ export const layerInProcessWith = (options?: BusCapacityOptions): Layer.Layer<In
  * Cloudflare Durable Object broadcast, Redis pub/sub, Postgres
  * LISTEN/NOTIFY, NATS, etc. — that is the entire distributed surface.
  */
-export interface BusBroker {
-  readonly publish: (payload: string) => Effect.Effect<void>;
+export interface BusBroker<E = never> {
+  /**
+   * Publish one payload. A broker that can tell a lost publish apart fails with `E`;
+   * {@link makeSerialized} logs and drops it, since a lost hint only delays the next pull.
+   */
+  readonly publish: (payload: string) => Effect.Effect<void, E>;
   /**
    * Subscribe to the channel; established when the effect completes, and the
    * single-use stream emits each payload received from then on, in order,
    * ending when the scope closes. A listener-backed broker builds it with
    * `Stream.fromEventListener` and `MirrorChannel.subscribeNow`. While the
    * transport is unreachable, a publish that races this call may be missed (the
-   * Redis Streams broker may miss one while Redis is unreachable).
+   * Redis Streams broker may miss one while Redis is unreachable). The stream
+   * fails with `E` when the broker gives up on its transport (the WebSocket
+   * relay broker, once its re-dial schedule ends).
    */
-  readonly subscribe: Effect.Effect<Stream.Stream<string>, never, Scope.Scope>;
+  readonly subscribe: Effect.Effect<Stream.Stream<string, E>, never, Scope.Scope>;
 }
 
 /**
@@ -200,10 +206,12 @@ export interface SerializedBusOptions {
  * onto the channel and decoded back on the other side. Correctness still
  * never depends on the bus (ADR-0009), so malformed payloads are skipped
  * rather than failed — the next pull repairs any missed poke, and a publish
- * that the broker does not finish within its `timeout` is logged and dropped.
+ * that the broker fails or does not finish within its `timeout` is logged and
+ * dropped. A broker subscription that fails is logged at `Error` and ends the
+ * bus's stream: sessions are no longer poked, and fall back to pulling.
  */
-export const makeSerialized = (
-  broker: BusBroker,
+export const makeSerialized = <E>(
+  broker: BusBroker<E>,
   options?: SerializedBusOptions
 ): InvalidationBus => {
   const timeout = options?.timeout ?? "5 seconds";
@@ -212,6 +220,12 @@ export const makeSerialized = (
       Arr.isReadonlyArrayEmpty(hints)
         ? Effect.void
         : broker.publish(Json.stringify(hints)).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                "InvalidationBus: broker publish failed; dropped (the next pull recovers it)",
+                error
+              )
+            ),
             Effect.timeoutOrElse({
               duration: timeout,
               orElse: () =>
@@ -220,16 +234,24 @@ export const makeSerialized = (
                 ),
             })
           ),
-    subscribe: Effect.map(
-      broker.subscribe,
-      Stream.filterMapEffect((payload: string) => Effect.result(decodeHints(payload)))
+    subscribe: Effect.map(broker.subscribe, (payloads) =>
+      payloads.pipe(
+        Stream.filterMapEffect((payload: string) => Effect.result(decodeHints(payload))),
+        // The bus's subscribers have no error channel: a broker that gave up ends the stream,
+        // reported at Error, and sessions fall back to pulling.
+        Stream.catch((error) =>
+          Stream.fromEffect(
+            Effect.logError("InvalidationBus: broker subscription failed; no more hints", error)
+          ).pipe(Stream.drain)
+        )
+      )
     ),
   });
 };
 
 /** Layer for a serialized bus over an in-context broker ({@link makeSerialized}). */
-export const layerSerialized = (
-  broker: BusBroker,
+export const layerSerialized = <E>(
+  broker: BusBroker<E>,
   options?: SerializedBusOptions
 ): Layer.Layer<InvalidationBus> => Layer.succeed(InvalidationBus)(makeSerialized(broker, options));
 
