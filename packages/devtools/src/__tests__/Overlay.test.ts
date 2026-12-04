@@ -30,6 +30,7 @@ const core: Devtools.DevtoolsCore = {
   dropSubscription: () => Effect.void,
   clearStore: Effect.void,
   rows: () => Effect.succeed([]),
+  reads: Stream.empty,
 };
 
 const settings = (overrides: Partial<OverlayView.Settings> = {}): OverlayView.Settings => ({
@@ -304,6 +305,105 @@ describe("OverlayView", () => {
         .toBeAbsent()
         .expect(Locator.className("focused"))
         .toHaveText("1 {}");
+    }).pipe(Effect.scoped)
+  );
+});
+
+/** A read row for the Reads tab, synced unless overridden. */
+const read = (overrides: Partial<OverlayView.ReadRow> & { readonly key: string }) => ({
+  collection: "todos",
+  description: `todos ${overrides.key}`,
+  url: Option.none(),
+  observers: 1,
+  pins: 0,
+  heldUntil: Option.none(),
+  isPulled: true,
+  coveredBy: Option.some(overrides.key),
+  ...overrides,
+});
+
+describe("the Reads tab", () => {
+  const reads = [
+    read({ key: "open", description: "todos where open" }),
+    read({ key: "loading", isPulled: false, coveredBy: Option.none() }),
+    read({ key: "held", observers: 0, heldUntil: Option.some(60_000) }),
+    read({ key: "lists", collection: "lists", description: "lists all", pins: 1 }),
+  ];
+
+  it.effect("asks for the Client until its reads arrive", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(OverlayView.Overlay, {
+        core,
+        settings: settings({ isOpen: true }),
+      });
+      s.click(button("Reads"));
+      expect(s.all(Locator.className("note")).map(Locator.textOf)).toContainEqual(
+        expect.stringContaining("Pass the app's Client")
+      );
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("groups reads by collection, finds them, and shows only the active", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(OverlayView.Overlay, {
+        core,
+        settings: settings({ isOpen: true }),
+      });
+      s.subscription("legation/reads", OverlayMessage.ReadsChanged({ reads }))
+        .click(button("Reads"))
+        .expect(HtmlLocator.role("region", { name: "todos" }))
+        .toHaveText(/3 reads · 1 loading · 1 held/)
+        .expect(HtmlLocator.role("listitem", { name: "Read lists all" }))
+        .toHaveText(/Synced · 1 observer · 1 pin/)
+        .expect(HtmlLocator.role("listitem", { name: "Read todos loading" }))
+        .toHaveText(/Loading/)
+        .expect(HtmlLocator.role("listitem", { name: "Read todos held" }))
+        .toHaveText(/Held until 00:01:00/);
+      s.click(button("Show active"))
+        .expect(HtmlLocator.role("listitem", { name: /^Read / }))
+        .toHaveCount(2);
+      s.click(button("Show active"))
+        .type(HtmlLocator.role("searchbox", { name: "Find a read" }), "OPEN")
+        .expect(HtmlLocator.role("listitem", { name: /^Read / }))
+        .toHaveCount(1)
+        .expect(HtmlLocator.role("region", { name: "lists" }))
+        .toBeAbsent();
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a read opens its lifecycle, whose entries open in the timeline", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(OverlayView.Overlay, {
+        core,
+        settings: settings({ isOpen: true }),
+      });
+      s.subscription("legation/reads", OverlayMessage.ReadsChanged({ reads }))
+        .subscription(
+          "legation/activity",
+          recorded({ _tag: "ReadRegistered", seq: 1, at: 0, key: "held", collection: "todos" })
+        )
+        .subscription(
+          "legation/activity",
+          recorded({ _tag: "ReadRegistered", seq: 2, at: 0, key: "open", collection: "todos" })
+        )
+        .subscription(
+          "legation/activity",
+          recorded({
+            _tag: "ReadHeld",
+            seq: 3,
+            at: 0,
+            key: "held",
+            collection: "todos",
+            idleTimeToLive: 60_000,
+          })
+        )
+        .click(button("Reads"))
+        .click(button("todos held"))
+        .expect(HtmlLocator.role("list", { name: "Lifecycle" }))
+        .toHaveText(/#1 ReadRegistered.*#3 ReadHeld/)
+        .click(button("#3 ReadHeld"))
+        .expect(HtmlLocator.role("region", { name: "Entry #3" }))
+        .toExist();
     }).pipe(Effect.scoped)
   );
 });

@@ -26,6 +26,7 @@ const core: Devtools.DevtoolsCore = {
   dropSubscription: () => Effect.void,
   clearStore: Effect.void,
   rows: () => Effect.succeed([]),
+  reads: Stream.empty,
 };
 
 const frame = (): Option.Option<HTMLIFrameElement> =>
