@@ -34,7 +34,9 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { AsyncResult } from "effect/reactivity";
 import { Aggregate, Client, Query } from "@thomasfosterau/legation";
@@ -492,10 +494,39 @@ export const useConnection = <const R extends Query.Read>(
               );
             }
             const opened = yield* observeWindow(compiled.root);
+            // The engine-level observation registers no subscription of its own,
+            // so the window is held through the Client's ledger, as `observe` holds
+            // one: the current window while the stream runs, released when it ends.
+            const windowOf = (limit: number) => ({ ...base, first: limit });
+            const held = Ref.makeUnsafe(pageSize);
+            yield* client.subscribe(windowOf(pageSize));
+            yield* Effect.addFinalizer(() =>
+              Ref.get(held).pipe(
+                Effect.flatMap((limit) => client.unsubscribe(windowOf(limit))),
+                Effect.ignore
+              )
+            );
+            // A resize retargets the observation (which rewrites the engine's entry
+            // for the held window in place), holds the new window, then releases the
+            // old one at once: its engine entry is already gone, so an idle hold
+            // would keep a ledger entry with nothing behind it.
+            const serial = Semaphore.makeUnsafe(1);
+            const resize = (limit: number) =>
+              Semaphore.withPermit(
+                serial,
+                Effect.gen(function* () {
+                  const previous = yield* Ref.get(held);
+                  if (limit === previous) return;
+                  yield* opened.retarget({ limit });
+                  yield* client.subscribe(windowOf(limit));
+                  yield* Ref.set(held, limit);
+                  yield* client.unsubscribe(windowOf(previous), { idleTimeToLive: 0 });
+                })
+              ).pipe(Effect.ignore);
             retargetHandle = {
               baseKey: key,
               retarget: (limit) => {
-                runtime.runFork(opened.retarget({ limit }));
+                runtime.runFork(resize(limit));
               },
             };
             // Defensive: `pages` is always freshly reset to 1 by the base-key
