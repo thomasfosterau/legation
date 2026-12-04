@@ -55,6 +55,9 @@ catalog:
   fake-indexeddb: ^6.2.8
   fallow: 3.48.0
   jsdom: ^31.0.1
+  # A local D1 engine (workerd) for the Alchemy adapter's D1 executor test.
+  # The 5.x line: the 4.x release pins an undici and a sharp with high advisories.
+  miniflare: 5.20261129.0-beta
   # Exact: each release expects one Chromium revision.
   playwright-core: 1.65.1
   publint: ^0.3.25
@@ -108,6 +111,9 @@ overrides:
   # Transitive (of `eslint`, via `eslint-plugin-svelte`): 7.0.x has a critical
   # advisory (GHSA-ghv9-86vm-4v8m), and `pnpm audit` gates CI.
   cross-spawn: 7.1.2
+  # Transitive (of `miniflare`, which pins 8.21.0): below 8.23.0 has a high
+  # advisory (GHSA-37g9-w4hg-h9qr), and `pnpm audit` gates CI.
+  ws: 8.23.1
   # Vite+'s managed overrides.
   vite@*: "catalog:"
   vitest@*: "catalog:"
@@ -119,7 +125,8 @@ allowBuilds:
   better-sqlite3: true
   esbuild: true
   fallow: true
-  # Nothing here runs workerd; the Alchemy adapter's tests stub the provider.
+  # Miniflare's workerd: its binary ships in a platform package, and its
+  # install script only re-checks it.
   workerd: false
 
 # Agent skills dependencies ship (pnpm 12.11+). `fallow` ships `fallow` and

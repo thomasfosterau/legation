@@ -86,6 +86,51 @@ describe("useConnection", () => {
     await runtime.dispose();
   });
 
+  it("holds a subscription for the current window, widened by loadMore and narrowed by reset", async () => {
+    const runtime = makeClientRuntime();
+    await run(runtime, (engine) =>
+      Effect.forEach(
+        Arr.range(1, 5),
+        (i) => engine.mutate("todo/set", { id: `t${i}`, title: `todo-${i}` }),
+        { concurrency: 1, discard: true }
+      )
+    );
+    const limits = () =>
+      run(runtime, (engine) =>
+        engine.activeSubscriptions.pipe(
+          Effect.map((subsets) =>
+            subsets.filter((s) => s.collection === "todos").map((s) => s.limit)
+          )
+        )
+      );
+
+    const app = mount(RunesConnectionHarness, {
+      target: document.body,
+      props: { runtime, pageSize: 2 },
+    });
+    await until(() => text().includes("row-count:2"));
+    expect(await limits()).toEqual([2]);
+
+    buttonByLabel("row:more").click();
+    await until(() => text().includes("row-count:4"));
+    // Deregistration lands through a scope release, so poll for it.
+    const settled = async (expected: ReadonlyArray<number>, tries = 100): Promise<void> => {
+      const now = await limits();
+      if (now.length === expected.length && now.every((limit, i) => limit === expected[i])) return;
+      expect(tries).toBeGreaterThan(0);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return settled(expected, tries - 1);
+    };
+    await settled([4]);
+
+    buttonByLabel("row:reset").click();
+    await until(() => text().includes("row-count:2"));
+    await settled([2]);
+
+    await unmount(app);
+    await runtime.dispose();
+  });
+
   it("pages each parent independently (per-parent connections)", async () => {
     const runtime = makeClientRuntime();
     await run(runtime, (engine) =>
