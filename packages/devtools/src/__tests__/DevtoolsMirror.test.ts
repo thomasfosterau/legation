@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import {
   ActivityLog,
   Authorization,
+  Collection,
   Backend,
   ClientStore,
   MemoryBackend,
@@ -43,6 +44,9 @@ const backendHandlers = MemoryBackend.validatedHandlers([
   ),
 ]);
 const allTodos = Subset.make({ collection: "todos" });
+const collections = Collection.registry([
+  Collection.make({ name: "todos", schema: Todo, id: (todo) => Protocol.RowId.make(todo.id) }),
+]);
 
 /** A host engine served over a loopback channel, and a mirror's devtools core of it. */
 const setup = (serveDevtools: boolean) =>
@@ -76,12 +80,12 @@ const setup = (serveDevtools: boolean) =>
       channel: pair.host,
       engine,
       store,
-      requests: serveDevtools ? Devtools.hostRequests(engine, store, log) : [],
+      requests: serveDevtools ? Devtools.hostRequests(engine, store, { log, collections }) : [],
     });
     const mirror = yield* Mirror.make({ channel: pair.mirror, mutators });
     return {
       engine,
-      owned: Devtools.make(engine, store, { log }),
+      owned: Devtools.make(engine, store, { log, collections }),
       remote: Devtools.fromMirror(mirror),
     };
   });
@@ -94,6 +98,7 @@ const read = (core: Devtools.DevtoolsCore) =>
       cookie: core.cookie,
       collections: core.collections,
       syncFailures: core.syncFailures,
+      rows: core.rows("todos"),
     },
     { concurrency: 1 }
   );
@@ -109,6 +114,7 @@ describe("Devtools.fromMirror", () => {
 
       const expected = yield* read(owned);
       expect(expected.collections).toEqual([{ name: "todos", rowCount: 1 }]);
+      expect(expected.rows).toHaveLength(1);
       expect(yield* read(remote)).toEqual(expected);
     })
   );
