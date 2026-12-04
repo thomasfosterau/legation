@@ -1,0 +1,117 @@
+# Native clients
+
+What a client outside JavaScript (Kotlin, Swift, C#) must implement to sync with a legation server, and the wire facts the ports share. The prototypes are:
+
+- Kotlin / Compose: [`clients/kotlin`](../clients/kotlin) (the client and its Compose bindings) and [`examples/compose-todo`](../examples/compose-todo).
+- The server they all sync against: [`examples/native-server`](../examples/native-server), the todo domain over the stock carriers (`vp install`, then `pnpm --filter legation-native-server start`; port `8787`, or `PORT`).
+
+The decision to prototype them is [ADR-0036](adr/0036-native-client-prototypes.md), which revisits the withdrawn ports of ADR-0012 and ADR-0013. Terms are [CONTEXT.md](../CONTEXT.md)'s. The protocol is [`Protocol.ts`](../packages/effect/src/Protocol.ts) (ADR-0008); this page is its JSON, captured from the server.
+
+## What a native client is
+
+The browser client's engine reduced to its correctness path:
+
+1. **A replica**: the confirmed rows, keyed `collection → id → value`, as of a **cookie**. Persisted, with the journal, so a restart neither loses writes nor refetches.
+2. **A journal**: pending mutations (`clientId`, `mutationId`, `mutator`, `args`, `createdAt`), in order. `mutationId` starts at 1 and increases by one per mutation of that `clientId`, across restarts.
+3. **Mutators, twice**: each named mutator has an optimistic body in the client's language and an authoritative handler on the server. The body must be deterministic and idempotent, since it re-runs on every rebase. Only the name and the args cross the wire, so the client and the server agree on both and nothing else.
+4. **The optimistic view**: the replica with every pending mutation's body replayed on top, recomputed after each write and each pull (the **rebase**). Reads are queries over this view.
+5. **A sync loop**: push the whole journal (the server skips ids it has applied, so a resend is safe), then pull with the cookie and the subscriptions; apply the patch to the replica; drop the journal entries at or below `lastMutationIds[clientId]`; store the new cookie. Run it after a write, on a poke, on a timer and with backoff after a failure. **Pull alone is correct**; pokes only make it sooner.
+6. **Local query evaluation**: subsets are evaluated over the view with the engine's predicate semantics and order, so a filtered list agrees with what the server would send.
+
+Not needed for a first port: the mirror protocol (tabs sharing a host), the JSON:API façade, named subscriptions, `read`, undo, aggregates, edges and `include`, cursors.
+
+## Ids
+
+- `clientGroupId`: one per installation (the browser uses one per profile). The server keys CVRs and ledgers by it.
+- `clientId`: one per journal. A native app has one journal, so one `clientId`, persisted with it.
+- Both are opaque strings; the prototypes use UUIDs.
+
+## Carrier: effect/rpc, NDJSON
+
+The stock server serves `RpcTransport.SyncRpcs` with `RpcSerialization.layerNdjson`: HTTP `POST /sync` and a WebSocket at `/sync-ws` (the commerce example uses the same paths). Every message is one JSON object followed by `\n`.
+
+A **request** (client → server):
+
+```json
+{"_tag":"Request","id":"1","tag":"pull","payload":{…},"headers":[]}
+```
+
+- `id` is a decimal **string** (a bigint on the server). It is unique per connection; over HTTP each POST is its own.
+- `tag` is `push`, `pull`, `read` or `pokes`.
+- `headers` is an array of `[name, value]` pairs, merged over the HTTP or upgrade request's own headers: `[["authorization","Bearer …"]]`. They are the credentials the server's `IdentityResolver` sees (ADR-0035).
+
+The **answer** to a push or pull is one `Exit` line, the HTTP response body:
+
+```json
+{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{…}}}
+{"_tag":"Exit","requestId":"4","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRpcError","message":"Collection \"todos\": field \"title\" is not filterable (filterable: id, done)"}}]}}
+```
+
+`cause` is a list; a `Fail` carries a `SyncRpcError` (carrier or server trouble: retry) or a `VersionNotSupportedError` (this build's `schemaVersion` is refused: tell the user to update). A `Die` entry is a server defect, answered generically.
+
+**Pokes** are a streamed RPC, on the WebSocket:
+
+```
+→ {"_tag":"Request","id":"8","tag":"pokes","payload":{"clientGroupId":"g2"},"headers":[]}
+← {"_tag":"Chunk","requestId":"8","values":[{"reason":null}]}
+→ {"_tag":"Ack","requestId":"8"}
+→ {"_tag":"Ping"}
+← {"_tag":"Pong"}
+```
+
+- Send an `Ack` for each `Chunk`: the server sends the next chunk only after it (backpressure).
+- `values` is a list of pokes; a poke's content means nothing, only "pull soon". `reason` arrives as `null`.
+- `Ping` / `Pong` are liveness. When the socket drops, reconnect with backoff and pull once, since pokes may have been missed.
+- Push and pull may also go over the WebSocket with their own ids; the prototypes use HTTP for them.
+- Where a platform has no WebSocket client (Swift's `URLSession` on Linux), the pokes request also works as an HTTP `POST /sync`: the response streams one `Chunk` line per poke and needs no `Ack`. The server sends no response headers until the first poke, so that carrier cannot report "connected".
+
+## Push
+
+```json
+→ {"_tag":"Request","id":"2","tag":"push","payload":{"clientGroupId":"g1","mutations":[{"clientId":"c1","mutationId":1,"mutator":"todo/set","args":{"id":"a","title":"hi","done":false,"createdAt":1},"createdAt":1}]},"headers":[]}
+← {"_tag":"Exit","requestId":"2","exit":{"_tag":"Success","value":{"lastMutationIds":{"c1":1}}}}
+```
+
+- `createdAt` is client wall-clock milliseconds, informational. `schemaVersion` (a string) is optional on push, pull and read.
+- A push acknowledges but does not confirm: keep the entries in the journal, and the overlay, until a pull's `lastMutationIds` covers them, since the patch carrying their effects comes with that pull.
+- `rejected` (optional) lists `{clientId, mutationId, reason}` the server's handler refused permanently: the ids are acknowledged and their effects never applied.
+- An id at or below the server's ledger is skipped silently; a gap (`got 3, expected 2`) fails the whole push.
+- Args the server's schema refuses, or an unknown mutator, fail the **whole push** with a `SyncRpcError` ("Invalid args for mutator …"), not a rejection; the journal is stuck behind that entry. Validate args on the client against the same schema.
+
+## Pull
+
+```json
+→ {"_tag":"Request","id":"3","tag":"pull","payload":{"clientGroupId":"g1","cookie":"cvr-1796371335590-1","subscriptions":[{"collection":"todos","where":{"_tag":"True"},"orderBy":[]}]},"headers":[]}
+← {"_tag":"Exit","requestId":"3","exit":{"_tag":"Success","value":{"cookie":"cvr-1796371351096-3","patch":[{"_tag":"Put","collection":"todos","id":"a","version":1,"value":{"id":"a","title":"hi","done":false,"createdAt":1}}],"lastMutationIds":{"c1":2},"totals":[2]}}}
+```
+
+- Omit `cookie` on the first pull. An unknown cookie (a restarted in-memory server, say) is answered with `[{"_tag":"Clear"}, …puts]`: drop every confirmed row, then apply the rest.
+- A deletion is `{"_tag":"Del","collection":"todos","id":"a"}`.
+- `subscriptions` is the full set each time; the server diffs it against the CVR and sends `Del`s for rows no subscription covers any more.
+- `version` is a string or a number, opaque to the client. `value` is the whole row, id included.
+- `lastMutationIds` holds the group's clients. Drop journal entries with `mutationId <= lastMutationIds[clientId]`; settle those listed in `rejected` as rejected.
+- `totals` (optional) is each subscription's match count, ignoring its window.
+
+## Subsets and predicates
+
+```json
+{
+  "collection": "todos",
+  "where": { "_tag": "Compare", "op": "eq", "field": "done", "value": false },
+  "orderBy": [{ "field": "createdAt", "direction": "asc" }],
+  "limit": 10
+}
+```
+
+`where` is ADR-0028's grammar: `True`; `Compare {op: eq|ne|gt|gte|lt|lte, field, value}`; `In` / `NotIn {field, values}`; `IsNull {field, negated?}`; `And` / `Or {predicates}`; `Not {predicate}`. Literals are string, number, boolean or `null`. `orderBy` is required even when empty: a subset without it fails the call with a `Die` (a decode failure), not a typed error. The server refuses a field the node did not declare filterable or sortable.
+
+Evaluating locally has to match `Predicate.evaluate` and `Subset.comparator`:
+
+- **Three-valued**: a `Compare` on an absent or `null` field, against a `null` literal, or across types (`"1"` vs `1`) is unknown; `And` / `Or` / `Not` follow Kleene; a row matches only when the result is true. `In []` is false and `NotIn []` true, even for a null field. `IsNull` is never unknown.
+- **Order**: numbers numerically, text by Unicode **code point** (not UTF-16 unit, not locale), `false < true`; null and absent last ascending and first descending; ties broken by row id, by code point. Then `cursor` (rows after that id), then `limit`.
+
+## Gaps in the prototypes
+
+- No `schemaVersion` handling beyond passing it through, no auth headers in the example, no edges or `include`.
+- Storage is one JSON file per client; a real port wants SQLite with the journal and rows apart.
+- The engine recomputes the whole view on each change; the browser engine maintains views incrementally (`LiveView`).
