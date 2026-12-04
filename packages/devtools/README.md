@@ -155,6 +155,15 @@ nodes.collections })`, or `hostRequests(engine, store, { collections })` over a 
 value is decoded by its collection's Schema: a `Schema.Redacted` field shows its
 placeholder. Without them a row shows its stored form.
 
+As a pull's or a reveal's entry arrives, the overlay reads the rows it names
+(`DevtoolsCore.rowsAt`, up to 100 per entry) and keeps their values beside it,
+for as long as the entry stays in the timeline. Opening the entry shows each
+row as it was then, confirmed for a pull and as reads saw it for a reveal, with
+the fields that changed since the last kept entry of the same kind. A row
+opened in the Rows tab lists its kept values, each linking to its entry. The
+values are read when the overlay receives the entry, so a pull that lands in
+between can show through.
+
 The Reads tab lists the Client's live reads (`Client.ledger`) by collection:
 each read's observers and pins, whether its rows are in, and when a released
 read's idle time to live ends. "Show active" keeps the reads still loading and

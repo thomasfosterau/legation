@@ -49,6 +49,7 @@ import {
 import {
   HostRequest,
   Introspection,
+  Protocol,
   Subset,
   type ClientEngine,
   type Mirror,
@@ -86,6 +87,18 @@ export interface RowView {
 }
 
 /** Options for {@link make} and {@link fromMirror}. */
+/** A row an activity entry names, by collection and id. */
+export interface RowRef {
+  readonly collection: string;
+  readonly id: string;
+}
+
+/** A row's values when the devtools read them for an entry: confirmed, and as reads see it. */
+export interface RowAt extends RowRef {
+  readonly confirmed: Option.Option<string>;
+  readonly current: Option.Option<string>;
+}
+
 export interface DevtoolsOptions {
   /**
    * The app's collections (`nodes.collections`), so {@link DevtoolsCore.rows}
@@ -145,6 +158,18 @@ export interface DevtoolsCore {
     collection: string
   ) => Effect.Effect<
     ReadonlyArray<RowView>,
+    StoreError | MutatorError | HostRequest.HostRequestError
+  >;
+
+  /**
+   * The values of some rows now, confirmed and as reads see them, as JSON text
+   * decoded like {@link DevtoolsCore.rows}. The overlay reads them as each
+   * entry naming rows arrives, so it can show a row as it was at that entry.
+   */
+  readonly rowsAt: (
+    rows: ReadonlyArray<RowRef>
+  ) => Effect.Effect<
+    ReadonlyArray<RowAt>,
     StoreError | MutatorError | HostRequest.HostRequestError
   >;
 
@@ -272,6 +297,52 @@ const rowsOf =
       }
     );
 
+/**
+ * Some rows' values now: confirmed off the store, and as the engine's reads
+ * see them, reading each named collection once.
+ */
+const rowsAtOf =
+  (
+    engine: ClientEngine.ClientEngine,
+    store: ClientStore.ClientStore,
+    registry: Option.Option<Collection.CollectionRegistry>
+  ) =>
+  (rows: ReadonlyArray<RowRef>): Effect.Effect<ReadonlyArray<RowAt>, StoreError | MutatorError> =>
+    Effect.forEach(
+      Arr.dedupe(Arr.map(rows, (row) => row.collection)),
+      (collection) =>
+        Effect.map(engine.query(Subset.make({ collection })), (current) =>
+          Arr.map(current, (row): readonly [string, ClientEngine.LocalRow] => [
+            `${collection}\u0000${row.id}`,
+            row,
+          ])
+        ),
+      { concurrency: 1 }
+    ).pipe(
+      Effect.map((lists) => R.fromEntries(Arr.flatten(lists))),
+      Effect.flatMap((currentByKey) =>
+        Effect.forEach(
+          rows,
+          (row) =>
+            Effect.map(
+              store.getRow(row.collection, Protocol.RowId.make(row.id)),
+              (confirmed): RowAt => ({
+                collection: row.collection,
+                id: row.id,
+                confirmed: Option.flatMap(Option.fromUndefinedOr(confirmed), (stored) =>
+                  displayOf(registry, row.collection, stored)
+                ),
+                current: Option.flatMap(
+                  R.get(currentByKey, `${row.collection}\u0000${row.id}`),
+                  (local) => displayOf(registry, row.collection, local)
+                ),
+              })
+            ),
+          { concurrency: 1 }
+        )
+      )
+    );
+
 /** A core with the app's offline control, when it wired one. */
 const withOffline = (
   core: Omit<DevtoolsCore, "offline">,
@@ -303,6 +374,7 @@ export const make = (
       cookie: introspection.cookie,
       collections: collectionSummaries(store),
       rows: rowsOf(engine, store, Option.fromUndefinedOr(options?.collections)),
+      rowsAt: rowsAtOf(engine, store, Option.fromUndefinedOr(options?.collections)),
       reads: readsOf(options),
       storedRows: store.listRows,
       events: introspection.events,
@@ -328,6 +400,8 @@ export interface DevtoolsRequests {
   readonly collections: HostRequest.Single<HostRequest.NoInput, ReadonlyArray<CollectionSummary>>;
   /** `rows`: one collection's rows, confirmed and as reads see them. */
   readonly rows: HostRequest.Single<string, ReadonlyArray<RowView>>;
+  /** `rowsAt`: some rows' values now, confirmed and as reads see them. */
+  readonly rowsAt: HostRequest.Single<ReadonlyArray<RowRef>, ReadonlyArray<RowAt>>;
   /** `forcePush`: push the host's journal now. */
   readonly forcePush: HostRequest.Single<HostRequest.NoInput, HostRequest.Done>;
   /** `forcePull`: pull now on the host. */
@@ -360,6 +434,17 @@ const RowViewCodec = Schema.Struct({
   current: Schema.OptionFromNullOr(Schema.String),
 });
 
+/** Wire codec for one {@link RowRef}. */
+const RowRefCodec = Schema.Struct({ collection: Schema.String, id: Schema.String });
+
+/** Wire codec for one {@link RowAt}. */
+const RowAtCodec = Schema.Struct({
+  collection: Schema.String,
+  id: Schema.String,
+  confirmed: Schema.OptionFromNullOr(Schema.String),
+  current: Schema.OptionFromNullOr(Schema.String),
+});
+
 /**
  * This package's host-request kinds, named under its package: the
  * collections' row counts and the four actions, which core's introspection
@@ -373,6 +458,10 @@ export const requests: DevtoolsRequests = {
   rows: HostRequest.single(`${PACKAGE}/rows`, {
     request: Schema.String,
     response: Schema.Array(RowViewCodec),
+  }),
+  rowsAt: HostRequest.single(`${PACKAGE}/rowsAt`, {
+    request: Schema.Array(RowRefCodec),
+    response: Schema.Array(RowAtCodec),
   }),
   forcePush: HostRequest.single(`${PACKAGE}/forcePush`, {
     request: HostRequest.NoInput,
@@ -423,6 +512,10 @@ export const hostRequests = (
     requests.rows,
     rowsOf(engine, store, Option.fromUndefinedOr(options?.collections))
   ),
+  HostRequest.handler(
+    requests.rowsAt,
+    rowsAtOf(engine, store, Option.fromUndefinedOr(options?.collections))
+  ),
   HostRequest.handler(requests.forcePush, () => done(engine.push)),
   HostRequest.handler(requests.forcePull, () => done(engine.pull)),
   HostRequest.handler(requests.dropSubscription, (subset) => done(engine.unsubscribe(subset))),
@@ -452,6 +545,7 @@ export const fromMirror = (mirror: MirrorSource, options?: DevtoolsOptions): Dev
       cookie: introspection.cookie,
       collections: mirror.request(requests.collections, {}),
       rows: (collection) => mirror.request(requests.rows, collection),
+      rowsAt: (rows) => mirror.request(requests.rowsAt, rows),
       reads: readsOf(options),
       events: introspection.events.pipe(Stream.retry(Schedule.spaced("1 second"))),
       syncFailures: introspection.syncFailures,

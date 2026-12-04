@@ -114,6 +114,31 @@ describe("Devtools.make", () => {
     }).pipe(Effect.scoped)
   );
 
+  it.effect("rowsAt reads the named rows, confirmed and as reads see them", () =>
+    Effect.gen(function* () {
+      const { engine, devtools } = yield* setup();
+      yield* engine.subscribe(allTodos);
+      yield* engine.mutate("todo/set", { id: "1", title: "a" });
+      yield* engine.push;
+      yield* engine.pull;
+      yield* engine.mutate("todo/set", { id: "1", title: "b" });
+      expect(
+        yield* devtools.rowsAt([
+          { collection: "todos", id: "1" },
+          { collection: "todos", id: "2" },
+        ])
+      ).toEqual([
+        {
+          collection: "todos",
+          id: "1",
+          confirmed: Option.some('{"id":"1","title":"a"}'),
+          current: Option.some('{"id":"1","title":"b"}'),
+        },
+        { collection: "todos", id: "2", confirmed: Option.none(), current: Option.none() },
+      ]);
+    }).pipe(Effect.scoped)
+  );
+
   it.effect("reads follows the Client's ledger, and is empty without a Client", () =>
     Effect.gen(function* () {
       const { engine, store } = yield* setup();

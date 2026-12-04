@@ -32,6 +32,7 @@ const core: Devtools.DevtoolsCore = {
   rows: () => Effect.succeed([]),
   storedRows: () => Effect.succeed([]),
   mutate: () => Effect.void,
+  rowsAt: () => Effect.succeed([]),
   reads: Stream.empty,
 };
 
@@ -405,6 +406,76 @@ describe("the Reads tab", () => {
         .toHaveText(/#1 ReadRegistered.*#3 ReadHeld/)
         .click(button("#3 ReadHeld"))
         .expect(HtmlLocator.role("region", { name: "Entry #3" }))
+        .toExist();
+    }).pipe(Effect.scoped)
+  );
+});
+
+/** A kept value of todos/1 with `title`, confirmed and as reads saw it. */
+const todoAt = (title: string) => {
+  const value = Option.some(`{"id":"1","title":"${title}"}`);
+  return { collection: "todos", id: "1", confirmed: value, current: value };
+};
+
+const captured = (seq: number, title: string) =>
+  OverlayMessage.Captured({ seq, rows: [todoAt(title)] });
+
+describe("rows as of an entry", () => {
+  it("lists what changed by field, or the whole value when it is not an object", () => {
+    expect(OverlayView.changesOf('{"a":1,"b":2}', '{"a":1,"b":3,"c":true}')).toEqual([
+      "b: 2 → 3",
+      "c: — → true",
+    ]);
+    expect(OverlayView.changesOf('{"a":1}', '{"a":1}')).toEqual([]);
+    expect(OverlayView.changesOf("1", "2")).toEqual(["1 → 2"]);
+  });
+
+  it.effect("a pull's entry shows its rows then, and what changed since the last kept pull", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(OverlayView.Overlay, {
+        core,
+        settings: settings({ isOpen: true }),
+      });
+      s.subscription("legation/activity", recorded(pulled(1, "todos")))
+        .subscription("legation/activity", captured(1, "a"))
+        .subscription("legation/activity", recorded(pulled(2, "todos")))
+        .subscription("legation/activity", captured(2, "b"))
+        .click(HtmlLocator.role("button", { name: /^#2\s*PullCompleted/ }))
+        .expect(HtmlLocator.role("listitem", { name: "todos/1 at #2" }))
+        .toHaveText(/title":"b".*Changed since #1:.*title: "a" → "b"/);
+      s.click(HtmlLocator.role("button", { name: /^#1\s*PullCompleted/ }))
+        .expect(HtmlLocator.role("listitem", { name: "todos/1 at #1" }))
+        .toHaveText(/No earlier value kept/);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("values leave with their entry, and a focused row lists the ones kept", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(OverlayView.Overlay, {
+        core,
+        settings: settings({ isOpen: true, size: 2 }),
+      });
+      s.subscription("legation/activity", recorded(pulled(1, "todos")))
+        .subscription("legation/activity", captured(1, "a"))
+        .subscription("legation/activity", recorded(pulled(2, "todos")))
+        .subscription("legation/activity", captured(2, "b"))
+        .subscription("legation/activity", recorded(pulled(3, "todos")))
+        .subscription("legation/activity", captured(3, "c"))
+        .click(HtmlLocator.role("button", { name: /^#2\s*PullCompleted/ }))
+        .expect(HtmlLocator.role("listitem", { name: "todos/1 at #2" }))
+        .toHaveText(/No earlier value kept/);
+      s.click(button("todos/1"))
+        .resolve(
+          LoadRows,
+          OverlayMessage.RowsLoaded({
+            collection: "todos",
+            rows: [{ id: "1", confirmed: todoAt("c").confirmed, current: todoAt("c").current }],
+          })
+        )
+        .expect(HtmlLocator.role("list", { name: "History" }))
+        .toHaveText(/#2 PullCompleted.*"b".*#3 PullCompleted.*"c"/)
+        .click(button("#2 PullCompleted"))
+        .expect(HtmlLocator.role("region", { name: "Entry #2" }))
         .toExist();
     }).pipe(Effect.scoped)
   );

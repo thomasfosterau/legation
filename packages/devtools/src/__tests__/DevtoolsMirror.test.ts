@@ -99,6 +99,10 @@ const read = (core: Devtools.DevtoolsCore) =>
       collections: core.collections,
       syncFailures: core.syncFailures,
       rows: core.rows("todos"),
+      rowsAt: core.rowsAt([
+        { collection: "todos", id: "1" },
+        { collection: "todos", id: "missing" },
+      ]),
     },
     { concurrency: 1 }
   );
