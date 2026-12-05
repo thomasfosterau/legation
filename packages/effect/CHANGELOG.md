@@ -1,5 +1,112 @@
 # @thomasfosterau/legation
 
+## 0.8.0
+
+### Minor Changes
+
+- d7a527d: Follow an activity entry's chain.
+
+  - `ActivityLog.chain(entries, seq)` returns the chain an entry belongs to, oldest first: what caused it, what it caused, and each mutation it is about with its journal entry, the push that sent it, its acknowledgement or rejection, and the pull that confirmed it, with what each of those caused. Other mutations' entries are left out.
+  - A `PullCompleted` entry names the pushed mutations it confirmed (`confirmed`), taking them out of the overlay, and the rows a mutation reveals when it is journaled are caused by its `MutationJournaled` entry.
+  - The overlay lists the selected entry's chain, each entry a link, and links the rows an entry names to a new Rows tab.
+  - `DevtoolsCore.rows(collection)` lists a collection's rows as reads see them and as the server last confirmed them, as JSON text. Pass `collections` to `Devtools.make` (or to `hostRequests`, whose third argument is now an options object with `log` and `collections`, over a mirror) to decode each value by its collection's Schema, so a `Schema.Redacted` field shows its placeholder. The Rows tab marks the pending mutations still on each row.
+
+- 472b26f: Add `ActivityLog`, an opt-in log of sync activity for devtools, shaped like Effect UI's `MessageLog`.
+
+  - Provide `ActivityLog.layerMemory()` (or `ActivityLog.layer(...sinks)`) where the engine is made. The engine records its events, revealed rows and terminal sync failures. The Client records its window ledger (`ReadRegistered`, `ReadHeld`, `ReadReleased`), and `Problems.report` records each problem. Without a log nothing is built.
+  - Each entry has a `seq` shared by every sink, an `at` time and, where one exists, the `cause` it ran under: a push's acknowledgements and completion point to its `PushStarted`, which names its `trigger` and `mutationIds`; a pull's entries point to its `PullStarted`, and a pull a poke started points to the `PokeReceived`.
+  - `ActivityLog.Entry` and `ActivityLog.Frame` are Schemas for sending entries to a devtools process. Entries carry ids, never row values or mutation args.
+  - `Devtools.make` / `fromMirror` take `log` and expose `activity`, the log's held entries then each new one. `Devtools.hostRequests` takes the host's log to serve it over a mirror, and the Svelte panel lists it.
+
+- c956bc5: A Client now holds a read's windows for an idle time to live once nothing observes or pins them, before unsubscribing, so moving away from a page and straight back neither re-registers nor re-downloads its rows. Set it with `idleTimeToLive` (a `Duration.Input`) on `Client.make`, `Client.connect` or `Client.fromView`, or per read on `observe`, `observeAnswers` and `unsubscribe`; it defaults to 5 minutes, as Effect UI's does, and zero releases at once. `reset` releases held windows at once.
+- 448f562: Add devtools sessions for headless clients and the sync server, as Effect UI's `DevToolsHeadless.layer`.
+
+  - `SyncServer` records to the `ActivityLog` provided where it is made: `PushReceived`, `PushHandled` (each mutation applied, rejected or skipped), `PullServed` (cookie from and to, rows patched, CVR size), `PokeSent`, `ClientGroupCreated` and `RequestFailed`, each naming its client group and never row values, mutation args or credentials. A request's entries go to the server's log even over an in-process transport.
+  - A client engine's log starts with `EngineStarted` (client group and client), and `PushStarted` names its `clientId`.
+  - The wire to a devtools process is now version 2 and session-aware: `ActivityLog.Wire` is a `Hello` (version, session, host) then `Frame`s (`{ session, entry }`), replacing `{ version, entry }`, with `decodeWire` / `encodeWire`.
+  - `ActivityLog.socket`, `layerSocket` and `layerHeadless` stream a session to a devtools server (`DEFAULT_SERVER`, port 4775), replaying the newest frames and the session's start on each reconnection.
+  - `Sessions` (`@thomasfosterau/legation-devtools/Sessions`) holds the sessions a devtools server receives and links a client's push to the server entries that handled it.
+
+- f6b0042: New `StreamQuery` and `MutationCommand` modules connect the engine to Effect UI (`effect/ui`). `StreamQuery.Service(read)` defines an Effect UI stream query whose values are the client's answers to a read, holding back a cold, empty answer for a short grace so a component doesn't flash empty before the first pull. `MutationCommand.Service(mutation)` defines an Effect UI command that issues the mutation, optionally waiting for the server's acknowledgement (`acknowledge: true`, succeeding with `Outcome`) or for the refetch after it (`afterRefetch`). Both are on the root entry and have their own subpaths.
+
+  The `effect` peer floor rises to `^4.2.0`, the first release with `effect/ui`.
+
+- d0f6bb6: Report client handlers that don't replay the same way. Every optimistic `mutate` now runs the mutator's local handler a second time over the same rows into a recording writer (its writes not applied), and reports `Problems.HandlerNotReplayable` when the handler changed its args (`MutatedArgs`) or the two runs wrote differently (`DifferentWrites`), once per mutator and kind. The check is always on and costs one extra handler run per mutate.
+- f1fa963: Bound every HTTP request legation sends, so a server that accepts a request and never answers fails the call instead of holding it. Each adapter takes a `requestTimeout` option (a `Duration.Input`, default 30 seconds) covering the whole exchange, from sending the request to reading its answer:
+
+  - `JsonApiBackend` (and `JsonApiSync.layer`, which passes it through): a read, write or atomic batch past the bound fails with a `BackendError` that says it timed out.
+  - `RoomTransport` and `BindingTransport` (`@thomasfosterau/legation-alchemy-cloudflare`): a push, pull or read past the bound fails with a `TransportError`.
+  - `RpcTransport.fromOrigin`: each call over the HTTP fallback carrier fails with a `TransportError` past the bound. The WebSocket keeps its own `fallback.primaryTimeout`.
+
+- 3814a72: Hydration can check snapshot rows against the client's collections. `Hydration.hydrate`, `hydrateIfEmpty`, `hydrateUnpulled` and `makeGate` take an optional `{ collections }` (`Hydration.HydrateOptions`). Given it, every row is decoded with its collection's row codec before anything is written. A row that fails, or whose collection the client does not declare, fails the whole hydrate as a `StoreError` naming the collection, the row id and the failing paths, never the value. An engine host checks with its `registry` (or `nodes.collections`), and the SvelteKit `clientRuntime` with its `nodes.collections`.
+- 0927918: Paged reads can be defined as classes shaped like Effect UI's `Query.InfiniteService`. `Query.InfiniteService<Self>()(name, { args, read, pageSize })` is a read class whose success is its pages: `get`, `changes` and `peek` return the window's rows split by `pageSize`, `loadMore(args)` widens the window by a page and resolves with `{ pages, hasMore }`, `reset(args)` collapses it, and `items(pages)` flattens them. Every call at the same args on one Client shares the page count. `changesWithMore(args)` streams `{ items, pages, more }`, where `Query.More` is `End`, `Available`, `Loading` or `Failed { error }`.
+
+  In `@thomasfosterau/legation-svelte`, `useQuery(Def, () => args)` of an infinite class returns `{ items, pages, more }` with `loadMore` and `reset`, and `useQueryMany(Def, () => argsList)` reads one class at many args as keyed results `{ args, result }` with `get(args)`, as Effect UI's `queryMany` entry does. The hooks' `More` is now `Query.More`.
+
+- ae87b30: Show a Client's live reads in the devtools.
+
+  - `Client.ledger` streams the Client's window ledger now and on every change: each read it registers, with its observers and pins, its windows and whether each is pulled, the entry that covers it, and when a released read's idle time to live ends. It never carries rows.
+  - `DevtoolsOptions.client` feeds the new `DevtoolsCore.reads`, and the overlay's Reads tab lists those reads by collection, with "Show active", a find field and each read's lifecycle from the activity log.
+
+- 8e66e67: Report diagnostics through a `Problems` sink shaped like Effect UI's `Query.Problems`.
+
+  - New `Problems` module (on the root entry and the `./Problems` subpath): `Problems.Any` (`{ _tag, message }`), the `Problems.Problems` reference (`(problem) => void`, defaulting to `console.warn(problem.message)`), `Problems.report`, `Problems.layer(sink)` and `Problems.layerLog`, which logs each problem at `Warning`.
+  - Developer-actionable warnings that were log lines are now problems: `Problems.RelatedWithoutRegistry` (engine host), `Problems.RejectionContradicted` (client engine), `Problems.PullViewUnsettled` (sync server), `SqlBackend.InexactJsonNumber`, `ElectedHost.LocksUnavailable`, `HttpCacheInvalidation.CacheTagBudgetExceeded` and the Svelte `SnapshotNotTaken`. Apps that read them from the log provide `Problems.layerLog`.
+  - `SqlBackend.InexactJsonNumber` is now a problem class (`Schema.TaggedClass`) rather than a tagged error, and its `message` is a getter.
+  - An engine host given two request handlers of one kind reports `Problems.DuplicateName`; the later handler still wins.
+  - The Svelte client reports `SnapshotNotTaken` when the host never answers the snapshot within `hydrateTimeout`, as well as when the offer fails.
+
+- c956bc5: Add `ReplicaReactivity`, which publishes each change the replica reveals (a pull, a rebase, an optimistic write or its reversal) to `effect/reactivity`'s `Reactivity` service as one invalidation keyed `{ [collection]: [rowIds] }`, so an Effect UI query or a `Reactivity.query` atom keyed on a row re-runs when the replica changes it. `ClientEngine` gains `revealedChanges`, the scoped subscription it reads.
+- 02eac96: Wire change: the `push`, `pull` and `read` sync RPCs gain an error variant, `VersionNotSupportedError`, beside `SyncRpcError`. A schema-version rejection now reaches clients on the RPC carrier as itself, so `onUpdateNeeded` and the `UpdateNeeded` engine event fire over `RpcTransport.fromOrigin` and `Client.make({ transport: { url } })`, and `Transport.withFallback` no longer sidelines a healthy primary for it. `SpecExport` lists the variant. A client built before this release can't decode the variant: the rejected call fails with a defect (that call only), and the client recovers on reload, as an obsolete build is expected to.
+- e82e933: `PgExecutor` starts each push's transaction with `BEGIN ISOLATION LEVEL SERIALIZABLE`, through effect's `SqlClient.BeginTransaction`, instead of following `BEGIN` with `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`: one round trip fewer per push (two through Hyperdrive or a pooler).
+
+  - `SqlExecutor` has a new optional `serializableTransaction`. When the dialect has a `serializable` statement (`Sql.postgres`), `SqlBackend` runs each push in it if the executor provides one, and otherwise falls back to `transaction` with the statement first, as before. A wrapper that overrides `transaction` should override `serializableTransaction` too, or drop it.
+  - `PgExecutor` refuses a push nested in a transaction of the same client with a `BackendError` rather than running it as a savepoint at the outer transaction's level, so a nested push still fails as it did.
+  - `PgExecutor.Client` now picks `transactionService` as well as `unsafe` and `withTransaction`. Every `effect/sql` client has it.
+  - The `effect` peer floor rises from `^4.0.0` to `^4.0.6`, the first release with `SqlClient.BeginTransaction`.
+
+- d950c7b: Reads and writes can be defined as classes shaped like Effect UI's. `Query.Service<Self>()(name, { args, read })` names a read with typed args: its statics `get`, `changes` (an `AsyncResult` stream), `peek`, `prefetch` and `invalidate` match Effect UI's `Query.Service`, and `answer`, `changesWithCompleteness`, `subscribe`, `unsubscribe` and `total` extend them; `success` decodes the rows and `idleTimeToLive` holds its windows. `Mutation.Service<Self>()(name, { args, error })` defines a write as Effect UI's `Command.Service` does: `toLayer` attaches the optimistic body (written with `Mutation.put`, `del` and `get`), `make(args)` issues it, and `Mutation.afterRefetch(budget)` holds `Client.mutate`'s success until the pull that covers it lands. `.definition` is the plain record the server's handlers take.
+
+  `Client.query`, `observe`, `answer`, `observeAnswers`, `subscribe` and `unsubscribe` take a read class with its args, and `mutate`, `mutateWithAck` and `beginFormMutation` an issued mutation; their `(name, args)` forms are deprecated. `Client.make` and `Client.connect` take the classes as `mutations`, reading each body from context (`Mutation.registryFrom` builds a registry from them). `EngineAtoms` gains `query(Def, args)`, and its mutation atoms take an issued mutation. In `@thomasfosterau/legation-svelte`, `useQuery(Def, () => args)` and `useAnswer` take a read class, `useMutation(Def)` and `useMutationWithAck(Def)` return a call with `isRunning`, and `useMutationState(Def)` scopes to one class; `useNamedQuery` and the no-argument mutation hooks are deprecated.
+
+  Breaking: the deprecated `Mutator` alias is gone from the root entry; use `Mutation`.
+
+- 7acc6bf: `SqlBackend.ledgerMigrations()` ships the mutation ledger's schema as an `effect/sql` `Migrator` loader. Its steps are idempotent, so a ledger created by hand from the README, with or without the `rejections` column, adopts it without error.
+- c956bc5: Client pull and push spans carry a `trigger` attribute saying what started them (`poke`, `visibility`, `connectivity`, `reconnect`, `interval`, `mutation`, `push`, `subscribe` or `manual`). `Telemetry` documents the `Trigger` union and adds `CurrentTrigger` and `withTrigger`, so a caller can name the trigger of a pull or push it runs.
+- 33cf396: Report `Problems.UncoveredWrite` when a mutation's optimistic write lands on a row no active subscription admits, either as the row was before the write or as written, so the write would disappear from the view once the mutation is confirmed. It names the mutator, the collection and the row id, never the value, and is reported once per mutator and collection. Deletes never report, and a paginated window counts by its predicate, not its limit.
+- f47b247: Rebuild `BusBrokers.makeWebSocketBroker` on Effect's `Socket`, so a relay that closes or errors is seen and re-dialled instead of silently stopping invalidations. Breaking on `./internal`:
+
+  - `makeWebSocketBroker(options?)` now takes the `Socket.Socket` from context (build it with `Socket.makeWebSocket(url)` and your runtime's `WebSocketConstructor`) and needs a `Scope`; `WebSocketLike` is removed.
+  - A dropped connection is re-dialled on `options.retry` (default: exponential back-off from 200 ms, capped at 5 s, forever). When that schedule ends, every subscription fails with the new `WebSocketBrokerError`.
+  - `publish` goes through the socket's writer and fails with a `WebSocketBrokerError` instead of dying when the relay is down past `options.timeout` (default 5 s) or the send throws.
+  - `BusBroker` takes an error type, `BusBroker<E = never>`. `InvalidationBus.makeSerialized` accepts any broker: it logs and drops a failed publish, and logs a failed subscription at `Error` and ends the bus's stream, so sessions fall back to pulling.
+
+### Patch Changes
+
+- 4548832: Fix the Atom surface (`EngineAtoms`, `LiveQuery`):
+
+  - `EngineAtoms.fromLayer` keeps its runtime alive, so the engine is built once per registry instead of being rebuilt (store reopened, sync restarted) each time every engine atom unmounts. Disposing the registry releases it.
+  - `mutation` and `mutationWithAck` run overlapping calls concurrently instead of interrupting the call still running. The new `mutationWithAckFor(key)` gives a caller its own atom, so it gets its own authoritative outcome.
+  - Live query, named query, aggregate and `mutationsFor` atoms are memoised with `Atom.family`, so an atom nothing holds can be collected instead of being cached forever.
+
+- 8051252: The sync server now removes superseded CVRs: each lineage keeps its two newest, so memory, `KeyValueStore` and Durable Object CVR stores stay bounded per client group. Stored CVRs gain an optional `previous` cookie; CVRs stored before it still read back. The Redis Streams bus broker trims its stream on every publish (`maxLen`, default 10,000).
+- 02eac96: `Transport.withFallback` takes pokes from the primary alone while its poke stream is up, and from the fallback only while it is down, so a `RpcTransport.fromOrigin` client holds one poke subscription (not a WebSocket and a held-open HTTP POST) and sees each poke once. A failed poke stream, either carrier's, is resubscribed on the new `pokeRetry` schedule instead of being dropped for good, and the combined stream no longer fails or completes because one leg did.
+- 60422ea: Fix HTTP adapter bugs. `JsonApiBackend`'s per-resource `POST` and `PATCH` requests now carry `Content-Type: application/vnd.api+json` (they went out as `application/json`), and `GET` and `DELETE` requests send `Accept` only, so a cross-origin read is no longer preflighted for its content type. `JsonApiBackend` and `CollectionLoader` release every response body, read or not, so a run of error answers no longer holds connections open. `CollectionLoader.loadOne` URL-encodes the resource id. `RpcTransport.fromOrigin`'s HTTP fallback no longer sends `b3` / `traceparent` headers, so a cross-origin sync server needs no CORS allowance for them; `JsonApiSync.layer` and `JsonApiBackend.make` document what a cross-origin REST API needs.
+- b6a0249: Resolve a nested `Exists` (one inside another's `where`) innermost first, in every backend (ADR-0028 §3):
+
+  - `Predicate.resolveExists` resolves the inner `where` before handing a node to its resolver, so `MemoryBackend` and `Related.resolveExistsLocally` no longer treat a nested `Exists` as always true.
+  - `SqlBackend` reads each level through its own mapping (`readRelation ?? table`, tombstone, NULL foreign values dropped) instead of compiling it against a table named after the collection.
+  - `SqlBackend` now reads a foreign mapping's tombstone columns when it resolves an `Exists`, so a tombstoned foreign row no longer satisfies a correlation when the tombstone tests a column other than the foreign field.
+  - `Sql.compileWhere` leaves NULL foreign values out of an `Exists` subquery (`foreignField IS NOT NULL`).
+  - `BackendContract` adds rule 16: a backend resolves a nested `Exists` innermost first, or refuses it.
+
+- 8051252: The sync protocol now rejects numeric values JSON can't carry: `mutationId` and `lastMutationIds` values must be non-negative integers, and `createdAt` and numeric row versions must be finite. No stored data changes, since JSON never carried these values.
+- 02eac96: A sync RPC handler that dies no longer leaks its defect to clients or ends their poke stream. `RpcTransport.layerHandlers` logs the defect and fails only that call (or poke stream) with a generic `SyncRpcError`; the `pokes` RPC now declares `SyncRpcError` as its error. `RpcTransport.fromRpcClient` maps any defect that still crosses the wire to a `TransportError`, so `withFallback`, the engine's retry and `surfaceFailure` handle it. Serve the group with `RpcServer.layer(SyncRpcs, { disableFatalDefects: true })` so a defect outside the handlers fails only its own call.
+- 38a941f: `RpcTransport.layerHandlers` documents that a typed failure (a `TransportError` from the handler, the backend or the identity resolver) reaches the client with its message, unlike a defect, which stays in the server's log.
+- 50f0d0b: `Query.InfiniteService` widens and resets its window in place over an engine-backed view, instead of opening a new observation on each load more. It shares this paging with `useConnection` through the new internal `Paging` module (`@thomasfosterau/legation/internal`). A read with `include`, or a mirror-backed view, still resubscribes at each new page count. A failed widen in place now falls back to the pages held before it and reports the failure, as a resubscribing one does.
+- 7acc6bf: `SqlBackend` sends no `SAVEPOINT`, `ROLLBACK TO SAVEPOINT` or `RELEASE SAVEPOINT` to an executor with `transactional: false` (D1), where a savepoint would open a transaction the backend doesn't control or be refused. A rejected mutation's writes then stay committed on D1, as `D1Executor` and `SqlBackend` now document: on D1, reject before writing.
+- 7acc6bf: `PollingHintSource` takes a `dialect` option and quotes its detector query with it (it was always SQLite's quoting). A failed poll is now logged at `Warning`, once per collection until a later poll of it succeeds, instead of being skipped silently, and a defect in the poll loop is logged and reported.
+
 ## 0.7.0
 
 ### Minor Changes

@@ -1,5 +1,63 @@
 # @thomasfosterau/legation-browser
 
+## 0.5.0
+
+### Minor Changes
+
+- fe777ea: `withBrowserConnectivity` follows Effect UI's `Query.Connectivity` and `Query.Visibility` when the context provides them, so the engine and Effect UI's query cache agree on when the page is online and visible. The `online` and `visible` options pass a `Query.Signal` directly instead. A signal replaces the navigator's `online`/`offline` events or probe, or the `visibilitychange` listener; without one nothing changes.
+
+  The `effect` peer floor rises to `^4.2.0`, the first release with `effect/ui`.
+
+- 8e66e67: Report diagnostics through a `Problems` sink shaped like Effect UI's `Query.Problems`.
+
+  - New `Problems` module (on the root entry and the `./Problems` subpath): `Problems.Any` (`{ _tag, message }`), the `Problems.Problems` reference (`(problem) => void`, defaulting to `console.warn(problem.message)`), `Problems.report`, `Problems.layer(sink)` and `Problems.layerLog`, which logs each problem at `Warning`.
+  - Developer-actionable warnings that were log lines are now problems: `Problems.RelatedWithoutRegistry` (engine host), `Problems.RejectionContradicted` (client engine), `Problems.PullViewUnsettled` (sync server), `SqlBackend.InexactJsonNumber`, `ElectedHost.LocksUnavailable`, `HttpCacheInvalidation.CacheTagBudgetExceeded` and the Svelte `SnapshotNotTaken`. Apps that read them from the log provide `Problems.layerLog`.
+  - `SqlBackend.InexactJsonNumber` is now a problem class (`Schema.TaggedClass`) rather than a tagged error, and its `message` is a getter.
+  - An engine host given two request handlers of one kind reports `Problems.DuplicateName`; the later handler still wins.
+  - The Svelte client reports `SnapshotNotTaken` when the host never answers the snapshot within `hydrateTimeout`, as well as when the offer fails.
+
+- e82e933: `PgExecutor` starts each push's transaction with `BEGIN ISOLATION LEVEL SERIALIZABLE`, through effect's `SqlClient.BeginTransaction`, instead of following `BEGIN` with `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`: one round trip fewer per push (two through Hyperdrive or a pooler).
+
+  - `SqlExecutor` has a new optional `serializableTransaction`. When the dialect has a `serializable` statement (`Sql.postgres`), `SqlBackend` runs each push in it if the executor provides one, and otherwise falls back to `transaction` with the statement first, as before. A wrapper that overrides `transaction` should override `serializableTransaction` too, or drop it.
+  - `PgExecutor` refuses a push nested in a transaction of the same client with a `BackendError` rather than running it as a savepoint at the outer transaction's level, so a nested push still fails as it did.
+  - `PgExecutor.Client` now picks `transactionService` as well as `unsafe` and `withTransaction`. Every `effect/sql` client has it.
+  - The `effect` peer floor rises from `^4.0.0` to `^4.0.6`, the first release with `SqlClient.BeginTransaction`.
+
+### Patch Changes
+
+- 8051252: `ElectedHost.run` now releases a mirroring tab's channel and heartbeat when the caller's scope closes.
+- Updated dependencies [d7a527d]
+- Updated dependencies [472b26f]
+- Updated dependencies [4548832]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [448f562]
+- Updated dependencies [f6b0042]
+- Updated dependencies [02eac96]
+- Updated dependencies [d0f6bb6]
+- Updated dependencies [60422ea]
+- Updated dependencies [f1fa963]
+- Updated dependencies [3814a72]
+- Updated dependencies [0927918]
+- Updated dependencies [ae87b30]
+- Updated dependencies [b6a0249]
+- Updated dependencies [8e66e67]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [02eac96]
+- Updated dependencies [38a941f]
+- Updated dependencies [02eac96]
+- Updated dependencies [e82e933]
+- Updated dependencies [d950c7b]
+- Updated dependencies [50f0d0b]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [c956bc5]
+- Updated dependencies [33cf396]
+- Updated dependencies [f47b247]
+  - @thomasfosterau/legation@0.8.0
+
 ## 0.4.0
 
 ### Minor Changes

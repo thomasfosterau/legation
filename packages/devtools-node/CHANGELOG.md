@@ -1,0 +1,51 @@
+# @thomasfosterau/legation-devtools-node
+
+## 0.1.0
+
+### Minor Changes
+
+- e239946: Add tools for coding agents, modelled on Effect UI's devtools MCP server.
+
+  - New package `@thomasfosterau/legation-devtools-node`: `DevtoolsServer`, an MCP server on `127.0.0.1:4775` that also receives `ActivityLog` sessions, and `DevtoolsVite.plugin()`, which starts it in `vite dev` and tells the page where it is. It peers `@effect/platform-node`.
+  - `Agent.layer(core, options)` answers the server's live reads from the page and registers the same tools over WebMCP, prefixed `legation_` and marked `debugging`.
+  - Read tools: `list_sessions`, `list_entries`, `get_entry`, `get_chain`, `list_mutations`, `list_reads`, `get_rows`, `list_problems`, `wait`. The action tools (`force_pull`, `force_push`, `set_offline`, `mutate`) are served only with `actions: true`. Rows and args are decoded through the app's Schemas, so `Redacted` fields stay hidden.
+  - `DevtoolsCore` gains `storedRows(collection)` (a collection's confirmed rows as stored) and `mutate(mutator, args)`, also served over a mirror by `Devtools.hostRequests`. A new `./internal` entry holds the seams the server is built from.
+
+### Patch Changes
+
+- Updated dependencies [d7a527d]
+- Updated dependencies [472b26f]
+- Updated dependencies [4548832]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [e239946]
+- Updated dependencies [28ba360]
+- Updated dependencies [448f562]
+- Updated dependencies [f6b0042]
+- Updated dependencies [f6b0042]
+- Updated dependencies [02eac96]
+- Updated dependencies [d0f6bb6]
+- Updated dependencies [60422ea]
+- Updated dependencies [f1fa963]
+- Updated dependencies [3814a72]
+- Updated dependencies [0927918]
+- Updated dependencies [ae87b30]
+- Updated dependencies [b6a0249]
+- Updated dependencies [8e66e67]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [80707f0]
+- Updated dependencies [02eac96]
+- Updated dependencies [38a941f]
+- Updated dependencies [02eac96]
+- Updated dependencies [e82e933]
+- Updated dependencies [d950c7b]
+- Updated dependencies [50f0d0b]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [c956bc5]
+- Updated dependencies [33cf396]
+- Updated dependencies [f47b247]
+  - @thomasfosterau/legation@0.8.0
+  - @thomasfosterau/legation-devtools@0.3.0

@@ -1,5 +1,55 @@
 # @thomasfosterau/legation-alchemy-cloudflare
 
+## 0.6.0
+
+### Minor Changes
+
+- f6b0042: The `effect` peer floor rises to `^4.2.0`, to match `@thomasfosterau/legation`, whose Effect UI modules need it.
+- f1fa963: Bound every HTTP request legation sends, so a server that accepts a request and never answers fails the call instead of holding it. Each adapter takes a `requestTimeout` option (a `Duration.Input`, default 30 seconds) covering the whole exchange, from sending the request to reading its answer:
+
+  - `JsonApiBackend` (and `JsonApiSync.layer`, which passes it through): a read, write or atomic batch past the bound fails with a `BackendError` that says it timed out.
+  - `RoomTransport` and `BindingTransport` (`@thomasfosterau/legation-alchemy-cloudflare`): a push, pull or read past the bound fails with a `TransportError`.
+  - `RpcTransport.fromOrigin`: each call over the HTTP fallback carrier fails with a `TransportError` past the bound. The WebSocket keeps its own `fallback.primaryTimeout`.
+
+- 94bbbd3: `RoomTransport`'s `status` now follows its HTTP tier instead of the poke socket: `"connected"` after a push, pull or read succeeds and `"disconnected"` after one fails with a `TransportError`. A poke socket that can't open (header auth, a proxy that blocks WebSocket upgrades) no longer keeps the client at `"connecting"` and stops the sync loop's push and pull on connect. The socket's own state moves to the new `socketStatus` and `socketStatusChanges`, on the `RoomClientTransport` that `make` now returns. The poke stream emits a poke when it is subscribed and each time the socket opens, so the first pull settles `status` and a re-opened socket catches up the pokes it missed. `headers` now says it reaches the HTTP calls only: the socket authenticates by cookie.
+
+### Patch Changes
+
+- 8051252: The sync server now removes superseded CVRs: each lineage keeps its two newest, so memory, `KeyValueStore` and Durable Object CVR stores stay bounded per client group. Stored CVRs gain an optional `previous` cookie; CVRs stored before it still read back. The Redis Streams bus broker trims its stream on every publish (`maxLen`, default 10,000).
+- 923dd5a: Harden the room's poke sockets. `Room` sends each poke frame to each socket on its own, so a socket whose `send` throws no longer takes the poke from the room's other sockets; it reciprocates a client's close in `webSocketClose`; and it registers `ping`/`pong` as the Durable Object's WebSocket auto-response. `RoomTransport` pings the room every `pingInterval` (default 5 seconds) and drops and re-dials a socket silent past `pingTimeout` (default the interval), so a half-open connection no longer reads `"connected"`; its reconnect backoff now restarts when a socket opens, not only when a frame arrives.
+- 7acc6bf: `SqlBackend` sends no `SAVEPOINT`, `ROLLBACK TO SAVEPOINT` or `RELEASE SAVEPOINT` to an executor with `transactional: false` (D1), where a savepoint would open a transaction the backend doesn't control or be refused. A rejected mutation's writes then stay committed on D1, as `D1Executor` and `SqlBackend` now document: on D1, reject before writing.
+- Updated dependencies [d7a527d]
+- Updated dependencies [472b26f]
+- Updated dependencies [4548832]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [448f562]
+- Updated dependencies [f6b0042]
+- Updated dependencies [02eac96]
+- Updated dependencies [d0f6bb6]
+- Updated dependencies [60422ea]
+- Updated dependencies [f1fa963]
+- Updated dependencies [3814a72]
+- Updated dependencies [0927918]
+- Updated dependencies [ae87b30]
+- Updated dependencies [b6a0249]
+- Updated dependencies [8e66e67]
+- Updated dependencies [8051252]
+- Updated dependencies [c956bc5]
+- Updated dependencies [02eac96]
+- Updated dependencies [38a941f]
+- Updated dependencies [02eac96]
+- Updated dependencies [e82e933]
+- Updated dependencies [d950c7b]
+- Updated dependencies [50f0d0b]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [7acc6bf]
+- Updated dependencies [c956bc5]
+- Updated dependencies [33cf396]
+- Updated dependencies [f47b247]
+  - @thomasfosterau/legation@0.8.0
+
 ## 0.5.0
 
 ### Minor Changes
