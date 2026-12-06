@@ -1,5 +1,26 @@
 # @thomasfosterau/legation
 
+## 0.9.0
+
+### Minor Changes
+
+- 9b7c31b: The sync loop now pushes journaled mutations by default. Every mutation journaled in the same tick goes out in one push at the end of that tick, and mutations journaled while a push is in flight go out together in the next one. Before, a client without `syncLoop.pushDebounce` never pushed a mutation on its own while connected.
+
+  `syncLoop.pushDebounce` (and `JsonApiSync`'s `pushDebounce`) still sets a debounce window, and now also takes `false` to turn auto-push off for a host that pushes by hand. Drop a `pushDebounce` you set only to get writes sent: the default sends them sooner. `Paced.coalesce` collapses only calls made in the same tick under the default, since a push claims the unpushed tail; use `Paced.debounce` or `Paced.throttle`, or set a window, to bound a burst spread over many ticks.
+
+- 21f4c3c: Storage format change: the key-value `ClientStore` moves to layout 3, which splits each collection's row id index into hashed buckets of at most about 1 024 ids (`rowBucket/{collection}/{n}`, counted by `rowDir/{collection}`) in place of the single `rowIndex/{collection}` array. A pull now rewrites only the buckets whose membership it changes: updating rows already held writes no index at all, and adding or removing a row writes one bucket of a few KB however large the collection is (layout 2 rewrote the whole array, 429 KB at 50k rows). A layout-1 or layout-2 store is migrated forward on open, in one batch where an `AtomicKeyValue` is in context; an interrupted migration reads correctly and finishes on the next open. Rows read back in bucket order rather than insertion order. An engine older than this one cannot read a layout-3 store's rows.
+- e2d4eb1: Read a collection's rows in one IndexedDB transaction on a cold start. `AtomicKeyValue` gains an optional `readPrefix(prefix)`: every entry whose key starts with `prefix`, in one read. When a host supplies it, the key-value `ClientStore` reads `listRows`, `pendingMutations` and `unpulled` with one prefix read each, after the index, instead of one read per key. The index still decides which rows and mutations exist, so results are unchanged. `IndexedDbClientStore` implements it with `getAll` over the prefix's key range, so a cold `listRows` of 10 000 rows takes 2 transactions instead of 10 001. The storage layout is unchanged, so no migration is needed.
+- 17a2ce1: A restarted client counts the windows the stored cookie's pull sent as pulled (ADR-0029 amendment): a covered read is answered from the replica before the first pull, offline too, instead of being forwarded. `ClientStore` keeps those windows beside the cookie (`getPulledWindows`, `setCookie`'s new `windows`, `PullRelease.windows`) and clears them with the cookie and the rows; `PullCounts` gains `restored`. Storage layout: the key-value store adds a `pulledWindows` key and an optional `windows` in the release record, with no migration; an older engine ignores them, and a store without them restores nothing.
+- f6ce341: A change to a session's named sets (its scope epoch) no longer resets the client. The server diffs the new scope's view against the presented cookie's CVR, so following someone sends only the newly visible rows and unfollowing deletes only the rows the narrowed scope drops, with no `Clear`. A cookie whose CVR was evicted still resets. The wire format is unchanged.
+- c8ed473: Stream patches over sockets (#925). `SyncServerOptions.streamPatches` makes a write's fan-out run a listening client group's pull and send the response on the poke (`Poke.streamed`, a `StreamedPatch` with the cookie it was diffed from), so the client applies it without a request. The client engine applies one only when it holds that cookie and its subscriptions are unchanged since its last pull, and pulls otherwise; contentless pokes stay the fallback. Protocol: `Poke` gains the optional `streamed` field, additive per ADR-0018, so an older client reads it as a contentless poke and pulls, and no migration is needed. The sync server's `PokeSent` activity entry gains an optional `streamed` flag, and two metrics are new: `legation_streamed_patches_total` and `legation_client_streamed_patches_total{outcome}`.
+
+  The Cloudflare room streams patches by default (`Room.make`'s `streamPatches`, `false` to turn it off): a socket opened with `?clientGroupId=` is tagged with its group and gets that group's pokes from the sync server, and `RoomTransport.make` takes a `clientGroupId` to open its socket that way. A socket that names no group gets contentless poke frames, as before.
+
+### Patch Changes
+
+- 8b50210: Fallthrough reads made in the same tick are sent as one `read`. `ClientEngine.readThrough` batches its calls with Effect's `RequestResolver` and splits the answer per caller, so each gets the rows its own read would have returned; a failed read fails every caller in it. No wire change.
+- 69a3299: `CollectionIndex.rebuild` sorts each field's ordered runs once instead of splicing every row in, so a rebuild is `O(n log n)` (about 3× faster at 50k rows), and `CollectionIndex.plan` merges range conjuncts on the same field into one bounded scan, so `qty >= 990 and qty < 995` no longer collects every row below 995 before intersecting.
+
 ## 0.8.0
 
 ### Minor Changes

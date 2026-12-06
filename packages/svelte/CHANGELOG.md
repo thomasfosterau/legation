@@ -1,5 +1,19 @@
 # @thomasfosterau/legation-svelte
 
+## 0.4.1
+
+### Patch Changes
+
+- Updated dependencies [9b7c31b]
+- Updated dependencies [8b50210]
+- Updated dependencies [21f4c3c]
+- Updated dependencies [69a3299]
+- Updated dependencies [e2d4eb1]
+- Updated dependencies [17a2ce1]
+- Updated dependencies [f6ce341]
+- Updated dependencies [c8ed473]
+  - @thomasfosterau/legation@0.9.0
+
 ## 0.4.0
 
 ### Minor Changes
