@@ -1,6 +1,6 @@
 /**
  * Per-row / per-mutation KeyValueStore layout: confirmed rows live at
- * `row/{collection}/{id}` behind a `rowIndex/{collection}`, pending mutations at
+ * `row/{collection}/{id}` behind a bucketed row index, pending mutations at
  * `journal/{clientId}/{mutationId}` behind a compact `journalIndex`. This suite
  * covers the round-trip, the transparent legacy-blob migration, that
  * appendMutation/acknowledge never rewrite mutation bodies, preserved envelope
@@ -156,7 +156,7 @@ describe("ClientStore per-row layout", () => {
         expect(yield* store.getCookie).toBe("cookie-legacy");
         expect(yield* store.nextMutationId("c1")).toBe(2);
         // The layout is stamped and the legacy blobs are gone.
-        expect(yield* kv.get("legation/__layout")).toBe("2");
+        expect(yield* kv.get("legation/__layout")).toBe("3");
         expect(yield* kv.get("legation/rows/todos")).toBeUndefined();
         expect(yield* kv.get("legation/journal")).toBeUndefined();
         expect(yield* kv.get("legation/row/todos/1")).toBeDefined();
@@ -238,16 +238,16 @@ describe("ClientStore per-row layout", () => {
             { _tag: "Put", collection: "todos", id: RowId.make("r1"), version: 2, value: { i: 1 } },
             { _tag: "Del", collection: "todos", id: RowId.make("r2") },
           ]);
-          // 2 row-value writes for the puts (dels remove, not set), plus the
-          // single index rewrite and the collections track — a small constant,
+          // 2 row-value writes for the puts (dels remove, not set), plus one
+          // rewrite of the index bucket the delete changed — a small constant,
           // not the 500-row collection re-serialised per op.
           const rowValueWrites = [...MutableHashMap.keys(sets)].filter((k) =>
             k.startsWith("legation/row/todos/")
           ).length;
           expect(rowValueWrites).toBe(2);
-          expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/rowIndex/todos"))).toBe(
-            1
-          );
+          expect(
+            Option.getOrUndefined(MutableHashMap.get(sets, "legation/rowBucket/todos/0"))
+          ).toBe(1);
         }).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store));
       })
     );

@@ -109,7 +109,8 @@ describe("IndexedDbClientStore round trips with the platform store", () => {
           version: 1,
           value: { id: "a", n: 5 },
         });
-        expect(yield* kv.get("legation/rowIndex/counters")).toBe('["a"]');
+        expect(yield* kv.get("legation/rowDir/counters")).toBe('{"buckets":1}');
+        expect(yield* kv.get("legation/rowBucket/counters/0")).toBe('["a"]');
         expect(yield* kv.get("legation/cookie")).toBe("cookie-rt2");
       }).pipe(withLayer(platformKeyValue(database)));
     })

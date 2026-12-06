@@ -15,20 +15,21 @@ ordering). Does not change `CollectionIndex` semantics.
 
 What exists today, with file references.
 
-| Piece                                 | Where                                                                                      | What it does                                                                                                                                                                                                                                                                                                                                     |
-| ------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ClientStore.makeKeyValue` (layout 2) | `packages/effect/src/ClientStore.ts`                                                       | One KVS key per confirmed row (`row/{collection}/{id}`), one id-index array per collection (`rowIndex/{collection}`), one `collections` list, per-mutation journal bodies plus a `journalIndex`, `counters`, and `cookie`. A semaphore serialises writes.                                                                                        |
-| `applyRowOps`                         | `ClientStore.ts`, `planRowOps` / `flushCollection`                                         | Groups a patch by collection, writes each row value, then rewrites the whole id-index array once per touched collection.                                                                                                                                                                                                                         |
-| `IndexedDbClientStore`                | `packages/browser/src/IndexedDbClientStore.ts`                                             | The KVS store over IndexedDB, opened without a version so a database a later version created still opens: a single object store `entries` keyed by string; every `get`, `set` and `remove` is its own IndexedDB transaction. Its layout is `@effect/platform-browser`'s `BrowserKeyValueStore.layerIndexedDb` layout, whose open pins version 1. |
-| `CollectionIndex`                     | `packages/effect/src/CollectionIndex.ts`                                                   | In-memory hash plus sorted runs per indexed field. `plan` splits a top-level `And` into indexable conjuncts and a residual; `evaluate` intersects the indexable hits and runs `Predicate.test` over the residual.                                                                                                                                |
-| Index wiring                          | `packages/effect/src/ClientEngine.ts`, `ensureIndexBuilt` / `updateIndexes` / `applyPatch` | The engine loads a whole collection (`store.listRows`) into an id-keyed map, rebuilds the index from it lazily, and maintains it from patch ops.                                                                                                                                                                                                 |
-| The pull commit                       | `ClientEngine.ts`, `applyPull`                                                             | `applyPatch(ops)` then `acknowledge(lastMutationIds)` then `store.setCookie(cookie)`: three separate store calls, each several KVS writes.                                                                                                                                                                                                       |
-| Reset path                            | ADR-0008; `KeyValueOptions.storeVersion`                                                   | An unknown or absent cookie makes the server send `Clear` plus full puts. The store-version buster clears rows and the cookie but keeps the journal.                                                                                                                                                                                             |
-| Ordering rule                         | ADR-0028 §2 rule (c), §4                                                                   | Text orders by code point (`COLLATE "C"`). IndexedDB orders strings by UTF-16 code unit, so IndexedDB text keys must be UTF-8 byte arrays. NULL sorts last on `asc`, first on `desc`.                                                                                                                                                            |
+| Piece                                 | Where                                                                                      | What it does                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ClientStore.makeKeyValue` (layout 3) | `packages/effect/src/ClientStore.ts`                                                       | One KVS key per confirmed row (`row/{collection}/{id}`), a per-collection id index hashed into buckets of at most about 1 024 ids (`rowBucket/{collection}/{n}`, counted by `rowDir/{collection}`; layout 2 had one `rowIndex/{collection}` array), one `collections` list, per-mutation journal bodies plus a `journalIndex`, `counters`, and `cookie`. A semaphore serialises writes. |
+| `applyRowOps`                         | `ClientStore.ts`, `planRowOps` / `flushCollection`                                         | Groups a patch by collection, writes each row value, then rewrites only the id-index buckets whose membership changed (layout 2 rewrote the whole array).                                                                                                                                                                                                                               |
+| `IndexedDbClientStore`                | `packages/browser/src/IndexedDbClientStore.ts`                                             | The KVS store over IndexedDB, opened without a version so a database a later version created still opens: a single object store `entries` keyed by string; every `get`, `set` and `remove` is its own IndexedDB transaction. Its layout is `@effect/platform-browser`'s `BrowserKeyValueStore.layerIndexedDb` layout, whose open pins version 1.                                        |
+| `CollectionIndex`                     | `packages/effect/src/CollectionIndex.ts`                                                   | In-memory hash plus sorted runs per indexed field. `plan` splits a top-level `And` into indexable conjuncts and a residual; `evaluate` intersects the indexable hits and runs `Predicate.test` over the residual.                                                                                                                                                                       |
+| Index wiring                          | `packages/effect/src/ClientEngine.ts`, `ensureIndexBuilt` / `updateIndexes` / `applyPatch` | The engine loads a whole collection (`store.listRows`) into an id-keyed map, rebuilds the index from it lazily, and maintains it from patch ops.                                                                                                                                                                                                                                        |
+| The pull commit                       | `ClientEngine.ts`, `applyPull`                                                             | `applyPatch(ops)` then `acknowledge(lastMutationIds)` then `store.setCookie(cookie)`: three separate store calls, each several KVS writes.                                                                                                                                                                                                                                              |
+| Reset path                            | ADR-0008; `KeyValueOptions.storeVersion`                                                   | An unknown or absent cookie makes the server send `Clear` plus full puts. The store-version buster clears rows and the cookie but keeps the journal.                                                                                                                                                                                                                                    |
+| Ordering rule                         | ADR-0028 §2 rule (c), §4                                                                   | Text orders by code point (`COLLATE "C"`). IndexedDB orders strings by UTF-16 code unit, so IndexedDB text keys must be UTF-8 byte arrays. NULL sorts last on `asc`, first on `desc`.                                                                                                                                                                                                   |
 
 There are no IndexedDB indexes and no `IDBKeyRange` scans anywhere. The
-replica is bounded by worker memory, and every pull rewrites one id-index
-array per touched collection.
+replica is bounded by worker memory. Layout 2 rewrote one id-index array per
+touched collection on every pull; layout 3 rewrites only the buckets a pull
+adds ids to or removes ids from (A2, A3).
 
 ## 2. Measurements
 
@@ -77,6 +78,10 @@ dependency was added.
 The Schema envelope decode is about six times the raw parse. Holding the
 decoded rows costs 11.2 MB of heap, about 230 bytes per row.
 
+Sections A2 and A3 were measured on layout 2. Each is followed by the same
+measurement on layout 3, the chunked id index, from the same bench on the same
+class of container.
+
 ### A2. Write amplification per pull (50k-row collection, in-memory KVS)
 
 | Ops in pull | Row bytes | Id-index bytes | Total written | Amplification | `set` calls |   ms |
@@ -90,6 +95,17 @@ regardless of how many rows the pull touches. At these id lengths it is
 about 8.6 bytes per id; with UUID ids it would be about 39 bytes per id
 (1.9 MB at 50k rows).
 
+On layout 3 (the same pulls of existing rows):
+
+| Ops in pull | Row bytes | Id-index bytes | Total written | Amplification | `set` calls |   ms |
+| ----------: | --------: | -------------: | ------------: | ------------: | ----------: | ---: |
+|           1 |    0.1 KB |           0 KB |        0.1 KB |           1 × |           1 |  1.0 |
+|         100 |   10.8 KB |           0 KB |       10.8 KB |           1 × |         100 | 19.0 |
+|       1 000 |  109.8 KB |           0 KB |      109.8 KB |           1 × |       1 000 | 24.4 |
+
+A pull that only updates rows already held changes no bucket's membership, so
+it writes no index at all.
+
 ### A3. The id-index array as the collection grows (in-memory KVS)
 
 | Rows    | Id-index bytes | One 1-op pull writes | 1-op pull, median of 7 |
@@ -100,6 +116,21 @@ about 8.6 bytes per id; with UUID ids it would be about 39 bytes per id
 
 Linear in rows, as designed. The cost is the `JSON.parse`, `Set`
 rebuild and `JSON.stringify` of the whole array on every pull.
+
+On layout 3 the whole index is the same size, split into buckets, and a 1-op
+pull writes at most one bucket:
+
+| Rows    | Id-index bytes (all buckets) | Update 1 row writes | Insert 1 row writes | Delete 1 row writes | Insert, median of 7 |
+| ------- | ---------------------------: | ------------------: | ------------------: | ------------------: | ------------------: |
+| 10 000  |                      77.1 KB |              0.1 KB |              2.6 KB |              2.4 KB |             0.20 ms |
+| 50 000  |                     428.7 KB |              0.1 KB |              3.5 KB |              3.3 KB |             0.17 ms |
+| 200 000 |                   1 845.1 KB |              0.1 KB |              4.1 KB |              3.8 KB |             0.22 ms |
+
+The bytes a 1-op pull writes no longer track the collection: a bucket holds
+between about 256 and 1 024 ids (a bucket past 1 024 doubles the bucket count,
+which rewrites every bucket once), so an insert or delete writes one bucket of
+a few KB, about four times that with UUID ids. Cold load (A1) is unchanged:
+`listRows` reads every bucket, then the rows.
 
 ### B. `CollectionIndex` over 50k rows (in-memory, medians of 9)
 
@@ -182,7 +213,7 @@ start, not a correctness failure: the KV layout is correct at any size.
 
 | Trigger                               | Threshold                                                                                               | Basis                                                                                                                                            |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| T1. Id-index rewrite per pull         | Any collection whose id-index value exceeds **1 MB**, or whose 1-op pull exceeds **50 ms** of store CPU | A3: 429 KB and 16 ms at 50k short ids; 1.8 MB and 70 ms at 200k. Bytes ≈ rows × (id length + 3). 1 MB is about 115k short ids or 27k UUID ids.   |
+| T1. Id-index rewrite per pull         | Any collection whose id-index value exceeds **1 MB**, or whose 1-op pull exceeds **50 ms** of store CPU | A3, layout 2: 429 KB and 16 ms at 50k short ids; 1.8 MB and 70 ms at 200k. Layout 3 bounds it at one bucket (A3), so T1 no longer fires on size. |
 | T2. Cold start to first indexed query | `listRows` + `rebuild` exceeding **1 s** on desktop-class hardware                                      | A1 + B: 228 ms + 958 ms at 50k rows with three indexed fields. With the `rebuild` fix below the row load alone reaches 1 s at roughly 200k rows. |
 | T3. Replica heap                      | Rows plus indexes exceeding **100 MB** in the worker                                                    | A1 + B: 11 MB rows + 16 MB index at 50k rows and three fields, so about 27 MB per 50k rows; 100 MB is about 200k indexed rows.                   |
 | T4. Torn reads across a pull          | A consumer that must observe a pull's rows, the journal trim and the cookie as one snapshot             | Section 6. Not a size threshold; a correctness need that no amount of tuning of the KV layout can meet.                                          |
@@ -190,10 +221,8 @@ start, not a correctness failure: the KV layout is correct at any size.
 Any one of T1–T4 being reached by a real app is the signal to build. Before
 that, two cheaper changes remove most of the measured pain without a second
 store implementation: sort-once `rebuild` in `CollectionIndex` (B), and
-chunking the id-index array in the KV layout (for example 1 024 ids per
-`rowIndex/{collection}/{chunk}` key) so a pull rewrites one chunk, not the
-collection. Neither is in scope here; both are named so the trigger is not
-reached for want of a small fix.
+chunking the id-index array in the KV layout so a pull rewrites one chunk, not
+the collection. The second is layout 3 (A2, A3).
 
 ## 4. Schema
 
@@ -356,7 +385,8 @@ not build it behind a flag.
 Reasoning tied to the numbers and to the façade's needs:
 
 - **The KV layout does not fail at the sizes anything reaches.** At 50k rows
-  a pull costs 15–31 ms of store CPU and rewrites 429 KB (A2), cold load is
+  a pull costs 15–31 ms of store CPU and rewrites 429 KB on layout 2 (A2;
+  layout 3 writes one index bucket at most), cold load is
   228 ms (A1) and the replica holds 27 MB (A1 + B). Those are noticeable but
   not failures, and the largest of them, the 958 ms `rebuild`, is a
   `CollectionIndex` algorithm issue with a one-line fix, not a storage issue.
@@ -384,8 +414,8 @@ Reasoning tied to the numbers and to the façade's needs:
   exact, migrated and tested, and the flag's off state is the KV layout that
   already works.
 
-The trigger, restated: build when a real app hits **T1** (an id-index value
-over 1 MB, about 115k short-id or 27k UUID-id rows in one collection), **T2**
+The trigger, restated: build when a real app hits **T1** (a 1-op pull over
+50 ms of store CPU; layout 3 keeps the index rewrite to one bucket), **T2**
 (over 1 s cold start after the `rebuild` fix), **T3** (over 100 MB replica
 heap in the worker), or **T4** (a consumer that needs snapshot-isolated reads
 of the store across a pull; ADR-0029 has the façade answer through the
@@ -402,7 +432,7 @@ not lost.
 
 ```
 pnpm install
-NODE_OPTIONS=--expose-gc vp test bench --run packages/browser/src/__tests__/native-store.bench.ts --project node
+NODE_OPTIONS=--expose-gc vp test bench --run --silent=false packages/browser/src/__tests__/native-store.bench.ts
 ```
 
 Without `--expose-gc` the tables still print but the heap deltas are noise.

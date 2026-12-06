@@ -203,7 +203,8 @@ describe("IndexedDbClientStore's atomic batch", () => {
             expect(decodeJson((yield* kv.get(rowKey("a"))) ?? "null")).toMatchObject({
               value: { n: 1 },
             });
-            expect(yield* kv.get("legation/rowIndex/counters")).toBe('["a","b"]');
+            expect(yield* kv.get("legation/rowDir/counters")).toBe('{"buckets":1}');
+            expect(yield* kv.get("legation/rowBucket/counters/0")).toBe('["a","b"]');
             expect(yield* kv.get("legation/cookie")).toBe("cookie-1");
             expect(yield* kv.has(RECORD)).toBe(false);
           })
@@ -517,8 +518,9 @@ describe("IndexedDbClientStore's atomic batch", () => {
           tally.readonly = 0;
           tally.readwrite = 0;
           const rows = yield* store.listRows("counters");
-          // The id index, then one read of every row body: not one transaction per row.
-          expect(tally.readonly).toBe(2);
+          // The id index's directory, one read of its buckets and one of every row body: not one
+          // transaction per row.
+          expect(tally.readonly).toBe(3);
           expect(tally.readwrite).toBe(0);
           expect(rows).toEqual(expected);
           expect(yield* store.listRows("counters/x")).toEqual([
