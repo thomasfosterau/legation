@@ -21,6 +21,11 @@ one document per system, each honest about where the other side wins:
   and the web-only platform reality (ADR-0012/0013 withdrawn; ADR-0017
   spec export for bespoke native clients).
 
+- [**Linear's sync engine**](linear.md) — the in-house engine behind
+  Linear's client: an object graph in memory and IndexedDB, a server-ordered
+  change log, sync groups. What legation already shares with it, and the
+  ideas worth adopting (epic #928).
+
 - [**Coming from TanStack Query**](coming-from-tanstack-query.md) — not a
   system comparison but the hands-on vocabulary translation for people
   arriving from TanStack Query / SWR / Apollo / SwiftData: where each of
