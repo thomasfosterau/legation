@@ -1,7 +1,7 @@
 # ADR-0015: Relationship-scoped read authorization via allow-set predicates
 
 Date: 2026-06-18
-Status: Accepted — amended 2026-10-23 (#205: session-resolved filters, named sets, the scope epoch; see the amendment). Amended in part by [ADR-0035](0035-identity-resolution-sees-request-credentials.md) (the identity seam receives the request's credentials: `resolve({ clientGroupId, credentials })`)
+Status: Accepted — amended 2026-10-23 (#205: session-resolved filters, named sets, the scope epoch; see the amendment); decision 4 of the amendment revised 2026-12-06 (#921: a scope change diffs instead of resetting). Amended in part by [ADR-0035](0035-identity-resolution-sees-request-credentials.md) (the identity seam receives the request's credentials: `resolve({ clientGroupId, credentials })`)
 
 ## Context
 
@@ -91,11 +91,14 @@ by name with their members, which the server stamps into every cookie it
 mints for that session. (Decided 2026-10-24: a hash of the resolved values,
 not a counter kept beside the CVRs, so servers that share a CVR store agree
 on it without coordinating, and it moves exactly when the members do.) When a session's resolved set changes, its epoch
-moves. The next pull then presents a cookie from an older epoch, which the
-server treats as unknown, so the pull takes the **reset path** (`Clear` +
-full puts, the same path an unrecognised cookie or a bumped fleet
-namespace takes, #48). Only that session resets. The bus learns nothing
-about following edges.
+moves. The next pull then presents a cookie from an older epoch. The
+server re-evaluates the session's subscriptions under the new scope and
+**diffs against the presented cookie's CVR**, as for any pull: it deletes
+the rows the new scope no longer admits, puts the rows it newly admits,
+and leaves the rest alone. (Revised 2026-12-06, #921; this decision first
+took the **reset path**, `Clear` + full puts, on an epoch change.) Only a
+missing CVR (evicted or unknown) or a bumped fleet namespace still resets
+(#48). The bus learns nothing about following edges.
 
 What moves the epoch: each named set declares its **source**, the
 collection it is computed from (`follows`, narrowed to the viewer). The
@@ -107,10 +110,17 @@ next pull, and the epoch moves only if the values differ. Two alternatives
 were not taken: re-resolving every set on every pull and resetting on a
 hash change, and app-supplied invalidation hooks.
 
-A cookie names a CVR computed under exactly one scope. That is why a scope
-change resets rather than diffs: no patch is ever computed between two
-scopes, and a narrowed scope cannot leave a row behind on the client, even
-when the old CVR was evicted or a cached resolution was stale.
+A diff across a scope change cannot leave a row behind on the client. A
+CVR records exactly the row versions the server sent, whatever scope they
+were evaluated under, and the replica is subscription-defined: fallthrough
+reads never enter it (ADR-0025). So every row the client holds is in the
+presented CVR, and every one the new scope does not admit is absent from
+the new view and gets a `Del`. That holds whatever the old scope was, and
+however stale the resolution behind it; an evicted CVR has nothing to diff
+against and resets. The reset this decision first chose re-sent a
+session's whole replica for one follow, which is what a Linear-style
+partial bootstrap avoids. The epoch still marks which scope
+a cookie's CVR was computed under.
 
 **5. An unresolvable set narrows; it never widens.** A resolver that fails,
 times out or has no identity to resolve against binds its set to the empty
@@ -129,10 +139,11 @@ is ADR-0032's eligibility rule. No cookie is both.
 - Gardeneria's scope is one declaration per collection: `AllowAll` for
   `moderator+`, a constant predicate for anonymous, and the member
   predicate over `set(followingIds)`.
-- A set change costs one reset for one session. That is bounded and
-  correct, but a reset is a full re-send of that session's windows, so a
-  set that changes often belongs in rows (denormalised), not in a named
-  set.
+- A set change costs one re-evaluation of that session's windows and a
+  patch of only the rows that crossed the scope's edge (#921; it first
+  cost a full reset). The re-evaluation is still a full read of the
+  session's windows on the server, so a set that changes very often may
+  still belong in rows (denormalised).
 - `AuthFilter`'s signature widens, so it is a breaking change to
   `@thomasfosterau/legation-effect`'s auth seam. The implementation carries
   the changeset.
