@@ -101,9 +101,9 @@ describe("the prefix read on the key-value store", () => {
       counts.gets = 0;
       counts.prefixReads = 0;
       expect(yield* store.listRows("counters")).toEqual(expected);
-      // The index, then one read of every row body.
+      // The index's bucket directory, then one read of its buckets and one of every row body.
       expect(counts.gets).toBe(1);
-      expect(counts.prefixReads).toBe(1);
+      expect(counts.prefixReads).toBe(2);
       expect(yield* store.listRows("counters/x")).toEqual(yield* perKey.listRows("counters/x"));
     })
   );
@@ -125,7 +125,8 @@ describe("the prefix read on the key-value store", () => {
     Effect.gen(function* () {
       const legacy = { a: { id: "a", version: 1, value: { n: 1 } } };
       const seed = [
-        ["legation/__layout", "2"],
+        // Stamped current, so the open leaves the blob for the read's fallback rather than migrating it.
+        ["legation/__layout", "3"],
         ["legation/collections", Json.stringify(["counters"])],
         ["legation/rows/counters", Json.stringify(legacy)],
       ] as const;

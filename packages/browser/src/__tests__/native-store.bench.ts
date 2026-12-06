@@ -184,7 +184,12 @@ const countingStore = () => {
         otherBytes += b;
       }
     });
-    const indexBytes = bytes.get(`legation/rowIndex/${COLLECTION}`) ?? 0;
+    // The layout-3 row index: the bucket directory and every id bucket.
+    const indexBytes = Arr.reduce(sets, 0, (sum, [key]) =>
+      key === `legation/rowDir/${COLLECTION}` || key.startsWith(`legation/rowBucket/${COLLECTION}/`)
+        ? sum + (bytes.get(key) ?? 0)
+        : sum
+    );
     return { rowSets, rowBytes, otherSets, otherBytes, indexBytes };
   };
   return { store, data, reset, summarise };
@@ -294,30 +299,44 @@ const sectionA = async () => {
   // eslint-disable-next-line no-console
   console.table(amplification);
 
-  // Id-index growth: size of the array value and the cost of one rewrite.
+  // Id-index growth: the index's whole size, and what one 1-op pull writes.
   const growth = await sequential(
     [10_000, 50_000, 200_000],
     async (n): Promise<Record<string, number | string>> => {
       const c = countingStore();
       const s = await withCounting(c, ClientStore.makeKeyValue());
       await withCounting(c, s.applyRowOps(putOps(makeRows(mulberry32(SEED + n), n))));
-      const one = putOps(rows.slice(0, 1));
-      const samples = await sequential(Arr.range(1, 7), async () => {
+      const indexKb = kb(
+        Arr.reduce([...c.data], 0, (sum, [key, value]) =>
+          key.startsWith(`legation/rowBucket/${COLLECTION}/`) ? sum + utf8(value).byteLength : sum
+        )
+      );
+      // A 1-op pull of each kind: an update of an existing row, a new row, a deleted row.
+      const pullOf = async (ops: ReadonlyArray<Protocol.PatchOp>) => {
         c.reset();
-        const [, t] = await timed(() => withCounting(c, s.applyRowOps(one)));
-        return t;
-      });
-      const sum = c.summarise();
+        const [, t] = await timed(() => withCounting(c, s.applyRowOps(ops)));
+        const sum = c.summarise();
+        return { kb: sum.rowBytes + sum.otherBytes, ms: t };
+      };
+      const updated = await pullOf(putOps(rows.slice(0, 1)));
+      const inserts = await sequential(Arr.range(1, 7), (k) =>
+        pullOf(putOps([{ ...defined(rows[0]), id: `new${k}` }]))
+      );
+      const deleted = await pullOf([
+        { _tag: "Del", collection: COLLECTION, id: Protocol.RowId.make(`r${n - 1}`) },
+      ]);
       return {
         rows: n,
-        "id-index KB": kb(sum.indexBytes),
-        "1-op pull KB": kb(sum.rowBytes + sum.otherBytes),
-        "1-op pull ms (median of 7)": ms(median(samples)),
+        "id-index KB (all buckets)": indexKb,
+        "update 1 row KB": kb(updated.kb),
+        "insert 1 row KB": kb(defined(inserts[0]).kb),
+        "delete 1 row KB": kb(deleted.kb),
+        "insert ms (median of 7)": ms(median(inserts.map((i) => i.ms))),
       };
     }
   );
   // eslint-disable-next-line no-console
-  console.log("A3. Id-index array as the collection grows (1-op pull = read + rewrite)");
+  console.log("A3. The row index as the collection grows (1-op pulls)");
   // eslint-disable-next-line no-console
   console.table(growth);
   return { kv, counting };

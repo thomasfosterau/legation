@@ -36,6 +36,7 @@ import { StoreError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as Json from "./internal/Json.js";
 import * as Ids from "./internal/Ids.js";
+import * as RowIndex from "./internal/RowIndex.js";
 import {
   LastMutationIds,
   Mutation,
@@ -1117,7 +1118,7 @@ export interface KeyValueOptions {
  * The current durable layout version. Stamped at `__layout` on first open; a
  * store found at an earlier (or absent) version is migrated forward once.
  */
-const CURRENT_LAYOUT = "2";
+const CURRENT_LAYOUT = "3";
 const LAYOUT_KEY = "__layout";
 /** Where the app-supplied {@link KeyValueOptions.storeVersion} is persisted. */
 const STORE_VERSION_KEY = "__storeVersion";
@@ -1137,9 +1138,8 @@ const UNPULLED_INDEX_KEY = "unpulledIndex";
  */
 const RELEASE_KEY = "releaseIntent";
 
-/** Per-row / per-mutation key builders (layout 2). */
+/** Per-row / per-mutation key builders (layout 2 and 3; the row id index is `RowIndex`'s). */
 const rowKey = (collection: string, id: string) => `row/${collection}/${id}`;
-const rowIndexKey = (collection: string) => `rowIndex/${collection}`;
 const journalBodyKey = (clientId: string, mutationId: number) =>
   `journal/${clientId}/${mutationId}`;
 const unpulledBodyKey = (clientId: string, mutationId: number) =>
@@ -1166,7 +1166,6 @@ type JournalIndexEntry = typeof JournalIndexEntry.Type;
 
 /** JSON codecs for the persisted values (envelope-validated on read). */
 const RowFromJson = Schema.fromJsonString(StoredRow);
-const IdsFromJson = Schema.fromJsonString(Schema.Array(RowIdSchema));
 const CollectionsFromJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const MutationFromJson = Schema.fromJsonString(Mutation);
 const JournalIndexFromJson = Schema.fromJsonString(Schema.Array(JournalIndexEntry));
@@ -1275,11 +1274,7 @@ const planRowOps = (ops: ReadonlyArray<PatchOp>): RowOpPlan => {
   return { clear, groups };
 };
 
-/** A typed read of one key: the value decoded through `codec`, or `undefined` when absent. */
-type KeyReader = <A>(
-  key: string,
-  codec: Schema.Codec<A, string>
-) => Effect.Effect<A | undefined, StoreError>;
+type KeyReader = RowIndex.KeyReader;
 
 /** A {@link KeyReader} over one read of the entries, decoding each value as the store reads it. */
 const readerOver =
@@ -1327,7 +1322,7 @@ const listRowsWith = Effect.fnUntraced(function* (
   collection: string,
   bodies: BodiesReader = perKey(read)
 ): Effect.fn.Return<ReadonlyArray<StoredRow>, StoreError> {
-  const ids = yield* read(rowIndexKey(collection), IdsFromJson);
+  const ids = yield* RowIndex.readIds(read, collection, bodies);
   if (ids === undefined) {
     const legacy = yield* read(legacyRowsKey(collection), RowMapFromJson);
     return legacy === undefined ? [] : R.values(legacy);
@@ -1404,18 +1399,126 @@ const replicaStateWith = Effect.fnUntraced(function* (
 
 const storeError = (message: string) => (cause: unknown) => new StoreError({ message, cause });
 
+// The row writes, through `io`: the store's own keys, one write at a time, or a staged batch.
+const trackCollectionWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo, collection: string) {
+  const list = yield* collectionsWith(io.read);
+  if (!list.includes(collection)) yield* io.put("collections", [...list, collection]);
+});
+
+// Every tracked collection's rows and row index, and the collection list.
+const clearRowsWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
+  yield* Effect.forEach(
+    yield* collectionsWith(io.read),
+    Effect.fnUntraced(function* (collection) {
+      yield* Effect.forEach(
+        (yield* RowIndex.readIds(io.read, collection)) ?? [],
+        (id) => io.drop(rowKey(collection, id)),
+        { concurrency: 1, discard: true }
+      );
+      yield* RowIndex.drop(io, collection);
+      yield* io.drop(legacyRowsKey(collection));
+    }),
+    { concurrency: 1, discard: true }
+  );
+  yield* io.put("collections", []);
+});
+
+// One collection's grouped changes: each row value written or removed, then the row index updated
+// once, which rewrites only the buckets whose membership changed.
+const flushCollectionWith = Effect.fnUntraced(function* (
+  io: RowIndex.KeyIo,
+  collection: string,
+  changes: Iterable<readonly [RowId, StoredRow | null]>
+) {
+  const list = Arr.fromIterable(changes);
+  yield* Effect.forEach(
+    list,
+    ([id, row]) =>
+      row === null ? io.drop(rowKey(collection, id)) : io.put(rowKey(collection, id), row),
+    { concurrency: 1, discard: true }
+  );
+  yield* RowIndex.update(
+    io,
+    collection,
+    Arr.map(list, ([id, row]) => [id, row !== null] as const)
+  );
+  yield* trackCollectionWith(io, collection);
+});
+
+const applyRowOpsWith = Effect.fnUntraced(function* (
+  io: RowIndex.KeyIo,
+  ops: ReadonlyArray<PatchOp>
+) {
+  const plan = planRowOps(ops);
+  if (plan.clear) yield* clearRowsWith(io);
+  yield* Effect.forEach(
+    plan.groups,
+    ([collection, changes]) => flushCollectionWith(io, collection, changes),
+    { concurrency: 1, discard: true }
+  );
+});
+
+// Split a layout-1 whole-collection blob into per-row keys and a row index, or move a layout-2 id
+// array into the layout-3 buckets.
+const migrateCollectionWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo, collection: string) {
+  const map = yield* io.read(legacyRowsKey(collection), RowMapFromJson);
+  if (map === undefined) {
+    yield* RowIndex.adoptLayout2(io, collection);
+    return;
+  }
+  const ids = R.keys(map);
+  yield* Effect.forEach(ids, (id) => io.put(rowKey(collection, id), map[id]), {
+    concurrency: 1,
+    discard: true,
+  });
+  yield* RowIndex.update(
+    io,
+    collection,
+    Arr.map(ids, (id) => [RowIdSchema.make(id), true] as const)
+  );
+  yield* io.drop(legacyRowsKey(collection));
+});
+
+// Split the layout-1 whole-journal array into per-mutation bodies and an index.
+const migrateJournalWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
+  const legacy = yield* io.read(LEGACY_JOURNAL_KEY, JournalFromJson);
+  if (legacy === undefined) return;
+  yield* Effect.forEach(legacy, (m) => io.put(journalBodyKey(m.clientId, m.mutationId), m), {
+    concurrency: 1,
+    discard: true,
+  });
+  yield* io.put(
+    "journalIndex",
+    Arr.map(legacy, (m) => ({ clientId: m.clientId, mutationId: m.mutationId }))
+  );
+  yield* io.drop(LEGACY_JOURNAL_KEY);
+});
+
+// Bring a store at any earlier layout to the current one. Each step writes its index after the
+// values it lists and removes the old form last, so it is idempotent and a re-run finishes it.
+const migrateWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
+  yield* Effect.forEach(
+    yield* collectionsWith(io.read),
+    (collection) => migrateCollectionWith(io, collection),
+    { concurrency: 1, discard: true }
+  );
+  yield* migrateJournalWith(io);
+});
+
 /**
  * The durable implementation (ADR-0007): ClientStore over
  * `effect/persistence` KeyValueStore, so any platform KVS —
  * browser IndexedDB/localStorage, Node file system, SQL — persists the
  * engine.
  *
- * Layout 2 stores state per row and per mutation, because the KVS has no
- * key enumeration: each confirmed row is a `row/{collection}/{id}` value with a
- * per-collection `rowIndex/{collection}` id-array; each pending mutation is a
- * `journal/{clientId}/{mutationId}` body with a compact ordered `journalIndex`.
- * A single `putRow`/`appendMutation` rewrites one value plus a small index —
- * never the whole collection or journal — and `acknowledge` drops acked bodies
+ * Layout 3 stores state per row and per mutation, because the KVS has no
+ * key enumeration: each confirmed row is a `row/{collection}/{id}` value; a
+ * collection's ids are hashed into `rowBucket/{collection}/{n}` arrays of at
+ * most about 1 024 ids, counted by a `rowDir/{collection}` directory; each
+ * pending mutation is a `journal/{clientId}/{mutationId}` body with a compact
+ * ordered `journalIndex`. A single `putRow`/`appendMutation` rewrites one value
+ * plus at most one small index bucket — never the whole collection or journal,
+ * however large it grows — and `acknowledge` drops acked bodies
  * without rewriting the survivors. `collections`, `counters`, and `cookie`
  * carry over unchanged. A store opened at an earlier layout is migrated forward
  * once, transparently.
@@ -1495,15 +1598,9 @@ export const makeKeyValue: (
             Effect.map((entries) => readerOver(unprefixed(entries, namespace)))
           );
 
-  const rowIndex = (collection: string): Effect.Effect<ReadonlyArray<string>, StoreError> =>
-    readDecoded(rowIndexKey(collection), IdsFromJson).pipe(Effect.map((ids) => ids ?? []));
+  // The store's own keys, one write at a time.
+  const direct: RowIndex.KeyIo = { read: readDecoded, put: writeJson, drop: remove };
   const collections = collectionsWith(readDecoded);
-  const trackCollection = (collection: string) =>
-    collections.pipe(
-      Effect.flatMap((list) =>
-        list.includes(collection) ? Effect.void : writeJson("collections", [...list, collection])
-      )
-    );
   const journalIndex = readDecoded("journalIndex", JournalIndexFromJson).pipe(
     Effect.map((entries) => entries ?? [])
   );
@@ -1777,80 +1874,74 @@ export const makeKeyValue: (
   });
 
   // Clear every tracked collection's rows and indexes (unlocked inner form,
-  // reused by clearRows, applyRowOps, and the migration reset).
-  const clearRowsInner = Effect.fnUntraced(function* () {
-    yield* Effect.forEach(
-      yield* collections,
-      (collection) =>
-        Effect.gen(function* () {
-          yield* Effect.forEach(
-            yield* rowIndex(collection),
-            (id) => remove(rowKey(collection, id)),
-            { concurrency: 1, discard: true }
-          );
-          yield* remove(rowIndexKey(collection));
-          yield* remove(legacyRowsKey(collection));
-        }),
-      { concurrency: 1, discard: true }
-    );
-    yield* writeJson("collections", []);
+  // reused by clearRows, the release roll-forward, and the migration reset).
+  const clearRowsInner = () => clearRowsWith(direct);
+  const applyRowOpsInner = (ops: ReadonlyArray<PatchOp>) => applyRowOpsWith(direct, ops);
+
+  // ─── Atomic batches (unlocked staged forms) ──────────────────────
+  //
+  // With an AtomicKeyValue in context, a pull's release and a push ack's park-then-trim commit as ONE
+  // batch, with no release record. Each batch stages every write the record path would make, reading
+  // through its own staged values, and hands the whole set to the seam once. So the batch writes what
+  // the record path writes, each row and index once, and a failed or interrupted batch leaves the store
+  // at its state before the operation: nothing reached the store. Keys are staged unprefixed and given
+  // the namespace when they are handed to the seam. Every batch runs under `lock`, after settling any
+  // compaction an interrupted run left, as the journal operations do.
+  const stageBatch = () => {
+    // A staged value: the text to write, or `undefined` for a removal.
+    const staged = new Map<string, string | undefined>();
+    // Decided when the read runs, not when it is built: a read built before a write must see it.
+    const read = <A>(
+      key: string,
+      codec: Schema.Codec<A, string>
+    ): Effect.Effect<A | undefined, StoreError> =>
+      Effect.suspend(() => {
+        if (!staged.has(key)) return readDecoded(key, codec);
+        const raw = staged.get(key);
+        return raw === undefined
+          ? Effect.undefined
+          : Schema.decodeEffect(codec)(raw).pipe(
+              Effect.mapError(storeError(`Corrupt persisted state at "${key}"`))
+            );
+      });
+    return {
+      read,
+      /** A JSON value, as the record path's `writeJson` writes it. */
+      putJson: (key: string, value: unknown) => {
+        staged.set(key, Json.stringify(value));
+      },
+      /** A value written verbatim, as the cookie is (`setCookie`). */
+      putRaw: (key: string, raw: string) => {
+        staged.set(key, raw);
+      },
+      drop: (key: string) => {
+        staged.set(key, undefined);
+      },
+      ops: (): ReadonlyArray<KeyValueOp> =>
+        Array.from(staged, ([key, raw]) =>
+          raw === undefined
+            ? ({ _tag: "Remove", key: `${namespace}${key}` } as const)
+            : ({ _tag: "Set", key: `${namespace}${key}`, value: raw } as const)
+        ),
+    };
+  };
+  type Stage = ReturnType<typeof stageBatch>;
+  // A staged batch as the row writes' `io`.
+  const stagedIo = (b: Stage): RowIndex.KeyIo => ({
+    read: b.read,
+    put: (key, value) => Effect.sync(() => b.putJson(key, value)),
+    drop: (key) => Effect.sync(() => b.drop(key)),
   });
 
-  // Apply one collection's grouped changes: write/remove each row value, then
-  // rewrite the id-index once (the only O(collection) cost, paid once per
-  // touched collection per batch — never once per op).
-  const flushCollection = Effect.fnUntraced(function* (collection: string, changes: RowChanges) {
-    const ids = new Set(yield* rowIndex(collection));
-    for (const [id, row] of changes) {
-      if (row === null) {
-        yield* remove(rowKey(collection, id));
-        ids.delete(id);
-      } else {
-        yield* writeJson(rowKey(collection, id), row);
-        ids.add(id);
-      }
-    }
-    yield* writeJson(rowIndexKey(collection), [...ids]);
-    yield* trackCollection(collection);
-  });
-
-  const applyRowOpsInner = Effect.fnUntraced(function* (ops: ReadonlyArray<PatchOp>) {
-    const plan = planRowOps(ops);
-    if (plan.clear) yield* clearRowsInner();
-    yield* Effect.forEach(
-      plan.groups,
-      ([collection, changes]) => flushCollection(collection, changes),
-      { concurrency: 1, discard: true }
-    );
-  });
-
-  // Split a legacy whole-collection blob into per-row keys + an id-index.
-  const migrateCollection = Effect.fnUntraced(function* (collection: string) {
-    const map = yield* readDecoded(legacyRowsKey(collection), RowMapFromJson);
-    if (map === undefined) return;
-    const ids = R.keys(map);
-    yield* Effect.forEach(ids, (id) => writeJson(rowKey(collection, id), map[id]), {
-      concurrency: 1,
-      discard: true,
+  // Commit a staged batch as one seam call. Nothing is written for an empty batch.
+  const commitStaged = (
+    atomicSeam: NonNullable<typeof atomic>,
+    b: Stage
+  ): Effect.Effect<void, StoreError> =>
+    Effect.suspend(() => {
+      const ops = b.ops();
+      return Arr.isReadonlyArrayEmpty(ops) ? Effect.void : atomicSeam.apply(ops);
     });
-    yield* writeJson(rowIndexKey(collection), ids);
-    yield* remove(legacyRowsKey(collection));
-  });
-
-  // Split the legacy whole-journal array into per-mutation bodies + an index.
-  const migrateJournal = Effect.fnUntraced(function* () {
-    const legacy = yield* readDecoded(LEGACY_JOURNAL_KEY, JournalFromJson);
-    if (legacy === undefined) return;
-    yield* Effect.forEach(legacy, (m) => writeJson(journalBodyKey(m.clientId, m.mutationId), m), {
-      concurrency: 1,
-      discard: true,
-    });
-    yield* writeJson(
-      "journalIndex",
-      Arr.map(legacy, (m) => ({ clientId: m.clientId, mutationId: m.mutationId }))
-    );
-    yield* remove(LEGACY_JOURNAL_KEY);
-  });
 
   // Last resort when a legacy blob is corrupt beyond recovery: the store is a
   // cache of server state, so drop the rows + journal and reset the cookie,
@@ -1862,21 +1953,24 @@ export const makeKeyValue: (
     yield* remove("cookie");
   });
 
-  // Migrate a layout-1 (or unstamped) store into layout 2 once, then stamp
-  // the version. Envelope-validated; a corrupt legacy blob takes the
+  // Migrate a layout-1, layout-2 (or unstamped) store into layout 3 once,
+  // then stamp the version: as one batch with an AtomicKeyValue in context,
+  // else key by key. Envelope-validated; a corrupt legacy blob takes the
   // destructive fallback rather than wedging the store.
-  const migrate = Effect.gen(function* () {
-    yield* Effect.forEach(yield* collections, migrateCollection, {
-      concurrency: 1,
-      discard: true,
-    });
-    yield* migrateJournal();
-  }).pipe(Effect.catch(() => resetToEmpty()));
+  const migrate = (
+    atomic === undefined
+      ? migrateWith(direct)
+      : Effect.suspend(() => {
+          const b = stageBatch();
+          return migrateWith(stagedIo(b)).pipe(Effect.andThen(commitStaged(atomic, b)));
+        })
+  ).pipe(Effect.catch(() => resetToEmpty()));
 
-  // Transparent forward-migration on first open. Each collection migrates
-  // atomically — the id-index is written only after every row value, and the
-  // legacy blob removed only after the index — so a mid-flight failure leaves
-  // the collection readable via the legacy fallback, and the version is
+  // Transparent forward-migration on first open. Without the atomic seam each
+  // collection's step writes its new index only after every row value and
+  // removes the old form only after the index, so a mid-flight failure leaves
+  // the collection readable through the old form (`RowIndex.readIds` reads a
+  // layout-2 array until the layout-3 directory lands), and the version is
   // stamped only once migration completes, so the next open simply retries.
   // Kept infallible at construction (like the original zero-I/O open): a
   // transient store error here is swallowed, and reads still resolve through
@@ -2073,55 +2167,6 @@ export const makeKeyValue: (
   );
   if (Option.isSome(boundaryFailure)) return sealed(boundaryFailure.value);
 
-  // ─── Atomic batches (unlocked staged forms) ──────────────────────
-  //
-  // With an AtomicKeyValue in context, a pull's release and a push ack's park-then-trim commit as ONE
-  // batch, with no release record. Each batch stages every write the record path would make, reading
-  // through its own staged values, and hands the whole set to the seam once. So the batch writes what
-  // the record path writes, each row and index once, and a failed or interrupted batch leaves the store
-  // at its state before the operation: nothing reached the store. Keys are staged unprefixed and given
-  // the namespace when they are handed to the seam. Every batch runs under `lock`, after settling any
-  // compaction an interrupted run left, as the journal operations do.
-  const stageBatch = () => {
-    // A staged value: the text to write, or `undefined` for a removal.
-    const staged = new Map<string, string | undefined>();
-    // Decided when the read runs, not when it is built: a read built before a write must see it.
-    const read = <A>(
-      key: string,
-      codec: Schema.Codec<A, string>
-    ): Effect.Effect<A | undefined, StoreError> =>
-      Effect.suspend(() => {
-        if (!staged.has(key)) return readDecoded(key, codec);
-        const raw = staged.get(key);
-        return raw === undefined
-          ? Effect.undefined
-          : Schema.decodeEffect(codec)(raw).pipe(
-              Effect.mapError(storeError(`Corrupt persisted state at "${key}"`))
-            );
-      });
-    return {
-      read,
-      /** A JSON value, as the record path's `writeJson` writes it. */
-      putJson: (key: string, value: unknown) => {
-        staged.set(key, Json.stringify(value));
-      },
-      /** A value written verbatim, as the cookie is (`setCookie`). */
-      putRaw: (key: string, raw: string) => {
-        staged.set(key, raw);
-      },
-      drop: (key: string) => {
-        staged.set(key, undefined);
-      },
-      ops: (): ReadonlyArray<KeyValueOp> =>
-        Array.from(staged, ([key, raw]) =>
-          raw === undefined
-            ? ({ _tag: "Remove", key: `${namespace}${key}` } as const)
-            : ({ _tag: "Set", key: `${namespace}${key}`, value: raw } as const)
-        ),
-    };
-  };
-  type Stage = ReturnType<typeof stageBatch>;
-
   // `raiseCounters`, staged.
   const stagedRaiseCounters = Effect.fnUntraced(function* (
     b: Stage,
@@ -2180,59 +2225,8 @@ export const makeKeyValue: (
     yield* stagedRaiseCounters(b, mutations);
   });
 
-  // `applyRowOpsInner`, staged: the same per-row writes, one id-index per touched collection, and the
-  // collection list kept current, as the record path keeps it.
-  const stagedRows = Effect.fnUntraced(function* (b: Stage, ops: ReadonlyArray<PatchOp>) {
-    const plan = planRowOps(ops);
-    const collectionList = b
-      .read("collections", CollectionsFromJson)
-      .pipe(Effect.map((list) => list ?? []));
-    const rowIdsOf = (collection: string) =>
-      b.read(rowIndexKey(collection), IdsFromJson).pipe(Effect.map((ids) => ids ?? []));
-    if (plan.clear) {
-      yield* Effect.forEach(
-        yield* collectionList,
-        (collection) =>
-          Effect.map(rowIdsOf(collection), (ids) => {
-            Arr.forEach(ids, (id) => b.drop(rowKey(collection, id)));
-            b.drop(rowIndexKey(collection));
-            b.drop(legacyRowsKey(collection));
-          }),
-        { concurrency: 1, discard: true }
-      );
-      b.putJson("collections", []);
-    }
-    yield* Effect.forEach(
-      plan.groups,
-      ([collection, changes]) =>
-        Effect.gen(function* () {
-          const ids = new Set(yield* rowIdsOf(collection));
-          for (const [id, row] of changes) {
-            if (row === null) {
-              b.drop(rowKey(collection, id));
-              ids.delete(id);
-            } else {
-              b.putJson(rowKey(collection, id), row);
-              ids.add(id);
-            }
-          }
-          b.putJson(rowIndexKey(collection), [...ids]);
-          const list = yield* collectionList;
-          if (!list.includes(collection)) b.putJson("collections", [...list, collection]);
-        }),
-      { concurrency: 1, discard: true }
-    );
-  });
-
-  // Commit a staged batch as one seam call. Nothing is written for an empty batch.
-  const commitStaged = (
-    atomicSeam: NonNullable<typeof atomic>,
-    b: Stage
-  ): Effect.Effect<void, StoreError> =>
-    Effect.suspend(() => {
-      const ops = b.ops();
-      return Arr.isReadonlyArrayEmpty(ops) ? Effect.void : atomicSeam.apply(ops);
-    });
+  // `applyRowOpsInner`, staged.
+  const stagedRows = (b: Stage, ops: ReadonlyArray<PatchOp>) => applyRowOpsWith(stagedIo(b), ops);
 
   // Each member first finishes an outstanding release record, as a row write does. A record
   // left by a failed record-path write would otherwise replay over the batch's newer state on a later
@@ -2294,10 +2288,7 @@ export const makeKeyValue: (
       locked(
         Effect.gen(function* () {
           yield* finishOrSeal();
-          yield* writeJson(rowKey(collection, row.id), row);
-          const ids = yield* rowIndex(collection);
-          if (!ids.includes(row.id)) yield* writeJson(rowIndexKey(collection), [...ids, row.id]);
-          yield* trackCollection(collection);
+          yield* flushCollectionWith(direct, collection, [[row.id, row]]);
         })
       ),
     delRow: (collection, id) =>
@@ -2305,12 +2296,7 @@ export const makeKeyValue: (
         Effect.gen(function* () {
           yield* finishOrSeal();
           yield* remove(rowKey(collection, id));
-          const ids = yield* rowIndex(collection);
-          if (ids.includes(id))
-            yield* writeJson(
-              rowIndexKey(collection),
-              ids.filter((x) => x !== id)
-            );
+          yield* RowIndex.update(direct, collection, [[id, false]]);
         })
       ),
     // An outstanding release is finished under the same lock, before the rows go.
