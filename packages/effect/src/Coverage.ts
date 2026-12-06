@@ -366,8 +366,9 @@ export const covering = <S extends Registration>(
 
 /**
  * One window a registration holds and whether its rows are in the replica:
- * pulled once a pull that started after it was held has applied, or once an
- * already-pulled window covers it (`PullMarks`).
+ * pulled once a pull that started after it was held has applied, once the
+ * stored cookie's pull sent it (held before any pull, after a restart), or
+ * once an already-pulled window covers it (`PullMarks`).
  */
 export interface PulledWindow {
   readonly subset: Subset.Subset;
