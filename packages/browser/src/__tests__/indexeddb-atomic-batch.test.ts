@@ -486,4 +486,45 @@ describe("IndexedDbClientStore's atomic batch", () => {
       }).pipe(withLayer(storeLayer(database)));
     })
   );
+
+  it.effect.each([20, 200])(
+    "a cold listRows of %i rows is the same few readonly transactions, with the per-key result",
+    (count) =>
+      Effect.gen(function* () {
+        const database = `atomic-prefix-read-${count}`;
+        const ids = Arr.makeBy(count, (i) => `r${i}`);
+        yield* Effect.gen(function* () {
+          const store = yield* ClientStore.ClientStore;
+          yield* store.applyRowOps(ids.map((id, i) => put(id, i)));
+          // A deleted row, and a collection whose keys share the prefix `row/counters/`.
+          yield* store.applyRowOps([
+            { _tag: "Del", collection: "counters", id: Protocol.RowId.make("r1") },
+            { ...put("x", 0), collection: "counters/x" },
+            { ...put("\uffff", 0), collection: "counters" },
+          ]);
+        }).pipe(withLayer(storeLayer(database)));
+
+        const expected = yield* Effect.gen(function* () {
+          const store = yield* ClientStore.ClientStore;
+          return yield* store.listRows("counters");
+        }).pipe(
+          withLayer(ClientStore.layerKeyValue().pipe(Layer.provide(platformLayer(database))))
+        );
+        expect(expected).toHaveLength(count);
+
+        yield* Effect.gen(function* () {
+          const store = yield* ClientStore.ClientStore;
+          tally.readonly = 0;
+          tally.readwrite = 0;
+          const rows = yield* store.listRows("counters");
+          // The id index, then one read of every row body: not one transaction per row.
+          expect(tally.readonly).toBe(2);
+          expect(tally.readwrite).toBe(0);
+          expect(rows).toEqual(expected);
+          expect(yield* store.listRows("counters/x")).toEqual([
+            { id: "x", version: 1, value: { id: "x", n: 0 } },
+          ]);
+        }).pipe(withLayer(storeLayer(database, failingIndexedDb)));
+      })
+  );
 });

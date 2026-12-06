@@ -51,6 +51,13 @@ export interface AtomicKeyValue {
    * its keys one at a time, which a concurrent connection can straddle.
    */
   readonly readAll?: Effect.Effect<ReadonlyArray<KeyValueEntry>, StoreError> | undefined;
+  /**
+   * Every string entry whose full key starts with `prefix`, read in one read transaction, in any
+   * order. Optional: with it, a `ClientStore` reads a collection's rows, the journal's bodies and the
+   * unpulled tail's bodies in one call each rather than one read per key, which is what makes a cold
+   * load of a large collection cheap; without it, those reads go key by key.
+   */
+  readonly readPrefix?: (prefix: string) => Effect.Effect<ReadonlyArray<KeyValueEntry>, StoreError>;
 }
 
 /**
