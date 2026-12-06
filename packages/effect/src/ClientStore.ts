@@ -1295,53 +1295,88 @@ const readerOver =
         );
   };
 
+/** The entries under `namespace`, keyed without it, as the store's own keys read. */
+const unprefixed = (
+  entries: ReadonlyArray<KeyValueEntry>,
+  namespace: string
+): ReadonlyMap<string, string> =>
+  new Map(
+    entries
+      .filter((entry) => entry.key.startsWith(namespace))
+      .map((entry) => [entry.key.slice(namespace.length), entry.value] as const)
+  );
+
 // The reads of a replica's state, through `read`: the store's own keys, or one read of every entry.
 const collectionsWith = (read: KeyReader) =>
   read("collections", CollectionsFromJson).pipe(Effect.map((list) => list ?? []));
 
+/**
+ * A reader of the bodies under one key prefix (`row/{collection}/`, `journal/`, `unpulled/`): one read
+ * of every entry under it where the store can, or the per-key reader where it cannot. The index stays
+ * the authority on which bodies exist, so an entry under the prefix that the index omits is never read.
+ */
+type BodiesReader = (prefix: string) => Effect.Effect<KeyReader, StoreError>;
+
+const perKey =
+  (read: KeyReader): BodiesReader =>
+  () =>
+    Effect.succeed(read);
+
 const listRowsWith = Effect.fnUntraced(function* (
   read: KeyReader,
-  collection: string
+  collection: string,
+  bodies: BodiesReader = perKey(read)
 ): Effect.fn.Return<ReadonlyArray<StoredRow>, StoreError> {
   const ids = yield* read(rowIndexKey(collection), IdsFromJson);
   if (ids === undefined) {
     const legacy = yield* read(legacyRowsKey(collection), RowMapFromJson);
     return legacy === undefined ? [] : R.values(legacy);
   }
+  if (Arr.isReadonlyArrayEmpty(ids)) return [];
+  const readRow = yield* bodies(rowKey(collection, ""));
   const rows: Array<StoredRow> = [];
   for (const id of ids) {
-    const row = yield* read(rowKey(collection, id), RowFromJson);
+    const row = yield* readRow(rowKey(collection, id), RowFromJson);
     if (row !== undefined) rows.push(row);
   }
   return rows;
 });
 
+/** The bodies an index lists, read through one {@link BodiesReader} call; a missing body is skipped. */
+const indexedBodies = Effect.fnUntraced(function* (
+  index: ReadonlyArray<JournalIndexEntry>,
+  prefix: string,
+  bodyKey: (clientId: string, mutationId: number) => string,
+  bodies: BodiesReader
+): Effect.fn.Return<ReadonlyArray<Mutation>, StoreError> {
+  if (Arr.isReadonlyArrayEmpty(index)) return [];
+  const readBody = yield* bodies(prefix);
+  const read = yield* Effect.forEach(
+    index,
+    (entry) => readBody(bodyKey(entry.clientId, entry.mutationId), MutationFromJson),
+    { concurrency: 1 }
+  );
+  return Arr.filter(read, P.isNotUndefined);
+});
+
 const pendingMutationsWith = Effect.fnUntraced(function* (
-  read: KeyReader
+  read: KeyReader,
+  bodies: BodiesReader = perKey(read)
 ): Effect.fn.Return<ReadonlyArray<Mutation>, StoreError> {
   const index = yield* read("journalIndex", JournalIndexFromJson);
   if (index === undefined) {
     const legacy = yield* read(LEGACY_JOURNAL_KEY, JournalFromJson);
     return legacy ?? [];
   }
-  const bodies = yield* Effect.forEach(
-    index,
-    (entry) => read(journalBodyKey(entry.clientId, entry.mutationId), MutationFromJson),
-    { concurrency: 1 }
-  );
-  return Arr.filter(bodies, P.isNotUndefined);
+  return yield* indexedBodies(index, "journal/", journalBodyKey, bodies);
 });
 
 const unpulledWith = Effect.fnUntraced(function* (
-  read: KeyReader
+  read: KeyReader,
+  bodies: BodiesReader = perKey(read)
 ): Effect.fn.Return<ReadonlyArray<Mutation>, StoreError> {
   const index = (yield* read(UNPULLED_INDEX_KEY, JournalIndexFromJson)) ?? [];
-  const bodies = yield* Effect.forEach(
-    index,
-    (entry) => read(unpulledBodyKey(entry.clientId, entry.mutationId), MutationFromJson),
-    { concurrency: 1 }
-  );
-  return Arr.filter(bodies, P.isNotUndefined);
+  return yield* indexedBodies(index, "unpulled/", unpulledBodyKey, bodies);
 });
 
 // The whole replica, read through `read`: the same reads the members make, in one order.
@@ -1409,6 +1444,7 @@ export const makeKeyValue: (
   const namespace = options?.prefix ?? "legation/";
   const store = KeyValueStore.prefix(yield* KeyValueStore.KeyValueStore, namespace);
   const highWater = options?.journalHighWater;
+  const atomic = Option.getOrUndefined(yield* Effect.serviceOption(AtomicKeyValue));
   const lock = yield* Semaphore.make(1);
   // Set when an outstanding release could not be finished in this process. Every member checks it:
   //the writers inside the permit, so a call queued behind the failing finish is refused
@@ -1448,6 +1484,16 @@ export const makeKeyValue: (
       .pipe(Effect.mapError(storeError(`Failed to write "${key}"`)));
   const remove = (key: string): Effect.Effect<void, StoreError> =>
     store.remove(key).pipe(Effect.mapError(storeError(`Failed to remove "${key}"`)));
+  // With an AtomicKeyValue that reads a key prefix, a collection's rows (and the journal's and the
+  // tail's bodies) come from one read instead of one read per key; the index is still read by key.
+  const readPrefix = atomic?.readPrefix;
+  const bodiesUnder: BodiesReader =
+    readPrefix === undefined
+      ? perKey(readDecoded)
+      : (prefix) =>
+          readPrefix(namespace + prefix).pipe(
+            Effect.map((entries) => readerOver(unprefixed(entries, namespace)))
+          );
 
   const rowIndex = (collection: string): Effect.Effect<ReadonlyArray<string>, StoreError> =>
     readDecoded(rowIndexKey(collection), IdsFromJson).pipe(Effect.map((ids) => ids ?? []));
@@ -1529,9 +1575,9 @@ export const makeKeyValue: (
   // fails as a StoreError (envelope-validated). When no index exists, fall
   // back to a legacy blob at `rows/{collection}` — the read side of the
   // transparent migration, so a store not yet split still reads correctly.
-  const listRowsOf = (collection: string) => listRowsWith(readDecoded, collection);
+  const listRowsOf = (collection: string) => listRowsWith(readDecoded, collection, bodiesUnder);
 
-  const pendingMutationsOf = pendingMutationsWith(readDecoded);
+  const pendingMutationsOf = pendingMutationsWith(readDecoded, bodiesUnder);
 
   // `pendingMutationsOf`'s count from the index alone: one read, no bodies.
   //A store not yet migrated holds the legacy blob instead.
@@ -1561,7 +1607,7 @@ export const makeKeyValue: (
   const unpulledIndexOf = readDecoded(UNPULLED_INDEX_KEY, JournalIndexFromJson).pipe(
     Effect.map((entries) => entries ?? [])
   );
-  const unpulledOf = unpulledWith(readDecoded);
+  const unpulledOf = unpulledWith(readDecoded, bodiesUnder);
 
   const parkUnpulledInner = Effect.fnUntraced(function* (
     mutations: ReadonlyArray<Mutation>
@@ -2036,7 +2082,6 @@ export const makeKeyValue: (
   // at its state before the operation: nothing reached the store. Keys are staged unprefixed and given
   // the namespace when they are handed to the seam. Every batch runs under `lock`, after settling any
   // compaction an interrupted run left, as the journal operations do.
-  const atomic = Option.getOrUndefined(yield* Effect.serviceOption(AtomicKeyValue));
   const stageBatch = () => {
     // A staged value: the text to write, or `undefined` for a removal.
     const staged = new Map<string, string | undefined>();
@@ -2231,13 +2276,7 @@ export const makeKeyValue: (
       ? replicaStateWith(readDecoded)
       : readAll.pipe(
           Effect.map((entries: ReadonlyArray<KeyValueEntry>) =>
-            readerOver(
-              new Map(
-                entries
-                  .filter((entry) => entry.key.startsWith(namespace))
-                  .map((entry) => [entry.key.slice(namespace.length), entry.value] as const)
-              )
-            )
+            readerOver(unprefixed(entries, namespace))
           ),
           Effect.flatMap(replicaStateWith)
         );

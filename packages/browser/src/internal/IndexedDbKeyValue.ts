@@ -330,32 +330,51 @@ export const keyValueLayer = (
     })
   );
 
+/** The string entries among `records`: the platform store writes only strings for the keys this layer reads. */
+const stringEntries = (
+  records: ReadonlyArray<{ readonly key: string; readonly value: unknown }>
+): ReadonlyArray<AtomicKeyValue.KeyValueEntry> =>
+  records.flatMap((record) =>
+    P.isString(record.value) ? [{ key: record.key, value: record.value }] : []
+  );
+
 /**
- * Every string entry in the entries store, read in one `readonly` transaction: a single
- * request, so the records are one state of the database and a batch another connection commits is
- * either wholly in them or wholly absent. The platform store writes only strings for the keys this
- * layer reads, so other values are left out.
+ * Every string entry in the entries store, or only those in `range`, read in one `readonly`
+ * transaction: a single request, so the records are one state of the database and a batch another
+ * connection commits is either wholly in them or wholly absent. Other values are left out.
  */
 const readEntries = (
-  connection: Connection
+  connection: Connection,
+  range?: IDBKeyRange
 ): Effect.Effect<ReadonlyArray<AtomicKeyValue.KeyValueEntry>, StoreError> =>
   runRequest<Array<{ readonly key: string; readonly value: unknown }>>(
     connection,
     "readonly",
     { method: "getAll", message: "Failed to read the IndexedDB store" },
-    (store) => store.getAll()
+    (store) => store.getAll(range)
   ).pipe(
-    Effect.map((records) =>
-      records.flatMap((record) =>
-        P.isString(record.value) ? [{ key: record.key, value: record.value }] : []
-      )
-    ),
+    Effect.map(stringEntries),
     Effect.mapError((error) => new StoreError({ message: error.message, cause: error }))
   );
 
 /**
+ * The keys that start with `prefix`, exactly: from `prefix` up to, and not including, the prefix
+ * with its last UTF-16 code unit raised by one. String keys compare by code unit, so that bound sits
+ * past every key that starts with `prefix` and before every other. Trailing U+FFFF units cannot be
+ * raised, so they are dropped first; a prefix of nothing else (or the empty prefix) has no upper
+ * bound, since every string at or past it starts with it.
+ */
+const prefixRange = (keyRange: typeof IDBKeyRange, prefix: string): IDBKeyRange => {
+  const stem = prefix.replace(/\uffff+$/, "");
+  if (stem === "") return keyRange.lowerBound(prefix);
+  const last = stem.charCodeAt(stem.length - 1);
+  const upper = stem.slice(0, -1) + String.fromCharCode(last + 1);
+  return keyRange.bound(prefix, upper, false, true);
+};
+
+/**
  * The atomic batch over the same IndexedDB database as the `KeyValueStore`,
- * with its one-transaction read of the entries. Keys arrive in
+ * with its one-transaction reads of the entries (all of them, or those under a key prefix). Keys arrive in
  * full, namespace prefix included, as the store holds them, so the batch needs
  * no knowledge of the prefix.
  */
@@ -364,10 +383,12 @@ export const atomicKeyValueLayer = (
 ): Layer.Layer<AtomicKeyValue.AtomicKeyValue, StoreError, IndexedDb.IndexedDb> =>
   Layer.effect(AtomicKeyValue.AtomicKeyValue)(
     Effect.gen(function* () {
+      const keyRange = (yield* IndexedDb.IndexedDb).IDBKeyRange;
       const connection = yield* acquireConnection(database);
       return AtomicKeyValue.AtomicKeyValue.of({
         apply: (ops) => (Arr.isReadonlyArrayEmpty(ops) ? Effect.void : commitOps(connection, ops)),
         readAll: readEntries(connection),
+        readPrefix: (prefix) => readEntries(connection, prefixRange(keyRange, prefix)),
       });
     })
   );
