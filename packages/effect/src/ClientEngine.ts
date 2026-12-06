@@ -762,12 +762,21 @@ export const resyncAttachedEngines = (store: ClientStore): Effect.Effect<void> =
 /** One row of a fallthrough read (ADR-0025). */
 export type ReadRow = ReadResponse["rows"][number];
 
+const NOTHING_RESTORED: ReadonlySet<string> = new Set();
+
 /** The pull counters {@link ClientEngine.pullCounts} reports. */
 export interface PullCounts {
   /** The number of the last pull to start; a pull is numbered as it takes the pull lock. */
   readonly started: number;
   /** The number of the last pull applied to the replica. */
   readonly applied: number;
+  /**
+   * The windows (by `Subset.hash`) that the pull the stored cookie came from sent, read from the
+   * store: a window among them is pulled as of that cookie, as it would be between two pulls of a
+   * running engine (ADR-0029 amendment). Empty once a pull has started here, since that pull
+   * need not send them and its patch may drop their rows, and empty after the cookie is cleared.
+   */
+  readonly restored: ReadonlySet<string>;
 }
 
 /**
@@ -1145,7 +1154,9 @@ export interface ClientEngine {
    * The pull counters, read-only: `started` numbers the pulls that have
    * begun, `applied` the last pull whose rows and cookie are in the replica. A
    * registration made when `started` reads `n` is pulled once `applied`
-   * exceeds `n`: a pull already in flight at that moment may predate it.
+   * exceeds `n`: a pull already in flight at that moment may predate it. A
+   * window made before any pull has started is pulled at once when it is
+   * among `restored`, the windows the stored cookie's pull sent.
    */
   readonly pullCounts: Effect.Effect<PullCounts>;
   /**
@@ -1430,6 +1441,27 @@ export const make: (
     }))
   );
   const subscriptions = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
+  // The windows the stored cookie's pull sent (`PullCounts.restored`). Read on start and whenever the
+  // store is written directly; a failed read leaves nothing restored, which only costs forwarding.
+  const restoredWindows = yield* Ref.make<ReadonlySet<string>>(NOTHING_RESTORED);
+  const getPulledWindows = store.getPulledWindows;
+  const adoptPulledWindows: Effect.Effect<void> =
+    getPulledWindows === undefined
+      ? Effect.void
+      : getPulledWindows.pipe(
+          Effect.flatMap((windows) => Ref.set(restoredWindows, new Set(windows))),
+          Effect.catch((error) =>
+            Ref.set(restoredWindows, NOTHING_RESTORED).pipe(
+              Effect.andThen(
+                Effect.logWarning(
+                  "ClientEngine: could not read the stored cookie's windows; none count as pulled until a pull lands",
+                  { error }
+                )
+              )
+            )
+          )
+        );
+  yield* adoptPulledWindows;
   // The last applied pull's totals, beside the subscriptions it sent.
   const totals = yield* Ref.make<
     ReadonlyArray<{ readonly subset: Subset.Subset; readonly total: number }>
@@ -2678,6 +2710,7 @@ export const make: (
       );
       yield* clearConfirmedRows;
       yield* store.clearCookie;
+      yield* Ref.set(restoredWindows, NOTHING_RESTORED);
       yield* Ref.set(subscriptions, []);
       yield* Ref.set(namedSubs, []);
       yield* Ref.set(totals, []);
@@ -2949,8 +2982,10 @@ export const make: (
       )
     );
 
+  // `windows` are the hashes of the subscriptions the pull sent, stored beside its cookie.
   const applyPull = Effect.fn("legation/ClientEngine.applyPull")(function* (
-    response: PullResponse
+    response: PullResponse,
+    windows: ReadonlyArray<string>
   ): Effect.fn.Return<PullTouched, StoreError> {
     // Settle the entries the pull reports as rejected before its watermark acknowledges
     // them. The watermark covers a rejected id (its bump is what rejects it), so
@@ -2995,6 +3030,7 @@ export const make: (
             yield* commitPull({
               lastMutationIds: response.lastMutationIds,
               cookie: response.cookie,
+              windows,
               patch: response.patch,
             });
             yield* updateIndexes(response.patch);
@@ -3019,12 +3055,13 @@ export const make: (
           yield* store.beginRelease({
             lastMutationIds: response.lastMutationIds,
             cookie: response.cookie,
+            windows,
             patch: response.patch,
           });
           yield* applyPatch(response.patch);
           // The cookie goes down before the release removes the record, so a crash between the
           // two leaves the next open to write it again, not an old cookie over new rows.
-          yield* store.setCookie(response.cookie);
+          yield* store.setCookie(response.cookie, windows);
           yield* acknowledgeLocked(response.lastMutationIds);
         }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
         return before;
@@ -3108,7 +3145,7 @@ export const make: (
       // The pushed mutations parked until a pull reports them: the ones this
       // pull covers are what it confirmed, for the activity log.
       const parked = activity.enabled ? yield* Ref.get(unpulled) : [];
-      const touched = yield* applyPull(response);
+      const touched = yield* applyPull(response, subsets.map(Subset.hash));
       // The totals go in before the pull counts as applied, so a window the
       // marks call pulled has its total. One per subscription sent,
       // in order; anything else carries none.
@@ -3211,8 +3248,15 @@ export const make: (
     {
       started: Ref.get(pullsStarted),
       applied: Ref.get(pullsApplied),
+      stored: Ref.get(restoredWindows),
     },
     { concurrency: 1 }
+  ).pipe(
+    Effect.map(({ started, applied, stored }) => ({
+      started,
+      applied,
+      restored: started === 0 ? stored : NOTHING_RESTORED,
+    }))
   );
 
   const withPullsHeld: ClientEngine["withPullsHeld"] = (body) =>
@@ -3302,6 +3346,7 @@ export const make: (
   const reloadFromStore: Effect.Effect<void> = invalidateAllIndexes.pipe(
     Effect.andThen(adoptJournal),
     Effect.andThen(adoptUnpulled),
+    Effect.andThen(adoptPulledWindows),
     Effect.andThen(invalidateOverlay),
     Effect.andThen(sampleJournalDepth),
     Effect.andThen(publishChange(REBUILD))
