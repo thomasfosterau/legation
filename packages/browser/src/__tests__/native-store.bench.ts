@@ -46,6 +46,7 @@ import { CollectionIndex, Subset, Defined } from "@thomasfosterau/legation/inter
 import { Protocol } from "@thomasfosterau/legation/internal";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import * as IndexedDbClientStore from "../IndexedDbClientStore.js";
+import * as IndexedDbKeyValue from "../internal/IndexedDbKeyValue.js";
 import { defined } from "./defined.js";
 import { TestFailure } from "./test-failure.js";
 import { withLayer } from "./with-layer.js";
@@ -465,8 +466,29 @@ const sectionC = async () => {
 
       counted.reset();
       const [loadTime, loaded] = yield* Effect.timed(store.listRows(COLLECTION));
-      row(`cold load listRows (${loaded.length} rows)`, loadTime);
+      row(`cold load listRows (${loaded.length} rows), one prefix read`, loadTime);
     }).pipe(withLayer(layer))
+  );
+  // The same load over the bare KeyValueStore, with no AtomicKeyValue and so no prefix read: one
+  // transaction per row, as a third-party store reads it.
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      const store = yield* ClientStore.ClientStore;
+      counted.reset();
+      const [loadTime, loaded] = yield* Effect.timed(store.listRows(COLLECTION));
+      row(`cold load listRows (${loaded.length} rows), per key`, loadTime);
+    }).pipe(
+      withLayer(
+        ClientStore.layerKeyValue().pipe(
+          Layer.provide(IndexedDbKeyValue.keyValueLayer("kv-layout")),
+          Layer.provide(
+            Layer.succeed(IndexedDb.IndexedDb)(
+              IndexedDb.make({ indexedDB: counted.factory, IDBKeyRange })
+            )
+          )
+        )
+      )
+    )
   );
   // eslint-disable-next-line no-console
   console.log("C. IndexedDbClientStore (KV layout) over fake-indexeddb");

@@ -135,14 +135,20 @@ Two things stand out and neither needs IndexedDB to fix:
 | Pull touching 100 rows                           |                    103 |  25.4 |
 | Pull touching 1 000 rows                         |                  1 003 | 287.1 |
 | `applyRowOps(100)` + `acknowledge` + `setCookie` |                    106 |  40.0 |
-| Cold load `listRows` (10 000 rows)               |                 10 001 | 5 352 |
+| Cold load `listRows` (10 000 rows), per key      |                 10 001 | 5 352 |
+| Cold load `listRows` (10 000 rows), prefix read  |                      2 |    66 |
 
 Transaction counts are structural: one per row read or written, plus the
 id-index read and write, the `collections` read, the `journalIndex` read and
 write, and the cookie write. A pull touching K rows is K + 6 transactions,
-none of them atomic with the others. Cold load is one readonly transaction
-per row (the 5.4 s is mostly fake-indexeddb's transaction-list artefact and
-should not be read as a browser number).
+none of them atomic with the others. Cold load over the bare `KeyValueStore`
+is one readonly transaction per row (the 5.4 s is mostly fake-indexeddb's
+transaction-list artefact and should not be read as a browser number). With
+`AtomicKeyValue.readPrefix`, which the browser store supplies, it is two: the
+id index, then one `getAll` over the collection's `row/{collection}/` key
+range. The journal and the unpulled tail read the same way. The prefix-read
+row was measured later, on a different machine, so compare its transaction
+count, not its time, with the rows above it.
 
 ### D. The proposed native schema over raw fake-indexeddb, 10k rows
 
