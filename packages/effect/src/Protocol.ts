@@ -7,7 +7,8 @@
  * qualifies (Transport.ts), with the RPC implementation as the default.
  *
  * `Pull(cookie) → patch` is the canonical correctness path: sync must be
- * correct over pull alone. Pokes and streamed patches are optimizations.
+ * correct over pull alone. Pokes and streamed patches (a poke carrying the
+ * pull the server ran for the client, `StreamedPatch`) are optimizations.
  */
 
 import * as Effect from "effect/Effect";
@@ -243,9 +244,33 @@ export const ReadResponse = Schema.Struct({
 /** The type {@link ReadResponse} decodes to. */
 export type ReadResponse = typeof ReadResponse.Type;
 
-/** A contentless "pull soon" hint. */
+/**
+ * A pull the server ran for a session on its own, after a write it fans out to
+ * (ADR-0008's streamed patches): the response, and the cookie it was diffed
+ * from. A client applies it as the answer to a pull it had asked for, but only
+ * when `baseCookie` is its current cookie and its subscriptions are the ones
+ * it last pulled with; otherwise it drops it and pulls, as for a poke.
+ */
+export const StreamedPatch = Schema.Struct({
+  /** The cookie the patch was computed from: the client must hold exactly this one. */
+  baseCookie: Schema.String,
+  /** The pull's answer, as a pull presenting `baseCookie` would have had it. */
+  response: PullResponse,
+});
+
+/** The type {@link StreamedPatch} decodes to. */
+export type StreamedPatch = typeof StreamedPatch.Type;
+
+/**
+ * A "pull soon" hint. On a carrier that streams, it may carry the pull itself
+ * (`streamed`), saving the round trip. Additive and optional (ADR-0018): an
+ * older client decodes a poke carrying one as a contentless poke and pulls,
+ * and a client of an older server only ever sees contentless pokes.
+ */
 export const Poke = Schema.Struct({
   reason: Schema.optional(Schema.String),
+  /** The pull the server ran for this client group, when it streams patches. */
+  streamed: Schema.optional(StreamedPatch),
 });
 
 /** The type {@link Poke} decodes to. */

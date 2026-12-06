@@ -144,7 +144,11 @@ const kinds = [
     /** Rows the new CVR tracks, summed across collections. */
     cvrRows: Schema.Finite,
   }),
-  kind("PokeSent", { clientGroupId: Schema.String }),
+  kind("PokeSent", {
+    clientGroupId: Schema.String,
+    /** The poke carried a streamed patch: the pull the server ran for the group. */
+    streamed: Schema.optionalKey(Schema.Boolean),
+  }),
   kind("RequestFailed", {
     clientGroupId: Schema.String,
     operation: Schema.Literals(["push", "pull", "read"]),

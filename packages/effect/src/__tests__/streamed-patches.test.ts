@@ -1,0 +1,433 @@
+/**
+ * Streamed patches (`SyncServer`'s `streamPatches`): the fan-out runs a
+ * listening group's pull and sends it on the poke, and the engine applies it
+ * only from the cookie it holds and for the subscriptions it last pulled.
+ */
+import { describe, expect, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as Queue from "effect/Queue";
+import { RpcTest } from "effect/rpc";
+import * as TestClock from "effect/testing/TestClock";
+import * as Authorization from "../Authorization.js";
+import * as ClientEngineModule from "../ClientEngine.js";
+import { ClientStore } from "../ClientStore.js";
+import * as ClientStoreModule from "../ClientStore.js";
+import * as Cvr from "../Cvr.js";
+import * as InvalidationBus from "../InvalidationBus.js";
+import * as MemoryBackend from "../MemoryBackend.js";
+import * as Mutator from "../Mutator.js";
+import * as RpcTransport from "../RpcTransport.js";
+import { ClientGroupId, MutationId, Poke, type PullResponse, RowId } from "../Protocol.js";
+import * as Subset from "../Subset.js";
+import * as SyncServer from "../SyncServer.js";
+import * as Transport from "../Transport.js";
+import { ClientTransport } from "../Transport.js";
+import { defined } from "./defined.js";
+import { TestFailure } from "./test-failure.js";
+import { titleOf } from "./shapes.js";
+
+const Todo = Schema.Struct({ id: Schema.String, title: Schema.String });
+type Todo = typeof Todo.Type;
+const todoSet = Mutator.make("todo/set", Todo);
+const mutators = Mutator.registry([
+  {
+    mutator: todoSet,
+    local: (args: Todo, writer) => writer.put("todos", RowId.make(args.id), args),
+  },
+]);
+const handlers = MemoryBackend.validatedHandlers([
+  MemoryBackend.handler(todoSet, (args, writer) => writer.put("todos", RowId.make(args.id), args)),
+]);
+const allTodos = Subset.make({ collection: "todos" });
+const writer = ClientGroupId.make("group-writer");
+const reader = ClientGroupId.make("group-reader");
+
+/** A sync server over a memory backend, with its CVR store and the resolver's calls. */
+const makeServer = Effect.fnUntraced(function* (options?: SyncServer.SyncServerOptions) {
+  const cvrs = yield* Cvr.makeMemoryStore;
+  const resolved = yield* Ref.make<ReadonlyArray<Option.Option<string>>>([]);
+  const resolver: Authorization.IdentityResolver = {
+    resolve: ({ credentials }) =>
+      Ref.update(resolved, (all) => [...all, credentials.header("Authorization")]),
+  };
+  // Built in the test's scope, so the bus outlives the server's construction.
+  const context = yield* Layer.build(
+    Layer.mergeAll(
+      MemoryBackend.layer(handlers),
+      Layer.succeed(Authorization.AuthPolicy)(
+        Authorization.policy({ todos: Authorization.allowAll })
+      ),
+      Layer.succeed(Cvr.CvrStore)(cvrs),
+      InvalidationBus.layerInProcess,
+      Layer.succeed(Authorization.IdentityResolver)(resolver)
+    )
+  );
+  const handler = yield* SyncServer.makeWith(options).pipe(Effect.provideContext(context));
+  return { handler, cvrs, resolved };
+});
+
+/** A write from the writer group: one todo set, pushed. */
+const write = (handler: Transport.ServerHandler, id: string, title: string, mutationId = 1) =>
+  handler.handlePush({
+    clientGroupId: writer,
+    mutations: [
+      {
+        clientId: "writer",
+        mutationId: MutationId.make(mutationId),
+        mutator: "todo/set",
+        args: { id, title },
+        createdAt: 0,
+      },
+    ],
+  });
+
+/** Run `read` until `until` holds, moving the test clock a millisecond between reads. */
+const advanceUntil = <A>(read: Effect.Effect<A>, until: (value: A) => boolean, maxSteps = 200) => {
+  const attempt = (step: number): Effect.Effect<A> =>
+    Effect.gen(function* () {
+      const value = yield* read;
+      if (until(value)) return value;
+      if (step === maxSteps) {
+        return yield* Effect.die(
+          new TestFailure({ message: `advanceUntil: condition never held in ${maxSteps} steps` })
+        );
+      }
+      yield* TestClock.adjust(Duration.millis(1));
+      return yield* attempt(step + 1);
+    });
+  return attempt(0);
+};
+
+/** Start collecting a group's pokes; returns what has arrived so far. */
+const collectPokes = Effect.fnUntraced(function* (
+  handler: Transport.ServerHandler,
+  clientGroupId: ClientGroupId
+) {
+  const seen = yield* Ref.make<ReadonlyArray<Poke>>([]);
+  yield* Effect.forkScoped(
+    Stream.runForEach(handler.pokes(clientGroupId), (poke) =>
+      Ref.update(seen, (all) => [...all, poke])
+    )
+  );
+  // Let the subscription start before anything is published.
+  yield* TestClock.adjust(Duration.millis(1));
+  return { seen: Ref.get(seen) };
+});
+
+const titles = (response: PullResponse) =>
+  response.patch.flatMap((op) => (P.isTagged(op, "Put") ? [titleOf(op.value)] : []));
+
+describe("streamed patches: the server", () => {
+  it.effect("sends a listening group its pull on the poke, from the cookie it last pulled", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: true });
+        const first = yield* handler.handlePull({
+          clientGroupId: reader,
+          subscriptions: [allTodos],
+        });
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        yield* write(handler, "1", "streamed");
+        const streamed = yield* advanceUntil(pokes, (all) =>
+          all.some((poke) => poke.streamed !== undefined)
+        );
+        const carried = streamed.find((poke) => poke.streamed !== undefined)?.streamed;
+        expect(defined(carried).baseCookie).toBe(first.cookie);
+        expect(titles(defined(carried).response)).toEqual(["streamed"]);
+      })
+    )
+  );
+
+  it.effect("chains the next streamed patch from the cookie the last one minted", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: true });
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] });
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        const streamedOf = Effect.map(pokes, (all) => all.flatMap((poke) => poke.streamed ?? []));
+        yield* write(handler, "1", "one", 1);
+        yield* advanceUntil(streamedOf, (all) => all.length === 1);
+        yield* write(handler, "2", "two", 2);
+        const [one, two] = yield* advanceUntil(streamedOf, (all) => all.length === 2);
+        expect(defined(two).baseCookie).toBe(defined(one).response.cookie);
+        expect(titles(defined(two).response)).toEqual(["two"]);
+      })
+    )
+  );
+
+  it.effect("is off by default: the poke is contentless", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer();
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] });
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        yield* write(handler, "1", "plain");
+        const seen = yield* advanceUntil(pokes, Arr.isReadonlyArrayNonEmpty);
+        expect(seen.every((poke) => poke.streamed === undefined)).toBe(true);
+      })
+    )
+  );
+
+  it.effect("pokes instead when the patch is over maxOps", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: { maxOps: 1 } });
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] });
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        yield* handler.handlePush({
+          clientGroupId: writer,
+          mutations: ["1", "2"].map((id, index) => ({
+            clientId: "writer",
+            mutationId: MutationId.make(index + 1),
+            mutator: "todo/set",
+            args: { id, title: id },
+            createdAt: 0,
+          })),
+        });
+        const seen = yield* advanceUntil(pokes, Arr.isReadonlyArrayNonEmpty);
+        expect(seen.every((poke) => poke.streamed === undefined)).toBe(true);
+      })
+    )
+  );
+
+  it.effect("presents the credentials of the group's last pull to the resolver again", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler, resolved } = yield* makeServer({ streamPatches: true });
+        const credentials = Option.some(
+          Authorization.credentialsFromHeaders({ authorization: "Bearer reader" })
+        );
+        yield* handler.handlePull(
+          { clientGroupId: reader, subscriptions: [allTodos] },
+          { credentials }
+        );
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        yield* write(handler, "1", "seen");
+        yield* advanceUntil(pokes, (all) => all.some((poke) => poke.streamed !== undefined));
+        const calls = yield* Ref.get(resolved);
+        // The reader's pull, the writer's push, then the streamed pull.
+        expect(calls.at(-1)).toEqual(Option.some("Bearer reader"));
+      })
+    )
+  );
+
+  it.effect("pokes a group nobody is listening to, and streams nothing for it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: true });
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] });
+        yield* write(handler, "1", "unheard");
+        yield* TestClock.adjust(Duration.millis(5));
+        // The hub replays the latest poke to a late subscriber: a contentless one.
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        const seen = yield* advanceUntil(pokes, Arr.isReadonlyArrayNonEmpty);
+        expect(seen.every((poke) => poke.streamed === undefined)).toBe(true);
+      })
+    )
+  );
+
+  it.effect("a client pull removes the cookies streamed since, but the one it presents", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler, cvrs } = yield* makeServer({ streamPatches: true });
+        const first = yield* handler.handlePull({
+          clientGroupId: reader,
+          subscriptions: [allTodos],
+        });
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        const streamedOf = Effect.map(pokes, (all) => all.flatMap((poke) => poke.streamed ?? []));
+        yield* write(handler, "1", "one", 1);
+        yield* advanceUntil(streamedOf, (all) => all.length === 1);
+        yield* write(handler, "2", "two", 2);
+        const [one, two] = yield* advanceUntil(streamedOf, (all) => all.length === 2);
+        // The client applied the first streamed patch only, and pulls from it.
+        const pulled = yield* handler.handlePull({
+          clientGroupId: reader,
+          cookie: defined(one).response.cookie,
+          subscriptions: [allTodos],
+        });
+        expect(titles(pulled)).toEqual(["two"]);
+        const kept = yield* Effect.orDie(
+          Effect.forEach(
+            [first.cookie, defined(one).response.cookie, defined(two).response.cookie],
+            (cookie) => Effect.map(cvrs.get(cookie), (cvr) => cvr !== undefined),
+            { concurrency: 1 }
+          )
+        );
+        expect(kept).toEqual([false, true, false]);
+      })
+    )
+  );
+});
+
+/** A client transport over `handler` that counts the pulls it carries. */
+const countingTransport = Effect.fnUntraced(function* (
+  handler: Transport.ServerHandler,
+  clientGroupId: ClientGroupId
+) {
+  const inner = yield* Transport.makeInMemory(handler, clientGroupId);
+  const pulls = yield* Ref.make(0);
+  const transport: ClientTransport = {
+    ...inner,
+    pull: (request) => Ref.update(pulls, (n) => n + 1).pipe(Effect.andThen(inner.pull(request))),
+  };
+  return { transport, pulls: Ref.get(pulls) };
+});
+
+const makeEngine = Effect.fnUntraced(function* (
+  transport: ClientTransport,
+  clientGroupId: ClientGroupId
+) {
+  const store = yield* ClientStoreModule.makeMemory;
+  const engine = yield* ClientEngineModule.make({
+    clientId: `client-${clientGroupId}`,
+    clientGroupId,
+    mutators,
+  }).pipe(
+    Effect.provideService(ClientStore, store),
+    Effect.provideService(ClientTransport, transport)
+  );
+  return { engine, store };
+});
+
+const confirmedTitles = (store: ClientStoreModule.ClientStore) =>
+  Effect.map(Effect.orDie(store.listRows("todos")), (rows) =>
+    rows.map((row) => titleOf(row.value))
+  );
+
+describe("streamed patches: the engine", () => {
+  it.effect("applies a streamed patch without pulling", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: true });
+        const { transport, pulls } = yield* countingTransport(handler, reader);
+        const { engine, store } = yield* makeEngine(transport, reader);
+        yield* engine.subscribe(allTodos);
+        yield* engine.runSync;
+        // The connect pull, and the one the poke stream's first poke may start.
+        const settled = yield* advanceUntil(pulls, (n) => n > 0);
+        yield* TestClock.adjust(Duration.millis(10));
+        const before = yield* pulls;
+        expect(before).toBeGreaterThanOrEqual(settled);
+
+        yield* write(handler, "1", "pushed down");
+        yield* advanceUntil(confirmedTitles(store), (all) => all.includes("pushed down"));
+        expect(yield* pulls).toBe(before);
+      })
+    )
+  );
+
+  it.effect("drops a streamed patch from another cookie and pulls instead", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer();
+        const inner = yield* Transport.makeInMemory(handler, reader);
+        const pokes = yield* Queue.unbounded<Poke>();
+        const pulls = yield* Ref.make(0);
+        const transport: ClientTransport = {
+          ...inner,
+          pull: (request) =>
+            Ref.update(pulls, (n) => n + 1).pipe(Effect.andThen(inner.pull(request))),
+          pokes: Stream.fromQueue(pokes),
+        };
+        const { engine, store } = yield* makeEngine(transport, reader);
+        yield* engine.subscribe(allTodos);
+        yield* engine.pull;
+        yield* engine.runSync;
+        yield* TestClock.adjust(Duration.millis(10));
+        yield* write(handler, "1", "real");
+        const before = yield* Ref.get(pulls);
+        // A patch from a cookie the replica does not hold, claiming a row the server lacks.
+        yield* Queue.offer(pokes, {
+          streamed: {
+            baseCookie: "not-mine",
+            response: {
+              cookie: "forged",
+              patch: [
+                {
+                  _tag: "Put",
+                  collection: "todos",
+                  id: RowId.make("9"),
+                  version: 1,
+                  value: { id: "9", title: "forged" },
+                },
+              ],
+              lastMutationIds: {},
+            },
+          },
+        });
+        const seen = yield* advanceUntil(confirmedTitles(store), (all) => all.includes("real"));
+        expect(seen).toEqual(["real"]);
+        expect(yield* Ref.get(pulls)).toBeGreaterThan(before);
+      })
+    )
+  );
+
+  it.effect("drops a streamed patch once its subscriptions changed, and pulls the new ones", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: true });
+        const { transport, pulls } = yield* countingTransport(handler, reader);
+        const { engine, store } = yield* makeEngine(transport, reader);
+        yield* engine.subscribe(allTodos);
+        yield* engine.runSync;
+        yield* advanceUntil(pulls, (n) => n > 0);
+        yield* TestClock.adjust(Duration.millis(10));
+        // A subscription the server has not seen yet: the streamed pull replays the old ones.
+        yield* engine.subscribe(Subset.make({ collection: "todos", limit: 5 }));
+        const before = yield* pulls;
+        yield* write(handler, "1", "after the change");
+        yield* advanceUntil(confirmedTitles(store), (all) => all.includes("after the change"));
+        expect(yield* pulls).toBeGreaterThan(before);
+      })
+    )
+  );
+});
+
+describe("streamed patches: the wire", () => {
+  it.effect("a streamed patch crosses the RPC carrier's poke stream intact", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: true });
+        const rpc = yield* Layer.build(
+          RpcTransport.layerHandlers.pipe(
+            Layer.provide(Layer.succeed(Transport.ServerHandler)(handler))
+          )
+        );
+        const client = yield* RpcTest.makeClient(RpcTransport.SyncRpcs).pipe(
+          Effect.provideContext(rpc)
+        );
+        const transport = RpcTransport.fromRpcClient(client, { clientGroupId: reader });
+        const first = yield* transport.pull({ clientGroupId: reader, subscriptions: [allTodos] });
+        const seen = yield* Ref.make<ReadonlyArray<Poke>>([]);
+        yield* Effect.forkScoped(
+          Stream.runForEach(transport.pokes, (poke) => Ref.update(seen, (all) => [...all, poke]))
+        );
+        yield* TestClock.adjust(Duration.millis(1));
+        yield* write(handler, "1", "over rpc");
+        const pokes = yield* advanceUntil(Ref.get(seen), (all) =>
+          all.some((poke) => poke.streamed !== undefined)
+        );
+        const streamed = defined(pokes.find((poke) => poke.streamed !== undefined)?.streamed);
+        expect(streamed.baseCookie).toBe(first.cookie);
+        expect(titles(streamed.response)).toEqual(["over rpc"]);
+      })
+    )
+  );
+
+  it("an older client decodes a poke carrying one as a contentless poke", () => {
+    const OldPoke = Schema.Struct({ reason: Schema.optional(Schema.String) });
+    const encoded = Schema.encodeSync(Poke)({
+      streamed: { baseCookie: "c1", response: { cookie: "c2", patch: [], lastMutationIds: {} } },
+    });
+    expect(Schema.decodeSync(OldPoke)(encoded)).toEqual({});
+  });
+});

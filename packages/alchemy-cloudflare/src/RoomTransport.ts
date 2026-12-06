@@ -4,7 +4,8 @@
  * The browser-side `ClientTransport` for the room topology: push, pull,
  * and fallthrough reads travel as stateless HTTP POSTs (any room instance
  * can answer one, a freshly constructed one included), while a single
- * WebSocket carries the room's contentless poke frames. `status` follows
+ * WebSocket carries the room's poke frames, which may carry a streamed patch
+ * when the socket names its client group. `status` follows
  * the HTTP tier, so a socket that can't open (a blocked upgrade, header
  * auth) never stalls sync: a socket outage only delays pokes. The socket
  * reconnects with backoff, pings the room to notice a half-open connection,
@@ -36,7 +37,7 @@ import {
 } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
 import { post, requestTimeout } from "./internal/JsonPost.js";
-import { pingFrame, pongFrame, routes } from "./RoomProtocol.js";
+import { clientGroupParam, pingFrame, pokeOfFrame, pongFrame, routes } from "./RoomProtocol.js";
 
 /** Options for {@link make}. */
 export interface MakeOptions {
@@ -47,6 +48,14 @@ export interface MakeOptions {
    * poke socket, which a browser can't send headers on: the socket authenticates by cookie only.
    */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The client group the engine syncs as. The poke socket names it, so the
+   * room sends this group's own pokes, each carrying the pull the room ran for
+   * the group (a streamed patch) when it can, and the engine skips that pull.
+   * Without it, every frame is a contentless poke, as from a room built before
+   * streamed patches.
+   */
+  readonly clientGroupId?: Protocol.ClientGroupId;
   /**
    * Socket reconnect backoff cap in milliseconds, for the default
    * {@link reconnect} schedule. Default 10_000. Ignored when `reconnect` is set.
@@ -109,8 +118,13 @@ export interface RoomClientTransport extends Transport.ClientTransport {
 /** The poke each socket open and each subscription emits: a pull catches up what was missed. */
 const connectPoke: Protocol.Poke = { reason: "connect" };
 
-/** What one socket run emits: that it opened (restarting the backoff), or a poke. */
-type SocketEvent = "opened" | "poke";
+/**
+ * What one socket run emits: that it opened (`None`, restarting the backoff),
+ * or a poke.
+ */
+type SocketEvent = Option.Option<Protocol.Poke>;
+
+const opened: SocketEvent = Option.none();
 
 const pingTimeoutError = new Socket.SocketError({
   reason: new Socket.SocketReadError({ cause: "no frame within the ping timeout" }),
@@ -166,7 +180,11 @@ export const make = (options: MakeOptions): RoomClientTransport => {
     label: "room",
     timeout: requestTimeout(options.requestTimeout),
   };
-  const socketUrl = `${options.url.replace(/^http/, "ws")}${routes.socket}`;
+  const socketBase = `${options.url.replace(/^http/, "ws")}${routes.socket}`;
+  const socketUrl =
+    options.clientGroupId === undefined
+      ? socketBase
+      : `${socketBase}?${new URLSearchParams({ [clientGroupParam]: options.clientGroupId }).toString()}`;
   const reconnect =
     options.reconnect ??
     defaultReconnect(Duration.millis(options.maxReconnectDelayMillis ?? 10_000));
@@ -245,11 +263,13 @@ export const make = (options: MakeOptions): RoomClientTransport => {
         )
       );
       return Stream.concat(
-        Stream.succeed<SocketEvent>("opened"),
+        Stream.succeed(opened),
         frames.pipe(
           // A pong is liveness, not a poke.
           Stream.filter((frame) => frame !== pongFrame),
-          Stream.as<SocketEvent>("poke")
+          Stream.map((frame): SocketEvent =>
+            Option.some(P.isString(frame) ? pokeOfFrame(frame) : {})
+          )
         )
       );
     })
@@ -257,7 +277,7 @@ export const make = (options: MakeOptions): RoomClientTransport => {
 
   const socketPokes = connection.pipe(
     Stream.retry(reconnect),
-    Stream.map((event): Protocol.Poke => (event === "opened" ? connectPoke : {})),
+    Stream.map((event): Protocol.Poke => Option.getOrElse(event, () => connectPoke)),
     Stream.tapError(() => setSocketStatus("disconnected")),
     Stream.mapError((cause) => new TransportError({ message: "room poke socket failed", cause }))
   );

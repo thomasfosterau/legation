@@ -4,14 +4,18 @@
  * The room's wire format, chosen so that eviction loses nothing: requests
  * (push/pull/read) travel as stateless HTTP POST JSON — a fresh instance
  * answers them as well as the one it replaced — while the WebSocket carries
- * exactly one thing: contentless **poke** frames. No server-side session
- * state survives eviction, so none is kept.
+ * exactly one thing: **poke** frames. A socket opened for one client group
+ * (`?clientGroupId=`) may get a poke carrying a streamed patch, the pull the
+ * room ran for that group; any other gets contentless ones. A streamed patch
+ * is an optimization a pull recovers, so eviction still loses nothing.
  *
  * Shard ↔ room traffic is not on this wire: it is typed RPC on the Durable
  * Object stubs (`FanoutShard.ShardObject`, `Room.RoomObject`).
  */
 
 import type * as Effect from "effect/Effect";
+import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { ProtocolError } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
@@ -45,13 +49,71 @@ export const routeOf = (pathname: string): Route | undefined => {
   return isRoute(route) ? route : undefined;
 };
 
-/** The single frame a room socket ever sends. */
-export interface PokeFrame {
-  readonly type: "poke";
-}
+/**
+ * The query parameter a poke socket names its client group with. A socket
+ * that names one gets that group's pokes, streamed patches included; one that
+ * names none gets a contentless poke on every write the room fans out.
+ */
+export const clientGroupParam = "clientGroupId";
 
-/** The single poke frame a room socket sends, as a value to serialize. */
+/**
+ * The frame a room socket sends: a poke, carrying the pull the room ran for
+ * the socket's client group when it streams patches. Additive (ADR-0018): a
+ * client that reads every frame as a contentless poke still pulls.
+ */
+export const PokeFrame = Schema.Struct({
+  type: Schema.Literal("poke"),
+  streamed: Schema.optional(Protocol.StreamedPatch),
+});
+
+/** The type {@link PokeFrame} decodes to. */
+export type PokeFrame = typeof PokeFrame.Type;
+
+/** The contentless poke frame, as a value to serialize. */
 export const pokeFrame: PokeFrame = { type: "poke" };
+
+/** The frame that carries `poke`: its streamed patch, if it has one. */
+export const pokeFrameOf = (poke: Protocol.Poke): PokeFrame =>
+  poke.streamed === undefined ? pokeFrame : { type: "poke", streamed: poke.streamed };
+
+const PokeFrameJson = Schema.fromJsonString(PokeFrame);
+const encodeFrame = Schema.encodeSync(PokeFrameJson);
+const decodeFrame = Schema.decodeOption(PokeFrameJson);
+
+/** Encode a poke frame as the socket's JSON text. */
+export const encodePokeFrame = (frame: PokeFrame): string => encodeFrame(frame);
+
+/**
+ * The poke a socket frame carries. A frame that is not a {@link PokeFrame}
+ * (a newer room's, say) is still a poke: a contentless one.
+ */
+export const pokeOfFrame = (text: string): Protocol.Poke =>
+  Option.match(decodeFrame(text), {
+    onNone: () => ({}),
+    onSome: (frame) => (frame.streamed === undefined ? {} : { streamed: frame.streamed }),
+  });
+
+/** The prefix of a hibernation tag naming a socket's client group. */
+const groupTagPrefix = "group:";
+
+/** Cloudflare's longest hibernation tag. */
+const maxTagLength = 256;
+
+/**
+ * The hibernation tag for a socket serving `clientGroupId`: none when the id
+ * is too long for a tag, and the socket is then served as an untagged one.
+ */
+export const groupTag = (clientGroupId: string): Option.Option<string> =>
+  Option.liftPredicate(
+    `${groupTagPrefix}${clientGroupId}`,
+    (tag) => clientGroupId !== "" && tag.length <= maxTagLength
+  );
+
+/** The client group a socket's hibernation tags name, if any. */
+export const groupOfTags = (tags: ReadonlyArray<string>): Option.Option<Protocol.ClientGroupId> =>
+  Arr.findFirst(tags, (tag) => tag.startsWith(groupTagPrefix)).pipe(
+    Option.map((tag) => Protocol.ClientGroupId.make(tag.slice(groupTagPrefix.length)))
+  );
 
 /**
  * The liveness frame a client writes on the poke socket. The room registers it

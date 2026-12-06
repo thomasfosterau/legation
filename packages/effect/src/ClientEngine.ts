@@ -79,6 +79,7 @@ import type {
   PullResponse,
   PushResponse,
   ReadResponse,
+  StreamedPatch,
 } from "./Protocol.js";
 import * as Query from "./Query.js";
 import * as RowChange from "./RowChange.js";
@@ -387,6 +388,14 @@ const activityOf = (
     ),
     Match.orElse((other): ActivityLog.Input => other)
   );
+
+// What a pull asked for, as a key: a streamed patch is the server's replay of
+// the client's last pull, so it is applied only while the client still asks
+// for the same subscriptions.
+const pulledWith = (
+  subsets: ReadonlyArray<Subset.Subset>,
+  named: ReadonlyArray<NamedSubscription>
+): string => Hash.canonicalJson({ subsets: subsets.map(Subset.hash), named });
 
 /** The client every mutation belongs to, or `undefined` when there are none or several. */
 const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined => {
@@ -3050,6 +3059,9 @@ export const make: (
   const pullLock = yield* Semaphore.make(1);
   const pullsStarted = yield* Ref.make(0);
   const pullsApplied = yield* Ref.make(0);
+  // What the last applied pull asked for (`pulledWith`), which a streamed patch
+  // must match.
+  const lastPulledWith = yield* Ref.make(Option.none<string>());
   // `pullsApplied` moves to this pull's number as soon as its rows are applied, before
   // `PullCompleted` is published, so an observer of that event reads the new count.
   const pullOnce = (number: number) =>
@@ -3081,6 +3093,18 @@ export const make: (
         }),
         ...Defined.fields({ schemaVersion: options.schemaVersion }),
       });
+      yield* settlePull(response, subsets, Ref.set(pullsApplied, number));
+      yield* Ref.set(lastPulledWith, Option.some(pulledWith(subsets, namedSubscriptions)));
+    });
+
+  // Apply a pull's response: the rows, the totals, the metrics and
+  // `PullCompleted`. `applied` runs once the rows are in, before the event.
+  const settlePull = (
+    response: PullResponse,
+    subsets: ReadonlyArray<Subset.Subset>,
+    applied: Effect.Effect<void>
+  ) =>
+    Effect.gen(function* () {
       // The pushed mutations parked until a pull reports them: the ones this
       // pull covers are what it confirmed, for the activity log.
       const parked = activity.enabled ? yield* Ref.get(unpulled) : [];
@@ -3098,7 +3122,7 @@ export const make: (
             })
           : []
       );
-      yield* Ref.set(pullsApplied, number);
+      yield* applied;
       yield* Metric.update(Telemetry.pullsTotal, 1);
       yield* Metric.update(Telemetry.pullPatchOps, response.patch.length);
       const mine = yield* currentClientId;
@@ -3128,6 +3152,49 @@ export const make: (
       })
     );
   }).pipe(Telemetry.withTriggerSpan(Telemetry.span.clientPull));
+
+  // A streamed patch (`Poke.streamed`): the pull the server ran for this group.
+  // It is applied as the answer to a pull, under the pull lock, only when the
+  // replica's cookie is the one it was diffed from and the subscriptions are
+  // the ones the last pull sent; the lock orders it with pulls, so a pull that
+  // lands first moves the cookie and this one is dropped. It does not count as
+  // a pull a caller waited for (`pullsApplied`): it may predate the caller.
+  // Returns whether it was applied; a store failure returns false, and the
+  // caller pulls instead.
+  const applyStreamed = (streamed: StreamedPatch): Effect.Effect<boolean> =>
+    Semaphore.withPermit(
+      pullLock,
+      Effect.gen(function* () {
+        const cookie = yield* store.getCookie;
+        const subsets = yield* Ref.get(subscriptions);
+        const named = yield* Ref.get(namedSubs);
+        const asked = pulledWith(
+          subsets,
+          named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
+        );
+        if (
+          cookie !== streamed.baseCookie ||
+          !Option.contains(yield* Ref.get(lastPulledWith), asked)
+        ) {
+          return false;
+        }
+        const started = yield* emitEngineEventSeq({ _tag: "PullStarted" });
+        yield* settlePull(streamed.response, subsets, Effect.void).pipe(
+          ActivityLog.causedBy(started)
+        );
+        return true;
+      })
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logDebug(
+          "ClientEngine: a streamed patch failed to apply; pulling instead",
+          error
+        ).pipe(Effect.as(false))
+      ),
+      Effect.tap((applied) =>
+        Metric.update(Telemetry.streamedPatchesReceived(applied ? "applied" : "dropped"), 1)
+      )
+    );
 
   const totalOf: ClientEngine["totalOf"] = (subset) =>
     Effect.map(
@@ -3421,6 +3488,7 @@ export const make: (
                   receivedAt,
                   trigger: Telemetry.triggerOfPoke(poke),
                   cause,
+                  streamed: poke.streamed,
                 }))
               )
             )
@@ -3432,8 +3500,14 @@ export const make: (
           // Nothing is forked per poke.
           Stream.buffer({ capacity: 1, strategy: "sliding" })
         ),
-        ({ receivedAt, trigger, cause }) =>
-          attemptPull.pipe(
+        ({ receivedAt, trigger, cause, streamed }) =>
+          // A streamed patch saves the pull when it applies; otherwise it is a poke.
+          (streamed === undefined
+            ? attemptPull
+            : Effect.flatMap(applyStreamed(streamed), (applied) =>
+                applied ? Effect.void : attemptPull
+              )
+          ).pipe(
             Telemetry.withTrigger(trigger),
             ActivityLog.causedBy(cause),
             Effect.andThen(Clock.currentTimeMillis),
