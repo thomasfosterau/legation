@@ -5,7 +5,6 @@
 The main branch is `trunk`. Branch off `trunk`, open a pull request into `trunk`, and squash-merge with a conventional prefix (`feat:`, `fix:`, `docs:`, `chore:`).
 
 - **Open a draft PR early**, so others can see the work is taken.
-- **One PR per change**, even a large one spanning many commits.
 - **Rebase, don't merge**: rebase onto `origin/trunk`; never merge `trunk` into your branch (GitHub's Update-branch button merges).
 - **File issues** for bugs or improvements outside your change instead of fixing them in passing or leaving a TODO. Keep issue bodies evergreen: edit the body as the problem and the chosen solution become clear.
 - **Dependabot** keeps dependencies current (see [Dependencies](#dependencies)).
