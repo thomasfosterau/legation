@@ -393,9 +393,24 @@ export interface ClientStore {
 
   // Sync bookkeeping
   readonly getCookie: Effect.Effect<string | undefined, StoreError>;
-  readonly setCookie: (cookie: string) => Effect.Effect<void, StoreError>;
   /**
-   * Forget the pull cookie, so the next pull is a full reset (`Cvr` sends
+   * Write the pull cookie, with the windows the pull it came from sent (by `Subset.hash`; none when
+   * omitted). They replace the windows held, so the windows always belong to the stored cookie.
+   */
+  readonly setCookie: (
+    cookie: string,
+    windows?: ReadonlyArray<string>
+  ) => Effect.Effect<void, StoreError>;
+  /**
+   * The windows (by `Subset.hash`) that the pull the stored cookie came from sent, so a restarted
+   * engine counts each as pulled as of that cookie (ADR-0029 amendment). Written with the
+   * cookie; cleared with it, with the rows and by a patch's `Clear`. Empty when none are stored, or
+   * when the stored ones were written beside another cookie (a cookie an older engine wrote).
+   * Optional: an engine over a store without it starts with nothing pulled.
+   */
+  readonly getPulledWindows?: Effect.Effect<ReadonlyArray<string>, StoreError> | undefined;
+  /**
+   * Forget the pull cookie and its windows, so the next pull is a full reset (`Cvr` sends
    * `Clear` + full puts for an absent cookie). Part of dropping a replica on
    * an identity change — a cookie kept past its rows would ask the server for
    * a *diff* against rows this client no longer has.
@@ -538,6 +553,11 @@ export interface PullRelease {
    */
   readonly cookie?: string | undefined;
   /**
+   * The windows the pull sent (by `Subset.hash`), written with its cookie. With a cookie and without
+   * windows (a record an older engine wrote), the stored windows are cleared.
+   */
+  readonly windows?: ReadonlyArray<string> | undefined;
+  /**
    * The pull's patch, re-applied when the release finishes. Empty for a release
    * that carries no rows.
    */
@@ -565,6 +585,10 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
   const counters = yield* Ref.make(new Map<string, number>());
   const sentUpTo = yield* Ref.make(HashMap.empty<string, number>());
   const cookie = yield* Ref.make(Option.none<string>());
+  // The windows the stored cookie's pull sent; always written and cleared with `cookie`.
+  const pulledWindows = yield* Ref.make<ReadonlyArray<string>>([]);
+  const writeCookie = (value: string, windows: ReadonlyArray<string> | undefined) =>
+    Ref.set(cookie, Option.some(value)).pipe(Effect.andThen(Ref.set(pulledWindows, windows ?? [])));
   const identity = yield* Ref.make(Option.none<Identity.Fingerprint>());
   const quarantine = yield* Ref.make(new Map<Identity.Fingerprint, ReadonlyArray<Mutation>>());
   // The acknowledged-but-unpulled tail, oldest first.
@@ -631,7 +655,8 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
     if (Option.isSome(outstandingRelease)) {
       const pending = outstandingRelease.value;
       yield* Ref.update(rows, (map) => applyOpsTo(map, pending.patch));
-      if (pending.cookie !== undefined) yield* Ref.set(cookie, Option.some(pending.cookie));
+      if (pending.patch.some(isClear)) yield* Ref.set(pulledWindows, []);
+      if (pending.cookie !== undefined) yield* writeCookie(pending.cookie, pending.windows);
       const covered = (m: Mutation) => coveredBy(pending.lastMutationIds, m);
       yield* raiseCountersTo((yield* Ref.get(journal)).filter(covered));
       yield* Ref.update(journal, (entries) => entries.filter((m) => !covered(m)));
@@ -672,7 +697,8 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
             (m) => !coveredBy(release.lastMutationIds, m)
           );
           yield* Ref.set(rows, nextRows);
-          if (release.cookie !== undefined) yield* Ref.set(cookie, Option.some(release.cookie));
+          if (release.patch.some(isClear)) yield* Ref.set(pulledWindows, []);
+          if (release.cookie !== undefined) yield* writeCookie(release.cookie, release.windows);
           yield* Ref.set(counters, nextCounters);
           yield* Ref.set(journal, nextJournal);
           yield* Ref.set(tail, nextTail);
@@ -742,8 +768,19 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
         )
       ),
     // An outstanding release is finished first, so its patch cannot land over the cleared rows.
-    clearRows: locked(finishInner().pipe(Effect.andThen(Ref.set(rows, new Map())))),
-    applyRowOps: (ops) => locked(Ref.update(rows, (map) => applyOpsTo(map, ops))),
+    // The windows go with the rows: they name rows the store no longer holds.
+    clearRows: locked(
+      finishInner().pipe(
+        Effect.andThen(Ref.set(rows, new Map())),
+        Effect.andThen(Ref.set(pulledWindows, []))
+      )
+    ),
+    applyRowOps: (ops) =>
+      locked(
+        Ref.update(rows, (map) => applyOpsTo(map, ops)).pipe(
+          Effect.andThen(ops.some(isClear) ? Ref.set(pulledWindows, []) : Effect.void)
+        )
+      ),
 
     // Refused for an id the tail holds (see `ClientStore.appendMutation`), as the key-value store refuses it.
     appendMutation: (mutation) =>
@@ -902,8 +939,11 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
 
     getCookie: Ref.get(cookie).pipe(Effect.map(Option.getOrUndefined)),
     // Locked so every writer of the snapshot's state takes the lock and the snapshot rule holds without case analysis.
-    setCookie: (value) => locked(Ref.set(cookie, Option.some(value))),
-    clearCookie: locked(Ref.set(cookie, Option.none())),
+    setCookie: (value, windows) => locked(writeCookie(value, windows)),
+    getPulledWindows: Ref.get(pulledWindows),
+    clearCookie: locked(
+      Ref.set(cookie, Option.none()).pipe(Effect.andThen(Ref.set(pulledWindows, [])))
+    ),
 
     getIdentity: Ref.get(identity).pipe(Effect.map(Option.getOrUndefined)),
     setIdentity: (fingerprint) => Ref.set(identity, Option.some(fingerprint)),
@@ -1008,6 +1048,7 @@ const sealed = (cause: StoreError): ClientStore => {
     clearUnpulled: refuse(),
     getCookie: refuse(),
     setCookie: () => refuse(),
+    getPulledWindows: refuse(),
     clearCookie: refuse(),
     getIdentity: refuse(),
     setIdentity: () => refuse(),
@@ -1137,6 +1178,8 @@ const UNPULLED_INDEX_KEY = "unpulledIndex";
  * watermark, cookie and patch, so an open can finish it.
  */
 const RELEASE_KEY = "releaseIntent";
+/** The windows the stored cookie's pull sent, beside that cookie (`ClientStore.getPulledWindows`). */
+const PULLED_WINDOWS_KEY = "pulledWindows";
 
 /** Per-row / per-mutation key builders (layout 2 and 3; the row id index is `RowIndex`'s). */
 const rowKey = (collection: string, id: string) => `row/${collection}/${id}`;
@@ -1174,8 +1217,16 @@ const ReleaseIntentFromJson = Schema.fromJsonString(
   Schema.Struct({
     lastMutationIds: LastMutationIds,
     cookie: Schema.optional(Schema.String),
+    windows: Schema.optional(Schema.Array(Schema.String)),
     patch: Schema.Array(PatchOp),
   })
+);
+/**
+ * The windows a pull sent, with the cookie it returned: read back only while that cookie is the one
+ * stored, so a cookie written without them (by an engine that predates them) disowns them.
+ */
+const PulledWindowsFromJson = Schema.fromJsonString(
+  Schema.Struct({ cookie: Schema.String, windows: Schema.Array(Schema.String) })
 );
 /**
  * The write-ahead record of an in-progress compaction: everything
@@ -1421,6 +1472,8 @@ const clearRowsWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
     { concurrency: 1, discard: true }
   );
   yield* io.put("collections", []);
+  // The windows go with the rows: they name rows the store no longer holds.
+  yield* io.drop(PULLED_WINDOWS_KEY);
 });
 
 // One collection's grouped changes: each row value written or removed, then the row index updated
@@ -1520,7 +1573,8 @@ const migrateWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
  * plus at most one small index bucket — never the whole collection or journal,
  * however large it grows — and `acknowledge` drops acked bodies
  * without rewriting the survivors. `collections`, `counters`, and `cookie`
- * carry over unchanged. A store opened at an earlier layout is migrated forward
+ * carry over unchanged, and `pulledWindows` (the windows the cookie's pull sent, stamped with that
+ * cookie) is an addition an older engine ignores. A store opened at an earlier layout is migrated forward
  * once, transparently.
  *
  * Read-modify-write operations are serialized through a semaphore, which
@@ -1597,6 +1651,29 @@ export const makeKeyValue: (
           readPrefix(namespace + prefix).pipe(
             Effect.map((entries) => readerOver(unprefixed(entries, namespace)))
           );
+  // The cookie, then the windows its pull sent, stamped with it. A crash between the two leaves
+  // windows stamped with another cookie, which `getPulledWindows` disowns.
+  const writeCookie = Effect.fnUntraced(function* (
+    cookie: string,
+    windows: ReadonlyArray<string> | undefined
+  ) {
+    yield* store
+      .set("cookie", cookie)
+      .pipe(Effect.mapError(storeError(`Failed to write "cookie"`)));
+    if (windows === undefined || Arr.isReadonlyArrayEmpty(windows)) {
+      yield* remove(PULLED_WINDOWS_KEY);
+    } else {
+      yield* writeJson(PULLED_WINDOWS_KEY, { cookie, windows });
+    }
+  });
+  const pulledWindowsOf = Effect.fnUntraced(function* () {
+    const stamped = yield* readDecoded(PULLED_WINDOWS_KEY, PulledWindowsFromJson);
+    if (stamped === undefined) return [];
+    const cookie = yield* store
+      .get("cookie")
+      .pipe(Effect.mapError(storeError(`Failed to read "cookie"`)));
+    return stamped.cookie === cookie ? stamped.windows : [];
+  });
 
   // The store's own keys, one write at a time.
   const direct: RowIndex.KeyIo = { read: readDecoded, put: writeJson, drop: remove };
@@ -2038,11 +2115,7 @@ export const makeKeyValue: (
     release: PullRelease
   ): Effect.fn.Return<void, StoreError> {
     yield* applyRowOpsInner(release.patch);
-    if (release.cookie !== undefined) {
-      yield* store
-        .set("cookie", release.cookie)
-        .pipe(Effect.mapError(storeError(`Failed to write "cookie"`)));
-    }
+    if (release.cookie !== undefined) yield* writeCookie(release.cookie, release.windows);
     yield* trimJournal((entry) => coveredBy(release.lastMutationIds, entry));
     yield* releaseUnpulledInner(release.lastMutationIds);
   });
@@ -2242,7 +2315,12 @@ export const makeKeyValue: (
                 yield* settleCompaction;
                 const b = stageBatch();
                 yield* stagedRows(b, release.patch);
-                if (release.cookie !== undefined) b.putRaw("cookie", release.cookie);
+                if (release.cookie !== undefined) {
+                  b.putRaw("cookie", release.cookie);
+                  const windows = release.windows ?? [];
+                  if (Arr.isReadonlyArrayEmpty(windows)) b.drop(PULLED_WINDOWS_KEY);
+                  else b.putJson(PULLED_WINDOWS_KEY, { cookie: release.cookie, windows });
+                }
                 yield* stagedTrimJournal(b, (entry) => coveredBy(release.lastMutationIds, entry));
                 yield* stagedReleaseTail(b, release.lastMutationIds);
                 yield* commitStaged(atomic, b);
@@ -2548,11 +2626,9 @@ export const makeKeyValue: (
     getCookie: unsealed(
       store.get("cookie").pipe(Effect.mapError(storeError(`Failed to read "cookie"`)))
     ),
-    setCookie: (value) =>
-      locked(
-        store.set("cookie", value).pipe(Effect.mapError(storeError(`Failed to write "cookie"`)))
-      ),
-    clearCookie: locked(remove("cookie")),
+    setCookie: (value, windows) => locked(writeCookie(value, windows)),
+    getPulledWindows: unsealed(pulledWindowsOf()),
+    clearCookie: locked(remove("cookie").pipe(Effect.andThen(remove(PULLED_WINDOWS_KEY)))),
 
     getIdentity: unsealed(
       store.get(IDENTITY_KEY).pipe(Effect.mapError(storeError(`Failed to read "${IDENTITY_KEY}"`)))

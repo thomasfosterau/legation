@@ -148,11 +148,12 @@ rewrites the whole per-collection id index (#923 chunks it).
 
 Linear persists `lastSyncId`, its sync groups and every partial index it has
 fetched, so after a restart it trusts the replica and renders at once.
-legation keeps the cookie and the rows but recomputes its pull marks from
-nothing (`PullMarks`), so until the first pull a restarted client answers
-reads as **partial** and the façade forwards covered requests, or answers 503
-offline. **Proposed:** persist the windows the last pull covered with the
-cookie (#924, a decision for Thomas).
+legation used to keep the cookie and the rows but recompute its pull marks
+from nothing (`PullMarks`), so until the first pull a restarted client
+answered reads as **partial** and the façade forwarded covered requests, or
+answered 503 offline. **Adopted (#924):** the store keeps the windows the last
+pull sent beside the cookie, and a restarted client counts them as pulled
+(ADR-0029 amendment).
 
 ### Scope changes fetch only the difference
 
