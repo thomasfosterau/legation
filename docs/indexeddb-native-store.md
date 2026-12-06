@@ -115,16 +115,31 @@ rebuild and `JSON.stringify` of the whole array on every pull.
 | In-memory sort of 50 000 rows by `name`, code point |     — |                        49 ms |                  — |
 
 Heap held by the three-field index: 15.8 MB, more than the rows themselves.
-Two things stand out and neither needs IndexedDB to fix:
+The table above is the index as first measured. It had two problems, neither
+needing IndexedDB, and both are now fixed:
 
-- `rebuild` is super-linear: five times the rows costs twenty times the
-  time, because `insertSorted` splices into a sorted array. Sorting once
-  after collecting would make it `O(n log n)`. At 50k rows the rebuild, not
-  the row load, dominates cold start (958 ms versus 228 ms).
-- The two-sided range is slower indexed than scanned. `plan` narrows each
-  conjunct separately (`qty < 995` yields a 49 750-id `Set`) and intersects.
-  Merging same-field bounds into one range would fix it. Both are
-  `CollectionIndex` internals, owned by L4, and noted here as findings only.
+- `rebuild` was super-linear: five times the rows cost twenty times the
+  time, because `insertSorted` spliced every row into a sorted array. It now
+  appends each field's sorted runs and sorts them once (`O(n log n)`);
+  incremental patches still use `insertSorted`.
+- The two-sided range was slower indexed than scanned. `plan` narrowed each
+  conjunct separately (`qty < 995` yielded a 49 750-id `Set`) and
+  intersected. It now merges range conjuncts on the same field into one
+  bounded scan, and checks a same-field `eq` literal against the range
+  instead of scanning it.
+
+The same bench before and after the fix, run back to back on one machine
+(a slower one than the table above; medians of 9 for the queries):
+
+| Operation                         | Before |   After |
+| --------------------------------- | -----: | ------: |
+| `rebuild`, 3 fields, 10 000 rows  |  85 ms |   48 ms |
+| `rebuild`, 3 fields, 50 000 rows  | 947 ms |  283 ms |
+| `qty >= 990 and qty < 995`, index | 5.3 ms | 0.17 ms |
+| `qty >= 990 and qty < 995`, scan  | 6.9 ms |  6.5 ms |
+
+Five times the rows now costs about six times the time, which is what
+`n log n` predicts (5.9×).
 
 ### C. `IndexedDbClientStore` (the KV layout) over fake-indexeddb, 10k rows
 
@@ -174,20 +189,20 @@ Derived from sections A and B. The thresholds are per collection unless
 stated. "Fails" means a cost a user notices on every pull or every cold
 start, not a correctness failure: the KV layout is correct at any size.
 
-| Trigger                               | Threshold                                                                                               | Basis                                                                                                                                            |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| T1. Id-index rewrite per pull         | Any collection whose id-index value exceeds **1 MB**, or whose 1-op pull exceeds **50 ms** of store CPU | A3: 429 KB and 16 ms at 50k short ids; 1.8 MB and 70 ms at 200k. Bytes ≈ rows × (id length + 3). 1 MB is about 115k short ids or 27k UUID ids.   |
-| T2. Cold start to first indexed query | `listRows` + `rebuild` exceeding **1 s** on desktop-class hardware                                      | A1 + B: 228 ms + 958 ms at 50k rows with three indexed fields. With the `rebuild` fix below the row load alone reaches 1 s at roughly 200k rows. |
-| T3. Replica heap                      | Rows plus indexes exceeding **100 MB** in the worker                                                    | A1 + B: 11 MB rows + 16 MB index at 50k rows and three fields, so about 27 MB per 50k rows; 100 MB is about 200k indexed rows.                   |
-| T4. Torn reads across a pull          | A consumer that must observe a pull's rows, the journal trim and the cookie as one snapshot             | Section 6. Not a size threshold; a correctness need that no amount of tuning of the KV layout can meet.                                          |
+| Trigger                               | Threshold                                                                                               | Basis                                                                                                                                                 |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1. Id-index rewrite per pull         | Any collection whose id-index value exceeds **1 MB**, or whose 1-op pull exceeds **50 ms** of store CPU | A3: 429 KB and 16 ms at 50k short ids; 1.8 MB and 70 ms at 200k. Bytes ≈ rows × (id length + 3). 1 MB is about 115k short ids or 27k UUID ids.        |
+| T2. Cold start to first indexed query | `listRows` + `rebuild` exceeding **1 s** on desktop-class hardware                                      | A1 + B: 228 ms + 958 ms at 50k rows with three indexed fields. With the `rebuild` fix (now made) the row load alone reaches 1 s at roughly 200k rows. |
+| T3. Replica heap                      | Rows plus indexes exceeding **100 MB** in the worker                                                    | A1 + B: 11 MB rows + 16 MB index at 50k rows and three fields, so about 27 MB per 50k rows; 100 MB is about 200k indexed rows.                        |
+| T4. Torn reads across a pull          | A consumer that must observe a pull's rows, the journal trim and the cookie as one snapshot             | Section 6. Not a size threshold; a correctness need that no amount of tuning of the KV layout can meet.                                               |
 
 Any one of T1–T4 being reached by a real app is the signal to build. Before
 that, two cheaper changes remove most of the measured pain without a second
-store implementation: sort-once `rebuild` in `CollectionIndex` (B), and
-chunking the id-index array in the KV layout (for example 1 024 ids per
+store implementation: sort-once `rebuild` in `CollectionIndex` (B, now
+done), and chunking the id-index array in the KV layout (for example 1 024 ids per
 `rowIndex/{collection}/{chunk}` key) so a pull rewrites one chunk, not the
-collection. Neither is in scope here; both are named so the trigger is not
-reached for want of a small fix.
+collection. The second is not in scope here; both are named so the trigger
+is not reached for want of a small fix.
 
 ## 4. Schema
 
@@ -352,8 +367,8 @@ Reasoning tied to the numbers and to the façade's needs:
 - **The KV layout does not fail at the sizes anything reaches.** At 50k rows
   a pull costs 15–31 ms of store CPU and rewrites 429 KB (A2), cold load is
   228 ms (A1) and the replica holds 27 MB (A1 + B). Those are noticeable but
-  not failures, and the largest of them, the 958 ms `rebuild`, is a
-  `CollectionIndex` algorithm issue with a one-line fix, not a storage issue.
+  not failures, and the largest of them, the 958 ms `rebuild`, was a
+  `CollectionIndex` algorithm issue (since fixed), not a storage issue.
 - **The example apps are three orders of magnitude below the thresholds.**
   The seeds are 56 rows (northwind), 23 (commerce), a handful (realworld,
   todo). The façade serves reads from the replica, and the replica is

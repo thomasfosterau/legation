@@ -184,6 +184,62 @@ describe("CollectionIndex", () => {
     expect([...defined(found).candidateIds].toSorted()).toEqual(["x", "y"]); // narrowed by `a` alone
     expect(defined(found).residual).toEqual(Predicate.eq("b", true)); // `b` isn't indexed here
   });
+
+  it("plan merges same-field ranges into one bounded scan", () => {
+    const index = CollectionIndex.empty(["qty"]);
+    CollectionIndex.rebuild(
+      index,
+      Array.from({ length: 20 }, (_, i) => row(`r${String(i).padStart(2, "0")}`, { qty: i }))
+    );
+    const candidates = (where: Predicate.Predicate) =>
+      [...defined(CollectionIndex.plan(index, where)).candidateIds].toSorted();
+    // Only the rows inside both bounds are ever collected, not each half-open side.
+    expect(
+      candidates(
+        Predicate.and(Predicate.gte("qty", 5), Predicate.lt("qty", 8), Predicate.gt("qty", 4))
+      )
+    ).toEqual(["r05", "r06", "r07"]);
+    // On a tie the strict bound wins, whichever order the conjuncts come in.
+    expect(
+      candidates(
+        Predicate.and(Predicate.lte("qty", 3), Predicate.lt("qty", 3), Predicate.gte("qty", 1))
+      )
+    ).toEqual(["r01", "r02"]);
+    expect(
+      candidates(
+        Predicate.and(Predicate.gte("qty", 1), Predicate.gt("qty", 1), Predicate.lt("qty", 4))
+      )
+    ).toEqual(["r02", "r03"]);
+    expect(
+      candidates(
+        Predicate.and(Predicate.lt("qty", 4), Predicate.lte("qty", 4), Predicate.gt("qty", 1))
+      )
+    ).toEqual(["r02", "r03"]);
+    // Crossed bounds are empty.
+    expect(candidates(Predicate.and(Predicate.gt("qty", 9), Predicate.lt("qty", 2)))).toEqual([]);
+    // Beside an `eq`, the range only checks the literal: its bucket, or nothing.
+    expect(candidates(Predicate.and(Predicate.eq("qty", 6), Predicate.gte("qty", 5)))).toEqual([
+      "r06",
+    ]);
+    expect(candidates(Predicate.and(Predicate.eq("qty", 6), Predicate.gt("qty", 6)))).toEqual([]);
+    expect(candidates(Predicate.and(Predicate.eq("qty", "6"), Predicate.gt("qty", 1)))).toEqual([]);
+  });
+
+  it("rebuild equals inserting the same rows one at a time, a repeated id keeping its last value", () => {
+    const rows = [
+      row("c", { n: 3, s: "b" }),
+      row("a", { n: 1, s: "😀" }),
+      row("b", { n: 1, s: "z" }),
+      row("d", { s: null }),
+      row("a", { n: 2, s: "a" }),
+      row("e", { n: "1", s: 4 }),
+    ];
+    const rebuilt = CollectionIndex.empty(["n", "s"]);
+    CollectionIndex.rebuild(rebuilt, rows);
+    const incremental = CollectionIndex.empty(["n", "s"]);
+    for (const { id, value } of rows) CollectionIndex.upsertRow(incremental, id, value);
+    expect(rebuilt).toEqual(incremental);
+  });
 });
 
 // ─── ClientEngine integration ────────────────────────────────────────────────

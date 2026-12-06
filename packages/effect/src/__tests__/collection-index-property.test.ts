@@ -176,6 +176,41 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
     });
   });
 
+  it(`rebuild equals one-at-a-time inserts, and two-sided ranges match, over ${TRIALS} trials`, () => {
+    const rng = mulberry32(SEED + 2);
+    const bound = (): Predicate.Literal => pick(rng, COMPARE_VALUES);
+    /** A conjunction biased to stack several ranges (and sometimes an `eq`) on one field. */
+    const rangeConjunction = (): Predicate.Predicate => {
+      const field = pick(rng, COMPARE_FIELDS);
+      const ranges = Array.from({ length: 2 + int(rng, 3) }, () =>
+        Predicate.compare(pick(rng, RANGE_OPS), field, bound())
+      );
+      const extra = chance(rng, 0.3) ? [Predicate.compare("eq", field, bound())] : [];
+      const other = chance(rng, 0.3) ? [randomConjunct(rng)] : [];
+      return Predicate.and(...ranges, ...extra, ...other);
+    };
+
+    Arr.forEach(Arr.range(1, TRIALS), () => {
+      const rows = makeRows(rng, ROWS_PER_TRIAL);
+      // Repeat some ids so the rebuild's last-value-wins is exercised too.
+      const withRepeats = [...rows, ...makeRows(rng, int(rng, 10))];
+      const rebuilt = CollectionIndex.empty(INDEXED_FIELDS);
+      CollectionIndex.rebuild(rebuilt, withRepeats);
+      const incremental = CollectionIndex.empty(INDEXED_FIELDS);
+      Arr.forEach(withRepeats, (r) => CollectionIndex.upsertRow(incremental, r.id, r.value));
+      expect(rebuilt).toEqual(incremental);
+
+      const latest = new Map(withRepeats.map((r) => [r.id, r]));
+      const where = rangeConjunction();
+      const expected = idsOf([...latest.values()].filter((r) => Predicate.test(where, r.value)));
+      const viaIndex = CollectionIndex.evaluate(rebuilt, latest, where);
+      expect({ where, ids: viaIndex === undefined ? expected : idsOf(viaIndex) }).toEqual({
+        where,
+        ids: expected,
+      });
+    });
+  });
+
   it("matches for absent/null fields and cross-type range comparisons specifically", () => {
     const rows: ReadonlyArray<TestRow> = [
       { id: RowId.make("absent"), value: { rank: 0 } }, // `a` entirely missing
