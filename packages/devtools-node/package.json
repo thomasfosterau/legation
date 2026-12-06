@@ -1,6 +1,6 @@
 {
   "name": "@thomasfosterau/legation-devtools-node",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The Legation devtools server for coding agents (MCP over loopback HTTP) and a Vite plugin that runs it beside vite dev",
   "keywords": [
     "devtools",
