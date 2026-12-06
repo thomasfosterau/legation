@@ -553,7 +553,8 @@ the derived REST handler (#422, #423).
    in the replica already. Windows are identified by their canonical form
    (collection, predicate, order, limit and cursor), not by the key order of
    their JSON, so a window a mirror decoded matches the one a read builds.
-4. **Nothing is persisted.** Marks are recomputed in memory. After a restart
+4. **Nothing is persisted** (_amended by #924, below: the windows the stored
+   cookie's pull sent are persisted with it_). Marks are recomputed in memory. After a restart
    every window starts unpulled, so a covered read is forwarded until one
    successful pull lands. Offline, no pull lands: the façade answers the `503`
    `offline` document of section 4 rather than replica data. A `Client` keeps
@@ -670,3 +671,36 @@ the memory, SQL and JSON:API backends, inside the pull's watermark-checked pass
 subscription carries the server's total beside rows that include the client's
 optimistic writes, until the next pull. An answer from an unwindowed
 subscription counts the replica, overlay included, as its rows do.
+
+## Amendment (#924): the stored cookie's pull counts as a pull after a restart
+
+**Context.** Item 4 of the #426 amendment kept nothing: after a restart every
+window started unpulled, although the replica, the cookie and the journal had
+all survived. So until the first pull applied, `Client.answer` called complete
+reads partial, and the façade forwarded covered reads, or answered them `503`
+offline, for rows the device held. Linear's client makes the opposite trade: it
+stores what its rows are complete for and trusts it on a local bootstrap.
+
+**Decision (owner decision, 2026-12-06).**
+
+1. **The store keeps, beside the cookie, the windows the pull that wrote it
+   sent** (their `Subset.hash`es, `ClientStore.getPulledWindows`), written in the
+   same step as the cookie: the same atomic batch, or the same release record.
+2. **A window first held before any pull has started is pulled when it is among
+   them** (`PullCounts.restored`). Its rows are in the replica as of the stored
+   cookie, as they would be between two pulls of a running engine, so a restart
+   adds no staleness a running client does not already have. This is item 1's
+   "a pull that started after it was made has applied", with the persisted
+   record standing for that pull. A window held once a pull has started is
+   marked as item 1 says: that pull need not send it, and its patch may drop
+   its rows.
+3. **The windows go wherever the cookie or the rows go**: `clearCookie` (an
+   identity reset), a `storeVersion` bust, `clearRows`, a patch's `Clear`, and a
+   cookie written without them (hydration). The key-value store stamps them with
+   their cookie and reads them back only while that cookie is the stored one, so
+   a cookie written by an engine that predates them disowns them.
+
+**Versioning.** `pulledWindows` is a new key in the key-value layout, and the
+release record gains an optional `windows`; no layout bump. An older engine
+ignores both. A store without the key (written before it) restores nothing,
+which is the behaviour before this amendment.

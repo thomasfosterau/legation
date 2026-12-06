@@ -18,9 +18,11 @@
  * (`Coverage.pulledFor`); an edge window the registration does not hold is
  * not pulled, so a root that is pulled alone never covers a relational read.
  *
- * Marks are recomputed on every construction, never persisted: after a
- * restart nothing is pulled and a covered read is forwarded until a pull
- * lands.
+ * Marks live in memory, but the store keeps beside its cookie the windows
+ * that cookie's pull sent (`PullCounts.restored`). After a restart, a window
+ * held before any pull starts is pulled at once when it is among them: its
+ * rows are in the replica as of that cookie, as they would be between two
+ * pulls of a running engine. Any other window waits for a pull, as above.
  */
 
 import * as Arr from "effect/Array";
@@ -43,6 +45,8 @@ interface Window {
    * one engine window, so one pull marks it for all of them (N1).
    */
   readonly since: number;
+  /** Whether the window was first held before any pull began, among the stored cookie's windows. */
+  readonly restored: boolean;
 }
 
 /** One registration: its root window, its holds, and how many holds it has on each window. */
@@ -84,7 +88,7 @@ const summarize = (state: State, key: string, applied: number): Coverage.Pulled 
   const found = HashMap.get(state.owners, key);
   if (Option.isNone(found)) return Coverage.NOT_PULLED;
   const owner = found.value;
-  const ownPulled = (window: Window): boolean => applied > window.since;
+  const ownPulled = (window: Window): boolean => window.restored || applied > window.since;
   const pulledSubsets = Arr.fromIterable(HashMap.values(state.windows))
     .filter(ownPulled)
     .map((window) => window.subset);
@@ -123,7 +127,7 @@ export const make = (engine: ClientEngine): PullMarks => {
   const subscribe = (key: string, subset: Subset.Subset): Effect.Effect<void> =>
     engine.subscribe(subset).pipe(
       Effect.andThen(engine.pullCounts),
-      Effect.flatMap(({ started }) =>
+      Effect.flatMap(({ started, restored }) =>
         Ref.update(state, (current) => {
           const hash = Subset.hash(subset);
           const owner = ownerOf(current, key, subset);
@@ -132,6 +136,10 @@ export const make = (engine: ClientEngine): PullMarks => {
             subset,
             holds: Option.match(window, { onNone: () => 0, onSome: (w) => w.holds }) + 1,
             since: Option.match(window, { onNone: () => started, onSome: (w) => w.since }),
+            restored: Option.match(window, {
+              onNone: () => restored.has(hash),
+              onSome: (w) => w.restored,
+            }),
           });
           const members = HashMap.set(
             owner.members,

@@ -691,8 +691,8 @@ self.addEventListener("fetch", (event) => {
   declarations), `Cache-Control: no-store`, and `x-legation-served-at` set to
   the replica's CVR cookie. A covered request is answered only once every
   window its rows link to has been pulled (a pull started after the window was
-  made has applied). Until then, online, it is forwarded; after a restart
-  nothing is pulled until the first pull lands, so offline it gets the `503`
+  made has applied, or, after a restart, a window the stored cookie's pull
+  sent). Until then, online, it is forwarded, and offline it gets the `503`
   below. A URL the grammar
   rejects: the codec's `400` document, which the server would return
   identically — except an `include` the graph does not declare, which the
