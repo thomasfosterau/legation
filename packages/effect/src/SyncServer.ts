@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import {
@@ -76,11 +77,13 @@ import type {
   PushResponse,
   ReadRequest,
   ReadResponse,
+  StreamedPatch,
 } from "./Protocol.js";
 import * as Predicate from "./Predicate.js";
 import * as Problems from "./Problems.js";
 import * as Query from "./Query.js";
 import * as Telemetry from "./Telemetry.js";
+import * as Background from "./internal/Background.js";
 import * as PokeHub from "./PokeHub.js";
 import { type HandleOptions, ServerHandler } from "./Transport.js";
 import type { Subset } from "./Subset.js";
@@ -313,6 +316,55 @@ export interface SyncServerOptions {
    * (bare cookies, today's format).
    */
   readonly cookieNamespace?: string;
+  /**
+   * Stream patches (ADR-0008, #925): when a write's fan-out would poke a client
+   * group that is listening on `ServerHandler.pokes`, run the group's pull for
+   * it and send the response on the poke (`Poke.streamed`), so the client skips
+   * the round trip. The pull is the one the group last asked for, from the
+   * newest cookie minted for it, under the credentials that pull presented, so
+   * the `IdentityResolver` checks them again each time. A client applies it only
+   * when it still holds that cookie; otherwise it pulls, as for a poke.
+   *
+   * Pokes stay the fallback: a group with no listener, no pull served by this
+   * server yet, a patch over `maxOps`, or a pull that fails gets a contentless
+   * poke. Turn it on where the carrier streams (a WebSocket); a poke carried by
+   * HTTP or Web Push gains nothing from it. The server keeps each group's last
+   * pull request and its credentials in memory while it is on. Default: off.
+   */
+  readonly streamPatches?: boolean | StreamPatchesOptions;
+}
+
+/** Tuning for {@link SyncServerOptions.streamPatches}. */
+export interface StreamPatchesOptions {
+  /**
+   * The most patch operations one streamed patch carries; a bigger patch is
+   * sent as a contentless poke, and the client pulls it. Default 1000.
+   */
+  readonly maxOps?: number;
+}
+
+/** The default {@link StreamPatchesOptions.maxOps}. */
+const DEFAULT_STREAMED_MAX_OPS = 1000;
+
+/**
+ * How many cookies a client group may hold unconfirmed: a streamed patch
+ * mints one the client may or may not have applied, and they are dropped
+ * when the client next pulls. Past this many, the server pokes instead, so the
+ * client pulls and the list collapses.
+ */
+const MAX_HELD_COOKIES = 16;
+
+/**
+ * A client group's pull as the streaming fan-out replays it: the request it
+ * last sent, the credentials it presented, the newest cookie minted for it, and
+ * every cookie minted for it that it may still hold (the one it presented,
+ * then each since), which its next pull drops but for the one it presents.
+ */
+interface PullSession {
+  readonly request: PullRequest;
+  readonly options: Option.Option<HandleOptions>;
+  readonly cookie: string;
+  readonly held: ReadonlyArray<string>;
 }
 
 /** Separator between a cookie's fleet namespace and its monotonic body. */
@@ -520,6 +572,13 @@ export const makeWithIntrospectionWith: (
 > = Effect.fn("legation/SyncServer.makeWithIntrospectionWith")(function* (options) {
   const acceptSchemaVersion = options?.acceptSchemaVersion ?? (() => true);
   const cookieNamespace = options?.cookieNamespace ?? "";
+  const streaming = options?.streamPatches;
+  const streamedMaxOps =
+    streaming === undefined || streaming === false
+      ? Option.none<number>()
+      : Option.some(
+          (streaming === true ? undefined : streaming.maxOps) ?? DEFAULT_STREAMED_MAX_OPS
+        );
   // Reject an unsupported schema version up front, before any mutation is
   // applied or patch computed, so the journal is never poisoned.
   const checkVersion = (version?: string): Effect.Effect<void, VersionNotSupportedError> =>
@@ -720,45 +779,14 @@ export const makeWithIntrospectionWith: (
   // Fan-out loop: hints → poke each group some hinted change plausibly
   // affects. A group the collection-level match would poke but predicate
   // matching rules out is suppressed (counted, never dropped for
-  // correctness). Poke-then-pull; correctness never depends on it.
+  // correctness). Poke-then-pull, or a streamed patch (`streamPatches`);
+  // correctness never depends on either.
   // Subscribing before `make` returns guarantees the loop sees every hint
   // published after construction, even ones racing the forked fiber's start.
   // The exception is a Redis Streams broker while Redis is unreachable, which
   // may miss a publish that races `subscribe`; a hint so missed only delays the
   // next pull.
   const hintStream = yield* bus.subscribe;
-  yield* Effect.forkScoped(
-    Stream.runForEach(hintStream, (hints) =>
-      Effect.gen(function* () {
-        const start = yield* Clock.currentTimeMillis;
-        const touched = new Set(hints.map((hint) => hint.collection));
-        const groups = yield* Ref.get(activeSubsets);
-        const cvrs = yield* Ref.get(activeCvrs);
-        // A write to a named set's source may move the set: those
-        // sessions are poked whatever their windows hold.
-        const scoped = yield* recordWrites(HashSet.fromIterable(touched));
-        yield* Effect.forEach(
-          groups,
-          ([clientGroupId, subsets]) =>
-            Effect.gen(function* () {
-              if (HashSet.has(scoped, clientGroupId)) {
-                yield* poke(clientGroupId);
-                return;
-              }
-              if (!collectionMatch(touched, subsets)) return;
-              if (predicateMatch(hints, subsets, Option.fromUndefinedOr(cvrs.get(clientGroupId)))) {
-                yield* poke(clientGroupId);
-              } else {
-                yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
-              }
-            }),
-          { concurrency: 1, discard: true }
-        );
-        yield* Metric.update(Telemetry.fanoutLatencyMs, (yield* Clock.currentTimeMillis) - start);
-      })
-    )
-  );
-
   const handlePush = (
     request: PushRequest,
     handleOptions?: HandleOptions
@@ -1012,14 +1040,21 @@ export const makeWithIntrospectionWith: (
     request: PullRequest,
     handleOptions?: HandleOptions
   ): Effect.Effect<PullResponse, TransportError | VersionNotSupportedError> =>
-    servePull(request, handleOptions).pipe(
+    servePull(request, false, handleOptions).pipe(
+      Effect.tap((response) =>
+        recordSession(request, Option.fromUndefinedOr(handleOptions), response.cookie)
+      ),
       Effect.tapError(failedWith(request.clientGroupId, "pull")),
       asServer(Option.none()),
       Effect.withSpan(Telemetry.span.serverPull)
     );
 
+  // `streamed` is a pull the fan-out runs for a session: it leaves the presented
+  // CVR's predecessor in place, since the client may not apply the patch, and
+  // the session's next client pull drops what it no longer holds.
   const servePull = (
     request: PullRequest,
+    streamed: boolean,
     handleOptions?: HandleOptions
   ): Effect.Effect<PullResponse, TransportError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
@@ -1087,7 +1122,7 @@ export const makeWithIntrospectionWith: (
             rows: next.rows,
             ...Defined.fields({ previous: presented }),
           });
-          yield* dropSuperseded(previous);
+          if (!streamed) yield* dropSuperseded(previous);
           // Track this group's latest view so fan-out can match a delete against
           // the rows the group actually holds (CVR-precise deletes).
           yield* Ref.update(activeCvrs, (m) =>
@@ -1129,6 +1164,173 @@ export const makeWithIntrospectionWith: (
       )
     );
 
+  // ─── Streamed patches (`streamPatches`) ───────────────────────────────────
+  // Each group's pull as the fan-out replays it, while streaming is on.
+  const sessions = yield* Ref.make(HashMap.empty<ClientGroupId, PullSession>());
+  // The groups with a streamed pull running, each with whether a fan-out asked
+  // for another while it ran, so one more runs after it (one in flight per group).
+  const streamingNow = yield* Ref.make(HashMap.empty<ClientGroupId, boolean>());
+  const serverScope = yield* Effect.scope;
+
+  // Remove CVRs the client can no longer present. Best-effort, as dropSuperseded.
+  const removeCvrs = (cookies: ReadonlyArray<string>): Effect.Effect<void> =>
+    Effect.forEach(
+      cookies,
+      (cookie) =>
+        cvrStore
+          .remove(cookie)
+          .pipe(
+            Effect.catchTag("StoreError", (error) =>
+              Effect.logWarning("SyncServer: failed to remove an unheld CVR", error)
+            )
+          ),
+      { concurrency: 1, discard: true }
+    );
+
+  // A client's own pull resets its session: the request and credentials it sent,
+  // the cookie minted for it, and of the cookies it may have held, only the one
+  // it presented; the others are removed.
+  const recordSession = (
+    request: PullRequest,
+    handleOptions: Option.Option<HandleOptions>,
+    cookie: string
+  ): Effect.Effect<void> =>
+    Option.isNone(streamedMaxOps)
+      ? Effect.void
+      : Ref.modify(sessions, (all) => {
+          const presented = Option.fromUndefinedOr(request.cookie);
+          const before = Option.match(HashMap.get(all, request.clientGroupId), {
+            onNone: () => [],
+            onSome: (session) => session.held,
+          });
+          const unheld = before.filter(
+            (held) => held !== cookie && !Option.contains(presented, held)
+          );
+          const session: PullSession = {
+            request,
+            options: handleOptions,
+            cookie,
+            held: Option.match(presented, {
+              onNone: () => [cookie],
+              onSome: (kept) => [kept, cookie],
+            }),
+          };
+          return [unheld, HashMap.set(all, request.clientGroupId, session)] as const;
+        }).pipe(Effect.flatMap(removeCvrs));
+
+  const pokeStreamed = (clientGroupId: ClientGroupId, streamed: StreamedPatch) =>
+    pokeHub
+      .publish(clientGroupId, { reason: undefined, streamed })
+      .pipe(
+        Effect.andThen(Metric.update(Telemetry.pokesTotal, 1)),
+        Effect.andThen(Metric.update(Telemetry.streamedPatchesTotal, 1)),
+        Effect.andThen(note(() => ({ _tag: "PokeSent", clientGroupId, streamed: true })))
+      );
+
+  // Move a session on from `baseCookie` to the streamed pull's cookie. Only from
+  // `baseCookie`: a client pull that landed meanwhile wins, and the streamed
+  // one is discarded.
+  const advanceSession = (clientGroupId: ClientGroupId, baseCookie: string, cookie: string) =>
+    Ref.modify(sessions, (all) =>
+      Option.match(
+        Option.filter(HashMap.get(all, clientGroupId), (current) => current.cookie === baseCookie),
+        {
+          onNone: () => [false, all] as const,
+          onSome: (current) =>
+            [
+              true,
+              HashMap.set(all, clientGroupId, {
+                ...current,
+                cookie,
+                held: [...current.held, cookie],
+              }),
+            ] as const,
+        }
+      )
+    );
+
+  // One streamed pull for a group, or a contentless poke when there is nothing
+  // to stream from (no session, nobody listening, too many unconfirmed cookies),
+  // the pull fails, its patch is over `maxOps`, or a client pull overtook it.
+  const streamOnce = (clientGroupId: ClientGroupId, maxOps: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const listening = yield* pokeHub.subscribed(clientGroupId);
+      const found = Option.filter(
+        HashMap.get(yield* Ref.get(sessions), clientGroupId),
+        (session) => listening && session.held.length < MAX_HELD_COOKIES
+      );
+      if (Option.isNone(found)) return yield* poke(clientGroupId);
+      const session = found.value;
+      const baseCookie = session.cookie;
+      const outcome = yield* Effect.result(
+        servePull(
+          { ...session.request, cookie: baseCookie },
+          true,
+          Option.getOrUndefined(session.options)
+        ).pipe(asServer(Option.none()), Effect.withSpan(Telemetry.span.serverPull))
+      );
+      if (Result.isFailure(outcome)) {
+        yield* Effect.logDebug(
+          "SyncServer: a streamed pull failed; poking instead",
+          outcome.failure
+        );
+        return yield* poke(clientGroupId);
+      }
+      const response = outcome.success;
+      const advanced =
+        response.patch.length <= maxOps &&
+        (yield* advanceSession(clientGroupId, baseCookie, response.cookie));
+      if (!advanced) {
+        yield* removeCvrs([response.cookie]);
+        return yield* poke(clientGroupId);
+      }
+      return yield* pokeStreamed(clientGroupId, { baseCookie, response });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("SyncServer: a streamed pull died; poking instead", cause).pipe(
+          Effect.andThen(poke(clientGroupId))
+        )
+      )
+    );
+
+  // Run a group's streamed pulls one at a time: a fan-out that lands while one
+  // runs queues one more, however many land.
+  const streamLoop = (clientGroupId: ClientGroupId, maxOps: number): Effect.Effect<void> =>
+    streamOnce(clientGroupId, maxOps).pipe(
+      Effect.andThen(
+        Ref.modify(streamingNow, (all) =>
+          Option.getOrElse(HashMap.get(all, clientGroupId), () => false)
+            ? ([true, HashMap.set(all, clientGroupId, false)] as const)
+            : ([false, HashMap.remove(all, clientGroupId)] as const)
+        )
+      ),
+      Effect.flatMap((again) => (again ? streamLoop(clientGroupId, maxOps) : Effect.void))
+    );
+
+  // What the fan-out sends a matched group: a streamed pull when streaming is
+  // on, run in the server's scope so one group's pull never holds up another's;
+  // otherwise a contentless poke.
+  const nudge = (clientGroupId: ClientGroupId): Effect.Effect<void> =>
+    Option.match(streamedMaxOps, {
+      onNone: () => poke(clientGroupId),
+      onSome: (maxOps) =>
+        Ref.modify(streamingNow, (all) =>
+          HashMap.has(all, clientGroupId)
+            ? ([false, HashMap.set(all, clientGroupId, true)] as const)
+            : ([true, HashMap.set(all, clientGroupId, false)] as const)
+        ).pipe(
+          Effect.flatMap((start) =>
+            start
+              ? streamLoop(clientGroupId, maxOps).pipe(
+                  Background.reported("SyncServer: a streamed pull loop"),
+                  Effect.forkIn(serverScope),
+                  Effect.asVoid
+                )
+              : Effect.void
+          )
+        ),
+    });
+
   // The fallthrough read (ADR-0025): identity, then `readSubsets` — pull's
   // front half (filterable check, middleware, deny-by-default auth), then
   // evaluate + fetch. No cookie, no CVR read or write, no lastMutationIds:
@@ -1154,6 +1356,39 @@ export const makeWithIntrospectionWith: (
       asServer(Option.none()),
       Effect.withSpan(Telemetry.span.serverRead)
     );
+
+  // The fan-out loop, forked once everything it calls is defined.
+  yield* Effect.forkScoped(
+    Stream.runForEach(hintStream, (hints) =>
+      Effect.gen(function* () {
+        const start = yield* Clock.currentTimeMillis;
+        const touched = new Set(hints.map((hint) => hint.collection));
+        const groups = yield* Ref.get(activeSubsets);
+        const cvrs = yield* Ref.get(activeCvrs);
+        // A write to a named set's source may move the set: those
+        // sessions are poked whatever their windows hold.
+        const scoped = yield* recordWrites(HashSet.fromIterable(touched));
+        yield* Effect.forEach(
+          groups,
+          ([clientGroupId, subsets]) =>
+            Effect.gen(function* () {
+              if (HashSet.has(scoped, clientGroupId)) {
+                yield* nudge(clientGroupId);
+                return;
+              }
+              if (!collectionMatch(touched, subsets)) return;
+              if (predicateMatch(hints, subsets, Option.fromUndefinedOr(cvrs.get(clientGroupId)))) {
+                yield* nudge(clientGroupId);
+              } else {
+                yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
+              }
+            }),
+          { concurrency: 1, discard: true }
+        );
+        yield* Metric.update(Telemetry.fanoutLatencyMs, (yield* Clock.currentTimeMillis) - start);
+      })
+    )
+  );
 
   const handler = ServerHandler.of({
     handlePush,

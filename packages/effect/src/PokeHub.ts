@@ -23,6 +23,11 @@ export interface PokeHub {
   readonly publish: (clientGroupId: ClientGroupId, poke: Poke) => Effect.Effect<void>;
   /** The pokes of `clientGroupId`: the latest one first, if any, then each new one. */
   readonly subscribe: (clientGroupId: ClientGroupId) => Stream.Stream<Poke>;
+  /**
+   * Whether a stream from {@link PokeHub.subscribe} for `clientGroupId` is
+   * running now: someone is listening for the group's pokes.
+   */
+  readonly subscribed: (clientGroupId: ClientGroupId) => Effect.Effect<boolean>;
 }
 
 /**
@@ -35,7 +40,9 @@ export interface PokeHub {
  * sliding strategy replaces the queued poke rather than growing the queue, and
  * N hints in a tick still deliver at most one queued poke per group. Correctness
  * never depends on the poke: a dropped/collapsed poke only delays the next pull
- * (ADR-0008), which is the correctness path.
+ * (ADR-0008), which is the correctness path. A poke carrying a streamed patch
+ * collapses the same way: the client applies only one diffed from the cookie
+ * it holds, and pulls on any other, so dropping or replaying one is safe.
  *
  * `replay: 1` on each group's hub keeps the reconnect-race behaviour — a late
  * subscriber (a (re)connecting poke stream) still sees the most recent poke,
@@ -49,6 +56,13 @@ export interface PokeHub {
 export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(function* () {
   const hubs = yield* Ref.make(HashMap.empty<ClientGroupId, PubSub.PubSub<Poke>>());
   const lock = yield* Semaphore.make(1);
+  // How many subscriptions each group has running.
+  const listeners = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
+  const count = (clientGroupId: ClientGroupId, delta: number) =>
+    Ref.update(listeners, (all) => {
+      const next = Option.getOrElse(HashMap.get(all, clientGroupId), () => 0) + delta;
+      return next > 0 ? HashMap.set(all, clientGroupId, next) : HashMap.remove(all, clientGroupId);
+    });
   // One finalizer shuts every group's hub down when the scope closes.
   yield* Effect.addFinalizer(() =>
     Ref.get(hubs).pipe(
@@ -75,6 +89,13 @@ export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(funct
     publish: (clientGroupId, poke) =>
       hubFor(clientGroupId).pipe(Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, poke)))),
     subscribe: (clientGroupId) =>
-      Stream.unwrap(hubFor(clientGroupId).pipe(Effect.map((hub) => Stream.fromPubSub(hub)))),
+      Stream.unwrap(
+        Effect.acquireRelease(count(clientGroupId, 1), () => count(clientGroupId, -1)).pipe(
+          Effect.andThen(hubFor(clientGroupId)),
+          Effect.map((hub) => Stream.fromPubSub(hub))
+        )
+      ),
+    subscribed: (clientGroupId) =>
+      Effect.map(Ref.get(listeners), (all) => HashMap.has(all, clientGroupId)),
   } satisfies PokeHub;
 }).pipe(Effect.withSpan("legation/PokeHub.make"));

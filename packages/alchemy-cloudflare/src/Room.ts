@@ -5,9 +5,13 @@
  * Durable Object: it runs the sync `Server` for one user — push/pull/read over
  * stateless HTTP, CVRs in the object's transactional storage (co-located with
  * the user), a `FanoutBus` over the topic shards for cross-room fan-out, and
- * WebSockets that carry exactly one thing: contentless poke frames, sent when
- * a publish matches the room's leases. A client's liveness `ping` is answered
- * `pong` by the object's WebSocket auto-response, never by room code.
+ * WebSockets that carry exactly one thing: poke frames, sent when a publish
+ * matches the room's leases. A socket opened for one client group
+ * (`?clientGroupId=`, as `RoomTransport` does when given one) gets that
+ * group's pokes from the sync server, each carrying the pull the room ran for
+ * the group (a streamed patch, `streamPatches`) when it can; any other socket
+ * gets a contentless poke. A client's liveness `ping` is answered `pong` by
+ * the object's WebSocket auto-response, never by room code.
  *
  * **A room instance does not hibernate.** The bus renews the room's shard
  * leases on a heartbeat, a timer that is always pending, and a Durable Object
@@ -53,13 +57,16 @@ import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
-import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   Authorization,
   Backend,
@@ -75,6 +82,7 @@ import {
   type FanoutTopics,
   HintSource,
   InvalidationBus,
+  Protocol,
   type Subset,
   SyncServer,
 } from "@thomasfosterau/legation/internal";
@@ -82,11 +90,16 @@ import * as DurableCvrStore from "./DurableCvrStore.js";
 import * as DurableFanoutBroker from "./DurableFanoutBroker.js";
 import type * as FanoutShard from "./FanoutShard.js";
 import {
+  clientGroupParam,
   decodePullRequest,
   decodePushRequest,
   decodeReadRequest,
+  encodePokeFrame,
+  groupOfTags,
+  groupTag,
   pingFrame,
   pokeFrame,
+  pokeFrameOf,
   pongFrame,
   routeOf,
   routes,
@@ -101,7 +114,9 @@ export interface RoomObject extends DurableFanoutBroker.PokeSurface {
   readonly fetch: HttpEffect<RoomServices>;
   /**
    * The RPC a publish calls when it matched this room's leases: the topics go
-   * to the room's bus, and every socket gets a contentless poke frame.
+   * to the room's bus, whose fan-out pokes the client groups they affect over
+   * their sockets, and every socket the sync server is not poking for its
+   * group gets a contentless poke frame.
    */
   readonly poke: (topics: ReadonlyArray<string>) => Effect.Effect<void, never, RuntimeContext>;
   /**
@@ -195,6 +210,17 @@ export interface RoomConfig<R = never> {
    * `publishTimeout` and the heartbeat move with virtual time.
    */
   readonly clock?: Clock.Clock | undefined;
+  /**
+   * Stream patches over sockets opened for one client group
+   * (`SyncServerOptions.streamPatches`): on a write, the room runs the group's
+   * last pull and sends the response on the poke, and the client applies it
+   * without a request when it still holds the cookie it was computed from.
+   * The room keeps each group's last pull request and credentials in memory
+   * for it, which eviction drops: a group then gets contentless pokes until it
+   * pulls again. Default on; `false` sends every socket contentless pokes
+   * from the sync server.
+   */
+  readonly streamPatches?: boolean | SyncServer.StreamPatchesOptions;
 }
 
 /** Run an effect on the room's clock: the configured one, or the real clock when none is set. */
@@ -209,8 +235,6 @@ const onRoomClock = <A, E, R>(
 
 /** What a protocol request can fail with: an undecodable body, or the handler's own errors. */
 type AnswerError = ProtocolError | TransportError | VersionNotSupportedError;
-
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /** A failed protocol request, answered as a 400 carrying the error's message. */
 const badRequest = (error: AnswerError) =>
@@ -270,14 +294,20 @@ const reciprocateClose = (socket: Workers.WebSocket, code: number, reason: strin
     .pipe(Effect.ignoreCause({ log: "Debug", message: "room: poke socket close failed" }));
 
 /**
- * Send one socket its poke frame. Each send stands alone: a socket whose `send`
+ * Send one socket a poke frame. Each send stands alone: a socket whose `send`
  * throws (its outgoing side already closed) is logged at debug and skipped, so
  * it can't take the poke from the room's other sockets.
  */
-const sendPoke = (socket: Workers.WebSocket) =>
+const sendFrame = (socket: Workers.WebSocket, frame: string) =>
   socket
-    .send(encodeJson(pokeFrame))
+    .send(frame)
     .pipe(Effect.ignoreCause({ log: "Debug", message: "room: poke socket send failed" }));
+
+const contentlessFrame = encodePokeFrame(pokeFrame);
+
+/** The client group a socket was opened for, from its hibernation tags. */
+const groupOfSocket = (state: Workers.DurableObjectState["Service"], socket: Workers.WebSocket) =>
+  Effect.map(state.getTags(socket.ws), groupOfTags);
 
 /**
  * The room's Durable Object implementation, for `LegationRoom.make(...)`. Init
@@ -316,10 +346,6 @@ export const make = <R>(
           const runtime = yield* RuntimeContext;
           const roomId = state.id.name ?? state.id.toString();
 
-          /** Every poke socket gets one contentless frame. */
-          const nudgeSockets = Effect.flatMap(state.getWebSockets(), (sockets) =>
-            Effect.forEach(sockets, sendPoke, { concurrency: "unbounded", discard: true })
-          );
           yield* registerAutoResponse(state);
 
           return yield* Effect.gen(function* () {
@@ -334,9 +360,13 @@ export const make = <R>(
                 target === roomId ? deliver(topics) : rooms.getByName(target).poke(topics),
               timeout: config.publishTimeout,
             });
-            /** An inbound poke: the bus's matcher pokes the affected groups' pull loops. */
+            /**
+             * An inbound poke: the bus's matcher pokes the affected groups, whose
+             * sockets their forwarders serve, and every other socket gets a
+             * contentless frame.
+             */
             const deliver = (topics: ReadonlyArray<FanoutTopics.Topic>) =>
-              Effect.andThen(durable.notify(topics), nudgeSockets);
+              Effect.andThen(durable.notify(topics), nudgeSockets());
             // Late binding: the bus leases the room's windows, which the
             // handler's introspection provides once built.
             const subsetsRef = yield* Ref.make<Effect.Effect<ReadonlyArray<Subset.Subset>>>(
@@ -351,7 +381,9 @@ export const make = <R>(
               timeout: config.publishTimeout,
             });
             const cvrs = yield* DurableCvrStore.make(state.storage);
-            let build = SyncServer.makeWithIntrospection.pipe(
+            let build = SyncServer.makeWithIntrospectionWith({
+              streamPatches: config.streamPatches ?? true,
+            }).pipe(
               Effect.provideService(Backend.Backend, yield* config.backend),
               Effect.provideService(Authorization.AuthPolicy, yield* config.policy),
               Effect.provideService(Cvr.CvrStore, cvrs),
@@ -378,6 +410,89 @@ export const make = <R>(
               )
             );
 
+            // A forwarder per client group with a socket: it carries the sync
+            // server's pokes for the group, streamed patches included, to every
+            // socket tagged with it, and ends once none is left. Forwarders live
+            // in memory only: after an eviction, the next delivery starts them
+            // again from the sockets' tags.
+            const forwarders = yield* Ref.make(
+              HashMap.empty<Protocol.ClientGroupId, Fiber.Fiber<void>>()
+            );
+            const forward = (clientGroupId: Protocol.ClientGroupId, tag: string) =>
+              Stream.runForEach(handler.pokes(clientGroupId), (poke) =>
+                Effect.flatMap(state.getWebSockets(tag), (sockets) => {
+                  const frame = encodePokeFrame(pokeFrameOf(poke));
+                  return Effect.forEach(sockets, (socket) => sendFrame(socket, frame), {
+                    concurrency: "unbounded",
+                    discard: true,
+                  });
+                })
+              ).pipe(
+                Effect.provideService(RuntimeContext, runtime),
+                Effect.ensuring(Ref.update(forwarders, HashMap.remove(clientGroupId)))
+              );
+            const ensureForwarder = (clientGroupId: Protocol.ClientGroupId) =>
+              Option.match(groupTag(clientGroupId), {
+                onNone: () => Effect.void,
+                onSome: (tag) =>
+                  Effect.gen(function* () {
+                    if (HashMap.has(yield* Ref.get(forwarders), clientGroupId)) return;
+                    // Started at once, so the group is listening before this returns.
+                    const fiber = yield* forward(clientGroupId, tag).pipe(
+                      Effect.forkIn(instanceScope, { startImmediately: true })
+                    );
+                    yield* Ref.update(forwarders, HashMap.set(clientGroupId, fiber));
+                  }),
+              });
+            /** Stop a group's forwarder once `closing` was its last socket. */
+            const releaseForwarder = (
+              clientGroupId: Protocol.ClientGroupId,
+              closing: Workers.WebSocket
+            ) =>
+              Option.match(groupTag(clientGroupId), {
+                onNone: () => Effect.void,
+                onSome: (tag) =>
+                  Effect.gen(function* () {
+                    const open = (yield* state.getWebSockets(tag)).filter(
+                      (socket) => socket.ws !== closing.ws
+                    );
+                    if (Arr.isReadonlyArrayNonEmpty(open)) return;
+                    const running = HashMap.get(yield* Ref.get(forwarders), clientGroupId);
+                    yield* Ref.update(forwarders, HashMap.remove(clientGroupId));
+                    if (Option.isSome(running)) yield* Fiber.interrupt(running.value);
+                  }),
+              });
+
+            /**
+             * A contentless frame for every socket the sync server is not
+             * poking: one opened for no client group, or for a group with no
+             * forwarder yet (started here, as after an eviction) or no pull
+             * served on this instance, which the server's fan-out does not
+             * reach yet.
+             */
+            const nudgeSockets = Effect.fn("legation-alchemy-cloudflare/Room.nudgeSockets")(
+              function* () {
+                const known = HashSet.fromIterable(
+                  (yield* introspection.groups).map((group) => group.clientGroupId)
+                );
+                const sockets = yield* state.getWebSockets();
+                yield* Effect.forEach(
+                  sockets,
+                  (socket) =>
+                    Effect.gen(function* () {
+                      const group = yield* groupOfSocket(state, socket);
+                      if (Option.isSome(group)) {
+                        const forwarded = HashMap.has(yield* Ref.get(forwarders), group.value);
+                        yield* ensureForwarder(group.value);
+                        if (forwarded && HashSet.has(known, group.value)) return;
+                      }
+                      yield* sendFrame(socket, contentlessFrame);
+                    }),
+                  { concurrency: 1, discard: true }
+                );
+              }
+            );
+
             const fetch: RoomObject["fetch"] = onRoomClock(
               Option.fromUndefinedOr(config.clock),
               Effect.gen(function* () {
@@ -390,9 +505,24 @@ export const make = <R>(
                   credentials: Option.some(Authorization.credentialsFromHeaders(request.headers)),
                 };
                 if (route === routes.socket) {
-                  // The poke channel: accept under the hibernation API and hold
-                  // no per-socket state — eviction costs nothing.
-                  const [response] = yield* Workers.upgrade();
+                  // The poke channel: accept under the hibernation API, tagged
+                  // with the client group it serves, if it names one, and hold
+                  // no per-socket state, so eviction costs nothing.
+                  const group = Option.flatMap(
+                    Option.fromNullishOr(
+                      new URL(request.url, "https://room").searchParams.get(clientGroupParam)
+                    ),
+                    (id) => Option.map(groupTag(id), (tag) => ({ id, tag }))
+                  );
+                  const [response] = yield* Workers.upgrade(
+                    Option.match(group, {
+                      onNone: () => ({}),
+                      onSome: ({ tag }) => ({ tags: [tag] }),
+                    })
+                  );
+                  if (Option.isSome(group)) {
+                    yield* ensureForwarder(Protocol.ClientGroupId.make(group.value.id));
+                  }
                   return response;
                 }
                 if (route === routes.push) {
@@ -431,7 +561,20 @@ export const make = <R>(
                   deliver(topics).pipe(Effect.provideService(RuntimeContext, runtime))
                 ),
               webSocketMessage: () => Effect.void,
-              webSocketClose: (socket, code, reason) => reciprocateClose(socket, code, reason),
+              webSocketClose: (socket, code, reason) =>
+                reciprocateClose(socket, code, reason).pipe(
+                  Effect.andThen(
+                    groupOfSocket(state, socket).pipe(
+                      Effect.flatMap(
+                        Option.match({
+                          onNone: () => Effect.void,
+                          onSome: (group) => releaseForwarder(group, socket),
+                        })
+                      ),
+                      Effect.provideService(RuntimeContext, runtime)
+                    )
+                  )
+                ),
             } satisfies RoomObject;
           }).pipe(Scope.provide(instanceScope));
         })

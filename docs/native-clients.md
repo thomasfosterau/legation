@@ -62,7 +62,7 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 ```
 
 - Send an `Ack` for each `Chunk`: the server sends the next chunk only after it (backpressure).
-- `values` is a list of pokes; a poke's content means nothing, only "pull soon". `reason` arrives as `null`.
+- `values` is a list of pokes; a poke means "pull soon". `reason` arrives as `null`. A server with `streamPatches` on may add `streamed: { baseCookie, response }`, the pull it ran for this group (a pull response, as below). A client may ignore it and pull. To use it, apply `response` exactly as a pull's answer, but only when the stored cookie equals `baseCookie` and the subscriptions are the ones the last pull sent, under the same lock as pulls; otherwise pull.
 - `Ping` / `Pong` are liveness. When the socket drops, reconnect with backoff and pull once, since pokes may have been missed.
 - Push and pull may also go over the WebSocket with their own ids; the prototypes use HTTP for them.
 - Where a platform has no WebSocket client (Swift's `URLSession` on Linux), the pokes request also works as an HTTP `POST /sync`: the response streams one `Chunk` line per poke and needs no `Ack`. The server sends no response headers until the first poke, so that carrier cannot report "connected".
