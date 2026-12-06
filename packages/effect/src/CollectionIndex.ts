@@ -15,8 +15,10 @@
  * for every indexable one (`eq`/`In` on a hash-indexed field, `IsNull`, range
  * `Compare`s on an ordered one), intersects the hits, and runs the residual
  * (non-indexable) conjuncts through `Predicate.test` over just those
- * candidates. A predicate with no indexable conjunct returns `undefined` —
- * the caller's cue to fall back to the full scan.
+ * candidates. Range conjuncts on the same field merge into one bounded scan
+ * (and into nothing beside an `eq` on that field, whose bucket is narrower).
+ * A predicate with no indexable conjunct returns `undefined` — the caller's
+ * cue to fall back to the full scan.
  *
  * Semantics match `Predicate.evaluate` exactly (ADR-0028), which is what the
  * property test proves over the differential corpus: NULL and absent rows
@@ -35,7 +37,9 @@
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 import * as Match from "effect/Match";
+import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+import * as R from "effect/Record";
 import type { RowId } from "./Collection.js";
 import * as Predicate from "./Predicate.js";
 
@@ -152,27 +156,76 @@ const idsBetween = (
   return ids;
 };
 
-const rangeIds: (
-  arr: ReadonlyArray<SortedEntry>,
-  op: Predicate.Comparison,
-  value: number | string
-) => ReadonlySet<RowId> = Match.fn(
-  (_arr: ReadonlyArray<SortedEntry>, op: Predicate.Comparison, _value: number | string) => op
-).pipe(
-  Match.when("gt", (_op, arr, _, value) =>
-    idsBetween(arr, lowerBoundValue(arr, value, true), arr.length)
-  ),
-  Match.when("gte", (_op, arr, _, value) =>
-    idsBetween(arr, lowerBoundValue(arr, value, false), arr.length)
-  ),
-  Match.when("lt", (_op, arr, _, value) => idsBetween(arr, 0, lowerBoundValue(arr, value, false))),
-  Match.when("lte", (_op, arr, _, value) => idsBetween(arr, 0, lowerBoundValue(arr, value, true))),
-  Match.orElse((): ReadonlySet<RowId> => EMPTY_IDS)
-);
+/** One end of a range scan: the bound value and whether it excludes equality. */
+interface Bound {
+  readonly value: number | string;
+  readonly strict: boolean;
+}
+
+/** A range over one sorted run; a `None` end is unbounded. */
+interface Range {
+  readonly lower: Option.Option<Bound>;
+  readonly upper: Option.Option<Bound>;
+}
+
+const UNBOUNDED: Range = { lower: Option.none(), upper: Option.none() };
+
+/** The tighter of two bounds: the one `prefer` picks by value, the strict one on a tie. */
+const tighter =
+  (prefer: (ordered: number) => boolean) =>
+  (current: Option.Option<Bound>, next: Bound): Bound =>
+    Option.match(current, {
+      onNone: () => next,
+      onSome: (bound) => {
+        const ordered = valueOrder(next.value, bound.value);
+        if (ordered !== 0) return prefer(ordered) ? next : bound;
+        return next.strict ? next : bound;
+      },
+    });
+
+/** The larger lower bound. */
+const tighterLower = tighter((ordered) => ordered > 0);
+/** The smaller upper bound. */
+const tighterUpper = tighter((ordered) => ordered < 0);
+
+/** Narrow `range` by one range operator; `eq`/`ne` leave it unchanged. */
+const narrowRange = (range: Range, op: Predicate.Comparison, value: number | string): Range => {
+  if (op === "gt" || op === "gte") {
+    return {
+      ...range,
+      lower: Option.some(tighterLower(range.lower, { value, strict: op === "gt" })),
+    };
+  }
+  if (op === "lt" || op === "lte") {
+    return {
+      ...range,
+      upper: Option.some(tighterUpper(range.upper, { value, strict: op === "lt" })),
+    };
+  }
+  return range;
+};
+
+/** The ids of the entries `range` admits, found with two binary searches. */
+const scanRange = (arr: ReadonlyArray<SortedEntry>, range: Range): ReadonlySet<RowId> => {
+  const start = Option.match(range.lower, {
+    onNone: () => 0,
+    onSome: (bound) => lowerBoundValue(arr, bound.value, bound.strict),
+  });
+  const end = Option.match(range.upper, {
+    onNone: () => arr.length,
+    onSome: (bound) => lowerBoundValue(arr, bound.value, !bound.strict),
+  });
+  return end <= start ? EMPTY_IDS : idsBetween(arr, start, end);
+};
 
 // ─── Field-index maintenance ─────────────────────────────────────────────────
 
-const unindexField = (fi: FieldIndex, id: RowId): void => {
+/** Forget one row's field value, removing its sorted entry with `remove` (from a sorted run, or one not yet sorted). */
+const unindexField = (
+  fi: FieldIndex,
+  id: RowId,
+  remove: (arr: Array<SortedEntry>, entry: SortedEntry) => void
+): void => {
   if (!fi.current.has(id)) return;
   const old = fi.current.get(id);
   if (Predicate.isNullish(old)) {
@@ -183,14 +236,42 @@ const unindexField = (fi: FieldIndex, id: RowId): void => {
       bucket.delete(id);
       if (bucket.size === 0) fi.byValue.delete(old);
     }
-    if (P.isNumber(old)) removeSorted(fi.numbers, { value: old, id });
-    else if (P.isString(old)) removeSorted(fi.strings, { value: old, id });
+    if (P.isNumber(old)) remove(fi.numbers, { value: old, id });
+    else if (P.isString(old)) remove(fi.strings, { value: old, id });
   }
   fi.current.delete(id);
 };
 
-const indexField = (fi: FieldIndex, id: RowId, rowValue: unknown): void => {
-  unindexField(fi, id);
+/** {@link entryOrder} as an `Order`, the comparator `insertSorted` keeps. */
+const byEntry: Order.Order<SortedEntry> = Order.make((a, b) => {
+  const ordered = entryOrder(a, b);
+  return ordered < 0 ? -1 : ordered > 0 ? 1 : 0;
+});
+
+/** Sort a run the index owns, writing the result back into the same array. */
+const sortInPlace = (arr: Array<SortedEntry>): void => {
+  Arr.forEach(Arr.sort(arr, byEntry), (entry, i) => {
+    arr[i] = entry;
+  });
+};
+
+const pushEntry = (arr: Array<SortedEntry>, entry: SortedEntry): void => {
+  arr.push(entry);
+};
+
+/** Remove an entry from a run not yet sorted: a linear search, taken only for a repeated id. */
+const removeUnsorted = (arr: Array<SortedEntry>, entry: SortedEntry): void => {
+  const at = arr.findIndex((found) => found.value === entry.value && found.id === entry.id);
+  if (at >= 0) arr.splice(at, 1);
+};
+
+/** Record one row's field value, placing a sorted entry with `place` (sorted insert, or an append the caller sorts). */
+const indexField = (
+  fi: FieldIndex,
+  id: RowId,
+  rowValue: unknown,
+  place: (arr: Array<SortedEntry>, entry: SortedEntry) => void
+): void => {
   const raw = Predicate.fieldValue(rowValue, fi.field);
   fi.current.set(id, raw);
   if (Predicate.isNullish(raw)) {
@@ -200,8 +281,8 @@ const indexField = (fi: FieldIndex, id: RowId, rowValue: unknown): void => {
   const bucket = fi.byValue.get(raw);
   if (bucket === undefined) fi.byValue.set(raw, new Set([id]));
   else bucket.add(id);
-  if (P.isNumber(raw)) insertSorted(fi.numbers, { value: raw, id });
-  else if (P.isString(raw)) insertSorted(fi.strings, { value: raw, id });
+  if (P.isNumber(raw)) place(fi.numbers, { value: raw, id });
+  else if (P.isString(raw)) place(fi.strings, { value: raw, id });
 };
 
 const clearField = (fi: FieldIndex): void => {
@@ -216,12 +297,15 @@ const clearField = (fi: FieldIndex): void => {
 
 /** Index (or re-index) one row across every field this index covers. */
 export const upsertRow = (index: CollectionIndex, id: RowId, value: unknown): void => {
-  for (const fi of index.fields.values()) indexField(fi, id, value);
+  for (const fi of index.fields.values()) {
+    unindexField(fi, id, removeSorted);
+    indexField(fi, id, value, insertSorted);
+  }
 };
 
 /** Remove one row from every field this index covers. */
 export const deleteRow = (index: CollectionIndex, id: RowId): void => {
-  for (const fi of index.fields.values()) unindexField(fi, id);
+  for (const fi of index.fields.values()) unindexField(fi, id, removeSorted);
 };
 
 /** Drop every indexed row (a `Clear` patch op, or the prelude to {@link rebuild}). */
@@ -229,13 +313,26 @@ export const clear = (index: CollectionIndex): void => {
   for (const fi of index.fields.values()) clearField(fi);
 };
 
-/** Rebuild the index from a full row snapshot (boot, `Rebuild`, store-version bust). */
+/**
+ * Rebuild the index from a full row snapshot (boot, `Rebuild`, store-version
+ * bust). Equivalent to {@link upsertRow} for each row in turn (a repeated id
+ * keeps its last value), but each sorted run is appended to and sorted once,
+ * so the rebuild is `O(n log n)` rather than a splice per row.
+ */
 export const rebuild = (
   index: CollectionIndex,
   rows: Iterable<{ readonly id: RowId; readonly value: unknown }>
 ): void => {
   clear(index);
-  for (const row of rows) upsertRow(index, row.id, row.value);
+  const snapshot = Arr.fromIterable(rows);
+  Arr.forEach(index.fields.values(), (fi) => {
+    Arr.forEach(snapshot, (row) => {
+      unindexField(fi, row.id, removeUnsorted);
+      indexField(fi, row.id, row.value, pushEntry);
+    });
+    sortInPlace(fi.numbers);
+    sortInPlace(fi.strings);
+  });
 };
 
 // ─── Planning ────────────────────────────────────────────────────────────────
@@ -284,8 +381,12 @@ const compareIds = (fi: FieldIndex, conjunct: CompareNode): ReadonlySet<RowId> |
   if (conjunct.op === "ne") return undefined; // complement of a bucket isn't narrowing
   if (conjunct.value === null) return EMPTY_IDS; // unknown for every row (ADR-0028 §5)
   if (conjunct.op === "eq") return hashLookup(fi, conjunct.value);
-  if (P.isNumber(conjunct.value)) return rangeIds(fi.numbers, conjunct.op, conjunct.value);
-  if (P.isString(conjunct.value)) return rangeIds(fi.strings, conjunct.op, conjunct.value);
+  if (P.isNumber(conjunct.value)) {
+    return scanRange(fi.numbers, narrowRange(UNBOUNDED, conjunct.op, conjunct.value));
+  }
+  if (P.isString(conjunct.value)) {
+    return scanRange(fi.strings, narrowRange(UNBOUNDED, conjunct.op, conjunct.value));
+  }
   return booleanRangeIds(fi, conjunct.op, conjunct.value);
 };
 
@@ -326,6 +427,81 @@ const conjunctIds = (
   conjunct: Predicate.Predicate
 ): ReadonlySet<RowId> | undefined => conjunctIdsOf(conjunct, index);
 
+// ─── Range merging ───────────────────────────────────────────────────────────
+
+const isRangeOp = (op: Predicate.Comparison): boolean =>
+  op === "gt" || op === "gte" || op === "lt" || op === "lte";
+
+type Run = "numbers" | "strings";
+
+/** A number or string range `Compare` on an indexed field: the conjuncts {@link rangeGroupIds} merges. */
+const isMergeableRange = (
+  index: CollectionIndex,
+  conjunct: Predicate.Predicate
+): conjunct is CompareNode =>
+  P.isTagged(conjunct, "Compare") &&
+  isRangeOp(conjunct.op) &&
+  (P.isNumber(conjunct.value) || P.isString(conjunct.value)) &&
+  index.fields.has(conjunct.field);
+
+/** The range conjuncts on one field over one sorted run, merged into one range. */
+interface RangeGroup {
+  readonly field: string;
+  readonly run: Run;
+  readonly range: Range;
+  readonly conjuncts: ReadonlyArray<CompareNode>;
+}
+
+const groupRanges = (ranges: ReadonlyArray<CompareNode>): ReadonlyArray<RangeGroup> =>
+  R.values(
+    Arr.groupBy(ranges, (conjunct) => `${P.isNumber(conjunct.value) ? "n" : "s"}:${conjunct.field}`)
+  ).map((conjuncts): RangeGroup => ({
+    field: conjuncts[0].field,
+    run: P.isNumber(conjuncts[0].value) ? "numbers" : "strings",
+    range: Arr.reduce(conjuncts, UNBOUNDED, (range, conjunct) =>
+      P.isNumber(conjunct.value) || P.isString(conjunct.value)
+        ? narrowRange(range, conjunct.op, conjunct.value)
+        : range
+    ),
+    conjuncts,
+  }));
+
+/** Whether `literal` satisfies every conjunct of a range group (a type mismatch never does). */
+const admits = (group: RangeGroup, literal: Predicate.Literal): boolean =>
+  group.conjuncts.every((conjunct) => {
+    const ordered = Predicate.compareLiterals(literal, conjunct.value);
+    return ordered !== undefined && Predicate.holds(conjunct.op, ordered);
+  });
+
+/**
+ * The narrowed id sets for a conjunction's range conjuncts: one bounded scan
+ * per (field, run), so `qty >= 990 and qty < 995` walks only the rows in
+ * `[990, 995)` instead of intersecting two half-open scans. Where the same
+ * field also has an `eq` conjunct, its hash bucket already narrows further:
+ * the range then contributes nothing when every `eq` literal lies inside it,
+ * and the empty set when one does not (every row holding that value fails).
+ */
+const rangeGroupIds = (
+  index: CollectionIndex,
+  conjuncts: ReadonlyArray<Predicate.Predicate>,
+  ranges: ReadonlyArray<CompareNode>
+): ReadonlyArray<ReadonlySet<RowId>> =>
+  groupRanges(ranges).flatMap((group) => {
+    const equals = conjuncts.flatMap((conjunct) =>
+      P.isTagged(conjunct, "Compare") &&
+      conjunct.op === "eq" &&
+      conjunct.field === group.field &&
+      conjunct.value !== null
+        ? [conjunct.value]
+        : []
+    );
+    if (Arr.isReadonlyArrayNonEmpty(equals)) {
+      return equals.every((literal) => admits(group, literal)) ? [] : [EMPTY_IDS];
+    }
+    const fi = index.fields.get(group.field);
+    return fi === undefined ? [] : [scanRange(fi[group.run], group.range)];
+  });
+
 const intersect = (sets: ReadonlyArray<ReadonlySet<RowId>>): ReadonlySet<RowId> => {
   const bySize = Arr.sortWith(sets, (set) => set.size, Order.Number);
   const [smallest, ...rest] = bySize;
@@ -345,9 +521,11 @@ const intersect = (sets: ReadonlyArray<ReadonlySet<RowId>>): ReadonlySet<RowId> 
  */
 export const plan = (index: CollectionIndex, predicate: Predicate.Predicate): Plan | undefined => {
   const conjuncts = P.isTagged(predicate, "And") ? predicate.predicates : [predicate];
-  const narrowing: Array<ReadonlySet<RowId>> = [];
+  const ranges = conjuncts.filter((conjunct) => isMergeableRange(index, conjunct));
+  const narrowing: Array<ReadonlySet<RowId>> = [...rangeGroupIds(index, conjuncts, ranges)];
   const residual: Array<Predicate.Predicate> = [];
   for (const conjunct of conjuncts) {
+    if (isMergeableRange(index, conjunct)) continue;
     const ids = conjunctIds(index, conjunct);
     if (ids === undefined) residual.push(conjunct);
     else narrowing.push(ids);
