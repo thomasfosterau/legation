@@ -37,6 +37,30 @@ export const serverPullsTotal = Metric.counter("legation_server_pulls_total", {
 export const pokesTotal = Metric.counter("legation_pokes_total", { incremental: true });
 
 /**
+ * Pokes published carrying a streamed patch (`SyncServer`'s `streamPatches`):
+ * a subset of {@link pokesTotal}, each saving its client a pull round trip.
+ */
+export const streamedPatchesTotal = Metric.counter("legation_streamed_patches_total", {
+  incremental: true,
+});
+
+/**
+ * Streamed patches a client applied, by outcome: `applied` as the answer to a
+ * pull, or `dropped` because its base cookie or the client's subscriptions had
+ * moved, in which case the client pulled instead.
+ */
+export const streamedPatchesReceivedTotal = Metric.counter(
+  "legation_client_streamed_patches_total",
+  { incremental: true }
+);
+
+/** {@link streamedPatchesReceivedTotal}'s series for one outcome. */
+export const streamedPatchesReceived = (
+  outcome: "applied" | "dropped"
+): Metric.Metric<number, Metric.CounterState<number>> =>
+  Metric.withAttributes(streamedPatchesReceivedTotal, { outcome });
+
+/**
  * Pokes suppressed by predicate-level fan-out matching: a group that a
  * collection-only match would have poked, but whose subscriptions no hinted
  * change plausibly affects. Over-matching is safe (a redundant poke costs an

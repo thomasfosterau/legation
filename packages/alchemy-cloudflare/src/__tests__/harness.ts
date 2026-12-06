@@ -83,6 +83,8 @@ export const makeStorage = (): Workers.DurableObjectStorage =>
 /** A raw socket that records the frames it was sent, and the closes when it records them. */
 export interface FakeSocket {
   readonly sent: Array<string>;
+  /** The hibernation tags it was accepted with (`state.getTags`). */
+  readonly tags?: ReadonlyArray<string>;
   send: (data: string) => void;
   readonly closes?: Array<{ readonly code: number; readonly reason: string }>;
   close?: (code: number, reason: string) => void;
@@ -107,7 +109,9 @@ export const makeRawState = (name: string) => {
     id: { name, toString: () => name },
     storage: makeRawStorage(),
     acceptWebSocket: (socket: FakeSocket) => sockets.push(socket),
-    getWebSockets: () => sockets,
+    getWebSockets: (tag?: string) =>
+      tag === undefined ? sockets : sockets.filter((socket) => socket.tags?.includes(tag)),
+    getTags: (socket: FakeSocket) => [...(socket.tags ?? [])],
     setWebSocketAutoResponse: (pair: cf.WebSocketRequestResponsePair) => autoResponses.push(pair),
     waitUntil: () => undefined,
   });

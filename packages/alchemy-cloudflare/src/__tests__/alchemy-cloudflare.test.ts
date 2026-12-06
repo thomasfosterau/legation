@@ -32,7 +32,9 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
+import * as P from "effect/Predicate";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -64,6 +66,7 @@ import * as DurableFanoutBroker from "../DurableFanoutBroker.js";
 import * as DurableCvrStore from "../DurableCvrStore.js";
 import * as FanoutShard from "../FanoutShard.js";
 import * as Room from "../Room.js";
+import * as RoomProtocol from "../RoomProtocol.js";
 import { routes } from "../RoomProtocol.js";
 import {
   anonymousRoomPrefix,
@@ -596,6 +599,16 @@ const makeClient = (
     );
   });
 
+/** The first streamed patch `socket` was sent, waiting up to five seconds for one. */
+const firstStreamed = (socket: { readonly sent: ReadonlyArray<string> }) =>
+  Effect.suspend(() =>
+    Effect.fromOption(
+      Arr.findFirst(socket.sent, (frame) =>
+        Option.fromUndefinedOr(RoomProtocol.pokeOfFrame(frame).streamed)
+      )
+    )
+  ).pipe(Effect.retry(Schedule.spaced("5 millis")), Effect.timeout("5 seconds"), Effect.orDie);
+
 describe("rooms + shards, end to end", () => {
   it.live(
     "a cross-room write pokes the fine-registered room's sockets and window",
@@ -704,6 +717,75 @@ describe("rooms + shards, end to end", () => {
           before
         );
         expect(socketA.sent.length).toBe(sends);
+      }),
+    20_000
+  );
+
+  it.live(
+    "a socket opened for a client group gets the group's pull as a streamed patch",
+    () =>
+      Effect.gen(function* () {
+        const clock = yield* TestClock.make();
+        const backend = yield* backendOf();
+        const { shards, calls: shardCalls } = yield* makeShards();
+        const { room, pokes } = yield* makeRooms({
+          nodes,
+          backend: Effect.succeed(backend),
+          policy: publishPolicy,
+          shards: Effect.succeed(shards),
+          heartbeat: "10 minutes",
+          clock,
+        });
+        const roomA = yield* room("room-a");
+        const roomB = yield* room("room-b");
+
+        // One socket opened for group-a (tagged as the upgrade tags it), one for no group.
+        const tagged = { ...makeSocket(), tags: ["group:group-a"] };
+        const untagged = makeSocket();
+        roomA.sockets.push(tagged, untagged);
+
+        const store = yield* ClientStore.makeMemory;
+        const reader = yield* ClientEngine.make({
+          clientId: "client-a",
+          clientGroupId: Protocol.ClientGroupId.make("group-a"),
+          mutators: mutations,
+        }).pipe(
+          Effect.provideService(ClientStore.ClientStore, store),
+          Effect.provideService(Transport.ClientTransport, roomTransport(fetchOf(roomA)))
+        );
+        yield* reader.subscribe(Subset.make({ collection: "reviews" }));
+        yield* reader.pull.pipe(Effect.orDie);
+        yield* clock.adjust("10 minutes");
+        yield* shardCalls.next(
+          (call) =>
+            call.shard === "reviews" && call.method === "register" && call.roomId === "room-a"
+        );
+        const writer = yield* makeClient(roomB, "client-b", "group-b");
+        const review = (id: string) =>
+          writer
+            .mutate("review/set", { id, body: id, createdAt: "2026-01-01", productId: "p-1" })
+            .pipe(Effect.andThen(writer.push), Effect.orDie);
+
+        // The first delivery finds the tagged socket without a forwarder (as after an
+        // eviction): both sockets get a contentless frame, and the forwarder starts.
+        yield* review("r-0");
+        yield* pokes.next((poke) => poke.room === "room-a");
+        expect(untagged.sent.map((frame) => decodeJson(frame))).toEqual([{ type: "poke" }]);
+        expect(tagged.sent.length).toBeGreaterThan(0);
+        yield* reader.pull.pipe(Effect.orDie);
+        const cookie = yield* store.getCookie.pipe(Effect.orDie);
+
+        // From then on the tagged socket gets the group's pull from its cookie.
+        yield* review("r-1");
+        const streamed = yield* firstStreamed(tagged);
+        expect(streamed.baseCookie).toBe(cookie);
+        expect(
+          streamed.response.patch.flatMap((op) => (P.isTagged(op, "Put") ? [op.id] : []))
+        ).toEqual(["r-1"]);
+        // The untagged socket only ever gets contentless frames.
+        expect(
+          untagged.sent.every((frame) => RoomProtocol.pokeOfFrame(frame).streamed === undefined)
+        ).toBe(true);
       }),
     20_000
   );

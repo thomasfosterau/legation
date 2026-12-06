@@ -13,9 +13,11 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   It runs the sync `Server` for one user: push/pull/read over stateless HTTP,
   CVRs in the object's transactional storage (`DurableCvrStore`, co-located
   with the user), a `FanoutBus` over the topic shards, and WebSockets accepted
-  under the hibernation API (`Cloudflare.upgrade`) that carry only contentless
-  poke frames (and the client's `ping`, which the runtime answers `pong`
-  without running room code). **A room does not hibernate**: the bus renews its shard leases
+  under the hibernation API (`Cloudflare.upgrade`) that carry only poke frames
+  (and the client's `ping`, which the runtime answers `pong` without running
+  room code). A socket opened for a client group gets that group's pokes, each
+  carrying the pull the room ran for it (a streamed patch, `streamPatches`,
+  default on) so the client skips the request; any other gets contentless ones. **A room does not hibernate**: the bus renews its shard leases
   on a heartbeat (`heartbeat`, default 30 seconds), and a Durable Object with a
   pending timer cannot hibernate, so a room stays in memory and is billed for
   duration from its first request until the platform evicts it. Staying
@@ -44,7 +46,9 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   Object storage or Postgres via Hyperdrive; on D1, prefer single-statement,
   idempotent handlers that reject before they write.
 - **`RoomTransport`** — the browser-side `ClientTransport`: push/pull/read as
-  HTTP POSTs plus one reconnecting poke socket. Its `status` follows the HTTP
+  HTTP POSTs plus one reconnecting poke socket. Give it the engine's
+  `clientGroupId` and the socket names it, so the room streams that group's
+  patches down it. Its `status` follows the HTTP
   tier (`connected` after a call succeeds, `disconnected` after one fails), so
   a socket that can't open never stalls sync: a dead socket only delays pokes.
   The socket's own state is `socketStatus` / `socketStatusChanges`, so a UI can

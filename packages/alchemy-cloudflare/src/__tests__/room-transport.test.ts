@@ -19,6 +19,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Schema from "effect/Schema";
 import { ClientStore, Mutation, Transport, TransportError } from "@thomasfosterau/legation";
+import * as RoomProtocol from "../RoomProtocol.js";
 import * as RoomTransport from "../RoomTransport.js";
 import { defined } from "./defined.js";
 import { ClientEngine, Protocol } from "@thomasfosterau/legation/internal";
@@ -222,6 +223,43 @@ describe("RoomTransport poke socket", () => {
       expect(yield* Ref.get(run.pokes)).toBe(2);
       yield* Fiber.interrupt(run.fiber);
       expect(run.last().readyState).toBe(3);
+    })
+  );
+
+  it.effect("names its client group on the socket, and passes a streamed patch on", () =>
+    Effect.gen(function* () {
+      const sockets: Array<FakeSocket> = [];
+      const construct = (url: string) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      };
+      const room = RoomTransport.make({
+        url: "https://rooms.example.com/sync",
+        clientGroupId: Protocol.ClientGroupId.make("group a"),
+      });
+      const seen = yield* Ref.make<ReadonlyArray<Protocol.Poke>>([]);
+      const fiber = yield* room.pokes.pipe(
+        Stream.runForEach((poke) => Ref.update(seen, Arr.append(poke))),
+        Effect.provideService(Socket.WebSocketConstructor, construct),
+        Effect.forkChild
+      );
+      yield* settle;
+      const socket = defined(sockets.at(-1));
+      expect(socket.url).toBe("wss://rooms.example.com/sync/socket?clientGroupId=group+a");
+      socket.open();
+      yield* settle;
+      const streamed = {
+        baseCookie: "c1",
+        response: { cookie: "c2", patch: [], lastMutationIds: {} },
+      };
+      socket.message(RoomProtocol.encodePokeFrame({ type: "poke", streamed }));
+      socket.message(RoomProtocol.encodePokeFrame({ type: "poke" }));
+      socket.message("not json");
+      yield* settle;
+      // The subscription's and the open's connect pokes, then one per frame.
+      expect((yield* Ref.get(seen)).slice(2)).toEqual([{ streamed }, {}, {}]);
+      yield* Fiber.interrupt(fiber);
     })
   );
 
