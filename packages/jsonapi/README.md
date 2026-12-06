@@ -58,13 +58,12 @@ const sync = JsonApiSync.layer(api, {
   baseUrl: "https://api.example.com",
   clientId: "device-1",
   clientGroupId: Client.ClientGroupId.make("user-42"),
-  // Both legs are opt-in: without `pushDebounce` a journaled mutation waits
-  // for a reconnect, a poke-driven pull, or an explicit `push` — an
-  // already-connected client would sit on unflushed writes. `pullInterval`
-  // is the correctness backstop for when pokes don't arrive.
+  // `pullInterval` is the correctness backstop for when pokes don't arrive.
   // Absent, the interval is 5 seconds; `Option.none()` turns interval pulling off.
+  // Mutations are pushed at the end of the tick they were journaled in;
+  // `pushDebounce` sets a window instead, and `pushDebounce: false` turns
+  // auto-push off.
   pullInterval: Option.some(Duration.seconds(5)),
-  pushDebounce: Duration.millis(300),
 }).pipe(Layer.provide(FetchHttpClient.layer));
 
 const program = Effect.gen(function* () {
@@ -326,8 +325,8 @@ client is reset. Two consequences follow:
   it (by default, exponential backoff from 1 second, capped at 30 seconds, for
   five retries), and the push then surfaces as a `SyncFailure` with
   `operation: "push"` on `syncFailures`. The loop does not retry in a tight
-  loop. With `syncLoop.pushDebounce` set, the next push comes with the next
-  local mutation; otherwise it waits for a reconnect or an explicit `push`.
+  loop. The next push comes with the next local mutation, or with a reconnect
+  or an explicit `push` when auto-push is off (`syncLoop.pushDebounce: false`).
 - The ledger belongs to one backend instance unless it has a durable store (see
   [The ledger across restarts](#the-ledger-across-restarts)). After a
   restart without one, a delete that had already applied is sent again, its read

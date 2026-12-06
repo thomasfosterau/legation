@@ -313,11 +313,9 @@ const appLayer = (options: WorldOptions) =>
         mutations,
         clientId: CLIENT_ID,
         clientGroupId: CLIENT_GROUP_ID,
-        // Both legs are opt-in: without `pushDebounce` a journaled mutation
-        // waits for a reconnect, a poke, or an explicit push, so an online
-        // client would sit on unflushed writes. `pullInterval` is the
-        // correctness backstop for when no poke arrives.
-        syncLoop: { pushDebounce: "300 millis", pullInterval: "15 seconds" },
+        // Mutations are pushed at the end of the tick they were journaled in.
+        // `pullInterval` is the correctness backstop for when no poke arrives.
+        syncLoop: { pullInterval: "15 seconds" },
       });
       // Pin the working set for the tab's lifetime: the feed filters are set
       // operations over whole join collections, and an `include` only resolves

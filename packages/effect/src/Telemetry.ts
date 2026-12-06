@@ -211,7 +211,7 @@ export const span = {
  * - `connectivity`: the network came back (an `online` or `connectivity` poke).
  * - `reconnect`: the transport reported `connected`, so the loop pushes and pulls.
  * - `interval`: the sync loop's `pullInterval`.
- * - `mutation`: the debounced auto-push after a mutation (`pushDebounce`).
+ * - `mutation`: the auto-push after a mutation (per tick, or `pushDebounce`).
  * - `push`: a pull a push needed (between chunks, ahead of the tail's bound),
  *   or the pull an enhanced form submit signals once it settles.
  * - `subscribe`: the first pull for a newly registered window (`ensureSubset`).

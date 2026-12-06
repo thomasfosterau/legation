@@ -174,9 +174,9 @@ path (#925, a decision for Thomas).
 ### Writes leave at the end of the tick
 
 Linear batches the writes of one tick and sends them at the next microtask.
-legation pushes only when `pushDebounce` is set, and every example sets
-300 ms. **Proposed:** auto-push by default, batched per tick (#926, a decision
-for Thomas).
+legation does the same by default: the sync loop pushes what one tick
+journaled as one push once the tick ends, and `pushDebounce` sets a window
+instead or turns auto-push off (#926).
 
 ### Lazy misses are batched
 

@@ -49,7 +49,7 @@
  * Online, Chromium fires a fresh registration's `sync` event almost at once,
  * and the flush is a direct `push`. Registering after every mutation would
  * therefore give every online write its own push — bypassing the sync loop's
- * `pushDebounce`, and defeating paced compaction, since
+ * the sync loop's batching (`pushDebounce`), and defeating paced compaction, since
  * `dropIfPending` never touches an entry a push has claimed. So the
  * host registers only in the two cases the sync loop cannot cover by itself:
  * a mutation journaled while the worker is **offline**, and a push that

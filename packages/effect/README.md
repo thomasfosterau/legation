@@ -90,14 +90,13 @@ const program = Effect.gen(function* () {
   });
 
   // 3. Client: one per thread. Here it reaches the server over an in-process
-  //    loopback transport; `syncLoop.pushDebounce` pushes writes on its own.
+  //    loopback transport; the sync loop pushes each write at the end of its tick.
   const clientGroupId = Client.ClientGroupId.make("group-1");
   const { client } = yield* Client.make({
     nodes,
     mutations,
     clientGroupId,
     transport: yield* Transport.makeInMemory(server.handler, clientGroupId),
-    syncLoop: { pushDebounce: "50 millis" },
   });
 
   // 4. Reads: `subscribe` pins a read's windows (edges included) so the

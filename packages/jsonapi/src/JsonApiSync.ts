@@ -108,10 +108,12 @@ export interface JsonApiSyncOptions {
    */
   readonly pullInterval?: Option.Option<Duration.Input>;
   /**
-   * Auto-push debounce window. When set, mutations are pushed automatically
-   * (coalesced) without an app-level `push` call.
+   * How mutations are pushed without an app-level `push` call
+   * (`ClientEngine.SyncLoopOptions.pushDebounce`). Absent, each is pushed at
+   * the end of the tick it was journaled in; a duration debounces the pushes;
+   * `false` turns auto-push off.
    */
-  readonly pushDebounce?: Duration.Input;
+  readonly pushDebounce?: Duration.Input | false;
   /**
    * The client store backing the engine. Defaults to `ClientStore.layerKeyValue()`
    * over `keyValueStore` when that is given, and otherwise to the in-memory store.
