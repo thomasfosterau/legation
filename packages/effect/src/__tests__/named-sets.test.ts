@@ -14,7 +14,10 @@ import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as HashSet from "effect/HashSet";
+import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
@@ -152,6 +155,7 @@ const setupWith = (
 ) =>
   Effect.gen(function* () {
     const backend = yield* MemoryBackend.make(handlers);
+    const cvrStore = yield* Cvr.makeMemoryStore;
     const server = yield* SyncServer.makeWith(options).pipe(
       Effect.provideService(Backend, backend),
       Effect.provideService(
@@ -162,7 +166,7 @@ const setupWith = (
         resolve: ({ clientGroupId }) =>
           Effect.succeed(Option.getOrUndefined(R.get(identityTable, clientGroupId))),
       }),
-      Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
+      Effect.provideService(Cvr.CvrStore, cvrStore),
       Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
     );
     let mutationId = 0;
@@ -189,7 +193,7 @@ const setupWith = (
       };
       return server.handlePull(cookie === undefined ? request : { ...request, cookie });
     };
-    return { server, write, pull };
+    return { server, write, pull, cvrStore };
   });
 
 const setup = setupWith("follows");
@@ -203,6 +207,27 @@ const setOf = (members: ReadonlyArray<string>): Authorization.NamedSet => ({
 
 const putIds = (response: PullResponse) =>
   response.patch.flatMap((op: PatchOp) => (P.isTagged(op, "Put") ? [op.id] : [])).toSorted();
+
+const delIds = (response: PullResponse) =>
+  response.patch.flatMap((op: PatchOp) => (P.isTagged(op, "Del") ? [op.id] : [])).toSorted();
+
+const hasClear = (response: PullResponse) => response.patch.some((op) => P.isTagged(op, "Clear"));
+
+/** The row ids a replica holds after applying `responses` in order. */
+const replicaOf = (...responses: ReadonlyArray<PullResponse>): ReadonlyArray<string> =>
+  Arr.sort(
+    Arr.reduce(
+      responses.flatMap((response) => response.patch),
+      HashSet.empty<string>(),
+      (held, op) =>
+        Match.valueTags(op, {
+          Clear: () => HashSet.empty<string>(),
+          Put: (row) => HashSet.add(held, row.id),
+          Del: (row) => HashSet.remove(held, row.id),
+        })
+    ),
+    Order.String
+  );
 
 describe("session-resolved read scopes", () => {
   it.effect("expresses the multi-tenant scope as one declaration per collection", () =>
@@ -240,9 +265,11 @@ describe("session-resolved read scopes", () => {
           )
         );
       const second = yield* pullUntilChanged(1);
-      // The epoch moved, so the pull took the reset path.
-      expect(second.patch[0]?._tag).toBe("Clear");
-      expect(putIds(second)).toEqual(["alice-private", "bob-followers", "pub"]);
+      // The epoch moved, and the pull diffed against the previous CVR: only the
+      // newly visible row is sent, with no reset.
+      expect(second.patch).toEqual([
+        expect.objectContaining({ _tag: "Put", collection: "posts", id: "bob-followers" }),
+      ]);
       expect(second.cookie).not.toBe(first.cookie);
     })
   );
@@ -268,7 +295,7 @@ describe("session-resolved read scopes", () => {
       const first = yield* Fiber.join(inFlight);
       expect(putIds(first)).toEqual(["alice-private", "pub"]);
       const second = yield* pull("group-alice", first.cookie);
-      expect(putIds(second)).toEqual(["alice-private", "bob-followers", "pub"]);
+      expect(putIds(second)).toEqual(["bob-followers"]);
     })
   );
 
@@ -285,13 +312,15 @@ describe("session-resolved read scopes", () => {
       // The unfollow (the follow row moves to another follower).
       yield* write(put("follows", { id: "f1", follower: "carol", followee: "bob" }));
       const unfollowed = yield* pull("group-alice", following.cookie);
-      expect(unfollowed.patch[0]?._tag).toBe("Clear");
-      expect(putIds(unfollowed)).toEqual(["alice-private", "pub"]);
+      expect(hasClear(unfollowed)).toBe(false);
+      expect(delIds(unfollowed)).toEqual(["bob-followers"]);
+      expect(putIds(unfollowed)).toEqual([]);
 
       // And the follow back, gained on the very next pull too.
       yield* write(put("follows", { id: "f1", follower: "alice", followee: "bob" }));
       const refollowed = yield* pull("group-alice", unfollowed.cookie);
-      expect(putIds(refollowed)).toEqual(["alice-private", "bob-followers", "pub"]);
+      expect(hasClear(refollowed)).toBe(false);
+      expect(putIds(refollowed)).toEqual(["bob-followers"]);
     })
   );
 
@@ -304,14 +333,45 @@ describe("session-resolved read scopes", () => {
     })
   );
 
-  it.effect("reads no epoch out of a fleet namespace that contains its separator", () =>
+  it.effect(
+    "deletes exactly the rows a narrowed scope drops, leaving a fresh client's replica",
+    () =>
+      Effect.gen(function* () {
+        const { pull, write } = yield* setup;
+        yield* write(put("follows", { id: "f1", follower: "alice", followee: "bob" }));
+        yield* write(put("follows", { id: "f2", follower: "alice", followee: "dan" }));
+        yield* write(
+          put("posts", { id: "dan-followers", ownerId: "dan", visibility: "followers" })
+        );
+        const following = yield* pull("group-alice");
+        expect(putIds(following)).toEqual([
+          "alice-private",
+          "bob-followers",
+          "dan-followers",
+          "pub",
+        ]);
+
+        // Unfollow bob only: dan's post stays, bob's followers-only post goes.
+        yield* write(put("follows", { id: "f1", follower: "carol", followee: "bob" }));
+        const unfollowed = yield* pull("group-alice", following.cookie);
+        expect(hasClear(unfollowed)).toBe(false);
+        expect(unfollowed.patch).toEqual([
+          { _tag: "Del", collection: "posts", id: "bob-followers" },
+        ]);
+        const fresh = yield* pull("group-alice");
+        expect(replicaOf(following, unfollowed)).toEqual(replicaOf(fresh));
+      })
+  );
+
+  it.effect("resets across a scope change when the previous CVR was evicted", () =>
     Effect.gen(function* () {
-      // The anonymous scope binds no set, so its cookie carries no epoch; a `~e`
-      // inside the namespace must not be read as one, or every pull would reset.
-      const { pull } = yield* setupWith("follows", undefined, { cookieNamespace: "deploy~e1" });
-      const first = yield* pull("group-anon");
-      const second = yield* pull("group-anon", first.cookie);
-      expect(second.patch).toEqual([]);
+      const { pull, write, cvrStore } = yield* setup;
+      const first = yield* pull("group-alice");
+      yield* cvrStore.remove(first.cookie);
+      yield* write(put("follows", { id: "f1", follower: "alice", followee: "bob" }));
+      const second = yield* pull("group-alice", first.cookie);
+      expect(second.patch[0]?._tag).toBe("Clear");
+      expect(putIds(second)).toEqual(["alice-private", "bob-followers", "pub"]);
     })
   );
 
@@ -364,8 +424,8 @@ describe("session-resolved read scopes", () => {
 
       yield* TestClock.adjust("2 hours");
       const expired = yield* pull("group-alice", fresh.cookie);
-      expect(expired.patch[0]?._tag).toBe("Clear");
-      expect(putIds(expired)).toEqual(["alice-private", "bob-followers", "pub"]);
+      expect(hasClear(expired)).toBe(false);
+      expect(putIds(expired)).toEqual(["bob-followers"]);
     })
   );
 
@@ -380,8 +440,9 @@ describe("session-resolved read scopes", () => {
       // maxAge and with no write to its source.
       identities["group-switch"] = { user: "carol", role: "member" };
       const asCarol = yield* pull("group-switch", asAlice.cookie);
-      expect(asCarol.patch[0]?._tag).toBe("Clear");
-      expect(putIds(asCarol)).toEqual(["pub"]);
+      expect(putIds(asCarol)).toEqual([]);
+      expect(delIds(asCarol)).toEqual(["alice-private", "bob-followers"]);
+      expect(replicaOf(asAlice, asCarol)).toEqual(["pub"]);
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {

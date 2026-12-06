@@ -326,23 +326,13 @@ const cookieNamespaceOf = (cookie: string): string => {
 
 /** Separator between a cookie's body and its scope epoch. */
 const COOKIE_EPOCH_SEP = "~e";
-/** A cookie's trailing scope epoch: the separator, then the hex `scopeEpochOf` mints. */
-const COOKIE_EPOCH_PATTERN = /~e([0-9a-f]+)$/;
-
-/**
- * The scope epoch a cookie was minted under (`""` when the pull bound no
- * named set, and in cookies minted before named sets).
- */
-const cookieEpochOf = (cookie: string): string =>
-  // Read only a trailing `~e<hex>`: a separator inside the fleet namespace must
-  // not be taken for an epoch, or every pull without one would reset.
-  COOKIE_EPOCH_PATTERN.exec(cookie)?.[1] ?? "";
 
 /**
  * A pull's scope epoch (ADR-0015 amendment): a hash of the named sets it
  * bound, by name, with their members, so servers sharing a CVR store agree on
  * it, and it moves exactly when a bound set's members do. `""` when the pull
- * bound no set: such a cookie carries no epoch.
+ * bound no set: such a cookie carries no epoch. It records which scope a
+ * cookie's CVR was computed under; a pull diffs across epochs all the same.
  */
 const scopeEpochOf = (bound: HashMap.HashMap<string, BoundSet>): string =>
   HashMap.isEmpty(bound)
@@ -889,16 +879,15 @@ export const makeWithIntrospectionWith: (
   // Resolve the CVR the presented cookie names. A cookie minted under a
   // different fleet namespace (a bumped deploy) is treated as unknown, so the
   // pull degrades to a reset patch exactly as an unrecognised cookie does.
-  // So is a cookie minted under another scope epoch: its CVR was
-  // computed under another scope, so no patch is computed against it, and a
-  // narrowed scope can never leave a row behind on the client.
+  // A cookie minted under another scope epoch is not: its CVR records exactly
+  // the row versions the client holds, whatever scope they were evaluated
+  // under, so the diff against it deletes every row the new scope no longer
+  // admits and puts only the rows it newly admits (ADR-0015, decision 4).
   const resolvePrevious = (
-    cookie: Option.Option<string>,
-    epoch: string
+    cookie: Option.Option<string>
   ): Effect.Effect<Option.Option<Cvr.Cvr>, StoreError> => {
     if (Option.isNone(cookie)) return Effect.succeedNone;
     if (cookieNamespaceOf(cookie.value) !== cookieNamespace) return Effect.succeedNone;
-    if (cookieEpochOf(cookie.value) !== epoch) return Effect.succeedNone;
     return cvrStore.get(cookie.value).pipe(Effect.map(Option.fromUndefinedOr));
   };
 
@@ -931,12 +920,11 @@ export const makeWithIntrospectionWith: (
     backend: Backend,
     context: SyncContext,
     authorized: ReadonlyArray<Subset>,
-    cookie: Option.Option<string>,
-    epoch: string
+    cookie: Option.Option<string>
   ) {
     const before = yield* backend.lastMutationIds(context);
     const { view: next, totals } = yield* evaluateView(backend, context, authorized);
-    const previous = yield* resolvePrevious(cookie, epoch);
+    const previous = yield* resolvePrevious(cookie);
     const isReset = Option.isSome(cookie) && Option.isNone(previous);
     const patch = yield* assemblePatch(
       backend,
@@ -981,8 +969,7 @@ export const makeWithIntrospectionWith: (
     backend: Backend,
     context: SyncContext,
     authorized: ReadonlyArray<Subset>,
-    cookie: Option.Option<string>,
-    epoch: string
+    cookie: Option.Option<string>
   ) {
     // Read again while a push commits mid-read, up to PULL_VIEW_ATTEMPTS reads.
     const read = (
@@ -992,7 +979,7 @@ export const makeWithIntrospectionWith: (
       Effect.Error<ReturnType<typeof readPullOnce>>
     > =>
       Effect.filterOrElse(
-        readPullOnce(backend, context, authorized, cookie, epoch),
+        readPullOnce(backend, context, authorized, cookie),
         (view) => view.consistent || attempt >= PULL_VIEW_ATTEMPTS,
         () => read(attempt + 1)
       );
@@ -1063,8 +1050,7 @@ export const makeWithIntrospectionWith: (
             backend,
             context,
             authorized,
-            Option.fromUndefinedOr(checked.cookie),
-            epoch
+            Option.fromUndefinedOr(checked.cookie)
           );
 
           // The permanent rejections this pull's watermark covers. A
