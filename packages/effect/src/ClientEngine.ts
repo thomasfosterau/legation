@@ -51,6 +51,7 @@ import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
 import * as Ids from "./internal/Ids.js";
 import * as Json from "./internal/Json.js";
+import * as ReadBatch from "./internal/ReadBatch.js";
 import * as Coverage from "./Coverage.js";
 import type { RowId, RowVersion } from "./Collection.js";
 import { ClientStore, NO_COMPACTION, freezePending, type CompactionResult } from "./ClientStore.js";
@@ -1157,7 +1158,9 @@ export interface ClientEngine {
    * Point-in-time fallthrough read over the transport (ADR-0025): the
    * server evaluates the subsets under its auth filters, with no CVR
    * involvement; results are returned to the caller and **never** written
-   * to the local store. Present only when the transport offers `read`.
+   * to the local store. Present only when the transport offers `read`. Reads made in
+   * the same tick are sent as one read, and each caller gets the rows its own would
+   * have returned; a failed read fails each of its callers.
    */
   readonly readThrough?: (
     subsets: ReadonlyArray<Subset.Subset>
@@ -4041,7 +4044,18 @@ export const make: (
     return [...raw, ...Arr.getSomes(resolved)];
   });
 
+  // Fallthrough reads made in the same tick go to the server as one read (ADR-0025).
   const transportRead = transport.read;
+  const readThrough =
+    transportRead === undefined
+      ? undefined
+      : ReadBatch.make((subsets: ReadonlyArray<Subset.Subset>) =>
+          transportRead({
+            clientGroupId: options.clientGroupId,
+            subsets,
+            ...Defined.fields({ schemaVersion: options.schemaVersion }),
+          }).pipe(Effect.map((response) => response.rows))
+        );
   return ClientEngine.of({
     mutate: (mutator, args) =>
       encodeFor(mutator, args).pipe(
@@ -4105,17 +4119,7 @@ export const make: (
     quarantines: store.quarantines,
     quarantinedMutations: store.quarantinedMutations,
     discardQuarantine: store.discardQuarantine,
-    ...Defined.fields({
-      readThrough:
-        transportRead === undefined
-          ? undefined
-          : (subsets: ReadonlyArray<Subset.Subset>) =>
-              transportRead({
-                clientGroupId: options.clientGroupId,
-                subsets,
-                ...Defined.fields({ schemaVersion: options.schemaVersion }),
-              }).pipe(Effect.map((response) => response.rows)),
-    }),
+    ...Defined.fields({ readThrough }),
     runSync: runSync(),
     syncFailures: Stream.fromPubSub(failures),
     recentSyncFailures: Ref.get(recentFailures),

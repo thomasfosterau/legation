@@ -126,3 +126,7 @@ Client decides coverage from its own ledger, the host just executes).
   optimistic overlay. Apps that need liveness observe (and thereby
   subscribe); apps that need optimistic visibility keep the read within
   covered windows.
+
+## Amendment (2026-12-06): reads in the same tick share one request
+
+The engine batches its fallthrough reads with Effect's `RequestResolver`: the reads made in the same tick go to the transport as one `ReadRequest`, so a screen that mounts ten uncovered reads makes one round trip (two with includes: the roots together, then their edges). The wire is unchanged. Each caller's answer is split from the batch's rows: a collection only one caller reads keeps its rows as they came, and a shared one is cut again per subset with `Subset.apply`, exact because every window is in the batch's rows and every backend orders by the same comparator (ADR-0028). A read with a cursor or an `Exists` over a shared collection, which can't be cut again from those rows, is sent alone. A failed read fails every caller in it. The split assumes the server answers each subset by its own window, as `readSubsets` does; an `onRead` middleware that rewrites subsets of one collection differently, or adds rows of a collection the read never named, can give a batched caller a different answer than it would have had alone.
