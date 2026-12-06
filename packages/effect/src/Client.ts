@@ -7,13 +7,11 @@
  *
  * - {@link make} owns the engine in this thread (store + transport come
  *   from context; the sync loop starts automatically — the class of bug
- *   where an app forgets `runSync` ends here). Starting the loop is **not**
- *   the same as auto-pushing, though: on its own it only wires the baseline
- *   triggers (pull on poke, push+pull on reconnect), so a mutation journaled
- *   on an already-connected client sits until one of those fires or the app
- *   calls `push` explicitly. Auto-push is `syncLoop.pushDebounce` — opt in
- *   with it if writes should reach the server without anything else
- *   happening first (the examples use `"300 millis"`).
+ *   where an app forgets `runSync` ends here). The loop pulls on poke,
+ *   pushes and pulls on reconnect, and pushes each mutation at the end of
+ *   the tick it was journaled in, so a burst travels as one push.
+ *   `syncLoop.pushDebounce` sets a window instead, or turns auto-push off
+ *   (`false`) for a host that pushes by hand.
  * - {@link connect} joins an engine hosted elsewhere — a service worker,
  *   an Electron main process, a daemon — over a `MirrorChannel`; the
  *   machinery behind it (the mirror) is internal vocabulary.

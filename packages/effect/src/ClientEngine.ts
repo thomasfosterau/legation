@@ -516,21 +516,33 @@ const isWindowed = (subset: Subset.Subset): boolean =>
 /**
  * Sync-loop scheduling knobs. `push`/`pull` stay the primitives; these grow
  * `runSync` into a configurable scheduler driven by `Effect.Schedule` and the
- * transport's `statusChanges` seam. Both are opt-in: unset means the loop
- * keeps only its baseline triggers (pull on poke, push+pull on reconnect).
+ * transport's `statusChanges` seam. Unset, the loop keeps its baseline
+ * triggers (pull on poke, push+pull on reconnect) and pushes every journaled
+ * mutation at the end of the tick it was journaled in.
  * Retry/backoff is a separate concern the loop composes with, not embeds.
  */
 export interface SyncLoopOptions {
   /**
-   * Auto-push after `mutate`/`mutateEncoded` journals a mutation, debounced so
-   * a burst of mutations inside the window coalesces into a single push (the
-   * journal already batches naturally). Unset, a journaled mutation is not
-   * pushed until something else triggers one — a reconnect, a poke-driven
-   * pull cycle, or an explicit `push` — so on an already-connected client it
-   * can sit in the journal indefinitely, with nothing surfaced as an error.
-   * The examples and `examples/commerce`'s host use `"300 millis"`.
+   * How a journaled mutation reaches the server without an explicit `push`.
+   *
+   * - Unset (the default): at the end of the tick. Every mutation journaled
+   *   in the same tick goes out in one push, so a write is on the wire as
+   *   soon as the current tick ends and a burst still travels together.
+   *   Mutations journaled while a push is in flight go out together in the
+   *   next one.
+   * - A duration: debounced, so a burst inside the window coalesces into a
+   *   single push that leaves once the window passes with no new mutation.
+   * - `false`: no auto-push. A journaled mutation waits for a reconnect, a
+   *   poke-driven pull cycle or an explicit `push`, so on an
+   *   already-connected client it can sit in the journal indefinitely. For a
+   *   host that pushes by hand.
+   *
+   * A push claims the whole unpushed tail, and `Paced.coalesce` only compacts
+   * entries no push has claimed, so with the per-tick default it collapses
+   * only calls made in the same tick. `Paced.debounce` and `Paced.throttle`
+   * journal at most two entries per window either way.
    */
-  readonly pushDebounce?: Duration.Input;
+  readonly pushDebounce?: Duration.Input | false;
   /**
    * Periodic pull as the correctness backstop, so the client converges over
    * pull alone even when no pokes arrive ("pull is the correctness path").
@@ -1510,8 +1522,8 @@ export const make: (
       Effect.asVoid
     );
 
-  // Fires whenever a mutation is journaled; the sync loop debounces it into
-  // an auto-push when `syncLoop.pushDebounce` is set.
+  // Fires whenever a mutation is journaled; the sync loop turns it into an
+  // auto-push (per tick, or debounced by `syncLoop.pushDebounce`).
   const pushTrigger = yield* Effect.acquireRelease(PubSub.unbounded<void>(), (hub) =>
     PubSub.shutdown(hub)
   );
@@ -3388,8 +3400,7 @@ export const make: (
     // journaled before this point is in the journal the connect leg reads,
     // and every later one queues a trigger on this subscription.
     const pushDebounce = options.syncLoop?.pushDebounce;
-    const pushTriggers =
-      pushDebounce === undefined ? undefined : yield* PubSub.subscribe(pushTrigger);
+    const pushTriggers = pushDebounce === false ? undefined : yield* PubSub.subscribe(pushTrigger);
     // Pull on every poke; re-establish the poke stream with backoff, and
     // surface if it stays down (the replay-1 hub covers the resubscribe race).
     yield* Effect.forkScoped(
@@ -3438,14 +3449,27 @@ export const make: (
           : Effect.void
       ).pipe(Background.reported("ClientEngine: the sync loop's reconnect leg"))
     );
-    // Auto-push after mutations, debounced so a burst coalesces into one push.
-    if (pushDebounce !== undefined && pushTriggers !== undefined) {
+    // Auto-push after mutations. By default per tick: wait for a trigger, yield
+    // so every fibre the current tick started can journal its own, drop the
+    // triggers that queued meanwhile (this push drains their mutations), push.
+    // Triggers published during the push queue for the next round.
+    if (pushDebounce !== false && pushTriggers !== undefined) {
+      const autoPush = attemptPush.pipe(Telemetry.withTrigger("mutation"));
+      const pushes =
+        pushDebounce === undefined
+          ? Effect.forever(
+              PubSub.takeAll(pushTriggers).pipe(
+                Effect.andThen(Effect.yieldNow),
+                Effect.andThen(PubSub.takeUpTo(pushTriggers, Number.POSITIVE_INFINITY)),
+                Effect.andThen(autoPush)
+              )
+            )
+          : Stream.fromSubscription(pushTriggers).pipe(
+              Stream.debounce(pushDebounce),
+              Stream.runForEach(() => autoPush)
+            );
       yield* Effect.forkScoped(
-        Stream.fromSubscription(pushTriggers).pipe(
-          Stream.debounce(pushDebounce),
-          Stream.runForEach(() => attemptPush.pipe(Telemetry.withTrigger("mutation"))),
-          Background.reported("ClientEngine: the sync loop's push leg")
-        )
+        pushes.pipe(Background.reported("ClientEngine: the sync loop's push leg"))
       );
     }
     // Periodic pull: the correctness backstop when no pokes arrive.
@@ -3911,7 +3935,7 @@ export const make: (
         // the cache and forcing every observer to re-materialize.
         const change = yield* applyMutationToOverlayLocked(mutator, encoded, decodedArgs, base);
         yield* publishChange(change).pipe(ActivityLog.causedBy(journaled));
-        yield* signalPush; // the sync loop may auto-push this (debounced)
+        yield* signalPush; // the sync loop auto-pushes this unless `pushDebounce: false`
         return mutationId;
       })
     );
