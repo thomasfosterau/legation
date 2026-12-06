@@ -1,5 +1,5 @@
 /**
- * Sync-loop scheduling: push-on-mutate debounce, interval pull as
+ * Sync-loop scheduling: push-on-mutate (per tick or debounced), interval pull as
  * the correctness backstop, and scoped interruption of the scheduling fibres.
  *
  * Every case runs under `it.effect`, so the debounce, the interval and the
@@ -11,6 +11,7 @@ import * as Defined from "../Defined.js";
 import { describe, expect, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as ErrorReporter from "effect/ErrorReporter";
 import * as Effect from "effect/Effect";
@@ -89,13 +90,22 @@ const makeClient = (
   handler: ServerHandler,
   name: string,
   syncLoop?: ClientEngineModule.SyncLoopOptions,
-  opts?: { readonly pokes?: Stream.Stream<Poke>; readonly counters?: Counters }
+  opts?: {
+    readonly pokes?: Stream.Stream<Poke>;
+    readonly counters?: Counters;
+    /** Runs before each push reaches the server, e.g. to hold one in flight. */
+    readonly beforePush?: Effect.Effect<void>;
+  }
 ) =>
   Effect.gen(function* () {
     const store = yield* ClientStoreModule.makeMemory;
     const base = yield* makeInMemory(handler, ClientGroupId.make(`group-${name}`));
     const transport: ClientTransport = {
-      push: (request) => base.push(request).pipe(Effect.tap(() => count(opts?.counters?.push))),
+      push: (request) =>
+        (opts?.beforePush ?? Effect.void).pipe(
+          Effect.andThen(base.push(request)),
+          Effect.tap(() => count(opts?.counters?.push))
+        ),
       pull: (request) => base.pull(request).pipe(Effect.tap(() => count(opts?.counters?.pull))),
       pokes: opts?.pokes ?? base.pokes,
       status: base.status,
@@ -224,32 +234,114 @@ describe("sync-loop scheduling", () => {
     });
   });
 
-  it.effect(
-    "pins the default: an unconfigured connected client never auto-pushes a journaled mutation",
-    () =>
-      Effect.gen(function* () {
-        const handler = yield* makeServer();
-        const push = yield* Ref.make(0);
-        const pull = yield* Ref.make(0);
-        // No `syncLoop` options at all — the documented default.
-        const { engine, store } = yield* makeClient(handler, "a", undefined, {
-          counters: { push, pull },
-        });
-        yield* engine.subscribe(allTodos);
-        yield* engine.runSync;
-        // Let the initial connect-triggered push+pull (empty journal) settle;
-        // the transport is connected throughout (in-memory transport default).
-        yield* advanceUntil(atLeast(pull, 1), Duration.millis(1));
+  it.effect("by default pushes a mutation at the end of its tick, without the clock moving", () =>
+    Effect.gen(function* () {
+      const handler = yield* makeServer();
+      const push = yield* Ref.make(0);
+      const pull = yield* Ref.make(0);
+      // No `syncLoop` options at all — the documented default.
+      const { engine, store } = yield* makeClient(handler, "a", undefined, {
+        counters: { push, pull },
+      });
+      yield* engine.subscribe(allTodos);
+      yield* engine.runSync;
+      yield* advanceUntil(atLeast(pull, 1), Duration.millis(1));
+      expect(yield* Ref.get(push)).toBe(0);
 
-        yield* engine.mutate("todo/set", { id: "1", title: "a", done: false });
-        yield* engine.mutate("todo/set", { id: "2", title: "b", done: false });
-        // Comfortably longer than any debounce window used elsewhere in this
-        // suite (30-150ms): with no `syncLoop` options, nothing auto-pushes.
-        yield* TestClock.adjust(Duration.millis(1000));
+      yield* engine.mutate("todo/set", { id: "1", title: "a", done: false });
+      yield* settle(atLeast(push, 1));
+      expect(yield* store.pendingMutations).toEqual([]);
+      expect(yield* Ref.get(push)).toBe(1);
+    })
+  );
 
-        expect(yield* Ref.get(push)).toBe(0);
-        expect(yield* store.pendingMutations).toHaveLength(2);
-      })
+  it.effect("by default sends the mutations journaled in one tick as one push", () =>
+    Effect.gen(function* () {
+      const handler = yield* makeServer();
+      const push = yield* Ref.make(0);
+      const pull = yield* Ref.make(0);
+      const { engine, store } = yield* makeClient(handler, "a", undefined, {
+        counters: { push, pull },
+      });
+      yield* engine.subscribe(allTodos);
+      yield* engine.runSync;
+      yield* advanceUntil(atLeast(pull, 1), Duration.millis(1));
+
+      yield* Effect.forEach(
+        ["1", "2", "3"],
+        (id) => engine.mutate("todo/set", { id, title: id, done: false }),
+        { concurrency: "unbounded", discard: true }
+      );
+      yield* settle(atLeast(push, 1));
+      // A few more turns: a second push would have started by now.
+      yield* Effect.replicateEffect(TestClock.adjust(Duration.zero), 20, { discard: true });
+      expect(yield* Ref.get(push)).toBe(1);
+      expect(yield* store.pendingMutations).toEqual([]);
+    })
+  );
+
+  it.effect("by default batches what is journaled during a push into the next one", () =>
+    Effect.gen(function* () {
+      const handler = yield* makeServer();
+      const push = yield* Ref.make(0);
+      const pull = yield* Ref.make(0);
+      const started = yield* Ref.make(0);
+      const release = yield* Deferred.make<void>();
+      // The first push waits for `release`; later ones go straight through.
+      const beforePush = Ref.getAndUpdate(started, (n) => n + 1).pipe(
+        Effect.flatMap((n) => (n === 0 ? Deferred.await(release) : Effect.void))
+      );
+      const { engine, store } = yield* makeClient(handler, "a", undefined, {
+        counters: { push, pull },
+        beforePush,
+      });
+      yield* engine.subscribe(allTodos);
+      yield* engine.runSync;
+      yield* advanceUntil(atLeast(pull, 1), Duration.millis(1));
+
+      yield* engine.mutate("todo/set", { id: "1", title: "first", done: false });
+      yield* settle(atLeast(started, 1));
+      // Journaled while the first push is in flight, across several ticks.
+      yield* engine.mutate("todo/set", { id: "2", title: "b", done: false });
+      yield* TestClock.adjust(Duration.zero);
+      yield* engine.mutate("todo/set", { id: "3", title: "c", done: false });
+      yield* TestClock.adjust(Duration.zero);
+      expect(yield* Ref.get(started)).toBe(1);
+
+      yield* Deferred.succeed(release, undefined);
+      yield* settle(atLeast(push, 2));
+      yield* Effect.replicateEffect(TestClock.adjust(Duration.zero), 20, { discard: true });
+      expect(yield* Ref.get(push)).toBe(2);
+      expect(yield* store.pendingMutations).toEqual([]);
+    })
+  );
+
+  it.effect("never auto-pushes with `pushDebounce: false`", () =>
+    Effect.gen(function* () {
+      const handler = yield* makeServer();
+      const push = yield* Ref.make(0);
+      const pull = yield* Ref.make(0);
+      const { engine, store } = yield* makeClient(
+        handler,
+        "a",
+        { pushDebounce: false },
+        { counters: { push, pull } }
+      );
+      yield* engine.subscribe(allTodos);
+      yield* engine.runSync;
+      // Let the initial connect-triggered push+pull (empty journal) settle;
+      // the transport is connected throughout (in-memory transport default).
+      yield* advanceUntil(atLeast(pull, 1), Duration.millis(1));
+
+      yield* engine.mutate("todo/set", { id: "1", title: "a", done: false });
+      yield* engine.mutate("todo/set", { id: "2", title: "b", done: false });
+      // Comfortably longer than any debounce window used elsewhere in this
+      // suite (30-150ms): with auto-push off, nothing pushes.
+      yield* TestClock.adjust(Duration.millis(1000));
+
+      expect(yield* Ref.get(push)).toBe(0);
+      expect(yield* store.pendingMutations).toHaveLength(2);
+    })
   );
 
   it.effect("coalesces a burst of mutations into a single push", () =>

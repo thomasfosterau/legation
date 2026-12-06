@@ -218,13 +218,11 @@ const rigLayer = Layer.effect(Rig)(
       clientGroupId: CLIENT_GROUP_ID,
       store,
       transport,
-      // Both legs are opt-in: without `pushDebounce` a journaled mutation
-      // waits for a reconnect, a poke, or an explicit push, so an online
-      // client would sit on "N pending" indefinitely. `pullInterval` is the
-      // correctness backstop for when no poke arrives. `Client.make` forks
-      // the sync loop itself (pull on poke, push + pull on reconnect),
-      // flushing any journal left over from a previous offline session.
-      syncLoop: { pushDebounce: "300 millis", pullInterval: "15 seconds" },
+      // `Client.make` forks the sync loop itself (pull on poke, push + pull on
+      // reconnect, push each mutation at the end of its tick), flushing any
+      // journal left over from a previous offline session.
+      // `pullInterval` is the correctness backstop for when no poke arrives.
+      syncLoop: { pullInterval: "15 seconds" },
     }).pipe(Effect.provide(mutationLayer));
     // Pin the list beyond any one observer, so the tab keeps syncing it.
     yield* client.subscribe(AllTodos, {}).pipe(Effect.orDie);

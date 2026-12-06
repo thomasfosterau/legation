@@ -184,6 +184,8 @@ describe("BrowserConnectivity", () => {
         clientId: "client-a",
         clientGroupId: Protocol.ClientGroupId.make("group-a"),
         mutators: setTodo,
+        // Only the reconnect leg may push the mutation journaled below.
+        syncLoop: { pushDebounce: false },
       }).pipe(
         Effect.provideService(ClientStore.ClientStore, store),
         Effect.provideService(Transport.ClientTransport, transport)
@@ -261,6 +263,8 @@ describe("BrowserConnectivity", () => {
             clientId: "client-a",
             clientGroupId: Protocol.ClientGroupId.make("group-a"),
             mutators: setTodo,
+            // Only the reconnect leg may push the mutation journaled below.
+            syncLoop: { pushDebounce: false },
           }).pipe(
             Effect.provideService(ClientStore.ClientStore, store),
             Effect.provideService(Transport.ClientTransport, transport)

@@ -213,7 +213,11 @@ const flushBackground = (
  * collapse to the last one. No timing — every call journals and compacts
  * immediately, so nothing is ever buffered only in memory (fully durable),
  * at the cost of a momentary extra journal entry between a call and its
- * compaction.
+ * compaction. A push claims the whole unpushed tail and compaction never
+ * touches a claimed entry, so under the sync loop's default per-tick
+ * auto-push only calls made in the same tick collapse: a burst spread over
+ * many ticks (keystrokes) reaches the server with every call in it. Set `syncLoop.pushDebounce`
+ * for a window, or use {@link debounce} or {@link throttle}, to bound it.
  */
 export const coalesce: (engine: ClientEngine, mutator: string) => Effect.Effect<PacedMutation> =
   Effect.fn("legation/Paced.coalesce")(function* (engine, mutator) {

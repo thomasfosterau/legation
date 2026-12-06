@@ -112,7 +112,7 @@ const engineLayer = ClientEngine.layer({
   clientId: `sw-${clientGroupId}`,
   clientGroupId,
   mutators: mutations,
-  syncLoop: { pullInterval: "15 seconds", pushDebounce: "300 millis" },
+  syncLoop: { pullInterval: "15 seconds" },
 }).pipe(Layer.provide(Layer.merge(storeLayer, transportLayer)));
 
 Effect.runFork(
@@ -160,7 +160,7 @@ A tab's journal flushes on reconnect and on return-to-visible, but only while a 
 
 - **Call `BackgroundSync.listen` at the top level of the worker script.** It holds a `sync` event open for `readyTimeout` (30 seconds by default) until a host attaches, so the host must boot without a tab. The service worker example does that.
 - **`identity` is required.** It is an Effect that resolves who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in, which accepts that a store still stamped for a signed-out user would be pushed. A flush pushes only if the store is stamped for that identity, and otherwise skips with `"IdentityChanged"` and leaves the journal for the next page to reset or upgrade. A tab that closed before `Client.reset` ran would otherwise leave the old identity's journal pushable.
-- **Registration happens only when the journal cannot drain now:** a mutation journaled while the worker is offline, or a push that failed terminally. Online, the sync loop drains the journal as usual, and a registration would bypass `pushDebounce`.
+- **Registration happens only when the journal cannot drain now:** a mutation journaled while the worker is offline, or a push that failed terminally. Online, the sync loop drains the journal as usual, and a registration would bypass its batching.
 - **A page can register too.** `BackgroundSync.register()` returns `"Registered"`, `"Unsupported"` or `"Refused"`, never fails, and is best-effort.
 - **Two limits of registration from the worker.** Chromium refuses a registration made from a worker while no window of the origin is open, so a push that fails terminally after the last tab has closed registers nothing, and the journal waits for the next page. A page that wants to cover that case can call `BackgroundSync.register()` on `pagehide` (or `visibilitychange` to hidden) while it knows writes are pending. And on reconnect with a page open, both the sync loop and the `sync` flush push: the backend's ledger skips the duplicate, so the cost is one extra round trip, not a double write.
 - **No retry ladder.** A flush that fails on the transport rejects the event's `waitUntil` promise, which is the browser's cue to reschedule it with its own backoff. The journal is untouched either way, and the next connectivity signal flushes it regardless.

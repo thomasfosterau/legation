@@ -252,11 +252,9 @@ const rigLayer = Layer.effect(Rig)(
       clientGroupId: CLIENT_GROUP_ID,
       store,
       transport,
-      // Both legs are opt-in: without `pushDebounce` a journaled mutation
-      // waits for a reconnect, a poke, or an explicit push, so an online
-      // client would sit on unflushed edits. `pullInterval` is the
-      // correctness backstop for when no poke arrives.
-      syncLoop: { pushDebounce: "300 millis", pullInterval: "15 seconds" },
+      // Mutations are pushed at the end of the tick they were journaled in.
+      // `pullInterval` is the correctness backstop for when no poke arrives.
+      syncLoop: { pullInterval: "15 seconds" },
     });
     // The activity log the engine records to, for the devtools timeline.
     const log = yield* ActivityLog.MemoryLog;
