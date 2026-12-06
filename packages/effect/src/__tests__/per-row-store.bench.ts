@@ -67,7 +67,9 @@ const measure = (collectionSize: number, patchSize: number): Effect.Effect<Count
     const rowValueSets = keys
       .filter(([k]) => k.startsWith("legation/row/todos/"))
       .reduce((n, [, c]) => n + c, 0);
-    const indexSets = sets.get("legation/rowIndex/todos") ?? 0;
+    const indexSets = keys
+      .filter(([k]) => k === "legation/rowDir/todos" || k.startsWith("legation/rowBucket/todos/"))
+      .reduce((n, [, c]) => n + c, 0);
     const totalSets = keys.reduce((n, [, c]) => n + c, 0);
     return { collectionSize, patchSize, rowValueSets, indexSets, totalSets };
   });
