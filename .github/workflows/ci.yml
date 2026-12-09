@@ -5,6 +5,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches: [trunk]
   workflow_dispatch:
@@ -63,31 +64,5 @@ jobs:
           restore-keys: |
             vp-task-v2-${{ runner.os }}-node-${{ matrix.node }}-
       - name: CI
-        run: vp run ci
-
-  devcontainer:
-    name: devcontainer
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      # `vp dlx` honours `minimumReleaseAge`: keep this at a release ≥24 hours old.
-      DEVCONTAINER_CLI: "@devcontainers/cli@0.89.0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Only to run the CLI on the runner; the container brings its own.
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
-        with:
-          version-file: pnpm-workspace.yaml
-          node-version: lts
-          cache: false
-          run-install: false
-      # Fails when the image, a feature or `postCreateCommand` fails.
-      - name: Build and start the container
-        run: vp dlx "$DEVCONTAINER_CLI" up --workspace-folder . --log-level info
-      - name: Check the toolchain inside it
-        run: vp dlx "$DEVCONTAINER_CLI" exec --workspace-folder . bash -lc 'vp --version && test -x node_modules/.bin/vp'
+        # Format, lint and type checks don't depend on Node: the latest leg runs only ci:node.
+        run: vp run ${{ matrix.node == 'lts' && 'ci' || 'ci:node' }}

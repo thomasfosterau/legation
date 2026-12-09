@@ -702,6 +702,12 @@ export default defineConfig({
         ],
         cache: false,
       },
+      // The `latest` CI leg: only what runs on Node, so the Node-independent
+      // gates run once (create's docs/testing.md).
+      "ci:node": {
+        command: "vp run build && vp run ci:chromium && vp run test:coverage",
+        cache: false,
+      },
       // The tests of one published `effect` floor (`FLOOR`: core,
       // alchemy-cloudflare, auth or jsonapi), after `scripts/effect-floor.mjs
       // point` has pointed the catalog at it and installed (scripts/effect-floor.mjs).

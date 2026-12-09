@@ -39,13 +39,13 @@ Two suites need more than Node: the commerce façade's browser test needs Chromi
 - **Exports** follow Effect's layout: each package's `src/index.ts` re-exports its modules as PascalCase namespaces (`export * as Node from "./Node.js"`), and every module re-exported that way also gets its own PascalCase subpath, named after the namespace (`./Node`), in `package.json` `exports`, the package's `vp pack` entries, the root `vite.config.ts` alias, `tsconfig.check.json` `paths` and `.fallowrc.json` `entry`. App-facing names go on `@thomasfosterau/legation`, engine seams on `/internal`; a seam never gets a subpath of its own (ADR-0022).
 - **Lint.** Fix findings in code. A rule is relaxed only in `vite.config.ts`, with its reason; the `warn` allowances there are debt, and a new site is a defect.
 - **Comments.** A file-level comment only for real context, under 50 words. Doc comments where they help someone reading IntelliSense, adding to the signature; every exported item starts with a one-sentence summary. Inline comments only for what the code can't say (workarounds, performance, non-obvious decisions). Don't reference issues, PRs or CI runs; stable links to external docs are fine.
-- **Tests** check logic: edge cases, regressions, behaviour. Don't test what the type system or a lint enforces. Use `@effect/vitest` (`it.effect`, `it.live` for real time or I/O, `it.layer`) or `vite-plus/test`, never `vitest`; assertions go inside the effect.
+- **Tests** follow the shared [testing policy](https://github.com/thomasfosterau/create/blob/trunk/docs/testing.md): they check logic (edge cases, regressions, behaviour). Don't test what the type system or a lint enforces. Use `@effect/vitest` (`it.effect`, `it.live` for real time or I/O, `it.layer`) or `vite-plus/test`, never `vitest`; assertions go inside the effect.
 
 ## Before pushing
 
 Run `vp run ci`, which runs, in order and stopping at the first failure: `vp check`, `build`, `pack:check`, `check`, `check:examples`, `ci:chromium`, `test:coverage`, `pnpm audit --audit-level high` and `fallow audit`. Say in the PR body which gates couldn't run.
 
-CI ([ci.yml](../.github/workflows/ci.yml)) runs `vp run ci` on Node `lts` and `latest` with a PostgreSQL service, holding no secrets. Workflows pin each action to a full commit SHA with its version in a comment (`uses: actions/checkout@<sha> # v7.0.1`); Dependabot updates both. `uvx zizmor --offline .github` audits the workflows.
+CI ([ci.yml](../.github/workflows/ci.yml)) runs `vp run ci` on Node `lts`, and `vp run ci:node` (the build, the Chromium suite and the coverage run) on `latest`, with a PostgreSQL service, holding no secrets; the dev container builds only when its inputs change. Workflows pin each action to a full commit SHA with its version in a comment (`uses: actions/checkout@<sha> # v7.0.1`); Dependabot updates both. `uvx zizmor --offline .github` audits the workflows.
 
 ## Changesets
 
