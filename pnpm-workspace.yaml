@@ -45,6 +45,11 @@ catalog:
   "@sveltejs/vite-plugin-svelte": ^7.3.2
   "@thomasfosterau/effect-jsonapi": ^0.22.2
   "@thomasfosterau/effect-auth": 0.8.0
+  # legation-domain's kernel; 0.1.0 is the first release with reads,
+  # rooted aggregates and `Aggregate.decide`.
+  "@thomasfosterau/effect-domain": ^0.1.0
+  # The kernel's `Query`, whose filter tree legation-domain translates.
+  "@thomasfosterau/effect-ext": ^0.6.0
   "@thomasfosterau/effect-svelte": ^0.8.0
   "@types/better-sqlite3": ^9.6.0
   "@types/node": ^26.6.11
@@ -99,6 +104,12 @@ catalogs:
   auth-peers:
     effect: ^4.2.0
     "@thomasfosterau/effect-auth": ^0.8.0
+  # legation-domain: effect-domain 0.1.x and effect-ext 0.6.x peer
+  # `effect ^4.2.0`, the core's floor.
+  domain-peers:
+    effect: ^4.2.0
+    "@thomasfosterau/effect-domain": ^0.1.0
+    "@thomasfosterau/effect-ext": ^0.6.0
   # legation-jsonapi: effect-jsonapi 0.22.x peers `effect ^4.1.0`; the
   # core's floor, 4.2.0, is higher.
   jsonapi-peers:

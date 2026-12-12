@@ -22,6 +22,7 @@ const packages = [
   "browser",
   "devtools",
   "devtools-node",
+  "domain",
   "jsonapi",
   "svelte",
 ] as const;
@@ -128,6 +129,10 @@ const alias = {
   "@thomasfosterau/legation-auth/ReadScopes": source("packages/auth/src/ReadScopes.ts"),
   "@thomasfosterau/legation-auth/Resolver": source("packages/auth/src/Resolver.ts"),
   "@thomasfosterau/legation-auth": source("packages/auth/src/index.ts"),
+  "@thomasfosterau/legation-domain/Collections": source("packages/domain/src/Collections.ts"),
+  "@thomasfosterau/legation-domain/Commands": source("packages/domain/src/Commands.ts"),
+  "@thomasfosterau/legation-domain/Reads": source("packages/domain/src/Reads.ts"),
+  "@thomasfosterau/legation-domain": source("packages/domain/src/index.ts"),
   "@thomasfosterau/legation-jsonapi/JsonApiSchema": source("packages/jsonapi/src/schema.ts"),
   "@thomasfosterau/legation-jsonapi/CollectionLoader": source(
     "packages/jsonapi/src/CollectionLoader.ts"
@@ -367,6 +372,16 @@ export default defineConfig({
       // `AnyNode` could state it, but `NodeBridge` builds nodes from
       // effect-jsonapi's open `Resource.Any`, so a bridged node is not
       // service-free by its type; the fix is upstream.
+      // legation-domain's JSON codecs of an app's declarations asserted
+      // service-free: the kernel's erased `Schema.Top` says nothing of
+      // services, though no declaration has one.
+      {
+        files: ["packages/domain/src/internal/JsonCodec.ts"],
+        rules: {
+          "effect/avoid-any": "off",
+          "effect/no-chained-type-assertions": "off",
+        },
+      },
       {
         files: ["packages/effect/src/internal/NodeRowCodec.ts"],
         rules: {
@@ -596,6 +611,7 @@ export default defineConfig({
           "@thomasfosterau/legation-jsonapi#docgen",
           "@thomasfosterau/legation-alchemy-cloudflare#docgen",
           "@thomasfosterau/legation-auth#docgen",
+          "@thomasfosterau/legation-domain#docgen",
           "@thomasfosterau/legation-svelte#docgen",
           "@thomasfosterau/legation-devtools#docgen",
           "@thomasfosterau/legation-devtools-node#docgen",

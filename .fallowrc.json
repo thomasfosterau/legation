@@ -54,6 +54,10 @@
     "packages/auth/src/ReadScopes.ts",
     "packages/auth/src/Resolver.ts",
     "packages/auth/src/client.ts",
+    "packages/domain/src/index.ts",
+    "packages/domain/src/Collections.ts",
+    "packages/domain/src/Commands.ts",
+    "packages/domain/src/Reads.ts",
     "packages/devtools/src/index.ts",
     "packages/devtools/src/Sessions.ts",
     "packages/devtools/src/Agent.ts",
@@ -147,6 +151,10 @@
         "patterns": ["packages/devtools-node/**"]
       },
       {
+        "name": "domain",
+        "patterns": ["packages/domain/**"]
+      },
+      {
         "name": "jsonapi",
         "patterns": ["packages/jsonapi/**"]
       },
@@ -179,6 +187,10 @@
       {
         "from": "devtools-node",
         "allow": ["effect", "devtools"]
+      },
+      {
+        "from": "domain",
+        "allow": ["effect"]
       },
       {
         "from": "jsonapi",
