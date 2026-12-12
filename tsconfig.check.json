@@ -95,6 +95,10 @@
       "@thomasfosterau/legation-auth/ReadScopes": ["./packages/auth/src/ReadScopes.ts"],
       "@thomasfosterau/legation-auth/Resolver": ["./packages/auth/src/Resolver.ts"],
       "@thomasfosterau/legation-auth/client": ["./packages/auth/src/client.ts"],
+      "@thomasfosterau/legation-domain": ["./packages/domain/src/index.ts"],
+      "@thomasfosterau/legation-domain/Collections": ["./packages/domain/src/Collections.ts"],
+      "@thomasfosterau/legation-domain/Commands": ["./packages/domain/src/Commands.ts"],
+      "@thomasfosterau/legation-domain/Reads": ["./packages/domain/src/Reads.ts"],
       "@thomasfosterau/legation-jsonapi": ["./packages/jsonapi/src/index.ts"],
       "@thomasfosterau/legation-jsonapi/JsonApiSchema": ["./packages/jsonapi/src/schema.ts"],
       "@thomasfosterau/legation-jsonapi/CollectionLoader": [
