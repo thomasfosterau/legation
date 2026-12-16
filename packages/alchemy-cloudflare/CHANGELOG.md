@@ -1,5 +1,18 @@
 # @thomasfosterau/legation-alchemy-cloudflare
 
+## 0.10.0
+
+### Minor Changes
+
+- c48962d: Add `ReadThroughCache` and `PageSizes` on `./internal`: a read-through cache of rows and collection pages over Effect's `KeyValueStore`, made race-safe by generation tokens and kept current as an `InvalidationSink`, and a ladder of page sizes that limits and offset windows snap onto so nearby reads share an entry, with `PageSizes.subscription` for the replica window that covers them. `legation-alchemy-cloudflare` adds `KvStore`, Effect's `KeyValueStore` over a Workers KV namespace, with `readThroughTtl` for the cache's expiries.
+
+### Patch Changes
+
+- Updated dependencies [61c666d]
+- Updated dependencies [c48962d]
+- Updated dependencies [95878d7]
+  - @thomasfosterau/legation@0.10.0
+
 ## 0.7.0
 
 ### Minor Changes
