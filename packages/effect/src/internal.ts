@@ -64,6 +64,7 @@ export * as Cvr from "./Cvr.js";
 export * as InvalidationBus from "./InvalidationBus.js";
 export * as InvalidationSink from "./InvalidationSink.js";
 export * as PageSizes from "./PageSizes.js";
+export * as MaintainedView from "./MaintainedView.js";
 export * as ReadThroughCache from "./ReadThroughCache.js";
 export * as PushPoke from "./PushPoke.js";
 export * as FanoutTopics from "./FanoutTopics.js";
