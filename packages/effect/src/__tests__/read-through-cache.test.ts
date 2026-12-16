@@ -180,6 +180,23 @@ describe("PageSizes", () => {
     );
   });
 
+  it("subscribes the ladder page that covers an offset read from its start", () => {
+    expect(PageSizes.subscription(ladder, { collection: "posts", offset: 20, first: 20 })).toEqual({
+      collection: "posts",
+      first: 50,
+    });
+    expect(PageSizes.subscription(ladder, { collection: "posts", offset: 150, first: 20 })).toEqual(
+      { collection: "posts", first: 200 }
+    );
+    expect(PageSizes.subscription(ladder, { collection: "posts", after: "x", first: 11 })).toEqual({
+      collection: "posts",
+      after: "x",
+      first: 25,
+    });
+    const unwindowed = { collection: "posts" };
+    expect(PageSizes.subscription(ladder, unwindowed)).toBe(unwindowed);
+  });
+
   it("refuses a window that straddles even the largest page", () => {
     expect(PageSizes.snapWindow(ladder, 95, 10)).toEqual(Option.none());
   });

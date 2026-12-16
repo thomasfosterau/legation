@@ -10,6 +10,7 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
+import type * as Query from "./Query.js";
 
 /** A validated ladder of page sizes: distinct positive integers, ascending. */
 export interface Ladder {
@@ -103,4 +104,32 @@ export const snapWindow = (
       return { limit: size, offset: aligned, skip: start - aligned, take };
     })
   );
+};
+
+/**
+ * The read to subscribe so the replica covers `read` on the ladder: offset
+ * dropped and `first` raised to the ladder size that holds `offset + first`
+ * (a multiple of the largest size past it). Its window starts where the
+ * server's snapped pages do, so the browser's and the server's pages line up,
+ * and every nearby page of the same read is covered by one subscription. A
+ * read with no `first` is unwindowed and returned as it is.
+ *
+ * @example
+ * ```ts
+ * import { PageSizes } from "@thomasfosterau/legation/internal";
+ *
+ * PageSizes.subscription(PageSizes.make(), { collection: "posts", offset: 20, first: 20 });
+ * // { collection: "posts", first: 50 }
+ * ```
+ */
+export const subscription = <R extends Query.Read>(
+  ladder: Ladder,
+  read: R
+): Omit<R, "offset" | "first"> & { readonly first?: number } => {
+  const { offset, first, ...rest } = read;
+  if (first === undefined) return read;
+  const end = Math.max(1, Math.floor(first)) + Math.max(0, Math.floor(offset ?? 0));
+  const top = max(ladder);
+  const size = ladder.sizes.find((candidate) => candidate >= end) ?? Math.ceil(end / top) * top;
+  return { ...rest, first: size };
 };
