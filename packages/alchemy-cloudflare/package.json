@@ -57,6 +57,10 @@
       "types": "./dist/EdgeInvalidation.d.ts",
       "import": "./dist/EdgeInvalidation.js"
     },
+    "./KvStore": {
+      "types": "./dist/KvStore.d.ts",
+      "import": "./dist/KvStore.js"
+    },
     "./FanoutShard": {
       "types": "./dist/FanoutShard.d.ts",
       "import": "./dist/FanoutShard.js"

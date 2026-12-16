@@ -9,6 +9,7 @@ export default packageConfig({
     DurableFanoutBroker: "src/DurableFanoutBroker.ts",
     EdgeInvalidation: "src/EdgeInvalidation.ts",
     FanoutShard: "src/FanoutShard.ts",
+    KvStore: "src/KvStore.ts",
     Room: "src/Room.ts",
     RoomProtocol: "src/RoomProtocol.ts",
     RoomTransport: "src/RoomTransport.ts",

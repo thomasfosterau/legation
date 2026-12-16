@@ -63,6 +63,8 @@ export * as FilterCorpus from "./FilterCorpus.js";
 export * as Cvr from "./Cvr.js";
 export * as InvalidationBus from "./InvalidationBus.js";
 export * as InvalidationSink from "./InvalidationSink.js";
+export * as PageSizes from "./PageSizes.js";
+export * as ReadThroughCache from "./ReadThroughCache.js";
 export * as PushPoke from "./PushPoke.js";
 export * as FanoutTopics from "./FanoutTopics.js";
 export * as FanoutBroker from "./FanoutBroker.js";
