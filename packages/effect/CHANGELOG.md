@@ -1,5 +1,17 @@
 # @thomasfosterau/legation
 
+## 0.10.0
+
+### Minor Changes
+
+- 61c666d: Add `MaintainedView` on `./internal`: a public subset's ordered, capped windows, per group, kept in a `KeyValueStore` and updated from each write's change hints instead of reloaded (ADR-0037).
+- c48962d: Add `ReadThroughCache` and `PageSizes` on `./internal`: a read-through cache of rows and collection pages over Effect's `KeyValueStore`, made race-safe by generation tokens and kept current as an `InvalidationSink`, and a ladder of page sizes that limits and offset windows snap onto so nearby reads share an entry, with `PageSizes.subscription` for the replica window that covers them. `legation-alchemy-cloudflare` adds `KvStore`, Effect's `KeyValueStore` over a Workers KV namespace, with `readThroughTtl` for the cache's expiries.
+- 95878d7: The SQL backend sends only a collection's declared columns, and pushes windows into SQL.
+
+  - **`TableMapping.columns`** lists the columns a mapping reads and sends. `SqlBackend.fromCollection` derives it from the collection's row schema, so a column the schema does not declare (a password hash, an internal flag) no longer leaves the server in `getRows` or a pull. A hand-written mapping without `columns` still reads every column: add the list to close it. The row's content-hash version is taken over the projected row, so rows of a mapping that gains `columns` get a new version once and are re-sent to every client on its next pull; nothing on the wire or in a client store changes shape.
+  - **Windows are pushed down** on SQLite and PostgreSQL (`Dialect.pushesWindow`): a read with `first` compiles to `ORDER BY … LIMIT n`, a cursor to a keyset predicate, and its total to `COUNT(*)` (`COUNT(*) OVER ()` inside `evaluateMany`), instead of reading the whole filtered table into memory. A window is pushed only when the mapping's `kinds` declare its id as `text` and every order field as `text`, `integer`, `double` or `boolean`; otherwise it is applied in memory as before. Results are unchanged (`BackendContract`).
+  - `Sql.compileSelect` takes an optional `columns` list, and `Sql.compileOrderBy` compiles a window's order with the engine's NULL ordering and id tie-break.
+
 ## 0.9.0
 
 ### Minor Changes
