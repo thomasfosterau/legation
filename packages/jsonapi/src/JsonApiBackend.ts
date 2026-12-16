@@ -255,9 +255,43 @@ const atomicHeaders = { Accept: Atomic.MEDIA_TYPE } as const;
 
 const trimSlashes = (s: string): string => s.replace(/\/+$/, "");
 
-/** Resolve a route template against the base url, substituting the id param. */
-const urlFor = (baseUrl: string, path: string, id?: string): string =>
-  trimSlashes(baseUrl) + path.replace(/:[^/]+/g, () => encodeURIComponent(id ?? ""));
+/**
+ * A row id as one path segment, percent-encoded: `None` for an id that is
+ * empty or a dot segment (`.` / `..`), which URL parsing would resolve to
+ * another path.
+ */
+const pathSegment = (id: string): Option.Option<string> =>
+  id === "" || id === "." || id === ".." ? Option.none() : Option.some(encodeURIComponent(id));
+
+/** Whether a row id can name a resource in a URL path (see {@link pathSegment}). */
+const isPathSafe = (id: string): boolean => Option.isSome(pathSegment(id));
+
+/**
+ * Resolve a route template against the base url. The id fills the template's
+ * `:id` parameter, or its only parameter whatever its name; a template with
+ * any other parameter, or an id {@link pathSegment} refuses, fails.
+ */
+const urlFor = (
+  baseUrl: string,
+  path: string,
+  id?: string
+): Effect.Effect<string, BackendError> => {
+  const params = Array.from(path.matchAll(/:([^/]+)/g), (match) => match[1] ?? "");
+  const idParam = params.length === 1 ? params[0] : "id";
+  if (params.some((param) => param !== idParam))
+    return Effect.fail(
+      new BackendError({ message: `Route "${path}" has a parameter other than the row id` })
+    );
+  if (Arr.isReadonlyArrayEmpty(params)) return Effect.succeed(trimSlashes(baseUrl) + path);
+  return Option.match(pathSegment(id ?? ""), {
+    onNone: () =>
+      Effect.fail(
+        new BackendError({ message: `Row id "${id ?? ""}" cannot name a resource in a URL` })
+      ),
+    onSome: (segment) =>
+      Effect.succeed(trimSlashes(baseUrl) + path.replace(/:[^/]+/g, () => segment)),
+  });
+};
 
 /** A content-hash row version: a plain REST API exposes no version token. */
 export const versionOf = Hash.contentHash;
@@ -822,7 +856,7 @@ export const make: (
   ): Effect.fn.Return<JsonApiRow, BackendError> {
     const getOne = yield* getOneFor(type);
     const document = yield* exchange(
-      getRequest(urlFor(config.baseUrl, getOne.path, id)),
+      getRequest(yield* urlFor(config.baseUrl, getOne.path, id)),
       `Failed to read ${type}/${id} before writing it`,
       (response) =>
         response.status < 200 || response.status >= 300
@@ -1010,7 +1044,7 @@ export const make: (
       encoded.value,
       includeParam === "" ? "" : `include=${encodeURIComponent(includeParam)}`
     );
-    const url = urlFor(config.baseUrl, list.value.path) + query;
+    const url = (yield* urlFor(config.baseUrl, list.value.path)) + query;
     const document = yield* exchange(
       getRequest(url),
       `Failed to list "${subset.collection}"`,
@@ -1045,9 +1079,10 @@ export const make: (
           Effect.gen(function* () {
             const hit = cached?.get(id);
             if (hit !== undefined) return [{ id, version: versionOf(hit), value: hit }];
-            if (Option.isNone(getOne)) return [];
+            // An id no URL can name is no resource upstream: absent.
+            if (Option.isNone(getOne) || !isPathSafe(id)) return [];
             const document = yield* exchange(
-              getRequest(urlFor(config.baseUrl, getOne.value.path, id)),
+              getRequest(yield* urlFor(config.baseUrl, getOne.value.path, id)),
               `Failed to fetch ${collection}/${id}`,
               (response) =>
                 // A 404 is an absent row: omitted, as the contract requires.
@@ -1084,12 +1119,20 @@ export const make: (
     const args = yield* Schema.decodeUnknownEffect(definition.args)(mutation.args).pipe(
       Effect.mapError(backendError(`Invalid args for mutator "${mutation.mutator}"`))
     );
-    if (Option.isSome(custom))
-      return yield* Effect.fromResult(custom.value(args)).pipe(
-        Effect.mapError(backendError(`Invalid args for mutator "${mutation.mutator}"`))
-      );
-    if (operation === undefined) return yield* UnknownMutator.make(mutation.mutator);
-    return yield* writeOf(operation, args);
+    const write = Option.isSome(custom)
+      ? yield* Effect.fromResult(custom.value(args)).pipe(
+          Effect.mapError(backendError(`Invalid args for mutator "${mutation.mutator}"`))
+        )
+      : operation === undefined
+        ? yield* UnknownMutator.make(mutation.mutator)
+        : yield* writeOf(operation, args);
+    // The id is a path segment of the write's URL: one that is empty or a dot
+    // segment would address another resource, so it is refused as invalid args.
+    if (!isPathSafe(write.id))
+      return yield* new BackendError({
+        message: `Invalid args for mutator "${mutation.mutator}": row id "${write.id}" cannot name a resource in a URL`,
+      });
+    return write;
   });
 
   // Apply one write as its own request. Resolves to the resource document the
@@ -1107,10 +1150,14 @@ export const make: (
           return Effect.fail(
             new BackendError({ message: `No create endpoint for "${write.type}"` })
           );
-        return sendWrite(
-          documentRequest(
-            HttpClientRequest.post(urlFor(config.baseUrl, endpoint.value.path)),
-            writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
+        return urlFor(config.baseUrl, endpoint.value.path).pipe(
+          Effect.flatMap((url) =>
+            sendWrite(
+              documentRequest(
+                HttpClientRequest.post(url),
+                writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
+              )
+            )
           )
         );
       }),
@@ -1120,10 +1167,14 @@ export const make: (
           return Effect.fail(
             new BackendError({ message: `No update endpoint for "${write.type}"` })
           );
-        return sendWrite(
-          documentRequest(
-            HttpClientRequest.patch(urlFor(config.baseUrl, endpoint.value.path, write.id)),
-            writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
+        return urlFor(config.baseUrl, endpoint.value.path, write.id).pipe(
+          Effect.flatMap((url) =>
+            sendWrite(
+              documentRequest(
+                HttpClientRequest.patch(url),
+                writeBody(write.type, write.id, write.attributes ?? {}, write.relationships)
+              )
+            )
           )
         );
       }),
@@ -1133,11 +1184,16 @@ export const make: (
           return Effect.fail(
             new BackendError({ message: `No delete endpoint for "${write.type}"` })
           );
-        return sendWrite(
-          HttpClientRequest.make("DELETE")(
-            urlFor(config.baseUrl, endpoint.value.path, write.id)
-          ).pipe(HttpClientRequest.setHeaders(acceptHeaders))
-        ).pipe(Effect.as(Option.none()));
+        return urlFor(config.baseUrl, endpoint.value.path, write.id).pipe(
+          Effect.flatMap((url) =>
+            sendWrite(
+              HttpClientRequest.make("DELETE")(url).pipe(
+                HttpClientRequest.setHeaders(acceptHeaders)
+              )
+            )
+          ),
+          Effect.as(Option.none())
+        );
       }),
       Match.exhaustive
     );
@@ -1408,7 +1464,7 @@ export const make: (
   ): Effect.fn.Return<AtomicOutcome, BackendError> {
     // A 204 (or an unparseable success body) still means every operation applied.
     const { status, body } = yield* exchange(
-      HttpClientRequest.post(urlFor(config.baseUrl, path)).pipe(
+      HttpClientRequest.post(yield* urlFor(config.baseUrl, path)).pipe(
         HttpClientRequest.bodyText(
           encodeJson({ "atomic:operations": operations }),
           Atomic.MEDIA_TYPE

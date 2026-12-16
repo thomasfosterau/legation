@@ -11,7 +11,9 @@
  * (`__tests__/differential.test.ts`) proves it against a real
  * Postgres and SQLite over the generated corpus, set and per-row verdict
  * both. The `SqlBackend` still finalises order/limit/cursor locally with
- * `Subset.apply`; that is redundancy, not correction.
+ * `Subset.apply`; that is redundancy, not correction. A window it pushes
+ * down (`compileSelect`'s `window`) runs `Subset.comparator`'s order in the
+ * statement ({@link compileOrderBy}).
  *
  * Predicate → SQL:
  * - `True` → `1 = 1`
@@ -110,6 +112,14 @@ export interface Dialect {
    * evaluates its subsets one statement each. See {@link UnionRows}.
    */
   readonly unionRows?: UnionRows | undefined;
+  /**
+   * Whether the dialect takes `NULLS FIRST` / `NULLS LAST`, `IS NOT TRUE` and
+   * `COUNT(*) OVER ()`, so `SqlBackend` can run a windowed subset's order,
+   * limit and total in the statement rather than reading every matching row.
+   * Absent on a hand-written dialect, every subset is read whole and windowed
+   * in memory.
+   */
+  readonly pushesWindow?: boolean;
 }
 
 /**
@@ -159,6 +169,7 @@ export const sqlite: Dialect = {
   textCollation: "BINARY",
   boolean: (value) => (value ? 1 : 0),
   greatest: (left, right) => `MAX(${left}, ${right})`,
+  pushesWindow: true,
   unionRows: {
     _tag: "Columns",
     columnsOf: (relation) => ({
@@ -179,6 +190,7 @@ export const postgres: Dialect = {
   boolean: (value) => value,
   greatest: (left, right) => `GREATEST(${left}, ${right})`,
   serializable: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+  pushesWindow: true,
   unionRows: { _tag: "Json", rowJson: (alias) => `row_to_json(${alias})::text` },
 };
 
@@ -352,18 +364,59 @@ export const compileWhere = (
   return { text, params: params.values };
 };
 
+/** One term of a window's order: a column and its direction. */
+export interface OrderTerm {
+  readonly field: string;
+  readonly direction: "asc" | "desc";
+}
+
+/** The order of a subset's window, for {@link compileOrderBy}. */
+export interface Window {
+  readonly orderBy: ReadonlyArray<OrderTerm>;
+  /** The id column, the order's last term (ascending), as `Subset.comparator` breaks ties. */
+  readonly id: string;
+}
+
 /**
- * Compile a `SELECT * FROM <table> WHERE <predicate>` for a subset. The
- * `WHERE` is exact (see the module doc). Order, limit and cursor are not
- * pushed down: this statement may later grow an `ORDER BY … LIMIT` for
- * backends that want it, but today the backend's `Subset.apply` finalises
- * them locally, so this stays a single, safe statement.
+ * The `ORDER BY` list of a window in `Subset.comparator`'s order: each term
+ * `NULLS LAST` ascending and `NULLS FIRST` descending, then the id column
+ * ascending. A column declared `text` (the id among them) takes the
+ * code-point collation, so the order is the comparator's only where every
+ * term's kind is declared; `SqlBackend` pushes a window down only then.
+ * `kinds` are the columns' declared kinds; `qualifier`, when given,
+ * prefixes each column (an alias).
+ */
+export const compileOrderBy = (
+  window: Window,
+  dialect: Dialect = sqlite,
+  kinds: Kinds = {},
+  qualifier = ""
+): string => {
+  const compilation: Compilation = {
+    dialect,
+    params: new Params(dialect),
+    kinds: Option.some(kinds),
+    foreignKinds: Option.none(),
+  };
+  const prefix = qualifier === "" ? "" : `${qualifier}.`;
+  const term = ({ field, direction }: OrderTerm) =>
+    `${prefix}${operand(compilation, field)} ${direction === "asc" ? "ASC NULLS LAST" : "DESC NULLS FIRST"}`;
+  return [...window.orderBy, { field: window.id, direction: "asc" as const }].map(term).join(", ");
+};
+
+/**
+ * Compile a `SELECT <columns> FROM <table> WHERE <predicate>` for a subset:
+ * every column (`*`) unless `columns` names them. The `WHERE` is exact (see
+ * the module doc). Order, limit and cursor are not part of it: `SqlBackend`
+ * adds a pushed-down window's `ORDER BY` ({@link compileOrderBy}) and
+ * `LIMIT` itself, beside its tombstone test.
  */
 export const compileSelect = (
   options: {
     readonly table: string;
     readonly where: Predicate.Predicate;
     readonly dialect?: Dialect;
+    readonly columns?: ReadonlyArray<string>;
   } & CompileOptions
 ): SqlFragment => {
   const dialect = options.dialect ?? sqlite;
@@ -371,5 +424,12 @@ export const compileSelect = (
     kinds: options.kinds,
     foreignKinds: options.foreignKinds,
   });
-  return { text: `SELECT * FROM ${dialect.quote(options.table)} WHERE ${text}`, params };
+  const columns =
+    options.columns === undefined
+      ? "*"
+      : options.columns.map((column) => dialect.quote(column)).join(", ");
+  return {
+    text: `SELECT ${columns} FROM ${dialect.quote(options.table)} WHERE ${text}`,
+    params,
+  };
 };

@@ -515,6 +515,13 @@ const productsLive = HttpApiBuilder.group(api, "products", (handlers) =>
 );
 ```
 
+**Paging.** A `list` is always paged: a request naming no `page[limit]` gets
+`JsonApiQuery.defaultPageSize` (50 rows, with `links.next` when the page is
+full), and one naming more than its maximum (500) is a 400 on `page[limit]`.
+`pageSize` on `RestHandlers.make`, or `rest.list(Product, { pageSize })` for one
+endpoint, changes it; `"unbounded"` turns it off. A façade serving the same
+lists takes the same `pageSize`.
+
 **Identity.** With `identity`, a request's headers become its
 `Authorization.RequestCredentials` and the resolver is called with them and
 `clientGroupId` (default `"http"`), exactly as every sync carrier calls it

@@ -10,7 +10,15 @@
  *
  * Reads go through the `Sql` translator (`Subset` predicate → `WHERE`, exact
  * under ADR-0028 on both dialects), then `Subset.apply` finalises
- * order/limit/cursor locally. A table mapping may declare its columns'
+ * order/limit/cursor locally. A windowed subset whose order terms (the id
+ * tie-break included) all have a declared kind other than `instant` is
+ * ordered and limited in the statement instead, after its cursor row by a
+ * keyset predicate, and its total is counted there (`COUNT(*)`, or
+ * `COUNT(*) OVER ()` in `evaluateMany`'s arms), so a page never reads every
+ * matching row; any other subset reads every matching row. What leaves the
+ * server is a mapping's `columns` ({@link TableMapping.columns}): `getRows`
+ * selects and returns only them, so a column the collection does not declare
+ * never reaches a client. A table mapping may declare its columns'
  * literal kinds (`TableMapping.kinds`) so the compiler collates declared-text
  * columns and binds literals by kind (booleans per dialect); the row decoder
  * maps SQLite's `0`/`1` back to booleans for columns declared `boolean`, and
@@ -118,6 +126,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
+import * as SchemaAST from "effect/SchemaAST";
 import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
@@ -269,6 +278,20 @@ export interface TableMapping {
    * writable. Defaults to `table`.
    */
   readonly readRelation?: string;
+  /**
+   * The columns a row's value carries off the server: what `getRows` reads and
+   * returns, so what a pull's patch and a `read` send to clients. The id,
+   * version and tombstone columns are read beside them but kept out of the
+   * value unless listed. {@link fromCollection} derives the list from the
+   * collection's row schema, so a column the collection does not declare (a
+   * password hash, an internal flag) never leaves the database.
+   *
+   * **Absent, every column of the read relation is sent to every reader of
+   * the row**, as `SELECT *` gives it. Hand-written mappings over a table with
+   * columns readers must not see should list their columns here, or read a
+   * view (`readRelation`) that has only those.
+   */
+  readonly columns?: ReadonlyArray<string>;
   /** Primary-key column. Defaults to `"id"`. */
   readonly idColumn?: string;
   /** Column holding the row version; if absent, a content hash is used. */
@@ -313,11 +336,124 @@ const rowFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string> =
   );
 
 /**
+ * Whether a kind's SQL order (a declared `text` column under the code-point
+ * collation) is `Subset.comparator`'s, so a window over it can be ordered and
+ * limited in the statement. An `instant` column may be a timestamp, which the
+ * database orders by time and the comparator by its text.
+ */
+const orderedInSql: Readonly<Record<Predicate.LiteralKind, boolean>> = {
+  text: true,
+  integer: true,
+  double: true,
+  boolean: true,
+  instant: false,
+};
+
+/** A decoded row's column as a literal of its declared kind: `None` for a value of another type. */
+const literalAt = (
+  kind: Predicate.LiteralKind,
+  row: SqlRow,
+  field: string
+): Option.Option<Predicate.Literal> => {
+  const value = row[field];
+  if (Predicate.isNullish(value)) return Option.some(null);
+  const typed = Match.value(kind).pipe(
+    Match.when("boolean", () => P.isBoolean(value)),
+    Match.whenOr("integer", "double", () => P.isNumber(value)),
+    Match.whenOr("text", "instant", () => P.isString(value)),
+    Match.exhaustive
+  );
+  return typed && (P.isString(value) || P.isNumber(value) || P.isBoolean(value))
+    ? Option.some(value)
+    : Option.none();
+};
+
+/** One order term of a keyset, with the cursor row's value. */
+type KeysetTerm = Sql.OrderTerm & { readonly value: Predicate.Literal };
+
+/** A keyset term's column equals the cursor row's value. */
+const keysetEqual = (term: KeysetTerm): Predicate.Predicate =>
+  term.value === null ? Predicate.isNull(term.field) : Predicate.eq(term.field, term.value);
+
+/** A keyset term's column orders after the cursor row's value. */
+const keysetAfterTerm = (term: KeysetTerm): Predicate.Predicate => {
+  if (term.direction === "asc")
+    return term.value === null
+      ? Predicate.or()
+      : Predicate.or(Predicate.gt(term.field, term.value), Predicate.isNull(term.field));
+  return term.value === null
+    ? Predicate.isNotNull(term.field)
+    : Predicate.lt(term.field, term.value);
+};
+
+/**
+ * The rows strictly after `row` in a window's order, as a predicate: equal on
+ * each earlier term and after on this one, for each term in turn, with
+ * `Subset.comparator`'s NULLs (last ascending, first descending). `None` when
+ * an order value is not a literal of its column's declared kind.
+ */
+const keysetAfter = (
+  kinds: Sql.Kinds,
+  window: Sql.Window,
+  row: SqlRow
+): Option.Option<Predicate.Predicate> => {
+  const terms = Option.all(
+    [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term) =>
+      Option.map(literalAt(kinds[term.field] ?? "instant", row, term.field), (value) => ({
+        ...term,
+        value,
+      }))
+    )
+  );
+  return Option.map(terms, (list) =>
+    Predicate.or(
+      ...list.map((term, index) =>
+        Predicate.and(...list.slice(0, index).map(keysetEqual), keysetAfterTerm(term))
+      )
+    )
+  );
+};
+
+/**
+ * What `getRows` selects for a mapping: its `columns` with the id, version
+ * and tombstone columns beside them, or every column when it lists none.
+ */
+const readColumnsOf = (mapping: TableMapping): Option.Option<ReadonlyArray<string>> =>
+  Option.map(Option.fromUndefinedOr(mapping.columns), (columns) =>
+    Arr.dedupe([
+      ...columns,
+      mapping.idColumn ?? "id",
+      ...(mapping.versionColumn === undefined ? [] : [mapping.versionColumn]),
+      ...(mapping.tombstone === undefined ? [] : rowFieldsOf(mapping.tombstone)),
+    ])
+  );
+
+/**
+ * The encoded field names of a collection's row schema, when it is a struct:
+ * the columns its rows carry. `None` for a row schema of another shape.
+ */
+const rowColumnsOf = (
+  collection: Collection.AnyCollection
+): Option.Option<ReadonlyArray<string>> => {
+  const ast = SchemaAST.toEncoded(collection.schema.ast);
+  return SchemaAST.isObjects(ast)
+    ? Option.some(
+        ast.propertySignatures.flatMap((property) =>
+          P.isString(property.name) ? [property.name] : []
+        )
+      )
+    : Option.none();
+};
+
+/**
  * Derive a `TableMapping` from a `Collection`: column kinds come from its
- * declared filterable set (`Collection.filterDeclarationOf`) instead of
- * being restated by hand — the common case. `table`, and optionally
- * `readRelation` / `idColumn` / `versionColumn` / `tombstone`, are still
- * given explicitly; the hand-written record shape (this function's return
+ * declared filterable set (`Collection.filterDeclarationOf`), and the
+ * columns a row's value carries ({@link TableMapping.columns}) from its row
+ * schema's fields, instead of being restated by hand — the common case.
+ * `table`, and optionally `readRelation` / `idColumn` / `versionColumn` /
+ * `tombstone`, are still given explicitly; `columns` overrides the derived
+ * list, which a row schema that is not a struct needs (without either, every
+ * column is sent). The hand-written record shape (this function's return
  * type) remains the override path for a mapping derivation can't cover.
  */
 export const fromCollection = (
@@ -325,6 +461,7 @@ export const fromCollection = (
   options: {
     readonly table: string;
     readonly readRelation?: string;
+    readonly columns?: ReadonlyArray<string>;
     readonly idColumn?: string;
     readonly versionColumn?: string;
     readonly tombstone?: Predicate.Predicate;
@@ -334,7 +471,13 @@ export const fromCollection = (
   const kinds: Sql.Kinds = R.fromEntries(
     R.toEntries(filterable).map(([field, declared]) => [field, declared.kind])
   );
-  return { ...options, kinds };
+  const columns = Option.orElse(Option.fromUndefinedOr(options.columns), () =>
+    rowColumnsOf(collection)
+  );
+  return Option.match(columns, {
+    onNone: () => ({ ...options, kinds }),
+    onSome: (list) => ({ ...options, columns: list, kinds }),
+  });
 };
 
 /**
@@ -528,11 +671,24 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const q = (id: string) => dialect.quote(id);
 
   const idOf = (collection: string) => config.tables[collection]?.idColumn ?? "id";
+  // The value a row carries off the server: its mapping's `columns` alone, or
+  // the whole row when the mapping lists none.
+  const projectRow = (collection: string, row: SqlRow): SqlRow => {
+    const columns = config.tables[collection]?.columns;
+    if (columns === undefined) return row;
+    return R.fromEntries(
+      columns.flatMap((column) => (Object.hasOwn(row, column) ? [[column, row[column]]] : []))
+    );
+  };
+  // A content-hash version covers the value the row carries off the server,
+  // so `evaluate` (which reads every column) and `getRows` agree on it.
   const versionFor = (collection: string, row: SqlRow): string | number => {
     const column = config.tables[collection]?.versionColumn;
     // SAFETY: a declared `versionColumn` holds the row's version, which the
     // config names as a text or numeric column.
-    return column !== undefined ? (row[column] as string | number) : versionOf(row);
+    return column !== undefined
+      ? (row[column] as string | number)
+      : versionOf(projectRow(collection, row));
   };
   // Whether a decoded row is a live row, not a tombstone: no mapping or no
   // declared predicate means every row is live.
@@ -615,6 +771,26 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       );
   };
 
+  // A subset's live rows, decoded, as `(id, value)` pairs. A tombstoned row is
+  // dropped here, before ordering/limit/cursor: it is not a live row to page
+  // over, and its absence from the returned entries is exactly what makes
+  // `Cvr.diff` report it as a delete — the same mechanism a row vanishing from
+  // the relation outright already relies on.
+  const liveRowsOf = (collection: string, rows: ReadonlyArray<SqlRow>) => {
+    const idColumn = idOf(collection);
+    return rows
+      .map((row) => ({
+        id: Protocol.RowId.make(String(row[idColumn])),
+        value: decodeRow(collection, row),
+      }))
+      .filter((row) => isLive(collection, row.value));
+  };
+
+  const entriesOf = (
+    collection: string,
+    rows: ReadonlyArray<{ readonly id: Protocol.RowId; readonly value: SqlRow }>
+  ) => rows.map((row) => ({ id: row.id, version: versionFor(collection, row.value) }));
+
   // A subset's entries and total from the rows its `WHERE` selected (`where`
   // is the subset's predicate with its `Exists` nodes resolved). The
   // statement selects every matching row and the window is cut here, so the
@@ -624,36 +800,128 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     where: Predicate.Predicate,
     rows: ReadonlyArray<SqlRow>
   ): Backend.CountedEntries => {
-    const idColumn = idOf(subset.collection);
-    // A tombstoned row is dropped here, before ordering/limit/cursor: it is
-    // not a live row to page over, and its absence from the returned
-    // entries is exactly what makes `Cvr.diff` report it as a delete
-    // — the same mechanism a row vanishing from the relation
-    // outright already relies on.
-    const values = rows
-      .map((row) => ({
-        id: Protocol.RowId.make(String(row[idColumn])),
-        value: decodeRow(subset.collection, row),
-      }))
-      .filter((row) => isLive(subset.collection, row.value));
+    const values = liveRowsOf(subset.collection, rows);
     const { rows: windowed, total } = Subset.applyCounted(values, { ...subset, where });
-    return {
-      entries: windowed.map((row) => ({
-        id: row.id,
-        version: versionFor(subset.collection, row.value),
-      })),
-      total,
-    };
+    return { entries: entriesOf(subset.collection, windowed), total };
+  };
+
+  // A windowed subset's entries from the rows its statement ordered and
+  // limited (after its cursor, when it has one), with the total counted in the
+  // database. The window is applied again in memory, which only re-sorts.
+  const windowedOf = (
+    subset: Subset.Subset,
+    where: Predicate.Predicate,
+    rows: ReadonlyArray<SqlRow>,
+    total: number
+  ): Backend.CountedEntries => {
+    const values = liveRowsOf(subset.collection, rows);
+    const windowed = Subset.apply(values, { ...subset, where, cursor: undefined });
+    return { entries: entriesOf(subset.collection, windowed), total };
   };
 
   const NO_ROWS: Backend.CountedEntries = { entries: [], total: 0 };
 
-  const evaluateOne = Effect.fnUntraced(function* (
+  // The dialect with its binds numbered on from `offset` earlier ones.
+  const numberedFrom = (offset: number): Sql.Dialect =>
+    offset === 0
+      ? dialect
+      : { ...dialect, placeholder: (bind) => dialect.placeholder(offset + bind) };
+
+  // A mapping's `WHERE` with its tombstone test: rows `where` matches whose
+  // tombstone predicate is not true, exactly the rows `isLive` keeps. Binds
+  // are numbered on from `offset`.
+  const liveWhere = (mapping: TableMapping, where: Predicate.Predicate, offset = 0) => {
+    const options = { kinds: mapping.kinds, foreignKinds };
+    const compiled = Sql.compileWhere(where, numberedFrom(offset), options);
+    if (mapping.tombstone === undefined) return compiled;
+    const tombstone = Sql.compileWhere(
+      mapping.tombstone,
+      numberedFrom(offset + compiled.params.length),
+      options
+    );
+    return {
+      text: `(${compiled.text}) AND (${tombstone.text}) IS NOT TRUE`,
+      params: [...compiled.params, ...tombstone.params],
+    };
+  };
+
+  // The window a subset's statement can order and limit itself: a limit, a
+  // dialect that pushes windows, and every order term, the id tie-break
+  // included, declared with a kind whose SQL order is `Subset.comparator`'s
+  // (`instant`s are left to the comparator). Otherwise `None`, and the
+  // statement reads every matching row.
+  const windowOf = (
+    mapping: TableMapping,
     subset: Subset.Subset
+  ): Option.Option<Sql.Window & { readonly limit: number }> => {
+    const { limit } = subset;
+    const kinds = mapping.kinds ?? {};
+    const id = mapping.idColumn ?? "id";
+    const pushable =
+      dialect.pushesWindow === true &&
+      limit !== undefined &&
+      Number.isSafeInteger(limit) &&
+      limit >= 0 &&
+      kinds[id] === "text" &&
+      subset.orderBy.every((term) => orderedInSql[kinds[term.field] ?? "instant"]);
+    return pushable ? Option.some({ orderBy: subset.orderBy, id, limit }) : Option.none();
+  };
+
+  // A windowed subset in its own statements: the cursor row (when there is a
+  // cursor), the window's rows ordered and limited in the statement, and the
+  // total by `COUNT(*)`. `None` when the cursor row's order values cannot be
+  // bound, for the caller to read every matching row instead.
+  const evaluateWindowed = Effect.fnUntraced(function* (
+    subset: Subset.Subset,
+    mapping: TableMapping,
+    where: Predicate.Predicate,
+    window: Sql.Window & { readonly limit: number }
+  ): Effect.fn.Return<Option.Option<Backend.CountedEntries>, BackendError> {
+    const relation = q(readTableOf(mapping));
+    let keyset: Predicate.Predicate = Predicate.always;
+    if (subset.cursor !== undefined) {
+      const at = liveWhere(mapping, Predicate.and(where, Predicate.eq(window.id, subset.cursor)));
+      const [cursorRow] = yield* executor.query({
+        text: `SELECT * FROM ${relation} WHERE ${at.text}`,
+        params: at.params,
+      });
+      // A cursor that names no live matching row is ignored, as `Subset.window` ignores it.
+      if (cursorRow !== undefined) {
+        const after = keysetAfter(
+          mapping.kinds ?? {},
+          window,
+          decodeRow(subset.collection, cursorRow)
+        );
+        if (Option.isNone(after)) return Option.none();
+        keyset = after.value;
+      }
+    }
+    const selected = liveWhere(mapping, Predicate.and(where, keyset));
+    const order = Sql.compileOrderBy(window, dialect, mapping.kinds);
+    const rows = yield* executor.query({
+      text: `SELECT * FROM ${relation} WHERE ${selected.text} ORDER BY ${order} LIMIT ${window.limit}`,
+      params: selected.params,
+    });
+    const counted = liveWhere(mapping, where);
+    const [count] = yield* executor.query({
+      text: `SELECT COUNT(*) AS ${q("count")} FROM ${relation} WHERE ${counted.text}`,
+      params: counted.params,
+    });
+    return Option.some(windowedOf(subset, where, rows, Number(count?.["count"] ?? 0)));
+  });
+
+  // A subset's answer once its `Exists` nodes are resolved: its window pushed
+  // down when it can be, else every matching row windowed in memory.
+  const evaluateResolved = Effect.fnUntraced(function* (
+    subset: Subset.Subset,
+    mapping: TableMapping,
+    where: Predicate.Predicate
   ): Effect.fn.Return<Backend.CountedEntries, BackendError> {
-    const mapping = config.tables[subset.collection];
-    if (mapping === undefined) return NO_ROWS;
-    const where = yield* Predicate.resolveExists(subset.where, resolveExistsNode);
+    const window = windowOf(mapping, subset);
+    if (Option.isSome(window)) {
+      const windowed = yield* evaluateWindowed(subset, mapping, where, window.value);
+      if (Option.isSome(windowed)) return windowed.value;
+    }
     const rows = yield* executor.query(
       Sql.compileSelect({
         table: readTableOf(mapping),
@@ -664,6 +932,15 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       })
     );
     return countedOf(subset, where, rows);
+  });
+
+  const evaluateOne = Effect.fnUntraced(function* (
+    subset: Subset.Subset
+  ): Effect.fn.Return<Backend.CountedEntries, BackendError> {
+    const mapping = config.tables[subset.collection];
+    if (mapping === undefined) return NO_ROWS;
+    const where = yield* Predicate.resolveExists(subset.where, resolveExistsNode);
+    return yield* evaluateResolved(subset, mapping, where);
   });
 
   const evaluate: Backend.Backend["evaluate"] = (_context, subset) =>
@@ -703,6 +980,8 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     readonly where: Predicate.Predicate;
     /** The relation's columns, in order, for a `Columns` dialect; empty for `Json`. */
     readonly columns: ReadonlyArray<string>;
+    /** The window the arm orders, limits and counts itself, when it can. */
+    readonly window: Option.Option<Sql.Window & { readonly limit: number }>;
   }
 
   // One subset's arm, or none for a collection without a mapping (which
@@ -720,9 +999,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         },
         { concurrency: 1 }
       ).pipe(
-        Effect.map(({ where, columns }) => Option.some({ index, subset, mapping, where, columns }))
+        Effect.map(({ where, columns }) =>
+          Option.some({ index, subset, mapping, where, columns, window: windowOf(mapping, subset) })
+        )
       );
     };
+
+  // Whether an arm runs as its own statements (`evaluateWindowed`) rather than
+  // in the `UNION ALL`: a cursor needs the cursor row read first, and a zero
+  // limit returns no row to carry the total on.
+  const isSolo = (arm: ManyArm): boolean =>
+    Option.isSome(arm.window) && (arm.subset.cursor !== undefined || arm.window.value.limit < 1);
 
   // What an arm selects after its subset index: its row as JSON, or its own
   // columns by position (`c0`, `c1`, …) padded with NULL to `width`.
@@ -736,14 +1023,56 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     }).join(", ");
   };
 
-  // A statement row back as the subset index and the row `SELECT *` would give.
+  // One arm's SQL, its binds numbered on from `offset`. A windowed arm orders,
+  // limits and counts its rows in a subquery (`COUNT(*) OVER ()` is taken
+  // before the `LIMIT`, so every row carries the total); the others select
+  // every matching row, with no total.
+  const armStatement = (
+    union: Sql.UnionRows,
+    arm: ManyArm,
+    width: number,
+    offset: number
+  ): Sql.SqlFragment => {
+    const alias = q(MANY_ROW_ALIAS);
+    const relation = `${q(readTableOf(arm.mapping))} AS ${alias}`;
+    const columns = projection(union, arm, width);
+    return Option.match(arm.window, {
+      onNone: () => {
+        const compiled = Sql.compileWhere(arm.where, numberedFrom(offset), {
+          kinds: arm.mapping.kinds,
+          foreignKinds,
+        });
+        return {
+          text: `SELECT ${arm.index} AS ${q("subset")}, CAST(NULL AS INTEGER) AS ${q("total")}, ${columns} FROM ${relation} WHERE ${compiled.text}`,
+          params: compiled.params,
+        };
+      },
+      onSome: (window) => {
+        const live = liveWhere(arm.mapping, arm.where, offset);
+        const order = Sql.compileOrderBy(window, dialect, arm.mapping.kinds, alias);
+        return {
+          text: `SELECT * FROM (SELECT ${arm.index} AS ${q("subset")}, COUNT(*) OVER () AS ${q("total")}, ${columns} FROM ${relation} WHERE ${live.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${q(`${MANY_ROW_ALIAS}${arm.index}`)}`,
+          params: live.params,
+        };
+      },
+    });
+  };
+
+  // A statement row back as the subset index, the total a windowed arm
+  // counted, and the row `SELECT *` would give.
   const readManyRow =
     (union: Sql.UnionRows, arms: ReadonlyArray<Option.Option<ManyArm>>) => (row: SqlRow) =>
       Effect.gen(function* () {
         const { subset } = yield* decodeManyIndex(row);
+        const total = Predicate.isNullish(row["total"]) ? 0 : Number(row["total"]);
         if (P.isTagged(union, "Json")) {
           const text = String(row["row"]);
-          return { subset, row: yield* decodeManyJson(text), inexact: inexactColumns(text) };
+          return {
+            subset,
+            total,
+            row: yield* decodeManyJson(text),
+            inexact: inexactColumns(text),
+          };
         }
         const columns = Option.match(arms[subset] ?? Option.none(), {
           onNone: () => [],
@@ -751,6 +1080,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         });
         return {
           subset,
+          total,
           row: R.fromEntries(columns.map((name, position) => [name, row[`c${position}`]])),
           inexact: Arr.empty<string>(),
         };
@@ -773,33 +1103,44 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       return Problems.report(new InexactJsonNumber({ collection, column }));
     });
 
+  // An arm's answer from the statement's rows for it.
+  const answerOf = (
+    arm: ManyArm,
+    rows: ReadonlyArray<{ readonly total: number; readonly row: SqlRow }>
+  ): Backend.CountedEntries =>
+    Option.isSome(arm.window)
+      ? windowedOf(
+          arm.subset,
+          arm.where,
+          rows.map((row) => row.row),
+          rows[0]?.total ?? 0
+        )
+      : countedOf(
+          arm.subset,
+          arm.where,
+          rows.map((row) => row.row)
+        );
+
   // One `UNION ALL` statement for every subset: each arm selects its
-  // subset's index and its row (`Dialect.unionRows`: its own columns by
-  // position on SQLite, JSON on PostgreSQL), since mappings' columns differ per
-  // collection. The arms' `WHERE`s are the ones `evaluate` compiles, numbered
-  // on from the previous arm's binds, and the rows are finished per subset
-  // exactly as `evaluate` finishes them. Round trips: one statement, plus one
-  // per `Exists` node (resolved first, as in `evaluate`), plus on SQLite one
-  // column lookup per read relation the first time it is read.
+  // subset's index, a windowed arm's total, and its row (`Dialect.unionRows`:
+  // its own columns by position on SQLite, JSON on PostgreSQL), since
+  // mappings' columns differ per collection. The arms' `WHERE`s are the ones
+  // `evaluate` compiles, numbered on from the previous arm's binds, a window
+  // `evaluate` pushes down is pushed down in its arm, and the rows are
+  // finished per subset exactly as `evaluate` finishes them. Round trips: one
+  // statement, plus one per `Exists` node (resolved first, as in `evaluate`),
+  // plus on SQLite one column lookup per read relation the first time it is
+  // read, plus `evaluate`'s statements for each windowed subset with a cursor.
   const evaluateCounted = (union: Sql.UnionRows) =>
     ((_context, subsets) =>
       Effect.gen(function* () {
         const arms = yield* Effect.forEach(subsets, manyArm(union), { concurrency: 1 });
-        const present = Arr.getSomes(arms);
+        const present = Arr.getSomes(arms).filter((arm) => !isSolo(arm));
         const width = Math.max(0, ...present.map((arm) => arm.columns.length));
         const noBinds: ReadonlyArray<unknown> = [];
         const [params, texts] = Arr.mapAccum(present, noBinds, (bound, arm) => {
-          const offset = bound.length;
-          const compiled = Sql.compileWhere(
-            arm.where,
-            { ...dialect, placeholder: (bind) => dialect.placeholder(offset + bind) },
-            { kinds: arm.mapping.kinds, foreignKinds }
-          );
-          const relation = q(readTableOf(arm.mapping));
-          return [
-            [...bound, ...compiled.params],
-            `SELECT ${arm.index} AS ${q("subset")}, ${projection(union, arm, width)} FROM ${relation} AS ${q(MANY_ROW_ALIAS)} WHERE ${compiled.text}`,
-          ] as const;
+          const statement = armStatement(union, arm, width, bound.length);
+          return [[...bound, ...statement.params], statement.text] as const;
         });
         const rows = Arr.isReadonlyArrayNonEmpty(texts)
           ? yield* executor.query({ text: texts.join(" UNION ALL "), params })
@@ -825,16 +1166,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           return yield* Effect.forEach(subsets, evaluateOne, { concurrency: 1 });
         }
         const bySubset = Arr.groupBy(read, (row) => String(row.subset));
-        return arms.map((arm) =>
-          Option.match(arm, {
-            onNone: () => NO_ROWS,
-            onSome: ({ index, subset, where }) =>
-              countedOf(
-                subset,
-                where,
-                (bySubset[String(index)] ?? []).map((row) => row.row)
-              ),
-          })
+        return yield* Effect.forEach(
+          arms,
+          (arm) =>
+            Option.match(arm, {
+              onNone: () => Effect.succeed(NO_ROWS),
+              onSome: (each) =>
+                isSolo(each)
+                  ? evaluateResolved(each.subset, each.mapping, each.where)
+                  : Effect.succeed(answerOf(each, bySubset[String(each.index)] ?? [])),
+            }),
+          { concurrency: 1 }
         );
       })) satisfies NonNullable<Backend.Backend["evaluateCounted"]>;
 
@@ -845,12 +1187,15 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       Effect.map(counted(context, subsets), (answers) => answers.map((answer) => answer.entries));
   };
 
-  // Fetch the raw rows for explicit ids (shared by getRows and hint
-  // enrichment). Reads see the push transaction's own writes. A tombstoned
-  // row is omitted, exactly like an id no longer in the relation.
+  // Fetch the rows for explicit ids (shared by getRows and hint enrichment),
+  // `getRows` with its mapping's read columns, hint enrichment with every
+  // column, since a subscription's predicate may read any. Reads see the push
+  // transaction's own writes. A tombstoned row is omitted, exactly like an id
+  // no longer in the relation.
   const queryRowsById = (
     collection: string,
-    ids: ReadonlyArray<string>
+    ids: ReadonlyArray<string>,
+    projected: boolean
   ): Effect.Effect<ReadonlyArray<SqlRow>, BackendError> => {
     const mapping = config.tables[collection];
     if (mapping === undefined || Arr.isReadonlyArrayEmpty(ids)) return Effect.succeed([]);
@@ -861,6 +1206,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           where: Predicate.isIn(idOf(collection), [...ids]),
           dialect,
           kinds: mapping.kinds,
+          ...Option.match(projected ? readColumnsOf(mapping) : Option.none(), {
+            onNone: () => ({}),
+            onSome: (columns) => ({ columns }),
+          }),
         })
       )
       .pipe(
@@ -871,19 +1220,20 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   };
 
   const getRows: Backend.Backend["getRows"] = (_context, collection, ids) =>
-    queryRowsById(collection, ids).pipe(
+    queryRowsById(collection, ids, true).pipe(
       Effect.map((rows) =>
         rows.map((row) => ({
           id: Protocol.RowId.make(String(row[idOf(collection)])),
           version: versionFor(collection, row),
-          value: row,
+          value: projectRow(collection, row),
         }))
       )
     );
 
-  // Current (id, value) pairs for explicit ids, for hint enrichment.
+  // Current (id, value) pairs for explicit ids, for hint enrichment: every
+  // column, matched against subscriptions on the server and never sent.
   const rowValuesFor = (collection: string, ids: ReadonlyArray<string>) =>
-    queryRowsById(collection, ids).pipe(
+    queryRowsById(collection, ids, false).pipe(
       Effect.map((rows) =>
         rows.map((row) => ({ id: Protocol.RowId.make(String(row[idOf(collection)])), value: row }))
       )
