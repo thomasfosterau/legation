@@ -282,7 +282,11 @@ const byHeader: IdentitySeam = {
   },
 };
 
-const makeWorld = (policy: Authorization.AuthPolicy = fullPolicy, seam: IdentitySeam = byHeader) =>
+const makeWorld = (
+  policy: Authorization.AuthPolicy = fullPolicy,
+  seam: IdentitySeam = byHeader,
+  pageSize: JsonApiQuery.PageSize | "unbounded" = "unbounded"
+) =>
   Effect.gen(function* () {
     const memory = yield* MemoryBackend.make({
       "seed/put": (args, writer) => {
@@ -319,6 +323,7 @@ const makeWorld = (policy: Authorization.AuthPolicy = fullPolicy, seam: Identity
       policy,
       ...seam,
       prefix: "/api",
+      pageSize,
     });
     const groups = Layer.mergeAll(
       HttpApiBuilder.group(api, "products", (handlers) =>
@@ -618,6 +623,26 @@ describe("RestHandlers over the read path", () => {
           expect(empty.body.data).toEqual([]);
         })
       )
+  );
+
+  it.effect("pages a list that names no page[limit] and refuses one past the maximum", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { getDocument } = yield* makeWorld(fullPolicy, byHeader, { default: 2, max: 3 });
+        const first = yield* getDocument("/api/products?sort=name");
+        expect(ids(many(first.body))).toEqual(["p-3", "p-1"]);
+        expect(first.body.links).toEqual({
+          self: "/api/products?sort=name",
+          next: "/api/products?sort=name&page[limit]=2&page[after]=p-1",
+        });
+        expect(first.body.meta).toEqual({ total: 3 });
+        const most = yield* getDocument("/api/products?sort=name&page[limit]=3");
+        expect(ids(many(most.body))).toEqual(["p-3", "p-1", "p-2"]);
+        const { status, body } = yield* getDocument("/api/products?page[limit]=4");
+        expect(status).toBe(400);
+        expect(firstError(body).source).toEqual({ parameter: "page[limit]" });
+      })
+    )
   );
 
   it.effect("rejects page[offset] and page[after] together", () =>

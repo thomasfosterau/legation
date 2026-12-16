@@ -37,6 +37,7 @@ import {
   BackendContract,
   ClientEngine,
   Cvr,
+  Defined,
   InvalidationBus,
   Paced,
   Subset,
@@ -229,18 +230,22 @@ const contractBackendOver = (executor: SqlBackend.SqlExecutor, gates: BackendCon
     handlers: contractHandlers(gates),
   });
 
+/** The contract tables' kinds under which a window is ordered, limited and counted in SQL. */
+const pushedKinds: Sql.Kinds = { id: "text", rank: "integer", tag: "text" };
+
 /** A SqlBackend over a fresh SQLite database with the contract tables; needs a scope. */
 const makeContractBackend = (
   registeredHandlers: Record<string, SqlBackend.SqlHandler>,
-  registeredMutators: Map<string, Mutation.AnyMutator>
+  registeredMutators: Map<string, Mutation.AnyMutator>,
+  kinds?: Sql.Kinds
 ) =>
   Effect.gen(function* () {
     const sql = yield* makeContractDatabase();
     return SqlBackend.make({
       executor: makeExecutor(sql),
       tables: {
-        __contract: { table: "__contract" },
-        __contract_eval: { table: "__contract_eval" },
+        __contract: { table: "__contract", ...Defined.fields({ kinds }) },
+        __contract_eval: { table: "__contract_eval", ...Defined.fields({ kinds }) },
       },
       mutators: registeredMutators,
       handlers: registeredHandlers,
@@ -254,6 +259,20 @@ layer(BackendContract.layerParkGates)("SqlBackend", (gated) => {
         const backend = yield* makeContractBackend(
           contractHandlers(yield* BackendContract.ParkGates),
           contractMutators
+        );
+        yield* BackendContract.verifyBackendContract(backend);
+        expect(true).toBe(true);
+      })
+    )
+  );
+
+  gated.effect("passes verifyBackendContract with its windows pushed down to SQLite", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const backend = yield* makeContractBackend(
+          contractHandlers(yield* BackendContract.ParkGates),
+          contractMutators,
+          pushedKinds
         );
         yield* BackendContract.verifyBackendContract(backend);
         expect(true).toBe(true);
@@ -805,13 +824,14 @@ const lockingCountUp =
 const backendOver = (
   executor: SqlBackend.SqlExecutor,
   dialect: Sql.Dialect,
-  handlerMap: Record<string, SqlBackend.SqlHandler>
+  handlerMap: Record<string, SqlBackend.SqlHandler>,
+  kinds: Sql.Kinds = { rank: "integer", tag: "text" }
 ) =>
   SqlBackend.make({
     executor,
     tables: {
-      __contract: { table: "__contract", kinds: { rank: "integer", tag: "text" } },
-      __contract_eval: { table: "__contract_eval", kinds: { rank: "integer", tag: "text" } },
+      __contract: { table: "__contract", kinds },
+      __contract_eval: { table: "__contract_eval", kinds },
     },
     mutators: contractMutators,
     handlers: handlerMap,
@@ -844,6 +864,23 @@ describePostgres("SqlBackend on PostgreSQL: verifyBackendContract", () => {
           yield* BackendContract.verifyBackendContract(backend, { awaitPeer: awaitPeerOn(sql) });
           // Rule 11's parked call read before the peer committed, so its write is refused.
           expect(yield* Ref.get(refusals)).toBeGreaterThan(0);
+        })
+      ),
+    60_000
+  );
+
+  it.live(
+    "passes verifyBackendContract with its windows pushed down to PostgreSQL",
+    () =>
+      withPgContract(databaseUrl ?? "", (sql) =>
+        Effect.gen(function* () {
+          const backend = backendOver(
+            pgExecutor(sql),
+            Sql.postgres,
+            pgHandlers(yield* BackendContract.ParkGates),
+            pushedKinds
+          );
+          yield* BackendContract.verifyBackendContract(backend, { awaitPeer: awaitPeerOn(sql) });
         })
       ),
     60_000

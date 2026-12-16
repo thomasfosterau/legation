@@ -137,6 +137,12 @@ export interface Input {
   /** The read as parsed from the URL — its `include` selects `included`, its plan is `links.self`. */
   readonly read: Query.Read;
   /**
+   * The read `links.self` names, when it differs from `read`: the request as
+   * asked, before the server's default page size gave it a `first`, so a
+   * URL's canonical string does not change with the page size. Default `read`.
+   */
+  readonly self?: Query.Read;
+  /**
    * The read's resolved rows (`Query.runVia` / `Query.run`): root rows in
    * window order, each with the edge rows resolved onto `related`. Edges
    * beyond `read.include` may be present (the linkage plan resolves every
@@ -337,7 +343,7 @@ const linkOf = (input: Input, read: Query.Read): string => {
 };
 
 /** `links.self`: the read's canonical string behind the prefix. */
-const selfLink = (input: Input): string => linkOf(input, input.read);
+const selfLink = (input: Input): string => linkOf(input, input.self ?? input.read);
 
 /**
  * The read's resolved rows sliced to the page it actually asked for.

@@ -441,6 +441,38 @@ export const PageWindow = {
   ),
 };
 
+/** The page size a collection read is answered with (`RestHandlers`' `list`, the façade). */
+export interface PageSize {
+  /** The `page[limit]` a request that names none is answered with. */
+  readonly default: number;
+  /** The largest `page[limit]` a request may name; a larger one is a 400 naming `page[limit]`. */
+  readonly max: number;
+}
+
+/** The page size of a collection read whose options name none: 50 rows by default, at most 500. */
+export const defaultPageSize: PageSize = { default: 50, max: 500 };
+
+/**
+ * A collection read with a page size applied: the default `first` when the
+ * request names none, or a `QueryError` on `page[limit]` when it names more
+ * than the maximum. `"unbounded"` leaves the read as it is.
+ */
+export const pageRead = (
+  read: Query.Read,
+  pageSize: PageSize | "unbounded"
+): Effect.Effect<Query.Read, QueryError> => {
+  if (pageSize === "unbounded") return Effect.succeed(read);
+  if (read.first === undefined) return Effect.succeed({ ...read, first: pageSize.default });
+  return read.first > pageSize.max
+    ? Effect.fail(
+        new QueryError({
+          message: `page[limit] is at most ${pageSize.max}`,
+          parameter: "page[limit]",
+        })
+      )
+    : Effect.succeed(read);
+};
+
 /** The decoded shape of a collection's query, as the node-derived codec produces it. */
 export interface DecodedQuery {
   readonly include?: ReadonlyArray<string>;
@@ -590,6 +622,8 @@ export type Projection = Readonly<Record<string, ReadonlyArray<string>>>;
  */
 export interface ParsedRead {
   readonly read: Query.Read;
+  /** The read `links.self` names when paging gave `read` a default `first`: the request as asked. */
+  readonly self?: Query.Read;
   /** The `fields[]` projection the URL carried; `None` when it carried none. */
   readonly fields: Option.Option<Projection>;
   /** The row id a `/{type}/{id}` path addressed; `None` for a listing. */

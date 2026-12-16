@@ -335,8 +335,22 @@ without a database never loads it. It needs only `effect`; the driver is yours.
   when a collection changes out of band (cron, admin tools, `psql`). See the
   [change-data-capture guide](../../docs/change-data-capture.md).
 
-Reads push the predicate to the database via `WHERE` and finalise
-order/limit/cursor locally with `Subset.apply`. The `WHERE` is exact on both
+Reads push the predicate to the database via `WHERE`. A windowed subset (one
+with a `limit`) whose order fields and id column all have a declared kind
+other than `instant` (the id `text`) is ordered, limited and counted in the
+statement, after its cursor by a keyset predicate; any other subset reads
+every matching row and is windowed locally with `Subset.apply`. Declare the
+kinds (`SqlBackend.fromCollection` derives them from the filterable set) so a
+page never loads a whole table.
+
+**Only a mapping's `columns` leave the server.** `SqlBackend.fromCollection`
+derives them from the collection's row schema, and `getRows` selects and
+returns only them, so a pull's patch and a `read` carry the same attributes
+the REST tier writes. A hand-written mapping without `columns` sends every
+column of its read relation (`SELECT *`) to every reader of a row: list the
+columns, or read a view that holds only them.
+
+The `WHERE` is exact on both
 dialects (ADR-0028): every node compiles to the three-valued expression
 `Predicate.evaluate` computes. A table mapping's `kinds` declare which columns
 are text, instants, numbers or booleans: a column declared `text` gets an

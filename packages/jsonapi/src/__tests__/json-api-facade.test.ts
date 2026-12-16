@@ -256,7 +256,9 @@ const RELATIONAL_PIN = "/jsonapi/products?include=variants";
 /** A façade over the replica, with the shell's pins applied and pulled. */
 const makeFacade = (
   pins: ReadonlyArray<string>,
-  options: Partial<Pick<JsonApiFacade.Options<string, never>, "baseUrl" | "totalOf">> = {}
+  options: Partial<
+    Pick<JsonApiFacade.Options<string, never>, "baseUrl" | "totalOf" | "pageSize">
+  > = {}
 ): Effect.Effect<Facade, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { client, engine, store, arm, rootReads, racePut, backend } = yield* makeReplica();
@@ -296,6 +298,8 @@ const makeFacade = (
         Effect.map(client.totalOf(subset), Option.fromUndefinedOr),
       cookie: Effect.map(store.getCookie, Option.fromUndefinedOr),
       online: () => online.current,
+      // The writer the answers are compared with writes the read as given.
+      pageSize: "unbounded",
       ...options,
     });
     const docs = ReplicaDocuments.make({ nodes, prefix: "/jsonapi" });
@@ -440,6 +444,30 @@ describe("JsonApiFacade", () => {
         // The same view `Client.query` reads: the journal's overlay is visible
         // before any push, as ADR-0029 §4 documents for covered requests.
         expect(document.data.attributes.name).toBe("Standing desk");
+      })
+    )
+  );
+
+  it.effect("pages a covered list as the server's list pages it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeFacade(["/jsonapi/products", "/jsonapi/variants"], {
+          pageSize: { default: 2, max: 3 },
+        });
+        const response = Option.getOrUndefined(
+          yield* handler.handle(jsonApi("/jsonapi/products?sort=name"))
+        );
+        expect(defined(response).status).toBe(200);
+        const json = yield* body(defined(response));
+        const page = decodeCollection(json);
+        expect(page.data).toHaveLength(2);
+        expect(page.meta).toEqual({ total: 3 });
+        // The URL keeps its identity; only `next` names the page size.
+        expect(decodeSelfLinked(json).links.self).toBe("/jsonapi/products?sort=name");
+        const refused = Option.getOrUndefined(
+          yield* handler.handle(jsonApi("/jsonapi/products?page[limit]=4"))
+        );
+        expect(defined(refused).status).toBe(400);
       })
     )
   );
@@ -797,6 +825,7 @@ describe("JsonApiFacade", () => {
           coverageOf: client.coverageOf,
           cookie: Effect.map(store.getCookie, Option.fromUndefinedOr),
           online: () => true,
+          pageSize: "unbounded",
         });
         // Registered, not yet pulled: nothing is covered, so the request goes
         // to the network rather than being answered from an empty replica.
@@ -836,6 +865,7 @@ describe("JsonApiFacade", () => {
           coverageOf: client.coverageOf,
           cookie: Effect.map(store.getCookie, Option.fromUndefinedOr),
           online: () => true,
+          pageSize: "unbounded",
         });
         expect(yield* handler.handle(jsonApi("/jsonapi/products"))).toEqual(Option.none());
         yield* engine.pull.pipe(Effect.orDie);

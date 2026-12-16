@@ -24,6 +24,12 @@
  * text order, NULLs last, the id tie-break, `page[after]` as the cursor —
  * the REST tier inherits them by construction.
  *
+ * **A `list` is always paged** unless its options say otherwise
+ * (`JsonApiQuery.PageSize`): a request naming no `page[limit]` is answered with the
+ * default page (and `links.next` when it is full), and one naming more than
+ * the maximum is a 400 on `page[limit]`, so no request makes the backend read
+ * and serialise a whole collection.
+ *
  * **Linkage follows the resource's declaration** ({@link Linkage}, shared
  * with the replica-side writer): beside the URL's includes, the rows of
  * every `Relationship.many` the endpoint's resource declares are resolved —
@@ -97,6 +103,19 @@ export interface BaseOptions {
   readonly middleware?: Authorization.SyncMiddleware;
   /** The api's mount path, prepended to every link (`/jsonapi`); default `""`. */
   readonly prefix?: string;
+  /**
+   * The page size every `list` enforces, unless the `list` names its own;
+   * default `JsonApiQuery.defaultPageSize`. `"unbounded"` takes no default and no
+   * maximum: a request without `page[limit]` gets every row its auth filter
+   * admits, as before pages were enforced.
+   */
+  readonly pageSize?: JsonApiQuery.PageSize | "unbounded";
+}
+
+/** Options of a derived `list`. */
+export interface ListOptions {
+  /** This endpoint's page size, overriding the handlers' {@link BaseOptions.pageSize}. */
+  readonly pageSize?: JsonApiQuery.PageSize | "unbounded";
 }
 
 /**
@@ -185,7 +204,8 @@ export interface RestHandlers {
    * (an attribute the node calls an edge) fails there, not silently.
    */
   readonly list: <R extends Resource.Any>(
-    resource: R
+    resource: R,
+    options?: ListOptions
   ) => (
     input: ListInput
   ) => Effect.Effect<CollectionDocumentOf<R> | HttpServerResponse.HttpServerResponse>;
@@ -372,18 +392,17 @@ export const make = (options: Options): RestHandlers => {
     ...Option.match(prefix, { onNone: () => ({}), onSome: (mount) => ({ prefix: mount }) }),
   });
 
-  const list = <R extends Resource.Any>(resource: R) => {
+  const list = <R extends Resource.Any>(resource: R, listOptions: ListOptions = {}) => {
     const node = nodeOf(resource);
+    const pageSize = listOptions.pageSize ?? options.pageSize ?? JsonApiQuery.defaultPageSize;
     const plan = Linkage.planOf(nodes, resource, node);
     return ({ request }: ListInput) =>
       respondToFailures<CollectionDocumentOf<R>, never>(
         Effect.gen(function* () {
           const context = yield* contextOf(request);
-          const { read, fields } = yield* JsonApiQuery.parseParams(
-            nodes,
-            node.type,
-            searchParamsOf(request)
-          );
+          const parsed = yield* JsonApiQuery.parseParams(nodes, node.type, searchParamsOf(request));
+          const { fields } = parsed;
+          const read = yield* JsonApiQuery.pageRead(parsed.read, pageSize);
           const resolved = yield* run(context, node, plan, read);
           // `meta.total`: the read's filter counted behind the same auth
           // path as its rows, whatever the page, so it matches the total a pull
@@ -395,6 +414,8 @@ export const make = (options: Options): RestHandlers => {
           // document the resource declares.
           return DocumentWriter.collection({
             ...input(read, resolved, fields),
+            // The URL's identity is the request as asked, not as paged.
+            self: parsed.read,
             meta: { total },
           });
         })

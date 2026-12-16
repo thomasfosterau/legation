@@ -152,6 +152,8 @@ const makeRest = (prefix?: string) =>
       ),
       context: () => Effect.succeed({ clientGroupId: Protocol.ClientGroupId.make("http") }),
       ...Defined.fields({ prefix }),
+      // Parity with the replica writer, which writes the read as given.
+      pageSize: "unbounded",
     });
   });
 

@@ -193,6 +193,14 @@ export interface Options<Id extends string, Groups extends HttpApiGroup.Constrai
    * a server mounting the api at its declared prefix writes.
    */
   readonly prefix?: string;
+  /**
+   * The page size a collection read is answered with: the one the server's
+   * `RestHandlers` `list` enforces (`JsonApiQuery.defaultPageSize` unless it
+   * names another), so a URL answered from the replica pages, and refuses a
+   * `page[limit]` past the maximum, as the server does. Default
+   * `JsonApiQuery.defaultPageSize`.
+   */
+  readonly pageSize?: JsonApiQuery.PageSize | "unbounded";
   /** Whether the network is reachable; default `navigator.onLine !== false` (reachable where there is no `navigator`). */
   readonly online?: () => boolean;
   /**
@@ -598,6 +606,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
   const base = baseOf(options.baseUrl ?? "");
   const online = options.online ?? navigatorOnline;
   const prefixOption = Option.fromUndefinedOr(options.prefix);
+  const pageSize = options.pageSize ?? JsonApiQuery.defaultPageSize;
   const totalOf = Option.fromUndefinedOr(options.totalOf);
   const pull = Option.fromUndefinedOr(options.pull);
   /** The cookie at the time of an answer; read only when a response is synthesised. */
@@ -733,7 +742,15 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     // Every route's prefix has a writer (built above); an unknown one is the server's to answer.
     if (Option.isNone(writer)) return yield* Effect.fail(forward);
     const docs = writer.value;
-    const parsed = yield* JsonApiQuery.parseRead(nodes, url).pipe(Effect.catch(rejected));
+    const read = yield* JsonApiQuery.parseRead(nodes, url).pipe(Effect.catch(rejected));
+    // A collection read pages as the server's `list` pages it; a single row is never paged.
+    const parsed = Option.isSome(read.id)
+      ? read
+      : {
+          ...read,
+          read: yield* JsonApiQuery.pageRead(read.read, pageSize).pipe(Effect.catch(rejected)),
+          self: read.read,
+        };
     // A collection no bound resource declares: the server rules on it.
     const needed = yield* docs.toCover(parsed.read).pipe(Effect.mapError(() => forward));
     const root = yield* Query.tryPlan(nodes, parsed.read).pipe(Effect.mapError(() => forward));
