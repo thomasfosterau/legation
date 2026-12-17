@@ -523,8 +523,9 @@ type ReadPoint = "watermark" | "evaluate" | "rows";
 // For the rows read it parks before the rows are fetched.
 const parkedBackend = (inner: Backend, at: ReadPoint, parking: Parking): Backend => ({
   ...inner,
-  // The pull reads through `evaluate` here, where the park is.
+  // The pull reads through `evaluate` and `lastMutationIds` here, where the park is.
   evaluateCounted: undefined,
+  ledger: undefined,
   lastMutationIds: (context) =>
     inner
       .lastMutationIds(context)
@@ -696,6 +697,8 @@ describe("a pull's watermark and rows are one snapshot", () => {
       const watermarkReads = yield* Ref.make(0);
       const racing: Backend = {
         ...inner,
+        // The pull reads its watermark through `lastMutationIds` here.
+        ledger: undefined,
         lastMutationIds: (context) =>
           inner
             .lastMutationIds(context)
@@ -758,8 +761,9 @@ describe("a pull's watermark and rows are one snapshot", () => {
           );
           const racing: Backend = {
             ...inner,
-            // The pull reads through `evaluate` here, where the push lands.
+            // The pull reads through `evaluate` and `lastMutationIds` here, where the push lands.
             evaluateCounted: undefined,
+            ledger: undefined,
             lastMutationIds: (context) =>
               inner
                 .lastMutationIds(context)

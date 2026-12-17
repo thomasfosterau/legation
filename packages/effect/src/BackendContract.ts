@@ -73,9 +73,10 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import type { Backend, SubsetEntry, SyncContext } from "./Backend.js";
+import type { Backend, RejectedMutation, SubsetEntry, SyncContext } from "./Backend.js";
 import { BackendError, MutationRejected } from "./Errors.js";
 import * as FilterCorpus from "./FilterCorpus.js";
 import * as MemoryBackend from "./MemoryBackend.js";
@@ -86,6 +87,7 @@ import { ClientGroupId, type Mutation, RowId } from "./Protocol.js";
 import * as Subset from "./Subset.js";
 import * as Json from "./internal/Json.js";
 import * as InvalidArgs from "./InvalidArgs.js";
+import * as Hash from "./Hash.js";
 import * as UnknownMutator from "./UnknownMutator.js";
 
 /** A backend broke one of the contract's guarantees. */
@@ -1137,7 +1139,9 @@ const rule12OwnWritesReachGetRows: Rule = Effect.fn(
  * 13. Rejection memory: a permanent rejection is listed by `rejections`, with
  *     the reason `applyMutations` reported for it, so a pull whose watermark
  *     covers it can report it. A client whose push response was lost
- *     learns the outcome from that list.
+ *     learns the outcome from that list. A backend with `ledger` gives the
+ *     same watermark and rejections from it as from `lastMutationIds` and
+ *     `rejections`.
  */
 const rule13ListsRejections: Rule = Effect.fn("legation/BackendContract.rule13ListsRejections")(
   function* (h) {
@@ -1168,8 +1172,28 @@ const rule13ListsRejections: Rule = Effect.fn("legation/BackendContract.rule13Li
       ),
       `A permanent rejection must be listed by rejections with the reason applyMutations reported (${Json.show(reported?.reason)}), got ${Json.show(listed)}`
     );
+    if (backend.ledger === undefined) return;
+    const ledger = yield* expectOk(rule, backend.ledger(context));
+    const watermark = yield* expectOk(rule, backend.lastMutationIds(context));
+    yield* check(
+      rule,
+      Hash.canonicalJson(ledger.lastMutationIds) === Hash.canonicalJson(watermark) &&
+        Hash.canonicalJson(sortedRejections(ledger.rejections)) ===
+          Hash.canonicalJson(sortedRejections(listed)),
+      `ledger must give what lastMutationIds and rejections give: ${Json.show(ledger)} against ${Json.show({ lastMutationIds: watermark, rejections: listed })}`
+    );
   }
 );
+
+// Rejections in a fixed order, to compare two listings.
+const sortedRejections = (rejections: ReadonlyArray<RejectedMutation>) =>
+  Arr.sort(
+    rejections,
+    Order.combine(
+      Order.mapInput(Order.String, (entry: RejectedMutation) => entry.clientId),
+      Order.mapInput(Order.Number, (entry: RejectedMutation) => entry.mutationId)
+    )
+  );
 
 /**
  * 14. `evaluateMany`, when the backend provides it, equals per-subset

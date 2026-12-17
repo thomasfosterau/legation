@@ -57,6 +57,7 @@ import {
   withoutTransaction,
   type Commit,
   type CountedEntries,
+  type Ledger,
   type Opened,
   type Outcome,
   type RejectedMutation,
@@ -182,6 +183,14 @@ const emptyState: MemoryState = {
   lastMutationIds: new Map(),
   rejections: new Map(),
 };
+
+// A client group's watermark and remembered rejections in one state.
+const ledgerIn = (s: MemoryState, clientGroupId: string): Ledger => ({
+  lastMutationIds: R.fromEntries(s.lastMutationIds.get(clientGroupId) ?? []),
+  rejections: [...(s.rejections.get(clientGroupId) ?? [])].flatMap(([clientId, ids]) =>
+    [...ids].map(([mutationId, reason]): RejectedMutation => ({ clientId, mutationId, reason }))
+  ),
+});
 
 /** A write a handler made: a `put` of a value, or a `del`. */
 type StagedWrite = { readonly _tag: "put"; readonly value: unknown } | { readonly _tag: "del" };
@@ -538,21 +547,11 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
     return Backend.of({
       applyMutations,
       lastMutationIds: (context) =>
-        Ref.get(state).pipe(
-          Effect.map((s) => R.fromEntries(s.lastMutationIds.get(context.clientGroupId) ?? []))
-        ),
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId).lastMutationIds)),
       rejections: (context) =>
-        Ref.get(state).pipe(
-          Effect.map((s) =>
-            [...(s.rejections.get(context.clientGroupId) ?? [])].flatMap(([clientId, ids]) =>
-              [...ids].map(([mutationId, reason]): RejectedMutation => ({
-                clientId,
-                mutationId,
-                reason,
-              }))
-            )
-          )
-        ),
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId).rejections)),
+      ledger: (context) =>
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId))),
       evaluate: (_context, subset) =>
         Ref.get(state).pipe(
           Effect.flatMap((s) => countedOver(s, subset)),

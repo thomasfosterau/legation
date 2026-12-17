@@ -153,6 +153,15 @@ export interface ApplyResult {
 }
 
 /**
+ * A client group's mutation ledger as {@link Backend.ledger} reads it: the
+ * per-client watermark and the permanent rejections it still remembers.
+ */
+export interface Ledger {
+  readonly lastMutationIds: Readonly<Record<string, MutationId>>;
+  readonly rejections: ReadonlyArray<RejectedMutation>;
+}
+
+/**
  * The BYO server storage contract: apply mutations transactionally, evaluate an authorized
  * subset, fetch rows by id. The guarantees are in the module header.
  */
@@ -177,6 +186,15 @@ export interface Backend {
   readonly rejections: (
     context: SyncContext
   ) => Effect.Effect<ReadonlyArray<RejectedMutation>, BackendError>;
+
+  /**
+   * Optional: `lastMutationIds` and `rejections` from one read of the group's
+   * ledger. A pull ends with both; a backend that stores them together
+   * saves a round trip by giving them at once. It must equal the two methods
+   * read at the same instant (`BackendContract` rule 13). Without it, the sync
+   * server calls them one after the other.
+   */
+  readonly ledger?: ((context: SyncContext) => Effect.Effect<Ledger, BackendError>) | undefined;
 
   /**
    * Evaluate an **already-authorized** subset (auth filters are AND-ed in
@@ -730,6 +748,7 @@ export const perRequest = <R = never>(
         each((acquired) => acquired.applyMutations(context, mutations)),
       lastMutationIds: (context) => each((acquired) => acquired.lastMutationIds(context)),
       rejections: (context) => each((acquired) => acquired.rejections(context)),
+      ledger: (context) => each((acquired) => ledgerOf(acquired, context)),
       evaluate: (context, subset) => each((acquired) => acquired.evaluate(context, subset)),
       evaluateMany: (context, subsets) =>
         each((acquired) => evaluateAll(acquired, context, subsets)),
@@ -751,6 +770,27 @@ export const perRequest = <R = never>(
     acquisitions.set(backend, open);
     return backend;
   });
+
+/**
+ * A backend's ledger for one client group: {@link Backend.ledger} when the
+ * backend has it, otherwise `lastMutationIds` then `rejections`.
+ *
+ * @throws `BackendError` when a read fails.
+ */
+export const ledgerOf = (
+  backend: Backend,
+  context: SyncContext
+): Effect.Effect<Ledger, BackendError> =>
+  backend.ledger === undefined
+    ? Effect.zipWith(
+        backend.lastMutationIds(context),
+        backend.rejections(context),
+        (lastMutationIds, rejections) => ({
+          lastMutationIds,
+          rejections,
+        })
+      )
+    : backend.ledger(context);
 
 /**
  * The backend one request runs against: for a {@link perRequest}

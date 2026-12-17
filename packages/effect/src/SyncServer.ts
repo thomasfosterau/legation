@@ -43,6 +43,7 @@ import {
   evaluateAll,
   evaluateCountedAll,
   forRequest,
+  ledgerOf,
   type SubsetEntry,
   type SyncContext,
   totalsOf,
@@ -1091,12 +1092,15 @@ export const makeWithIntrospectionWith: (
       next
     );
     const patch = yield* assemblePatch(backend, context, difference, isReset);
-    const after = yield* backend.lastMutationIds(context);
+    // The watermark after the rows and the rejections it covers, in one read
+    // where the backend offers it.
+    const { lastMutationIds: after, rejections } = yield* ledgerOf(backend, context);
     return {
       next,
       totals,
       patch,
       lastMutationIds: after,
+      rejections,
       previous,
       // The presented CVR holds exactly `next`, row for row and version for version.
       unchanged:
@@ -1216,23 +1220,24 @@ export const makeWithIntrospectionWith: (
             }));
           }
 
-          // The pull's one acquisition: every pass over its view, and the
-          // rejections read after, go through it.
+          // The pull's one acquisition: every pass over its view, ledger
+          // reads included, goes through it.
           const backend = yield* forRequest(configured);
-          const { next, totals, patch, lastMutationIds, previous, unchanged } = yield* readPullView(
-            backend,
-            context,
-            authorized,
-            Option.fromUndefinedOr(checked.cookie)
-          );
+          const { next, totals, patch, lastMutationIds, rejections, previous, unchanged } =
+            yield* readPullView(
+              backend,
+              context,
+              authorized,
+              Option.fromUndefinedOr(checked.cookie)
+            );
 
           // The permanent rejections this pull's watermark covers. A
           // rejected id is bumped into the watermark, so the client must learn
           // its outcome here, or it would settle the mutation as applied. Each
           // rejection is committed with its id's bump, so it is covered once the
           // watermark reaches the id; the filter keeps the response to that view,
-          // even when a push commits between the watermark read and this one.
-          const rejected = (yield* backend.rejections(context)).filter(
+          // even when the backend reads the two apart and a push commits between.
+          const rejected = rejections.filter(
             (entry) => entry.mutationId <= (lastMutationIds[entry.clientId] ?? 0)
           );
 
