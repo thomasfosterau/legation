@@ -411,6 +411,15 @@ export interface SyncServerOptions {
    * pull request and its credentials in memory while it is on. Default: off.
    */
   readonly streamPatches?: boolean | StreamPatchesOptions;
+  /**
+   * How long a client group may go without a pull, while nothing listens for
+   * its pokes, before the server forgets it: its subscriptions, last-synced
+   * view, streamed-pull session and cached named sets are dropped, and it
+   * stops leasing its topics. Its next pull registers it again, as a first
+   * pull does. Set it well above the clients' `pullInterval`. Default 15
+   * minutes.
+   */
+  readonly groupIdleTtl?: Duration.Input;
 }
 
 /** Tuning for {@link SyncServerOptions.streamPatches}. */
@@ -421,6 +430,9 @@ export interface StreamPatchesOptions {
    */
   readonly maxOps?: number;
 }
+
+/** The default {@link SyncServerOptions.groupIdleTtl}. */
+const DEFAULT_GROUP_IDLE_TTL = Duration.minutes(15);
 
 /** The default {@link StreamPatchesOptions.maxOps}. */
 const DEFAULT_STREAMED_MAX_OPS = 1000;
@@ -844,10 +856,12 @@ export const makeWithIntrospectionWith: (
       )
     ).pipe(Effect.andThen(staleSets(sources)));
   // Active subscriptions per client group, for fan-out matching.
-  const activeSubsets = yield* Ref.make(new Map<ClientGroupId, ReadonlyArray<Subset>>());
+  const activeSubsets = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<Subset>>());
   // Each group's last-synced view (collection → id → version), for matching a
   // delete against the rows a group actually holds.
-  const activeCvrs = yield* Ref.make(new Map<ClientGroupId, Cvr.Cvr>());
+  const activeCvrs = yield* Ref.make(HashMap.empty<ClientGroupId, Cvr.Cvr>());
+  // When each group last pulled, for idle eviction.
+  const lastPulled = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
 
   // Monotonic cookie minting, scoped to this handler instead of a module
   // global. The Clock makes the timestamp injectable (TestClock in tests).
@@ -1142,6 +1156,7 @@ export const makeWithIntrospectionWith: (
       Effect.tap((response) =>
         recordSession(request, Option.fromUndefinedOr(handleOptions), response)
       ),
+      Effect.tap(() => evictIdle()),
       Effect.tapError(failedWith(request.clientGroupId, "pull")),
       asServer(Option.none()),
       Effect.withSpan(Telemetry.span.serverPull)
@@ -1178,9 +1193,13 @@ export const makeWithIntrospectionWith: (
             )
           ).map((cached) => cached.source);
           const leased = Arr.dedupe(sources).map((collection) => Subsets.make({ collection }));
-          const known = (yield* Ref.get(activeSubsets)).has(request.clientGroupId);
-          yield* Ref.update(activeSubsets, (m) =>
-            new Map(m).set(request.clientGroupId, [...authorized, ...leased])
+          const known = HashMap.has(yield* Ref.get(activeSubsets), request.clientGroupId);
+          yield* Ref.update(activeSubsets, (all) =>
+            HashMap.set(all, request.clientGroupId, [...authorized, ...leased])
+          );
+          yield* Ref.update(
+            lastPulled,
+            HashMap.set(request.clientGroupId, yield* Clock.currentTimeMillis)
           );
           if (!known) {
             yield* note(() => ({
@@ -1234,9 +1253,7 @@ export const makeWithIntrospectionWith: (
           }
           // Track this group's latest view so fan-out can match a delete against
           // the rows the group actually holds (CVR-precise deletes).
-          yield* Ref.update(activeCvrs, (m) =>
-            new Map(m).set(request.clientGroupId, { rows: next.rows })
-          );
+          yield* Ref.update(activeCvrs, HashMap.set(request.clientGroupId, { rows: next.rows }));
           yield* Metric.update(Telemetry.patchOps, patch.length);
           yield* Metric.update(Telemetry.serverPullsTotal, 1);
           yield* note(() => ({
@@ -1457,6 +1474,56 @@ export const makeWithIntrospectionWith: (
         ),
     });
 
+  // ─── Idle eviction (`groupIdleTtl`) ───────────────────────────────────────
+  // A group nobody listens for and that has not pulled for the TTL is
+  // forgotten. Runs after pulls and fan-outs, at most once per half TTL, so it
+  // needs no timer of its own (a timer would keep a Durable Object resident).
+  // Its next pull registers it again; its poke stream, if it reconnects first,
+  // gets a fresh hub that starts with a poke, so the client pulls.
+  const idleTtlMillis = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.groupIdleTtl ?? DEFAULT_GROUP_IDLE_TTL)
+  );
+  const lastSweep = yield* Ref.make(Number.NEGATIVE_INFINITY);
+  const forget = (clientGroupId: ClientGroupId) =>
+    Effect.all(
+      [
+        Ref.update(activeSubsets, HashMap.remove(clientGroupId)),
+        Ref.update(activeCvrs, HashMap.remove(clientGroupId)),
+        Ref.update(lastPulled, HashMap.remove(clientGroupId)),
+        Ref.update(sessions, HashMap.remove(clientGroupId)),
+        Ref.update(setCache, HashMap.remove(clientGroupId)),
+        pokeHub.evict(clientGroupId),
+      ],
+      { concurrency: 1, discard: true }
+    );
+  const evictIdle = Effect.fnUntraced(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const due = yield* Ref.modify(lastSweep, (last) =>
+      now - last >= idleTtlMillis / 2 ? ([true, now] as const) : ([false, last] as const)
+    );
+    if (!due) return;
+    const running = yield* Ref.get(streamingNow);
+    const idle = HashMap.keys(
+      HashMap.filter(
+        yield* Ref.get(lastPulled),
+        (pulledAt, clientGroupId) =>
+          now - pulledAt >= idleTtlMillis && !HashMap.has(running, clientGroupId)
+      )
+    );
+    yield* Effect.forEach(
+      idle,
+      (clientGroupId) =>
+        Effect.flatMap(pokeHub.subscribed(clientGroupId), (listening) =>
+          listening
+            ? Effect.void
+            : forget(clientGroupId).pipe(
+                Effect.andThen(note(() => ({ _tag: "ClientGroupEvicted", clientGroupId })))
+              )
+        ),
+      { concurrency: 1, discard: true }
+    );
+  });
+
   // The fallthrough read (ADR-0025): identity, then `readSubsets` — pull's
   // front half (filterable check, middleware, deny-by-default auth), then
   // evaluate + fetch. No cookie, no CVR read or write, no lastMutationIds:
@@ -1505,7 +1572,7 @@ export const makeWithIntrospectionWith: (
                 return;
               }
               if (!collectionMatch(touched, subsets)) return;
-              if (predicateMatch(hints, subsets, Option.fromUndefinedOr(cvrs.get(clientGroupId)))) {
+              if (predicateMatch(hints, subsets, HashMap.get(cvrs, clientGroupId))) {
                 yield* nudge(clientGroupId);
               } else {
                 yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
@@ -1514,6 +1581,7 @@ export const makeWithIntrospectionWith: (
           { concurrency: 1, discard: true }
         );
         yield* Metric.update(Telemetry.fanoutLatencyMs, (yield* Clock.currentTimeMillis) - start);
+        yield* evictIdle();
       })
     )
   );
@@ -1530,9 +1598,13 @@ export const makeWithIntrospectionWith: (
       const subs = yield* Ref.get(activeSubsets);
       const cvrs = yield* Ref.get(activeCvrs);
       const result: Array<ServerGroup> = [];
-      Arr.forEach(subs, ([clientGroupId, subsets]) => {
-        const cvr = cvrs.get(clientGroupId);
-        result.push({ clientGroupId, subsets, cvrSize: cvr === undefined ? 0 : cvrSize(cvr) });
+      HashMap.forEach(subs, (subsets, clientGroupId) => {
+        const cvr = HashMap.get(cvrs, clientGroupId);
+        result.push({
+          clientGroupId,
+          subsets,
+          cvrSize: Option.match(cvr, { onNone: () => 0, onSome: cvrSize }),
+        });
       });
       return result;
     }),
