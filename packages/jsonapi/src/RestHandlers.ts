@@ -59,6 +59,7 @@
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -375,6 +376,38 @@ export const make = (options: Options): RestHandlers => {
       read
     );
 
+  // `run` with the root's total: the first fetch `Related.queryVia` makes is
+  // the root subset alone, so it goes through `readSubsetsCounted` and its
+  // total is the one the rows came with (one auth pass, one statement).
+  const runCounted = Effect.fnUntraced(function* (
+    context: Backend.SyncContext,
+    node: Node.AnyNode,
+    plan: Linkage.Plan,
+    read: Query.Read
+  ): Effect.fn.Return<
+    { readonly resolved: Linkage.Resolved; readonly total: number },
+    AuthorizationError | BackendError
+  > {
+    const total = yield* Ref.make(Option.none<number>());
+    const resolved = yield* Linkage.resolve(
+      (subsets: ReadonlyArray<Subset.Subset>) =>
+        Effect.flatMap(Ref.get(total), (counted) => {
+          const request = { clientGroupId: context.clientGroupId, subsets };
+          return Option.isSome(counted)
+            ? SyncServer.readSubsets(deps, context, request)
+            : SyncServer.readSubsetsCounted(deps, context, request).pipe(
+                Effect.tap((answer) => Ref.set(total, Option.some(answer.total))),
+                Effect.map((answer) => answer.rows)
+              );
+        }),
+      nodes,
+      node,
+      plan,
+      read
+    );
+    return { resolved, total: Option.getOrElse(yield* Ref.get(total), () => 0) };
+  });
+
   /** The writer's input for a read's rows (the projection and prefix only when given). */
   const input = (
     read: Query.Read,
@@ -403,12 +436,10 @@ export const make = (options: Options): RestHandlers => {
           const parsed = yield* JsonApiQuery.parseParams(nodes, node.type, searchParamsOf(request));
           const { fields } = parsed;
           const read = yield* JsonApiQuery.pageRead(parsed.read, pageSize);
-          const resolved = yield* run(context, node, plan, read);
           // `meta.total`: the read's filter counted behind the same auth
           // path as its rows, whatever the page, so it matches the total a pull
           // reports for the same subscription and the façade writes for the URL.
-          const root = yield* Query.tryPlan(nodes, read);
-          const total = yield* SyncServer.readTotal(deps, context, root.root);
+          const { resolved, total } = yield* runCounted(context, node, plan, read);
           // The endpoint's success encoder checks the document against the
           // resource at runtime; the type here is the default collection
           // document the resource declares.

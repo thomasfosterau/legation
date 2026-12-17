@@ -145,10 +145,11 @@ describe("ClientEngine ↔ SyncServer end to end", () => {
       expect(confirmed).toHaveLength(1);
       expect(confirmed[0]?.version).toBe(1);
 
-      // Second pull: CVR makes the patch empty (cookie advanced, same rows).
+      // Second pull: CVR makes the patch empty, so the cookie is kept (its
+      // CVR already holds the view) and nothing is written.
       const before = yield* store.getCookie;
       yield* engine.pull;
-      expect(yield* store.getCookie).not.toBe(before);
+      expect(yield* store.getCookie).toBe(before);
       expect(yield* store.listRows("todos")).toHaveLength(1);
     })
   );

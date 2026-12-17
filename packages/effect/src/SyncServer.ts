@@ -42,6 +42,7 @@ import {
   evaluateAll,
   evaluateCountedAll,
   forRequest,
+  type SubsetEntry,
   type SyncContext,
   totalsOf,
 } from "./Backend.js";
@@ -127,7 +128,16 @@ const evaluateRows = Effect.fnUntraced(function* (
   context: SyncContext,
   subsets: ReadonlyArray<Subset>
 ): Effect.fn.Return<ReadonlyArray<ReadRow>, BackendError> {
-  const evaluated = yield* evaluateAll(backend, context, subsets);
+  return yield* rowsOf(backend, context, subsets, yield* evaluateAll(backend, context, subsets));
+});
+
+/** The rows of evaluated subsets: one `getRows` per collection, each subset's in its evaluated order. */
+const rowsOf = Effect.fnUntraced(function* (
+  backend: Backend,
+  context: SyncContext,
+  subsets: ReadonlyArray<Subset>,
+  evaluated: ReadonlyArray<ReadonlyArray<SubsetEntry>>
+): Effect.fn.Return<ReadonlyArray<ReadRow>, BackendError> {
   const idsOf = (index: number): ReadonlyArray<RowId> =>
     (evaluated[index] ?? []).map((entry) => entry.id);
   const collections = Arr.dedupe(subsets.map((subset) => subset.collection));
@@ -195,7 +205,9 @@ const assemblePatch = Effect.fnUntraced(function* (
   const patch: Array<PatchOp> = isReset ? [{ _tag: "Clear" }] : [];
   const putsByCollection = new Map<string, Array<RowId>>();
   Arr.forEach(difference.puts, (put) => {
-    putsByCollection.set(put.collection, [...(putsByCollection.get(put.collection) ?? []), put.id]);
+    const ids = putsByCollection.get(put.collection);
+    if (ids === undefined) putsByCollection.set(put.collection, [put.id]);
+    else ids.push(put.id);
   });
   yield* Effect.forEach(
     putsByCollection,
@@ -239,17 +251,7 @@ export const readSubsets: (
   request: ReadRequest
 ) => Effect.Effect<ReadonlyArray<ReadRow>, AuthorizationError | BackendError> = Effect.fnUntraced(
   function* (deps, context, request) {
-    yield* Effect.forEach(request.subsets, (subset) => checkFilterable(deps.authPolicy, subset), {
-      concurrency: 1,
-      discard: true,
-    });
-    const onRead = deps.middleware?.onRead;
-    const checked = onRead === undefined ? request : yield* onRead(context, request);
-    const authorized = yield* Effect.forEach(
-      checked.subsets,
-      (subset) => authorize(deps.authPolicy, context, subset, "server"),
-      { concurrency: 1 }
-    );
+    const authorized = yield* authorizeRead(deps, context, request);
     // One acquisition for the read's statements: a per-request backend opens it here.
     return yield* Effect.scoped(
       Effect.flatMap(forRequest(deps.backend), (backend) =>
@@ -258,6 +260,65 @@ export const readSubsets: (
     );
   }
 );
+
+/**
+ * A read's front half, shared by {@link readSubsets}, {@link readSubsetsCounted}
+ * and {@link readTotal}: the filterable check on the request as it arrived,
+ * `onRead` middleware, then the deny-by-default auth filters.
+ */
+const authorizeRead = Effect.fnUntraced(function* (
+  deps: ReadDeps,
+  context: SyncContext,
+  request: ReadRequest
+): Effect.fn.Return<ReadonlyArray<Subset>, AuthorizationError | BackendError> {
+  yield* Effect.forEach(request.subsets, (subset) => checkFilterable(deps.authPolicy, subset), {
+    concurrency: 1,
+    discard: true,
+  });
+  const onRead = deps.middleware?.onRead;
+  const checked = onRead === undefined ? request : yield* onRead(context, request);
+  return yield* Effect.forEach(
+    checked.subsets,
+    (subset) => authorize(deps.authPolicy, context, subset, "server"),
+    { concurrency: 1 }
+  );
+});
+
+/**
+ * {@link readSubsets} with the request's **total** beside its rows: the
+ * number of rows the subsets' `where`s match under the request's identity,
+ * whatever their windows, summed over the subsets the middleware returned (as
+ * {@link readTotal} sums them). One pass through the front half and, on a
+ * backend with `evaluateCounted`, one evaluation for rows and total both, so a
+ * listing's page and its `meta.total` come from the same statements.
+ */
+export const readSubsetsCounted: (
+  deps: ReadDeps,
+  context: SyncContext,
+  request: ReadRequest
+) => Effect.Effect<
+  { readonly rows: ReadonlyArray<ReadRow>; readonly total: number },
+  AuthorizationError | BackendError
+> = Effect.fnUntraced(function* (deps, context, request) {
+  const authorized = yield* authorizeRead(deps, context, request);
+  return yield* Effect.scoped(
+    Effect.flatMap(forRequest(deps.backend), (backend) =>
+      Effect.gen(function* () {
+        const counted = yield* evaluateCountedAll(backend, context, authorized);
+        const totals = counted.every((answer) => answer.total !== undefined)
+          ? counted.map((answer) => answer.total ?? 0)
+          : yield* totalsOf(backend, context, authorized);
+        const rows = yield* rowsOf(
+          backend,
+          context,
+          authorized,
+          counted.map((answer) => answer.entries)
+        );
+        return { rows, total: totals.reduce((sum, total) => sum + total, 0) };
+      })
+    )
+  );
+});
 
 /**
  * The **total** of a read's root subset: how many rows its `where`
@@ -275,15 +336,10 @@ export const readTotal: (
   subset: Subset
 ) => Effect.Effect<number, AuthorizationError | BackendError> = Effect.fnUntraced(
   function* (deps, context, subset) {
-    yield* checkFilterable(deps.authPolicy, subset);
-    const request: ReadRequest = { clientGroupId: context.clientGroupId, subsets: [subset] };
-    const onRead = deps.middleware?.onRead;
-    const checked = onRead === undefined ? request : yield* onRead(context, request);
-    const authorized = yield* Effect.forEach(
-      checked.subsets,
-      (each) => authorize(deps.authPolicy, context, each, "server"),
-      { concurrency: 1 }
-    );
+    const authorized = yield* authorizeRead(deps, context, {
+      clientGroupId: context.clientGroupId,
+      subsets: [subset],
+    });
     const totals = yield* Effect.scoped(
       Effect.flatMap(forRequest(deps.backend), (backend) => totalsOf(backend, context, authorized))
     );
@@ -365,7 +421,17 @@ interface PullSession {
   readonly options: Option.Option<HandleOptions>;
   readonly cookie: string;
   readonly held: ReadonlyArray<string>;
+  /**
+   * What the group was last sent beside its rows: the watermark, the
+   * rejections and the totals, as {@link sentOf} keys them. A streamed pull
+   * that changes no row and none of these sends nothing.
+   */
+  readonly sent: string;
 }
+
+/** A pull response's non-row content, as one comparable key. */
+const sentOf = (response: PullResponse): string =>
+  Hash.canonicalJson([response.lastMutationIds, response.rejected ?? [], response.totals ?? []]);
 
 /** Separator between a cookie's fleet namespace and its monotonic body. */
 const COOKIE_NAMESPACE_SEP = "::";
@@ -378,6 +444,12 @@ const cookieNamespaceOf = (cookie: string): string => {
 
 /** Separator between a cookie's body and its scope epoch. */
 const COOKIE_EPOCH_SEP = "~e";
+
+/** The scope epoch a cookie was minted under (`""` for one that carries none). */
+const cookieEpochOf = (cookie: string): string => {
+  const index = cookie.lastIndexOf(COOKIE_EPOCH_SEP);
+  return index === -1 ? "" : cookie.slice(index + COOKIE_EPOCH_SEP.length);
+};
 
 /**
  * A pull's scope epoch (ADR-0015 amendment): a hash of the named sets it
@@ -777,6 +849,7 @@ export const makeWithIntrospectionWith: (
   // may miss a publish that races `subscribe`; a hint so missed only delays the
   // next pull.
   const hintStream = yield* bus.subscribe;
+  const serverScope = yield* Effect.scope;
   const handlePush = (
     request: PushRequest,
     handleOptions?: HandleOptions
@@ -826,6 +899,10 @@ export const makeWithIntrospectionWith: (
           // the publish of a custom BusBroker under makeSerialized each take a
           // `timeout` (default 5 seconds). Middleware
           // above stays interruptible, since nothing has been committed there.
+          // The publish itself is forked into the server's scope from inside
+          // the region: an interrupt of the push cannot skip it, and the
+          // response does not wait for the fan-out (ADR-0009: correctness never
+          // depends on the poke).
           const result = yield* Effect.uninterruptible(
             backend
               .applyMutations(context, checked.mutations)
@@ -833,7 +910,16 @@ export const makeWithIntrospectionWith: (
                 Effect.tap((applied) =>
                   recordWrites(
                     HashSet.fromIterable(applied.hints.map((hint) => hint.collection))
-                  ).pipe(Effect.andThen(bus.publish(applied.hints)))
+                  ).pipe(
+                    Effect.andThen(
+                      bus
+                        .publish(applied.hints)
+                        .pipe(
+                          Background.reported("SyncServer: a push's publish"),
+                          Effect.forkIn(serverScope)
+                        )
+                    )
+                  )
                 )
               )
           );
@@ -954,15 +1040,11 @@ export const makeWithIntrospectionWith: (
     const { view: next, totals } = yield* evaluateView(backend, context, authorized);
     const previous = yield* resolvePrevious(cookie);
     const isReset = Option.isSome(cookie) && Option.isNone(previous);
-    const patch = yield* assemblePatch(
-      backend,
-      context,
-      Cvr.diff(
-        Option.getOrElse(previous, () => Cvr.empty),
-        next
-      ),
-      isReset
+    const difference = Cvr.diff(
+      Option.getOrElse(previous, () => Cvr.empty),
+      next
     );
+    const patch = yield* assemblePatch(backend, context, difference, isReset);
     const after = yield* backend.lastMutationIds(context);
     return {
       next,
@@ -970,6 +1052,11 @@ export const makeWithIntrospectionWith: (
       patch,
       lastMutationIds: after,
       previous,
+      // The presented CVR holds exactly `next`, row for row and version for version.
+      unchanged:
+        Option.isSome(previous) &&
+        Arr.isReadonlyArrayEmpty(difference.puts) &&
+        Arr.isReadonlyArrayEmpty(difference.dels),
       consistent: sameWatermark(before, after),
     };
   });
@@ -1029,7 +1116,7 @@ export const makeWithIntrospectionWith: (
   ): Effect.Effect<PullResponse, TransportError | VersionNotSupportedError> =>
     servePull(request, false, handleOptions).pipe(
       Effect.tap((response) =>
-        recordSession(request, Option.fromUndefinedOr(handleOptions), response.cookie)
+        recordSession(request, Option.fromUndefinedOr(handleOptions), response)
       ),
       Effect.tapError(failedWith(request.clientGroupId, "pull")),
       asServer(Option.none()),
@@ -1081,7 +1168,7 @@ export const makeWithIntrospectionWith: (
           // The pull's one acquisition: every pass over its view, and the
           // rejections read after, go through it.
           const backend = yield* forRequest(configured);
-          const { next, totals, patch, lastMutationIds, previous } = yield* readPullView(
+          const { next, totals, patch, lastMutationIds, previous, unchanged } = yield* readPullView(
             backend,
             context,
             authorized,
@@ -1098,17 +1185,29 @@ export const makeWithIntrospectionWith: (
             (entry) => entry.mutationId <= (lastMutationIds[entry.clientId] ?? 0)
           );
 
-          const minted = yield* freshCookie();
-          const cookie = epoch === "" ? minted : `${minted}${COOKIE_EPOCH_SEP}${epoch}`;
-          // The new CVR names the cookie this pull diffed against, so the next pull
-          // can drop that one's own predecessor: each lineage keeps its two newest
-          // CVRs, the presented one surviving for a client whose response is lost.
-          const presented = Option.isSome(previous) ? checked.cookie : undefined;
-          yield* cvrStore.set(cookie, {
-            rows: next.rows,
-            ...Defined.fields({ previous: presented }),
-          });
-          if (!streamed) yield* dropSuperseded(previous);
+          // A view equal to the presented CVR under the same scope epoch keeps
+          // its cookie: the CVR stored under it is already `next`, so nothing
+          // is written and nothing superseded.
+          const kept = Option.filter(
+            Option.fromUndefinedOr(checked.cookie),
+            (presented) => unchanged && cookieEpochOf(presented) === epoch
+          );
+          let cookie: string;
+          if (Option.isSome(kept)) {
+            cookie = kept.value;
+          } else {
+            const minted = yield* freshCookie();
+            cookie = epoch === "" ? minted : `${minted}${COOKIE_EPOCH_SEP}${epoch}`;
+            // The new CVR names the cookie this pull diffed against, so the next pull
+            // can drop that one's own predecessor: each lineage keeps its two newest
+            // CVRs, the presented one surviving for a client whose response is lost.
+            const presented = Option.isSome(previous) ? checked.cookie : undefined;
+            yield* cvrStore.set(cookie, {
+              rows: next.rows,
+              ...Defined.fields({ previous: presented }),
+            });
+            if (!streamed) yield* dropSuperseded(previous);
+          }
           // Track this group's latest view so fan-out can match a delete against
           // the rows the group actually holds (CVR-precise deletes).
           yield* Ref.update(activeCvrs, (m) =>
@@ -1156,7 +1255,6 @@ export const makeWithIntrospectionWith: (
   // The groups with a streamed pull running, each with whether a fan-out asked
   // for another while it ran, so one more runs after it (one in flight per group).
   const streamingNow = yield* Ref.make(HashMap.empty<ClientGroupId, boolean>());
-  const serverScope = yield* Effect.scope;
 
   // Remove CVRs the client can no longer present. Best-effort, as dropSuperseded.
   const removeCvrs = (cookies: ReadonlyArray<string>): Effect.Effect<void> =>
@@ -1179,11 +1277,12 @@ export const makeWithIntrospectionWith: (
   const recordSession = (
     request: PullRequest,
     handleOptions: Option.Option<HandleOptions>,
-    cookie: string
+    response: PullResponse
   ): Effect.Effect<void> =>
     Option.isNone(streamedMaxOps)
       ? Effect.void
       : Ref.modify(sessions, (all) => {
+          const { cookie } = response;
           const presented = Option.fromUndefinedOr(request.cookie);
           const before = Option.match(HashMap.get(all, request.clientGroupId), {
             onNone: () => [],
@@ -1196,10 +1295,14 @@ export const makeWithIntrospectionWith: (
             request,
             options: handleOptions,
             cookie,
-            held: Option.match(presented, {
-              onNone: () => [cookie],
-              onSome: (kept) => [kept, cookie],
-            }),
+            held: Option.match(
+              Option.filter(presented, (kept) => kept !== cookie),
+              {
+                onNone: () => [cookie],
+                onSome: (kept) => [kept, cookie],
+              }
+            ),
+            sent: sentOf(response),
           };
           return [unheld, HashMap.set(all, request.clientGroupId, session)] as const;
         }).pipe(Effect.flatMap(removeCvrs));
@@ -1216,7 +1319,11 @@ export const makeWithIntrospectionWith: (
   // Move a session on from `baseCookie` to the streamed pull's cookie. Only from
   // `baseCookie`: a client pull that landed meanwhile wins, and the streamed
   // one is discarded.
-  const advanceSession = (clientGroupId: ClientGroupId, baseCookie: string, cookie: string) =>
+  const advanceSession = (
+    clientGroupId: ClientGroupId,
+    baseCookie: string,
+    response: PullResponse
+  ) =>
     Ref.modify(sessions, (all) =>
       Option.match(
         Option.filter(HashMap.get(all, clientGroupId), (current) => current.cookie === baseCookie),
@@ -1227,8 +1334,12 @@ export const makeWithIntrospectionWith: (
               true,
               HashMap.set(all, clientGroupId, {
                 ...current,
-                cookie,
-                held: [...current.held, cookie],
+                cookie: response.cookie,
+                held:
+                  response.cookie === baseCookie
+                    ? current.held
+                    : [...current.held, response.cookie],
+                sent: sentOf(response),
               }),
             ] as const,
         }
@@ -1263,11 +1374,16 @@ export const makeWithIntrospectionWith: (
         return yield* poke(clientGroupId);
       }
       const response = outcome.success;
+      // A kept cookie with nothing new beside it: the client would apply nothing.
+      if (response.cookie === baseCookie && sentOf(response) === session.sent) {
+        return yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
+      }
       const advanced =
         response.patch.length <= maxOps &&
-        (yield* advanceSession(clientGroupId, baseCookie, response.cookie));
+        (yield* advanceSession(clientGroupId, baseCookie, response));
       if (!advanced) {
-        yield* removeCvrs([response.cookie]);
+        // A kept cookie is the session's own CVR: never remove it.
+        if (response.cookie !== baseCookie) yield* removeCvrs([response.cookie]);
         return yield* poke(clientGroupId);
       }
       return yield* pokeStreamed(clientGroupId, { baseCookie, response });

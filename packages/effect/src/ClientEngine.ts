@@ -689,6 +689,14 @@ export interface ClientEngineOptions {
    * MutationState.DEFAULT_MAX_TERMINAL}.
    */
   readonly mutationStateRetention?: MutationState.RetentionOptions;
+  /**
+   * Whether each optimistic mutate rehearses its handler to check it is
+   * replayable, reporting a `HandlerNotReplayable` problem when it mutates its
+   * args or writes differently on a second run. `"always"` (the default) runs
+   * every handler twice per mutate; `"never"` runs it once, for an app with
+   * heavy handlers that has already checked them. The check only reports.
+   */
+  readonly checkReplayable?: "always" | "never";
 }
 
 /**
@@ -2252,6 +2260,8 @@ export const make: (
     };
   };
 
+  const checksReplayable = options.checkReplayable !== "never";
+
   // Mutators already reported as not replayable, by mutator and kind, so a
   // handler that differs on every mutate reports once.
   const notReplayable = MutableHashSet.empty<string>();
@@ -2347,11 +2357,15 @@ export const make: (
     // The replay check's first run records over `view` without touching it,
     // so the real run below sees the same rows.
     const recorded: Array<OverlayOp> = [];
-    const rehearsed = yield* Effect.exit(handler(decodedArgs, recordingWriter(view, recorded)));
+    const rehearsed = checksReplayable
+      ? yield* Effect.exit(handler(decodedArgs, recordingWriter(view, recorded)))
+      : Exit.void;
     const ops: Array<PatchOp | OverlayOp> = [];
     const writes = MutableHashMap.empty<string, TrackedWrite>();
     const ran = yield* Effect.exit(handler(decodedArgs, trackedWriter(view, ops, writes)));
-    yield* checkReplayable(mutator, encodedArgs, decodedArgs, rehearsed, recorded, ran, ops);
+    if (checksReplayable) {
+      yield* checkReplayable(mutator, encodedArgs, decodedArgs, rehearsed, recorded, ran, ops);
+    }
     if (Exit.isFailure(ran)) {
       yield* Ref.set(overlayCache, Option.none());
       const touched = yield* collectionsTouchedBy(mutator, decodedArgs);
