@@ -126,6 +126,7 @@ const kinds = [
   kind("ReadReleased", { key: Schema.String, collection: Schema.String }),
   // The sync server's entries, each naming the client group it served.
   kind("ClientGroupCreated", { clientGroupId: Schema.String }),
+  kind("ClientGroupEvicted", { clientGroupId: Schema.String }),
   kind("PushReceived", { clientGroupId: Schema.String, mutations: Schema.Array(MutationRef) }),
   kind("PushHandled", {
     clientGroupId: Schema.String,

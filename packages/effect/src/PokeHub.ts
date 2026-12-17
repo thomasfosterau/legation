@@ -8,6 +8,7 @@
 
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -16,6 +17,15 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type { Poke } from "./Protocol.js";
 import type { ClientGroupId } from "./Protocol.js";
+
+/** The most evicted groups a hub remembers, to poke when they subscribe again. */
+const MAX_EVICTED = 10_000;
+
+// Any one member of `set` removed, to make room.
+const dropOne = <A>(set: HashSet.HashSet<A>): HashSet.HashSet<A> => {
+  const first = set[Symbol.iterator]().next();
+  return first.done === true ? set : HashSet.remove(set, first.value);
+};
 
 /** A poke hub: publish a poke to a client group, or subscribe to a group's pokes. */
 export interface PokeHub {
@@ -28,6 +38,11 @@ export interface PokeHub {
    * running now: someone is listening for the group's pokes.
    */
   readonly subscribed: (clientGroupId: ClientGroupId) => Effect.Effect<boolean>;
+  /**
+   * Shut down and forget `clientGroupId`'s hub, unless someone is listening.
+   * A later subscription gets a new hub that starts with a poke.
+   */
+  readonly evict: (clientGroupId: ClientGroupId) => Effect.Effect<void>;
 }
 
 /**
@@ -51,11 +66,17 @@ export interface PokeHub {
  * across the subscribe gap.
  *
  * Hubs are created lazily per group under a lock (single-flight) and all shut
- * down together when the enclosing scope closes.
+ * down together when the enclosing scope closes. An evicted group's next hub,
+ * when a subscription creates it, starts with a poke: the pokes the old hub
+ * would have replayed are gone, so its client pulls once. The hub remembers at
+ * most {@link MAX_EVICTED} evicted groups; past that, one it forgets loses only
+ * that poke's latency (a pull still converges).
  */
 export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(function* () {
   const hubs = yield* Ref.make(HashMap.empty<ClientGroupId, PubSub.PubSub<Poke>>());
   const lock = yield* Semaphore.make(1);
+  // Evicted groups whose next hub starts with a poke.
+  const evicted = yield* Ref.make(HashSet.empty<ClientGroupId>());
   // How many subscriptions each group has running.
   const listeners = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
   const count = (clientGroupId: ClientGroupId, delta: number) =>
@@ -74,28 +95,52 @@ export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(funct
   );
   // Get-or-create a group's `sliding(1)` hub; the lock makes creation
   // single-flight so concurrent publish/subscribe for a new group share one hub.
-  const hubFor = (clientGroupId: ClientGroupId): Effect.Effect<PubSub.PubSub<Poke>> =>
+  const hubFor = (
+    clientGroupId: ClientGroupId,
+    first: Option.Option<Poke>
+  ): Effect.Effect<PubSub.PubSub<Poke>> =>
     Semaphore.withPermit(
       lock,
       Effect.gen(function* () {
         const existing = HashMap.get(yield* Ref.get(hubs), clientGroupId);
         if (Option.isSome(existing)) return existing.value;
         const hub = yield* PubSub.sliding<Poke>({ capacity: 1, replay: 1 });
+        const wasEvicted = HashSet.has(yield* Ref.get(evicted), clientGroupId);
+        if (wasEvicted && Option.isSome(first)) {
+          yield* Ref.update(evicted, HashSet.remove(clientGroupId));
+          yield* PubSub.publish(hub, first.value);
+        }
         yield* Ref.update(hubs, HashMap.set(clientGroupId, hub));
         return hub;
       })
     );
   return {
     publish: (clientGroupId, poke) =>
-      hubFor(clientGroupId).pipe(Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, poke)))),
+      hubFor(clientGroupId, Option.none()).pipe(
+        Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, poke)))
+      ),
     subscribe: (clientGroupId) =>
       Stream.unwrap(
         Effect.acquireRelease(count(clientGroupId, 1), () => count(clientGroupId, -1)).pipe(
-          Effect.andThen(hubFor(clientGroupId)),
+          Effect.andThen(hubFor(clientGroupId, Option.some({ reason: undefined }))),
           Effect.map((hub) => Stream.fromPubSub(hub))
         )
       ),
     subscribed: (clientGroupId) =>
       Effect.map(Ref.get(listeners), (all) => HashMap.has(all, clientGroupId)),
+    evict: (clientGroupId) =>
+      Semaphore.withPermit(
+        lock,
+        Effect.gen(function* () {
+          if (HashMap.has(yield* Ref.get(listeners), clientGroupId)) return;
+          const hub = HashMap.get(yield* Ref.get(hubs), clientGroupId);
+          if (Option.isNone(hub)) return;
+          yield* Ref.update(hubs, HashMap.remove(clientGroupId));
+          yield* Ref.update(evicted, (all) =>
+            HashSet.add(HashSet.size(all) >= MAX_EVICTED ? dropOne(all) : all, clientGroupId)
+          );
+          yield* PubSub.shutdown(hub.value);
+        })
+      ),
   } satisfies PokeHub;
 }).pipe(Effect.withSpan("legation/PokeHub.make"));
