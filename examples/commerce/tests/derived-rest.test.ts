@@ -205,11 +205,13 @@ describe("the derived reads over the commerce server", () => {
     )
   );
 
-  it.effect("fields[products]=name returns only name while linkage rides on the full row", () =>
+  it.effect("fields[products] returns only the named members while linkage rides on the full row", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const world = yield* makeWorld;
-        const { status, body } = yield* world.get("/jsonapi/products?fields[products]=name&sort=id");
+        const { status, body } = yield* world.get(
+          "/jsonapi/products?fields[products]=category,name,variants&sort=id"
+        );
         expect(status).toBe(200);
         expect(body.data).toHaveLength(6);
         for (const product of body.data) {
@@ -217,7 +219,10 @@ describe("the derived reads over the commerce server", () => {
           expect(product.relationships.category.data.type).toBe("categories");
           expect(product.relationships.variants.data.length).toBeGreaterThan(0);
         }
-        expect(body.links.self).toBe("/jsonapi/products?fields[products]=name&sort=id");
+        // The self link is the canonical URL: members sorted, the list separator encoded.
+        expect(body.links.self).toBe(
+          "/jsonapi/products?fields[products]=category%2Cname%2Cvariants&sort=id"
+        );
       })
     )
   );

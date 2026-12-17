@@ -743,6 +743,50 @@ describe("JsonApiFacade", () => {
     )
   );
 
+  it.effect(
+    "leaves vocabulary the engine cannot express to the server, never answering it 400",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { handler, online } = yield* makeFacade([
+            "/jsonapi/products",
+            "/jsonapi/variants",
+            "/jsonapi/categories",
+          ]);
+          // Each is covered by the pins above, and each is one a server whose
+          // resources declare text operators, relationship paths or the Cursor
+          // Pagination profile answers 200.
+          const foreign = [
+            "/jsonapi/products?filter[name][contains]=Des",
+            "/jsonapi/products?filter[c0][condition][path]=name&filter[c0][condition][operator]=startsWith&filter[c0][condition][value]=D",
+            "/jsonapi/products?filter[priceCents][like]=1",
+            "/jsonapi/products?filter[category.name]=Audio",
+            "/jsonapi/products?sort=-category.name",
+            "/jsonapi/products?page[size]=2",
+            "/jsonapi/products?page[before]=p-3",
+          ];
+          for (const url of foreign) {
+            expect(yield* handler.handle(jsonApi(url))).toEqual(Option.none());
+          }
+          online.current = false;
+          for (const url of foreign) {
+            const response = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
+            expect(defined(response).status).toBe(503);
+          }
+          online.current = true;
+          // Vocabulary the engine has stays the codec's 400.
+          for (const url of [
+            "/jsonapi/products?filter[nope]=1",
+            "/jsonapi/products?filter[name][gt]=x",
+            "/jsonapi/products?page[limit]=0",
+          ]) {
+            const response = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
+            expect(defined(response).status).toBe(400);
+          }
+        })
+      )
+  );
+
   it.effect("is not the business of anything but a JSON:API GET on a reflected route", () =>
     Effect.scoped(
       Effect.gen(function* () {

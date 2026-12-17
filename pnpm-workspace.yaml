@@ -43,7 +43,7 @@ catalog:
   "@sveltejs/adapter-static": ^4.0.1
   "@sveltejs/kit": ^3.4.1
   "@sveltejs/vite-plugin-svelte": ^7.3.2
-  "@thomasfosterau/effect-jsonapi": ^0.22.2
+  "@thomasfosterau/effect-jsonapi": ^0.29.1
   "@thomasfosterau/effect-auth": 0.8.0
   "@thomasfosterau/effect-svelte": ^0.8.0
   "@types/better-sqlite3": ^9.6.0
@@ -99,11 +99,11 @@ catalogs:
   auth-peers:
     effect: ^4.2.0
     "@thomasfosterau/effect-auth": ^0.8.0
-  # legation-jsonapi: effect-jsonapi 0.22.x peers `effect ^4.1.0`; the
-  # core's floor, 4.2.0, is higher.
+  # legation-jsonapi: effect-jsonapi 0.29.x peers `effect ^4.2.0`, the
+  # core's floor too. Legation tracks every effect-jsonapi minor.
   jsonapi-peers:
     effect: ^4.2.0
-    "@thomasfosterau/effect-jsonapi": ^0.22.2
+    "@thomasfosterau/effect-jsonapi": ^0.29.1
 
 overrides:
   # `effect` must be a singleton: two copies break Context / Layer / Schema identity.

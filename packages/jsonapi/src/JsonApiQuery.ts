@@ -137,7 +137,9 @@ const literalOf = (field: string, value: unknown): Result.Result<Predicate.Liter
 /**
  * The engine form of a filter AST, or a typed `QueryError` naming the field
  * whose literal {@link literalOf} rejects: `Compare` / `In` / `NotIn` /
- * `IsNull` map node for node, `And` / `Or` / `Not` recurse, and the empty
+ * `IsNull` map node for node, `And` / `Or` / `Not` recurse, a `Text`
+ * (`contains`, `startsWith`, ...) or `Custom` node fails with a typed
+ * `QueryError` (the engine's grammar has no form for either), and the empty
  * conjunction (the grammar's "true") is `Predicate.always`. The map is
  * structural — a singleton group, which the grammar's normal form keeps
  * after deduplicating `Or(x, x)`, stays a singleton group rather than
@@ -191,6 +193,14 @@ export const fromFilterAst = (ast: Filter.Node): Result.Result<Predicate.Predica
       )
     ),
     Match.tag("Not", (node) => Result.map(fromFilterAst(node.member), Predicate.not)),
+    Match.tag("Text", "Custom", (node) =>
+      Result.fail(
+        new QueryError({
+          message: `Filter operator "${node.op}" on field "${node.field}" has no engine form`,
+          parameter: `filter[${node.field}]`,
+        })
+      )
+    ),
     Match.exhaustive
   );
 
@@ -647,6 +657,58 @@ const recordOf = (
   });
   return record;
 };
+
+/** The `page[…]` members the engine's read can carry ({@link PageWindow}). */
+const pageMembers: ReadonlySet<string> = new Set(R.keys(PageWindow));
+const coreOperators: ReadonlySet<string> = new Set(Filter.coreOperators);
+
+/** A parameter's values, one or many. */
+const valuesOf = (value: string | ReadonlyArray<string>): ReadonlyArray<string> =>
+  P.isString(value) ? [value] : value;
+
+/** Whether a field path goes through a relationship (`author.name`). */
+const isPath = (field: string): boolean => field.includes(".");
+
+/** Whether one query parameter names vocabulary the engine's grammar has no form for. */
+const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean => {
+  const page = /^page\[([^\]]*)\]$/.exec(key);
+  if (page !== null) return !pageMembers.has(page[1] ?? "");
+  if (key === "sort") {
+    return valuesOf(value).some((terms) =>
+      terms.split(",").some((term) => isPath(term.replace(/^-/, "")))
+    );
+  }
+  const condition = /^filter\[[^\]]*\]\[condition\]\[(path|operator)\]$/.exec(key);
+  if (condition !== null) {
+    return valuesOf(value).some((member) =>
+      condition[1] === "path" ? isPath(member) : !coreOperators.has(member)
+    );
+  }
+  const bracket = /^filter\[([^\]]*)\](?:\[([^\]]*)\])?$/.exec(key);
+  if (bracket === null) return false;
+  const [, field = "", operator] = bracket;
+  if (operator === "condition" || operator === "group") return false;
+  return isPath(field) || (operator !== undefined && !coreOperators.has(operator));
+};
+
+/**
+ * The first query parameter naming vocabulary the engine's grammar cannot
+ * express, or `None`: a `page[…]` member other than `limit`, `after` and
+ * `offset` (the Cursor Pagination profile's `page[size]` / `page[before]`),
+ * a filter or sort through a relationship path (`filter[author.name]`), or a
+ * filter operator outside the core (a text operator such as `contains`, or
+ * an app's custom one). A server whose resources declare that vocabulary may
+ * accept the URL, so a reader of the replica treats it as a read it cannot
+ * answer rather than one the server rejects. A rejection in vocabulary the
+ * engine has (an undeclared field, a core operator a field does not declare,
+ * a malformed literal) is not foreign.
+ */
+export const foreignParameter = (
+  params: URLSearchParams | Readonly<Record<string, string | ReadonlyArray<string>>>
+): Option.Option<string> =>
+  Arr.findFirst(Object.entries(recordOf(params)), ([key, value]) => isForeign(key, value)).pipe(
+    Option.map(([key]) => key)
+  );
 
 /**
  * The rejection of one query parameter, in the shape every check here
@@ -1196,6 +1258,7 @@ const collectLiteralTypes = (
       node.members.forEach((member) => collectLiteralTypes(member, types))
     ),
     Match.tag("Not", (node) => collectLiteralTypes(node.member, types)),
+    Match.tag("Text", "Custom", () => undefined),
     Match.exhaustive
   );
 };

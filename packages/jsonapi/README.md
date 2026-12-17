@@ -29,14 +29,14 @@ resource-agnostic loaders on top (ADR-0016).
 npm install @thomasfosterau/legation-jsonapi @thomasfosterau/legation @thomasfosterau/effect-jsonapi effect
 ```
 
-`effect`, `@thomasfosterau/effect-jsonapi` (`^0.22.0`) and
+`effect`, `@thomasfosterau/effect-jsonapi` (`^0.29.1`) and
 `@thomasfosterau/legation` are required alongside this package.
 effect-jsonapi is a peer: the resources, documents and errors your app builds
 with it are passed into this package, so there must be one copy of it.
 
 ## Effect version
 
-Peers `effect ^4.2.0`, the core's floor (`@thomasfosterau/effect-jsonapi` 0.22 requires `^4.1.0`). Tested against `4.2.0`, both the version CI pins and the floor; install one copy of `effect` in your app (ADR-0003).
+Peers `effect ^4.2.0`, the core's floor and `@thomasfosterau/effect-jsonapi` 0.29's. Tested against `4.2.0`, both the version CI pins and the floor; install one copy of `effect` in your app (ADR-0003).
 
 ## The happy path: sync an existing JSON:API
 

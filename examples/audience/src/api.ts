@@ -39,7 +39,7 @@ export const api = HttpApi.make("audience")
       Endpoint.list(Post, { query: JsonApiQuery.querySchema(nodes, "posts") }),
       Endpoint.get(Post, {
         query: JsonApiQuery.singleRowSchema(nodes, "posts"),
-        errors: [NotFound],
+        error: [NotFound],
       })
     )
   )
