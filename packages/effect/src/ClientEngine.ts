@@ -62,6 +62,7 @@ import {
   MutatorError,
   QueryError,
   StoreError,
+  SyncRejectedError,
   TransportError,
   VersionNotSupportedError,
 } from "./Errors.js";
@@ -566,9 +567,10 @@ export interface SyncLoopOptions {
 /**
  * Retry/backoff policies for the sync loop's network legs. The scheduler
  * decides *when* to attempt; these `Schedule`s decide *how* an attempt
- * survives transient failure — kept orthogonal to avoid double-retry. Only
- * `TransportError` is retried; `StoreError`/`MutatorError` are not transient and
- * propagate to the failure surface immediately. Unset legs use
+ * survives transient failure — kept orthogonal to avoid double-retry. Only a
+ * `TransportError` and a `SyncRejectedError` whose `reason` is `Unavailable`
+ * are retried; any other refusal, and `StoreError`/`MutatorError`, are not
+ * transient and propagate to the failure surface immediately. Unset legs use
  * {@link defaultRetryPolicy}.
  */
 export interface RetryOptions {
@@ -613,7 +615,7 @@ export const RECENT_SYNC_FAILURES = 50;
 /** A terminal sync failure surfaced after the retry policy was exhausted. */
 export interface SyncFailure {
   readonly operation: "push" | "pull" | "pokes";
-  readonly error: TransportError | StoreError | MutatorError;
+  readonly error: TransportError | SyncRejectedError | StoreError | MutatorError;
 }
 
 /**
@@ -927,7 +929,10 @@ export interface ClientEngine {
    */
   readonly ensureSubset: (
     subset: Subset.Subset
-  ) => Effect.Effect<void, TransportError | StoreError | MutatorError | VersionNotSupportedError>;
+  ) => Effect.Effect<
+    void,
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
+  >;
   /**
    * Subscribe a named query (Query.ts): the server resolves it to the
    * authoritative subset it syncs; the client renders it locally with its own
@@ -1073,7 +1078,10 @@ export interface ClientEngine {
    * `VersionNotSupportedError` when the server rejects this build's `schemaVersion` — the journal
    * is retained, and `onUpdateNeeded` fires (deduped) as a side effect.
    */
-  readonly push: Effect.Effect<void, TransportError | StoreError | VersionNotSupportedError>;
+  readonly push: Effect.Effect<
+    void,
+    TransportError | SyncRejectedError | StoreError | VersionNotSupportedError
+  >;
   /**
    * Compact the unpushed tail of the journal (pacing strategies:
    * debounce/throttle/coalesce drop a superseded entry) and **renumber the
@@ -1156,7 +1164,7 @@ export interface ClientEngine {
    */
   readonly pull: Effect.Effect<
     void,
-    TransportError | StoreError | MutatorError | VersionNotSupportedError
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
   >;
   /**
    * The pull counters, read-only: `started` numbers the pulls that have
@@ -1204,7 +1212,10 @@ export interface ClientEngine {
    */
   readonly readThrough?: (
     subsets: ReadonlyArray<Subset.Subset>
-  ) => Effect.Effect<ReadonlyArray<ReadRow>, TransportError | VersionNotSupportedError>;
+  ) => Effect.Effect<
+    ReadonlyArray<ReadRow>,
+    TransportError | SyncRejectedError | VersionNotSupportedError
+  >;
   /**
    * Run the sync loop: pull on poke; push+pull on reconnect. The loop's legs
    * are forked into the given scope and run until it closes. It never fails:
@@ -1266,9 +1277,13 @@ const infoOf = (error: VersionNotSupportedError) => ({
   message: error.message,
 });
 
-// Retry only transient (transport) failures; store/mutator errors are not
-// transient and go straight to the failure surface.
-const isTransient = P.isTagged("TransportError");
+// Retry only transient failures: carrier trouble, and a server whose backend
+// was unavailable. A refusal for any other reason, and store and mutator
+// errors, would fail the same way again, so they go straight to the failure
+// surface.
+const isTransient = (error: unknown): boolean =>
+  P.isTagged(error, "TransportError") ||
+  (error instanceof SyncRejectedError && error.reason === "Unavailable");
 
 const namedKey = (name: string, argsEncoded: unknown) =>
   `${name}:${Hash.canonicalJson(argsEncoded)}`;
@@ -1479,7 +1494,10 @@ export const make: (
   const ensurePulls = yield* Ref.make(
     HashMap.empty<
       string,
-      Deferred.Deferred<void, TransportError | StoreError | MutatorError | VersionNotSupportedError>
+      Deferred.Deferred<
+        void,
+        TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
+      >
     >()
   );
   const namedSubs = yield* Ref.make<
@@ -3386,7 +3404,7 @@ export const make: (
   // concurrent prefetches of one subset collapse to a single pull.
   type PullDeferred = Deferred.Deferred<
     void,
-    TransportError | StoreError | MutatorError | VersionNotSupportedError
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
   >;
   type PullMap = HashMap.HashMap<string, PullDeferred>;
   type PullClaim = { readonly deferred: PullDeferred; readonly owner: boolean };
@@ -3405,11 +3423,14 @@ export const make: (
   // shared deferred; everyone else just awaits it.
   const dedupedPull = Effect.fn("legation/ClientEngine.dedupedPull")(function* (
     subset: Subset.Subset
-  ): Effect.fn.Return<void, TransportError | StoreError | MutatorError | VersionNotSupportedError> {
+  ): Effect.fn.Return<
+    void,
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
+  > {
     const hash = Subset.hash(subset);
     const own = yield* Deferred.make<
       void,
-      TransportError | StoreError | MutatorError | VersionNotSupportedError
+      TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
     >();
     const { deferred, owner } = yield* claimPull(hash, own);
     if (!owner) return yield* Deferred.await(deferred);
@@ -3496,28 +3517,29 @@ export const make: (
   // does not surface its failure: the push fails with it, and the sync loop's push retry and failure
   // surface take it from there. Transient failures are retried under `pullPolicy` first. A version
   // rejection already reached `onUpdateNeeded`, and a pull that is refused is still a stopped push, so
-  // both fail the push as a TransportError. Stopping is the only safe choice: sending on over a tail
+  // both fail the push as a TransportError; a server's refusal fails it as itself. Stopping is the only safe choice: sending on over a tail
   // that no pull has released would take it past the bound.
-  const pullBetweenChunks: Effect.Effect<void, TransportError | StoreError> = pull.pipe(
-    Telemetry.withTrigger("push"),
-    Effect.retry(pullPolicy),
-    Effect.catchTags({
-      VersionNotSupportedError: (error) =>
-        Effect.fail(
-          new TransportError({
-            message: `A pull between chunks was refused: ${error.message}`,
-            cause: error,
-          })
-        ),
-      MutatorError: (error) =>
-        Effect.fail(
-          new TransportError({
-            message: `A pull between chunks failed: ${error.message}`,
-            cause: error,
-          })
-        ),
-    })
-  );
+  const pullBetweenChunks: Effect.Effect<void, TransportError | SyncRejectedError | StoreError> =
+    pull.pipe(
+      Telemetry.withTrigger("push"),
+      Effect.retry(pullPolicy),
+      Effect.catchTags({
+        VersionNotSupportedError: (error) =>
+          Effect.fail(
+            new TransportError({
+              message: `A pull between chunks was refused: ${error.message}`,
+              cause: error,
+            })
+          ),
+        MutatorError: (error) =>
+          Effect.fail(
+            new TransportError({
+              message: `A pull between chunks failed: ${error.message}`,
+              cause: error,
+            })
+          ),
+      })
+    );
 
   const runSync = Effect.fnUntraced(function* (): Effect.fn.Return<void, never, Scope.Scope> {
     // Subscribe to the push trigger here, before anything is forked.

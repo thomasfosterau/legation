@@ -46,10 +46,10 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 
 ```json
 {"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{…}}}
-{"_tag":"Exit","requestId":"4","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRpcError","message":"Collection \"todos\": field \"title\" is not filterable (filterable: id, done)"}}]}}
+{"_tag":"Exit","requestId":"4","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Invalid","message":"the sync server refused the request as invalid"}}]}}
 ```
 
-`cause` is a list; a `Fail` carries a `SyncRpcError` (carrier or server trouble: retry) or a `VersionNotSupportedError` (this build's `schemaVersion` is refused: tell the user to update). A `Die` entry is a server defect, answered generically.
+`cause` is a list; a `Fail` carries a `SyncRpcError` (carrier trouble: retry), a `SyncRejectedError` (the server refused the request: retry only when its `reason` is `Unavailable`; `Unauthorized`, `Forbidden`, `Invalid` and `Internal` fail the same way again) or a `VersionNotSupportedError` (this build's `schemaVersion` is refused: tell the user to update). A refusal's `message` is a fixed one per `reason` unless the server exposes its own (`RpcTransport.layerHandlersWith({ exposeErrorMessages: true })`). A `Die` entry is a server defect, answered generically.
 
 **Pokes** are a streamed RPC, on the WebSocket:
 
@@ -78,7 +78,7 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 - A push acknowledges but does not confirm: keep the entries in the journal, and the overlay, until a pull's `lastMutationIds` covers them, since the patch carrying their effects comes with that pull.
 - `rejected` (optional) lists `{clientId, mutationId, reason}` the server's handler refused permanently: the ids are acknowledged and their effects never applied.
 - An id at or below the server's ledger is skipped silently; a gap (`got 3, expected 2`) fails the whole push.
-- Args the server's schema refuses, or an unknown mutator, fail the **whole push** with a `SyncRpcError` ("Invalid args for mutator …"), not a rejection; the journal is stuck behind that entry. Validate args on the client against the same schema.
+- Args the server's schema refuses, or an unknown mutator, fail the **whole push** with a `SyncRejectedError` (the backend's failure, so `reason` `Unavailable`), not a rejection; the journal is stuck behind that entry. Validate args on the client against the same schema.
 
 ## Pull
 

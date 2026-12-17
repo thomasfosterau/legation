@@ -24,7 +24,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Authorization from "./Authorization.js";
-import { TransportError, VersionNotSupportedError } from "./Errors.js";
+import { SyncRejectedError, TransportError, VersionNotSupportedError } from "./Errors.js";
 import {
   ClientGroupId,
   Poke,
@@ -48,10 +48,12 @@ export class SyncRpcError extends Schema.TaggedError<
 
 /**
  * What a push, pull or read can fail with on the wire: a carrier-level
- * {@link SyncRpcError}, or the server's {@link VersionNotSupportedError}
- * verdict, which crosses as itself so the client's `onUpdateNeeded` fires.
+ * {@link SyncRpcError}, or the server's {@link SyncRejectedError} or
+ * {@link VersionNotSupportedError} verdict, each crossing as itself so the
+ * client can tell a refusal from carrier trouble and its `onUpdateNeeded`
+ * fires.
  */
-const SyncCallError = Schema.Union([SyncRpcError, VersionNotSupportedError]);
+const SyncCallError = Schema.Union([SyncRpcError, SyncRejectedError, VersionNotSupportedError]);
 
 /**
  * The sync protocol as a typed RPC group. Apps embedding it next to their
@@ -85,11 +87,7 @@ export const SyncRpcs = RpcGroup.make(
 export type SyncRpc = RpcGroup.Rpcs<typeof SyncRpcs>;
 
 const isVersionNotSupported = Schema.is(VersionNotSupportedError);
-
-const toRpcError = (
-  error: TransportError | VersionNotSupportedError
-): SyncRpcError | VersionNotSupportedError =>
-  isVersionNotSupported(error) ? error : new SyncRpcError({ message: error.message });
+const isRejection = Schema.is(SyncRejectedError);
 
 /** The message a client sees when a handler dies: the defect itself stays in the server's log. */
 const internalErrorMessage = "the sync server failed to handle the request";
@@ -100,18 +98,44 @@ const died = (rpc: string, cause: Cause.Cause<unknown>): Effect.Effect<SyncRpcEr
   );
 
 /**
+ * A handler's typed failure as the wire carries it. A version verdict
+ * crosses whole. A refusal or a `TransportError` is logged here with its
+ * message and cause, and crosses with {@link Transport.publicMessage}'s fixed
+ * message unless `expose` is set; a refusal's `cause` never crosses.
+ */
+const toRpcError =
+  (rpc: string, expose: boolean) =>
+  (
+    error: Transport.CallError
+  ): Effect.Effect<SyncRpcError | SyncRejectedError | VersionNotSupportedError> =>
+    isVersionNotSupported(error)
+      ? Effect.succeed(error)
+      : Effect.logWarning(`legation/RpcTransport: the ${rpc} handler failed`, error).pipe(
+          Effect.as(
+            isRejection(error)
+              ? new SyncRejectedError({
+                  reason: error.reason,
+                  message: expose ? error.message : Transport.publicMessage(error),
+                })
+              : new SyncRpcError({
+                  message: expose ? error.message : Transport.publicMessage(error),
+                })
+          )
+        );
+
+/**
  * A handler's failure as the wire carries it. A defect is logged here and
  * answered with a generic {@link SyncRpcError}, so its message stays off the
  * wire and the RPC server never sees a die, which it would otherwise
  * broadcast to every call on that client's connection, pokes included.
  */
 const served =
-  (rpc: string) =>
+  (rpc: string, expose: boolean) =>
   <A>(
-    effect: Effect.Effect<A, TransportError | VersionNotSupportedError>
-  ): Effect.Effect<A, SyncRpcError | VersionNotSupportedError> =>
+    effect: Effect.Effect<A, Transport.CallError>
+  ): Effect.Effect<A, SyncRpcError | SyncRejectedError | VersionNotSupportedError> =>
     effect.pipe(
-      Effect.mapError(toRpcError),
+      Effect.catch((error) => Effect.flatMap(toRpcError(rpc, expose)(error), Effect.fail)),
       Effect.catchCauseIf(Cause.hasDies, (cause) => Effect.flatMap(died(rpc, cause), Effect.fail))
     );
 
@@ -128,6 +152,18 @@ const rpcCredentials = (headers: Headers.Headers): Transport.HandleOptions => ({
   credentials: Option.some(Authorization.credentialsFromHeaders(headers)),
 });
 
+/** Options for {@link layerHandlersWith}. */
+export interface HandlerOptions {
+  /**
+   * Send a refusal's own message to the client, as the server built it,
+   * instead of the fixed message for its `reason`. For development: the
+   * message can carry what the client should not see (a backend's detail, a
+   * collection's policy). Default `false`. A refusal's `cause`, and a
+   * defect's message, never reach the client either way.
+   */
+  readonly exposeErrorMessages?: boolean;
+}
+
 /**
  * Server side: implement the sync RPCs from an in-context ServerHandler. Each
  * push, pull and read passes the call's headers to the handler as its
@@ -141,51 +177,61 @@ const rpcCredentials = (headers: Headers.Headers): Transport.HandleOptions => ({
  * defect raised outside these handlers (in middleware, say) also fails only
  * its own call rather than every call on the connection.
  *
- * A typed failure is not redacted: a `TransportError` from the handler, the
- * backend or the `IdentityResolver` reaches the client as a `SyncRpcError`
- * carrying its `message`. Keep secrets, SQL and hostnames out of those
- * messages, or map them before they reach the handler.
+ * A typed failure is logged here too, and reaches the client redacted: a
+ * `SyncRejectedError` with its `reason` and a fixed message, a
+ * `TransportError` as a `SyncRpcError` with a fixed message.
+ * `exposeErrorMessages` sends the server's own messages instead.
  */
+export const layerHandlersWith = (
+  options?: HandlerOptions
+): Layer.Layer<Rpc.ToHandler<SyncRpc>, never, ServerHandler> => {
+  const expose = options?.exposeErrorMessages ?? false;
+  return SyncRpcs.toLayer(
+    Effect.gen(function* () {
+      const handler = yield* ServerHandler;
+      return SyncRpcs.of({
+        push: (request, { headers }) =>
+          handler.handlePush(request, rpcCredentials(headers)).pipe(served("push", expose)),
+        pull: (request, { headers }) =>
+          handler.handlePull(request, rpcCredentials(headers)).pipe(served("pull", expose)),
+        read: (request, { headers }) =>
+          handler.handleRead(request, rpcCredentials(headers)).pipe(served("read", expose)),
+        pokes: ({ clientGroupId }) =>
+          handler
+            .pokes(clientGroupId)
+            .pipe(
+              Stream.catchCauseIf(Cause.hasDies, (cause) =>
+                Stream.fromEffect(Effect.flatMap(died("pokes", cause), Effect.fail))
+              )
+            ),
+      });
+    })
+  );
+};
+
+/** {@link layerHandlersWith} with its defaults: every typed failure redacted. */
 export const layerHandlers: Layer.Layer<
   Rpc.ToHandler<SyncRpc>,
   never,
   ServerHandler
-> = SyncRpcs.toLayer(
-  Effect.gen(function* () {
-    const handler = yield* ServerHandler;
-    return SyncRpcs.of({
-      push: (request, { headers }) =>
-        handler.handlePush(request, rpcCredentials(headers)).pipe(served("push")),
-      pull: (request, { headers }) =>
-        handler.handlePull(request, rpcCredentials(headers)).pipe(served("pull")),
-      read: (request, { headers }) =>
-        handler.handleRead(request, rpcCredentials(headers)).pipe(served("read")),
-      pokes: ({ clientGroupId }) =>
-        handler
-          .pokes(clientGroupId)
-          .pipe(
-            Stream.catchCauseIf(Cause.hasDies, (cause) =>
-              Stream.fromEffect(Effect.flatMap(died("pokes", cause), Effect.fail))
-            )
-          ),
-    });
-  })
-);
+> = layerHandlersWith();
 
 const asTransportError = (cause: { readonly message: string }): TransportError =>
   new TransportError({ message: cause.message, cause });
 
 /**
- * A call's failure as the engine sees it: a version rejection as itself,
- * anything else (a `SyncRpcError`, an `RpcClientError`, a defect such as an
+ * A call's failure as the engine sees it: a version rejection or a refusal as
+ * itself, anything else (a `SyncRpcError`, an `RpcClientError`, a defect such as an
  * answer this build cannot decode) as a `TransportError`, carrier trouble that
  * `withFallback` and the engine's retry handle.
  */
 const fromCall = <A, E extends { readonly message: string }>(
   effect: Effect.Effect<A, E>
-): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+): Effect.Effect<A, Transport.CallError> =>
   effect.pipe(
-    Effect.mapError((error) => (isVersionNotSupported(error) ? error : asTransportError(error))),
+    Effect.mapError((error) =>
+      isVersionNotSupported(error) || isRejection(error) ? error : asTransportError(error)
+    ),
     Effect.catchDefect((defect) =>
       Effect.fail(new TransportError({ message: "the sync RPC call died", cause: defect }))
     )
@@ -204,7 +250,8 @@ export interface RpcTransportOptions {
  * (and `Transport.withFallback` to degrade to a second carrier); in browsers
  * add `BrowserConnectivity.withBrowserConnectivity` on top.
  *
- * A `VersionNotSupportedError` reaches the engine as itself; every other
+ * A `VersionNotSupportedError` or a `SyncRejectedError` reaches the engine as
+ * itself; every other
  * failure of a call or of the poke stream, defects included, is a
  * `TransportError`.
  */

@@ -30,11 +30,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Socket from "effect/socket/Socket";
-import {
-  TransportError,
-  type Transport,
-  type VersionNotSupportedError,
-} from "@thomasfosterau/legation";
+import { TransportError, type Transport } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
 import { post, requestTimeout } from "./internal/JsonPost.js";
 import { clientGroupParam, pingFrame, pokeOfFrame, pongFrame, routes } from "./RoomProtocol.js";
@@ -226,14 +222,15 @@ export const make = (options: MakeOptions): RoomClientTransport => {
     Effect.flatMap(statuses, ({ http }) => SubscriptionRef.set(http, next));
 
   // A success shows the room is reachable; a TransportError that it isn't. A
-  // `VersionNotSupportedError` is the room's verdict, so it leaves the status alone.
+  // refusal or a `VersionNotSupportedError` is the room's answer, so it shows the
+  // room is reachable too.
   const observed =
-    <R, A>(call: (request: R) => Effect.Effect<A, TransportError | VersionNotSupportedError>) =>
-    (request: R): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+    <R, A>(call: (request: R) => Effect.Effect<A, Transport.CallError>) =>
+    (request: R): Effect.Effect<A, Transport.CallError> =>
       call(request).pipe(
         Effect.tap(() => setHttpStatus("connected")),
         Effect.tapError((error) =>
-          P.isTagged(error, "TransportError") ? setHttpStatus("disconnected") : Effect.void
+          setHttpStatus(P.isTagged(error, "TransportError") ? "disconnected" : "connected")
         )
       );
 

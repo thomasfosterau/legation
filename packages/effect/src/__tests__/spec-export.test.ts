@@ -100,11 +100,17 @@ describe("SpecExport.build", () => {
     expect(spec.catalog).toEqual({ collections: [], mutators: [], queries: [] });
   });
 
-  it("lists the schema-version rejection among the sync errors", () => {
+  it("lists the refusal and the schema-version rejection among the sync errors", () => {
     const spec = SpecExport.build({ info: { title: "Empty", version: "0.0.0" } });
     expect(spec.components["SyncRpcError"]).toMatchObject({
       anyOf: [
         { properties: { _tag: { enum: ["SyncRpcError"] } } },
+        {
+          properties: {
+            _tag: { enum: ["SyncRejectedError"] },
+            reason: { enum: ["Unauthorized", "Forbidden", "Invalid", "Unavailable", "Internal"] },
+          },
+        },
         { properties: { _tag: { enum: ["VersionNotSupportedError"] } } },
       ],
     });

@@ -505,12 +505,13 @@ const recordingBackend = Effect.fn("recordingBackend")(function* () {
   return { backend, evaluations };
 });
 
-/** A handler failure: a `TransportError` carrying an `AuthorizationError` as its cause. */
-const AuthorizationFailure = Schema.TaggedStruct("TransportError", {
+/** A handler failure: an `Invalid` refusal carrying an `AuthorizationError` as its cause. */
+const AuthorizationFailure = Schema.TaggedStruct("SyncRejectedError", {
+  reason: Schema.Literal("Invalid"),
   cause: Schema.TaggedStruct("AuthorizationError", { message: Schema.String }),
 });
 
-/** The `AuthorizationError` a handler failure carries (as the TransportError's cause). */
+/** The `AuthorizationError` a handler failure carries (as the refusal's cause). */
 const causeOf = flow(Schema.decodeUnknownSync(AuthorizationFailure), (error) => error.cause);
 
 describe("FilterPolicy: on SyncServer", () => {

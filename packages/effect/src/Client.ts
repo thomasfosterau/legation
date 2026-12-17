@@ -1235,8 +1235,9 @@ const build = <Graph extends Node.NodeRegistry>(
   ): Effect.Effect<Coverage.Verdict> =>
     Coverage.requestedOf(nodes.collections, plan, rowsOf).pipe(
       Effect.zipWith(entriesOf(), (requested, entries) => Coverage.verdictOf(entries, requested)),
-      Effect.catchTag(["MutatorError", "StoreError", "TransportError", "QueryError"], () =>
-        Effect.succeed<Coverage.Verdict>({ _tag: "Uncovered" })
+      Effect.catchTag(
+        ["MutatorError", "StoreError", "TransportError", "SyncRejectedError", "QueryError"],
+        () => Effect.succeed<Coverage.Verdict>({ _tag: "Uncovered" })
       )
     );
 

@@ -84,6 +84,45 @@ export class VersionNotSupportedError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+/**
+ * Why the sync server refused a push, pull or read (see {@link SyncRejectedError}):
+ * `Unauthorized` (the identity resolver refused the request's credentials),
+ * `Forbidden` (an auth filter or middleware denied it), `Invalid` (an unknown
+ * or malformed query, or a filter or sort the collection does not declare),
+ * `Unavailable` (the backend failed, which a retry may get past) or `Internal`
+ * (the server is misconfigured, such as a named subscription with no
+ * `QueryResolver`).
+ */
+export const SyncRejectedReason = Schema.Literals([
+  "Unauthorized",
+  "Forbidden",
+  "Invalid",
+  "Unavailable",
+  "Internal",
+]);
+
+/** The type {@link SyncRejectedReason} decodes to. */
+export type SyncRejectedReason = typeof SyncRejectedReason.Type;
+
+/**
+ * The sync server answered a push, pull or read with a refusal: the request
+ * reached it, and it said no. Distinct from a {@link TransportError}, which
+ * means the request or its answer was not carried, so a client branches on
+ * `reason` instead of retrying: only `Unavailable` is retried, and none of
+ * them makes `Transport.withFallback` change carriers. It crosses the wire as
+ * itself, as {@link VersionNotSupportedError} does; a carrier sends a fixed
+ * message per `reason` unless it is configured to expose the server's own,
+ * and `cause` never leaves the server.
+ */
+export class SyncRejectedError extends Schema.TaggedError<
+  SyncRejectedError,
+  { readonly brand: unique symbol }
+>()("SyncRejectedError", {
+  reason: SyncRejectedReason,
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
 /** A subscription or push was refused by auth filters or middleware. */
 export class AuthorizationError extends Schema.TaggedError<
   AuthorizationError,
@@ -91,6 +130,7 @@ export class AuthorizationError extends Schema.TaggedError<
 >()("AuthorizationError", {
   message: Schema.String,
   collection: Schema.optional(Schema.String),
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 /** The journal could not append, read, or acknowledge pending mutations. */

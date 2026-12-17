@@ -34,6 +34,7 @@ import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
 import * as Str from "effect/String";
+import { SyncRejectedReason } from "./Errors.js";
 import type * as Collection from "./Collection.js";
 import type * as Mutator from "./Mutator.js";
 import {
@@ -138,12 +139,18 @@ const id = <S extends Schema.Top>(schema: S, identifier: string): S =>
 
 /**
  * The serializable failure carried on sync operations (RpcTransport's): a
- * carrier-level `SyncRpcError`, or the server's refusal of the client's
- * `schemaVersion` (ADR-0018).
+ * carrier-level `SyncRpcError`, the server's refusal of the request with its
+ * `reason` (only `Unavailable` is worth retrying), or its refusal of the
+ * client's `schemaVersion` (ADR-0018).
  */
 const SyncError = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("SyncRpcError"),
+    message: Schema.String,
+  }),
+  Schema.Struct({
+    _tag: Schema.tag("SyncRejectedError"),
+    reason: SyncRejectedReason,
     message: Schema.String,
   }),
   Schema.Struct({

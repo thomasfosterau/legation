@@ -43,6 +43,7 @@ import {
   type Collection,
   type MutatorError,
   type StoreError,
+  type SyncRejectedError,
   type TransportError,
   type VersionNotSupportedError,
 } from "@thomasfosterau/legation";
@@ -208,7 +209,11 @@ export interface DevtoolsCore {
   /** Push the journal now. */
   readonly forcePush: Effect.Effect<
     void,
-    TransportError | StoreError | VersionNotSupportedError | HostRequest.HostRequestError
+    | TransportError
+    | SyncRejectedError
+    | StoreError
+    | VersionNotSupportedError
+    | HostRequest.HostRequestError
   >;
   /** Pull a patch now and rebase. */
   readonly forcePull: Effect.Effect<

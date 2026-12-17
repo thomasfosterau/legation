@@ -111,8 +111,8 @@ const memberOf =
  * auth filter applies to it.
  *
  * `where` returning `None` binds the empty set without touching the backend.
- * A `BackendError` becomes an `AuthorizationError` naming `source`, which
- * binds the set to nothing: an unresolvable set narrows, never widens.
+ * A `BackendError` becomes an `AuthorizationError` naming `source` and
+ * carrying the backend's error as its `cause`, which binds the set to nothing: an unresolvable set narrows, never widens.
  */
 export const namedSet = (backend: Backend, options: NamedSetOptions): NamedSet => {
   const { source } = options;
@@ -142,8 +142,9 @@ export const namedSet = (backend: Backend, options: NamedSetOptions): NamedSet =
             Effect.mapError(
               (error) =>
                 new AuthorizationError({
-                  message: `named set over "${source}": ${error.message}`,
+                  message: `named set over "${source}" could not be read`,
                   collection: source,
+                  cause: error,
                 })
             )
           ),

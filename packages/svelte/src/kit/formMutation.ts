@@ -33,6 +33,7 @@ import {
   Client,
   type Mutation,
   type Server,
+  type SyncRejectedError,
   type TransportError,
   type VersionNotSupportedError,
 } from "@thomasfosterau/legation";
@@ -124,7 +125,7 @@ export const runFormMutation = <Args, ArgsEncoded>(
   mutation: Mutation.Mutator<string, Args, ArgsEncoded>,
   args: Args,
   options?: RunFormMutationOptions
-): Effect.Effect<Server.Receipt, TransportError | VersionNotSupportedError> =>
+): Effect.Effect<Server.Receipt, TransportError | SyncRejectedError | VersionNotSupportedError> =>
   server.mutate({
     clientGroupId: target.clientGroupId,
     clientId: target.clientId,

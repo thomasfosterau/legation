@@ -27,6 +27,7 @@ import { type Client, Hydration, type Transport } from "@thomasfosterau/legation
 import type {
   MutatorError,
   StoreError,
+  SyncRejectedError,
   TransportError,
   VersionNotSupportedError,
 } from "@thomasfosterau/legation";
@@ -49,7 +50,12 @@ export interface LoadedSnapshot {
   readonly clientGroupId: Client.ClientGroupId;
 }
 
-type LoadSnapshotError = StoreError | TransportError | MutatorError | VersionNotSupportedError;
+type LoadSnapshotError =
+  | StoreError
+  | TransportError
+  | SyncRejectedError
+  | MutatorError
+  | VersionNotSupportedError;
 
 /**
  * Resolve the request's client group id from its cookie and produce the SSR

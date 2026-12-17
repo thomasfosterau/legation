@@ -354,7 +354,7 @@ describe("credentials reach the resolver alone", () => {
 });
 
 describe("a failing resolver", () => {
-  it.effect("fails the request, as before", () =>
+  it.effect("fails the request as Unauthorized", () =>
     Effect.gen(function* () {
       const { handler, seen } = yield* makeServer(() =>
         Effect.fail(new AuthorizationError({ message: "session expired" }))
@@ -364,10 +364,12 @@ describe("a failing resolver", () => {
       const readFailure = yield* Effect.flip(handler.handleRead(read, presented));
 
       const failures = [pushed, pulled, readFailure];
-      expect(failures.map((failure) => failure._tag)).toEqual([
-        "TransportError",
-        "TransportError",
-        "TransportError",
+      expect(
+        failures.map((failure) => [failure._tag, "reason" in failure && failure.reason])
+      ).toEqual([
+        ["SyncRejectedError", "Unauthorized"],
+        ["SyncRejectedError", "Unauthorized"],
+        ["SyncRejectedError", "Unauthorized"],
       ]);
       expect(failures.every((failure) => failure.message.includes("session expired"))).toBe(true);
       expect(failures.some((failure) => rendered(failure).includes("s3cr3t"))).toBe(false);

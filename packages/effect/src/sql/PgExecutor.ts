@@ -49,6 +49,18 @@ import type * as SqlBackend from "./SqlBackend.js";
 const asBackendError = (message: string) => (cause: unknown) =>
   new BackendError({ message, cause });
 
+/**
+ * Fail a statement's error as a `BackendError` with `message`, and put the statement's text on the
+ * current span, where a server's trace keeps it and no client sees it.
+ */
+const failedAs =
+  (message: string, fragment: Sql.SqlFragment) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, BackendError, R> =>
+    effect.pipe(
+      Effect.tapError(() => Effect.annotateCurrentSpan("db.query.text", fragment.text)),
+      Effect.mapError(asBackendError(message))
+    );
+
 /** The statement a push's transaction starts with, in place of the client's `BEGIN`. */
 const BEGIN_SERIALIZABLE = "BEGIN ISOLATION LEVEL SERIALIZABLE";
 
@@ -71,8 +83,9 @@ export type Client = Pick<SqlClient, "unsafe" | "withTransaction" | "transaction
  * a transaction of the same client.
  *
  * A failed statement or transaction fails as a `BackendError` that carries the driver's `SqlError`
- * as its `cause` (a serialization refusal included), with the statement text, never its parameters,
- * in the message.
+ * as its `cause` (a serialization refusal included). Its message names no statement, since a sync
+ * server's refusal can carry it to a client; the failed statement's text, never its parameters, is
+ * on the current span as `db.query.text`.
  */
 export const make = (sql: Client): SqlBackend.SqlExecutor => {
   // `BEGIN`, `COMMIT` and `ROLLBACK` fail as a `SqlError`; the effect's own failures are already
@@ -89,14 +102,11 @@ export const make = (sql: Client): SqlBackend.SqlExecutor => {
     query: (fragment: Sql.SqlFragment) =>
       sql
         .unsafe<SqlBackend.SqlRow>(fragment.text, fragment.params)
-        .unprepared.pipe(Effect.mapError(asBackendError(`query failed: ${fragment.text}`))),
+        .unprepared.pipe(failedAs("query failed", fragment)),
     run: (fragment: Sql.SqlFragment) =>
       sql
         .unsafe(fragment.text, fragment.params)
-        .unprepared.pipe(
-          Effect.asVoid,
-          Effect.mapError(asBackendError(`statement failed: ${fragment.text}`))
-        ),
+        .unprepared.pipe(Effect.asVoid, failedAs("statement failed", fragment)),
     transaction,
     // `BeginTransaction` is ignored by a nested `withTransaction`, which would run the batch as a
     // savepoint at the outer transaction's level without saying so: refuse it instead. Inside, it is
