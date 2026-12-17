@@ -1,5 +1,6 @@
 <script lang="ts">
   import { browser } from "$app/env";
+  import { resolve } from "$app/paths";
   import * as Effect from "effect/Effect";
   import * as Fiber from "effect/Fiber";
   import * as Option from "effect/Option";
@@ -58,16 +59,16 @@
 </script>
 
 <nav data-hydration={hydration} data-snapshot-cookie={data.snapshot?.cookie ?? ""}>
-  <a href="/">Catalog</a>
-  <a href="/cart">Cart</a>
-  <a href="/orders">Orders</a>
+  <a href={resolve("/")}>Catalog</a>
+  <a href={resolve("/cart")}>Cart</a>
+  <a href={resolve("/orders")}>Orders</a>
   {#if data.user}
     <span>signed in as {data.user.name}</span>
     <form method="post" action="/account?/signout" style="display:inline">
       <button>Sign out</button>
     </form>
   {:else}
-    <a href="/account">Sign in</a>
+    <a href={resolve("/account")}>Sign in</a>
   {/if}
   {#if role !== undefined}
     <span title="ElectedHost.run dev toggle (?host=main) — debug only">host role: {role}</span>

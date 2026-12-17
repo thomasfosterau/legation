@@ -15,6 +15,7 @@
    */
   import { onMount, type Snippet } from "svelte";
   import { page } from "$app/state";
+  import { resolve } from "$app/paths";
   import * as Effect from "effect/Effect";
   import * as Fiber from "effect/Fiber";
   import * as Stream from "effect/Stream";
@@ -80,7 +81,7 @@
   </p>
   <nav class="tabs">
     {#each TABS as tab (tab.href)}
-      <a class={`tab ${page.url.pathname === tab.href ? "active" : ""}`} href={tab.href}>
+      <a class={`tab ${page.url.pathname === tab.href ? "active" : ""}`} href={resolve(tab.href)}>
         {tab.label}
       </a>
     {/each}

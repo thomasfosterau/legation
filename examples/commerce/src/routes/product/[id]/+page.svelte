@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page as kitPage } from "$app/state";
+  import { resolve } from "$app/paths";
   import { Aggregate } from "@thomasfosterau/legation";
   import { useAggregate, useConnection, useMutationWithAck, useQuery } from "@thomasfosterau/legation-svelte";
   import { productDetail, productReviews, type Variant } from "../../../lib/domain.js";
@@ -122,7 +123,7 @@
         <button>Post review</button>
       </form>
     {:else}
-      <p><a href="/account">Sign in</a> to buy or review.</p>
+      <p><a href={resolve("/account")}>Sign in</a> to buy or review.</p>
     {/if}
   {:else}
     <p>No such product.</p>

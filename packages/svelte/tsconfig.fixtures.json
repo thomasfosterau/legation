@@ -1,0 +1,4 @@
+{
+  "extends": "./src/__tests__/tsconfig.json",
+  "include": ["src/__tests__/fixtures/**/*.svelte"]
+}

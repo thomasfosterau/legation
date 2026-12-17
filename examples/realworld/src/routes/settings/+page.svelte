@@ -9,7 +9,6 @@
   const session = getSession();
 
   // Snapshot the user once for the form fields.
-  // svelte-ignore state_referenced_locally
   const initial = session.user;
   let image = $state(initial?.image ?? "");
   const username = initial?.username ?? "";

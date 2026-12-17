@@ -11,9 +11,7 @@
   // re-subscribe `useMutationState`'s filtered rune.
   let scope = $state<string | undefined>(undefined);
   const mutate = useMutation();
-  // svelte-ignore state_referenced_locally
   const all = useMutationState();
-  // svelte-ignore state_referenced_locally
   const scoped = useMutationState(() => scope);
 </script>
 

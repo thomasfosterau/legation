@@ -11,6 +11,7 @@
    * The three filters are three URLs served by one optional route param, so
    * `data.filter` — not component state — decides what is on screen.
    */
+  import { resolve } from "$app/paths";
   import * as Effect from "effect/Effect";
   import { AsyncResult } from "effect/reactivity";
   import { useAggregate, useQuery, useUndo } from "@thomasfosterau/legation-svelte";
@@ -37,9 +38,9 @@
   const pending = pendingState(demo);
 
   const TABS = [
-    { label: "All", href: "/" },
-    { label: "Active", href: "/active" },
-    { label: "Completed", href: "/completed" },
+    { label: "All", filter: undefined },
+    { label: "Active", filter: "active" },
+    { label: "Completed", filter: "completed" },
   ] as const;
 
   let draft = $state("");
@@ -169,8 +170,11 @@
     </form>
 
     <nav class="tabs">
-      {#each TABS as tab (tab.href)}
-        <a class={data.filter === tab.label ? "tab tab-active" : "tab"} href={tab.href}>
+      {#each TABS as tab (tab.label)}
+        <a
+          class={data.filter === tab.label ? "tab tab-active" : "tab"}
+          href={resolve("/[[filter=filter]]", { filter: tab.filter })}
+        >
           {tab.label}
         </a>
       {/each}

@@ -211,9 +211,6 @@ const notFound = { notFound: () => new NotFound() };
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
-const orDie = <A, R>(effect: Effect.Effect<A, SqlError, R>): Effect.Effect<A, never, R> =>
-  Effect.orDie(effect);
-
 /**
  * The write handlers write SQL directly, bypassing the sync protocol's push
  * path — so they announce the change themselves. `broadcast` is ADR-0022's

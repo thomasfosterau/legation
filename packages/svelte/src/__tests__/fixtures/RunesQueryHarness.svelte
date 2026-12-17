@@ -20,7 +20,10 @@
   // re-subscribe the query (the store API cannot do this).
   let title = $state("match");
   // svelte-ignore state_referenced_locally
-  const rows = useQuery(() => ({ collection: "todos", where: { title } }), { initial });
+  const rows = useQuery(
+    () => ({ collection: "todos", where: { title } }),
+    initial !== undefined ? { initial } : undefined
+  );
   const count = useAggregate(() => ({ collection: "todos" }), Aggregate.count);
 
   const current = $derived(AsyncResult.getOrElse(rows.current, () => []));

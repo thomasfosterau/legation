@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { resolve } from "$app/paths";
+  import { SvelteMap } from "svelte/reactivity";
   import { useQuery } from "@thomasfosterau/legation-svelte";
   import { myOrders, type Order } from "../../lib/domain.js";
   import { orderRows } from "../../lib/rows.js";
@@ -14,7 +16,7 @@
   // A non-UI live-query consumer: watch order statuses and notify when the
   // fulfilment worker (an out-of-band writer on the sync server) advances
   // one — the polling hint source pokes, the engine pulls, this re-runs.
-  const seen = new Map<string, Order["status"]>();
+  const seen = new SvelteMap<string, Order["status"]>();
   $effect(() => {
     void ordersQuery.promise.then((rows) => {
       for (const row of rows) {
@@ -42,7 +44,7 @@
 <h1>Orders</h1>
 
 {#if userId === undefined}
-  <p><a href="/account">Sign in</a> to see your orders.</p>
+  <p><a href={resolve("/account")}>Sign in</a> to see your orders.</p>
 {:else}
   <p>
     <button onclick={enableNotifications}>Enable status notifications</button>
