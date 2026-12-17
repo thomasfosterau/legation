@@ -1,5 +1,25 @@
 # @thomasfosterau/legation-jsonapi
 
+## 0.11.0
+
+### Minor Changes
+
+- 74ab080: A cursor window whose cursor names no live matching row (deleted, no longer matching, or never existing) is now empty on `MemoryBackend` and `SqlBackend`, pushed down or not, instead of restarting at the first page; its total is unchanged. The REST `list` handler therefore answers a stale or bogus `page[after]` with an empty page. New `Subset.seekWindow` / `Subset.seekCounted` give this rule over a whole relation; `Subset.window` keeps skipping an absent cursor row, as rows held for a cursor window (the client's, `JsonApiBackend`'s) never include it.
+
+### Patch Changes
+
+- 2f522f8: New `SyncServer.readSubsetsCounted` (on `./internal`): `readSubsets` with the request's total beside its rows, from one pass through the filterable check, `onRead` middleware and auth filters, and, on a backend with `evaluateCounted`, one evaluation. The REST `list` handler uses it for its root read, so `meta.total` costs no second authorisation or evaluation; the total is the same.
+- 74ab080: A single-resource document's `links.self` is the resource's own URL (`/products/p-2?include=variants`), as JSON:API 1.1 defines it, not the collection read it compiles to. `DocumentWriter.Input` takes the addressed `id`; the REST `get` handler and `ReplicaDocuments` pass it.
+- Updated dependencies [2f522f8]
+- Updated dependencies [74ab080]
+- Updated dependencies [74ab080]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [74ab080]
+  - @thomasfosterau/legation@0.11.0
+
 ## 0.10.0
 
 ### Minor Changes
