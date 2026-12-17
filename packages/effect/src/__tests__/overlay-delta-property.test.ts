@@ -50,7 +50,24 @@ interface IdArgs {
   readonly id: string;
 }
 
+const MoveArgs = Schema.Struct({ from: Schema.String, to: Schema.String });
+type MoveArgs = typeof MoveArgs.Type;
+
 const asPut = Schema.decodeUnknownSync(PutArgs);
+const asMove = Schema.decodeUnknownSync(MoveArgs);
+
+const moveLocal = (args: MoveArgs, writer: Mutator.LocalWriter) =>
+  writer
+    .get("todos", RowId.make(args.from))
+    .pipe(
+      Effect.flatMap((current) =>
+        current === undefined
+          ? Effect.void
+          : writer
+              .del("todos", RowId.make(args.from))
+              .pipe(Effect.andThen(writer.put("todos", RowId.make(args.to), current)))
+      )
+    );
 /** A row's current value: the number a put or bump wrote, absent before the first. */
 const asStored = Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.Finite));
 
@@ -76,6 +93,13 @@ const mutators = Mutator.registry([
         ),
   },
   {
+    // Writes depend on a read of another row: moves `from`'s value to `to`
+    // when `from` exists. Over different confirmed rows it writes different
+    // rows, which a pull's rebase must patch on both sides.
+    mutator: Mutator.make("todo/move", Schema.Unknown),
+    local: (args: MoveArgs, writer) => moveLocal(args, writer),
+  },
+  {
     // Applies optimistically like `todo/put`, but the backend always
     // permanently rejects it — exercises the reject/drop-the-overlay path.
     mutator: Mutator.make("todo/reject", Schema.Unknown),
@@ -93,6 +117,18 @@ const backendHandlers = {
       .pipe(
         Effect.flatMap((current) =>
           writer.put("todos", RowId.make(idOf(args)), (asStored(current) ?? 0) + 1)
+        )
+      ),
+  "todo/move": (args, writer) =>
+    writer
+      .get("todos", RowId.make(asMove(args).from))
+      .pipe(
+        Effect.flatMap((current) =>
+          current === undefined
+            ? Effect.void
+            : writer
+                .del("todos", RowId.make(asMove(args).from))
+                .pipe(Effect.andThen(writer.put("todos", RowId.make(asMove(args).to), current)))
         )
       ),
   "todo/reject": () => Effect.fail(new MutationRejected({ reason: "property test rejection" })),
@@ -146,6 +182,9 @@ type Step =
   | { readonly kind: "del"; readonly id: string }
   | { readonly kind: "bump"; readonly id: string }
   | { readonly kind: "reject"; readonly id: string; readonly value: number }
+  | { readonly kind: "move"; readonly from: string; readonly to: string }
+  | { readonly kind: "remote"; readonly id: string; readonly value: number }
+  | { readonly kind: "remoteDel"; readonly id: string }
   | { readonly kind: "push" }
   | { readonly kind: "pull" };
 
@@ -153,15 +192,23 @@ const randomStep = (rng: () => number, ids: ReadonlyArray<string>): Step => {
   const r = rng();
   const id = defined(ids[Math.floor(rng() * ids.length)]);
   const value = Math.floor(rng() * 1000);
-  if (r < 0.3) return { kind: "put", id, value };
-  if (r < 0.45) return { kind: "del", id };
-  if (r < 0.6) return { kind: "bump", id };
-  if (r < 0.7) return { kind: "reject", id, value };
-  if (r < 0.85) return { kind: "push" };
+  const other = defined(ids[Math.floor(rng() * ids.length)]);
+  if (r < 0.2) return { kind: "put", id, value };
+  if (r < 0.3) return { kind: "del", id };
+  if (r < 0.4) return { kind: "bump", id };
+  if (r < 0.45) return { kind: "reject", id, value };
+  if (r < 0.6) return { kind: "move", from: id, to: other };
+  if (r < 0.68) return { kind: "remote", id, value };
+  if (r < 0.76) return { kind: "remoteDel", id };
+  if (r < 0.88) return { kind: "push" };
   return { kind: "pull" };
 };
 
-const runStep = (engine: ClientEngineModule.ClientEngine, step: Step) =>
+const runStep = (
+  engine: ClientEngineModule.ClientEngine,
+  step: Step,
+  other: Option.Option<ClientEngineModule.ClientEngine>
+) =>
   Match.value(step).pipe(
     Match.discriminator("kind")("put", (put) =>
       engine.mutate("todo/put", { id: put.id, value: put.value })
@@ -170,6 +217,26 @@ const runStep = (engine: ClientEngineModule.ClientEngine, step: Step) =>
     Match.discriminator("kind")("bump", (bump) => engine.mutate("todo/bump", { id: bump.id })),
     Match.discriminator("kind")("reject", (reject) =>
       engine.mutate("todo/reject", { id: reject.id, value: reject.value })
+    ),
+    Match.discriminator("kind")("move", (move) =>
+      engine.mutate("todo/move", { from: move.from, to: move.to })
+    ),
+    // Another client's write, which only the next pull brings here.
+    Match.discriminator("kind")("remote", (remote) =>
+      Option.match(other, {
+        onNone: () => Effect.void,
+        onSome: (writer) =>
+          writer
+            .mutate("todo/put", { id: remote.id, value: remote.value })
+            .pipe(Effect.andThen(writer.push)),
+      })
+    ),
+    Match.discriminator("kind")("remoteDel", (remote) =>
+      Option.match(other, {
+        onNone: () => Effect.void,
+        onSome: (writer) =>
+          writer.mutate("todo/del", { id: remote.id }).pipe(Effect.andThen(writer.push)),
+      })
     ),
     Match.discriminator("kind")("push", () => engine.push),
     Match.discriminator("kind")("pull", () => engine.pull),
@@ -227,11 +294,12 @@ const runTracked = (
   engine: ClientEngineModule.ClientEngine,
   store: ClientStore,
   tail: Ref.Ref<ReadonlyArray<Mutation>>,
-  step: Step
+  step: Step,
+  other: Option.Option<ClientEngineModule.ClientEngine> = Option.none()
 ) =>
   Effect.gen(function* () {
     const before = yield* store.pendingMutations;
-    yield* runStep(engine, step);
+    yield* runStep(engine, step, other);
     if (step.kind === "pull") yield* Ref.set(tail, []);
     if (step.kind !== "push") return;
     const remaining = HashSet.fromIterable(
@@ -284,36 +352,87 @@ describe("optimistic overlay delta-maintenance property", () => {
     "an observer's incrementally-folded LiveView matches the from-scratch materialization after a randomized run",
     () =>
       Effect.forEach(
-        Arr.range(1, 5),
+        Arr.range(1, 12),
         (seed) =>
           Effect.gen(function* () {
             const rng = mulberry32(seed * 104729);
             const handler = yield* makeServer();
             const store = yield* ClientStoreModule.makeMemory;
             const engine = yield* makeEngine(handler, store, `observer-seed-${seed}`);
+            const other = yield* makeEngine(
+              handler,
+              yield* ClientStoreModule.makeMemory,
+              `observer-other-${seed}`
+            );
             yield* engine.subscribe(allTodos);
 
             const latest = yield* Ref.make<ReadonlyArray<{ id: string; value: unknown }>>([]);
             yield* Effect.forkScoped(
               Stream.runForEach(engine.observe(allTodos), (rows) => Ref.set(latest, rows))
             );
+            // A window over the rows' values: a patch must refill it as a rebuild would.
+            const top = Subset.make({
+              collection: "todos",
+              orderBy: [{ field: "value", direction: "desc" }],
+              limit: 2,
+            });
+            const latestTop = yield* Ref.make<ReadonlyArray<{ id: string; value: unknown }>>([]);
+            yield* Effect.forkScoped(
+              Stream.runForEach(engine.observe(top), (rows) => Ref.set(latestTop, rows))
+            );
             yield* TestClock.adjust(Duration.millis(20));
 
             const tail = yield* Ref.make<ReadonlyArray<Mutation>>([]);
             yield* Effect.forEach(
               Arr.range(0, 39),
-              () => runTracked(engine, store, tail, randomStep(rng, IDS)),
+              (step) =>
+                Effect.gen(function* () {
+                  yield* runTracked(engine, store, tail, randomStep(rng, IDS), Option.some(other));
+                  yield* TestClock.adjust(Duration.millis(20));
+                  const reference = sortMap(yield* referenceOverlay(store, yield* Ref.get(tail)));
+                  expect(sortRows(yield* Ref.get(latest)), `seed ${seed}, step ${step}`).toEqual(
+                    reference
+                  );
+                  expect(
+                    (yield* Ref.get(latestTop)).map((row) => row.id),
+                    `seed ${seed}, step ${step}`
+                  ).toEqual((yield* engine.query(top)).map((row) => row.id));
+                }),
               { concurrency: 1, discard: true }
             );
-            yield* TestClock.adjust(Duration.millis(80));
-
-            const observed = sortRows(yield* Ref.get(latest));
-            const queried = sortRows(yield* engine.query(allTodos));
-            const reference = sortMap(yield* referenceOverlay(store, yield* Ref.get(tail)));
-            expect(queried, `seed ${seed}`).toEqual(reference);
-            expect(observed, `seed ${seed}`).toEqual(reference);
           }),
         { concurrency: 1, discard: true }
       )
+  );
+
+  it.effect(
+    "a pull that makes a pending mutation write other rows patches them into an observer",
+    () =>
+      Effect.gen(function* () {
+        const handler = yield* makeServer();
+        const store = yield* ClientStoreModule.makeMemory;
+        const engine = yield* makeEngine(handler, store, "move-reader");
+        const other = yield* makeEngine(handler, yield* ClientStoreModule.makeMemory, "move-other");
+        yield* engine.subscribe(allTodos);
+        const latest = yield* Ref.make<ReadonlyArray<{ id: string; value: unknown }>>([]);
+        yield* Effect.forkScoped(
+          Stream.runForEach(engine.observe(allTodos), (rows) => Ref.set(latest, rows))
+        );
+        yield* TestClock.adjust(Duration.millis(20));
+
+        // Pending here: a move from a row this client does not have yet, so
+        // its overlay writes nothing.
+        yield* engine.mutate("todo/put", { id: "c", value: 1 });
+        yield* engine.mutate("todo/move", { from: "a", to: "b" });
+        yield* other.mutate("todo/put", { id: "a", value: 7 });
+        yield* other.push;
+        // The pull brings "a", and the replayed move now moves it to "b".
+        yield* engine.pull;
+        yield* TestClock.adjust(Duration.millis(20));
+        expect(sortRows(yield* Ref.get(latest))).toEqual([
+          ["b", 7],
+          ["c", 1],
+        ]);
+      })
   );
 });

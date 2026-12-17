@@ -443,6 +443,12 @@ type OverlayOp =
   | { readonly _tag: "Del"; readonly collection: string; readonly id: RowId };
 
 /** Narrows an op to the patch's `Clear`, the one variant that names no row. */
+/** A row of a collection. */
+interface RowRef {
+  readonly collection: string;
+  readonly id: RowId;
+}
+
 // One key for a row of a collection, for maps over rows of several collections.
 const rowKey = (collection: string, id: RowId): string => JSON.stringify([collection, id]);
 
@@ -451,9 +457,10 @@ const isClear = (op: PatchOp | OverlayOp): op is Extract<PatchOp, { readonly _ta
 
 /**
  * A local-view change. `Patch` carries per-row deltas that drive incremental
- * `LiveView` maintenance: confirmed-row ops from a pull (only when the journal
- * was empty, so they equal the materialized-view deltas) or the ops a mutator's
- * local handler just performed on the optimistic overlay. `Rebuild` is
+ * `LiveView` maintenance: confirmed-row ops from a pull (when the journal was
+ * empty, so they equal the materialized-view deltas), the effective values of
+ * the rows a pull's rebase can have moved (when it was not), or the ops a
+ * mutator's local handler just performed on the optimistic overlay. `Rebuild` is
  * the conservative fallback when the overlay could have shifted in a way we
  * did not track precisely, so observers re-materialize; its `collections`
  * names exactly which collections the shift touched, so an observer of a
@@ -1765,6 +1772,18 @@ export const make: (
   // tracked-write path's own failure fallback) must use `Ref.set` directly
   // to avoid deadlocking on the non-reentrant semaphore.
   const invalidateOverlay = Semaphore.withPermit(overlayLock, Ref.set(overlayCache, Option.none()));
+  // The rows each materialized overlay's replay wrote (`rowKey`s), keyed by the
+  // overlay's map: every row whose effective value can differ from its
+  // confirmed one. A pull with pending mutations patches exactly these rows of
+  // the overlay before it and the one after it, plus its own patch's rows.
+  const overlayWrites = new WeakMap<Map<string, Map<RowId, LocalRow>>, Map<string, RowRef>>();
+  const writesOf = (view: Map<string, Map<RowId, LocalRow>>): Map<string, RowRef> => {
+    const existing = overlayWrites.get(view);
+    if (existing !== undefined) return existing;
+    const created = new Map<string, RowRef>();
+    overlayWrites.set(view, created);
+    return created;
+  };
 
   // The acknowledged-but-unpulled tail (ADR-0008). A push trims the
   // entries the backend applied from the journal, so they are never sent
@@ -1865,6 +1884,7 @@ export const make: (
           const id = Ids.rowId(raw);
           const prior = priorValue(rows, id);
           rows.set(id, { id, value });
+          writesOf(view).set(rowKey(collection, id), { collection, id });
           onPut?.(collection, id, value, prior);
         })
       ),
@@ -1874,6 +1894,7 @@ export const make: (
           const id = Ids.rowId(raw);
           const prior = priorValue(rows, id);
           rows.delete(id);
+          writesOf(view).set(rowKey(collection, id), { collection, id });
           onDel?.(collection, id, prior);
         })
       ),
@@ -3043,6 +3064,48 @@ export const make: (
       )
     );
 
+  // The rebase of a pull that landed under pending mutations, as a patch: each
+  // row whose effective value (confirmed, then the overlay) can have moved,
+  // with its value now. Those are the pull's rows and the rows the overlay
+  // wrote before the pull and writes after it; the overlay is a replay over
+  // confirmed rows, so it leaves every other row as confirmed, which the pull
+  // did not touch. `None`, for a rebuild instead, when the overlay cannot be
+  // materialized (an unknown mutator, a handler that failed, a store error).
+  const rebasedPatch = Effect.fnUntraced(
+    function* (
+      patch: ReadonlyArray<PatchOp>,
+      before: ReadonlyMap<string, RowRef>
+    ): Effect.fn.Return<Option.Option<ViewChange>, StoreError | MutatorError> {
+      const view = yield* materialize;
+      const rows = new Map(before);
+      Arr.forEach(patch, (op) => {
+        if (!isClear(op)) rows.set(rowKey(op.collection, op.id), op);
+      });
+      for (const [key, row] of writesOf(view)) rows.set(key, row);
+      const ops = yield* Effect.forEach(
+        rows.values(),
+        ({ collection, id }) =>
+          Effect.gen(function* () {
+            const overlaid = view.get(collection);
+            const value =
+              overlaid === undefined
+                ? Option.map(
+                    Option.fromUndefinedOr(yield* store.getRow(collection, id)),
+                    (row) => row.value
+                  )
+                : Option.map(Option.fromUndefinedOr(overlaid.get(id)), (row) => row.value);
+            return Option.match(value, {
+              onNone: (): OverlayOp => ({ _tag: "Del", collection, id }),
+              onSome: (current): OverlayOp => ({ _tag: "Put", collection, id, value: current }),
+            });
+          }),
+        { concurrency: 1 }
+      );
+      return Option.some<ViewChange>({ _tag: "Patch", ops });
+    },
+    Effect.catchTag(["MutatorError", "StoreError"], () => Effect.succeedNone)
+  );
+
   // `windows` are the hashes of the subscriptions the pull sent, stored beside its cookie.
   const applyPull = Effect.fn("legation/ClientEngine.applyPull")(function* (
     response: PullResponse,
@@ -3056,12 +3119,14 @@ export const make: (
     yield* settleRejected(response);
     // With an empty journal the patch ops are exactly the materialized-view
     // deltas, so observers maintain incrementally. With a pending overlay,
-    // rebase (confirmed patch + replay of whatever mutations remain
+    // the rebase (confirmed patch + replay of whatever mutations remain
     // pending, and the vanishing of whatever just got acknowledged or
-    // rejected) could shift any row the patch or those pending-before-this-
-    // pull mutations touch — scope a Rebuild to their union rather than
-    // forcing a global one ("stays a scoped Rebuild" rebase path);
-    // a reset (`Clear`) still forces the unscoped fallback.
+    // rejected) moves only the patch's rows and the rows either overlay
+    // wrote, so observers get those rows' new effective values
+    // (`rebasedPatch`). When the overlay before the pull was not
+    // materialized, or the one after cannot be, the change is a Rebuild
+    // scoped to the patch's and the pending mutations' collections; a reset
+    // (`Clear`) still forces the unscoped fallback.
     const hasClear = response.patch.some(isClear);
     const touched = yield* pullTouchedCollections(response.patch);
     // One critical section: the overlay journal before this pull
@@ -3073,10 +3138,16 @@ export const make: (
     // not failure-atomic: a store error after `applyPatch` leaves the rows
     // written and the tail unreleased, so the view double-counts until the
     // next successful pull.
-    const journalBefore = yield* Semaphore.withPermit(
+    const section = yield* Semaphore.withPermit(
       overlayLock,
       Effect.gen(function* () {
         const before = yield* overlayJournalLocked();
+        // The rows the overlay before this pull wrote, when it is materialized:
+        // with the pull's rows and the next overlay's, every row the rebase can move.
+        const beforeWrites = Option.map(
+          yield* Ref.get(overlayCache),
+          (view) => new Map(writesOf(view))
+        );
         // With an atomic batch in the store, the release is one commit: the rows, the cookie,
         // the journal trim and the tail release, with no record. A failure before the commit point
         // leaves the store as it was; a failure reported after it may still have committed, so the
@@ -3102,7 +3173,7 @@ export const make: (
             yield* Ref.set(overlayCache, Option.none());
             yield* sampleJournalDepth;
           }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
-          return before;
+          return { before, beforeWrites };
         }
         // A failure in this scope is rolled forward here, from the same record, as the open does.
         // If that fails too, the store finishes the record on its next write or pull. It seals itself
@@ -3125,9 +3196,10 @@ export const make: (
           yield* store.setCookie(response.cookie, windows);
           yield* acknowledgeLocked(response.lastMutationIds);
         }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
-        return before;
+        return { before, beforeWrites };
       })
     );
+    const { before: journalBefore, beforeWrites } = section;
     const hadPending = Arr.isReadonlyArrayNonEmpty(journalBefore);
     let change: ViewChange;
     if (hasClear) {
@@ -3135,10 +3207,18 @@ export const make: (
     } else if (!hadPending) {
       change = { _tag: "Patch", ops: response.patch };
     } else {
-      const mutationCollections = yield* collectionsTouchedByMutations(journalBefore);
-      change = rebuildFor(
-        Option.map(mutationCollections, (scoped) => new Set([...touched.collections, ...scoped]))
-      );
+      const rebased = yield* Option.match(beforeWrites, {
+        onNone: () => Effect.succeedNone,
+        onSome: (written) => rebasedPatch(response.patch, written),
+      });
+      if (Option.isSome(rebased)) {
+        change = rebased.value;
+      } else {
+        const mutationCollections = yield* collectionsTouchedByMutations(journalBefore);
+        change = rebuildFor(
+          Option.map(mutationCollections, (scoped) => new Set([...touched.collections, ...scoped]))
+        );
+      }
     }
     // Atomic reveal: one change event after patch + ack (rebase is
     // recomputation in `materialize`).
