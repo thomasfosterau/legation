@@ -3,7 +3,7 @@
  * the And-conjunct planner, and the ClientEngine-level integration — declared
  * indexes, `autoIndex` discovery, the pending-journal fallback, Put/Del/
  * Clear consistency across a pull, a pull landing mid-build, and the
- * confirmed-row writers that bypass a pull (`reset`, `hydrate`, `clearRows`).
+ * confirmed-row writers (`reset`, `hydrate`, `clearRows`).
  */
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -19,7 +19,6 @@ import * as ClientStoreModule from "../ClientStore.js";
 import { ClientStore } from "../ClientStore.js";
 import * as CollectionIndex from "../CollectionIndex.js";
 import { StoreError } from "../Errors.js";
-import * as Hydration from "../Hydration.js";
 import * as Mutator from "../Mutator.js";
 import * as Predicate from "../Predicate.js";
 import type { PullResponse } from "../Protocol.js";
@@ -654,7 +653,7 @@ describe("ClientEngine + CollectionIndex", () => {
       })
   );
 
-  it.effect("a hydrate that lands mid-build is not installed as a stale index", () =>
+  it.effect("a hydrate racing an index build is not installed as a stale index", () =>
     Effect.gen(function* () {
       const parking = yield* parkingStore();
       const engine = yield* ClientEngineModule.make({
@@ -681,20 +680,23 @@ describe("ClientEngine + CollectionIndex", () => {
       yield* Deferred.await(parked.reached);
       expect(yield* Ref.get(parking.calls)).toBe(parked.callsBefore + 1);
 
-      // The direct write lands while the build holds the pre-hydrate rows.
-      yield* Hydration.hydrate(parking.store, {
-        rows: [
-          {
-            collection: "items",
-            id: RowId.make("i1"),
-            version: 2,
-            value: { id: "i1", priority: 3, done: false },
-          },
-        ],
-        journal: [],
-      });
+      const hydrating = yield* Effect.forkChild(
+        engine.hydrate({
+          rows: [
+            {
+              collection: "items",
+              id: RowId.make("i1"),
+              version: 2,
+              value: { id: "i1", priority: 3, done: false },
+            },
+          ],
+          journal: [],
+        })
+      );
+      yield* Effect.yieldNow;
       yield* Deferred.succeed(parked.release, undefined);
       yield* Fiber.join(building);
+      yield* Fiber.join(hydrating);
 
       expect((yield* at(3)).map((r) => r.id)).toEqual(["i1"]);
       expect(yield* at(1)).toEqual([]);
@@ -749,9 +751,10 @@ describe("ClientEngine + CollectionIndex", () => {
     })
   );
 
-  it.effect("Hydration.hydrate into a running engine re-reads its view and index", () =>
+  it.effect("ClientEngine.hydrate re-reads a decorated store's view and index", () =>
     Effect.gen(function* () {
-      const store = yield* ClientStoreModule.makeMemory;
+      const memory = yield* ClientStoreModule.makeMemory;
+      const store = ClientStore.of({ ...memory });
       const engine = yield* priorityEngine(store);
       yield* seedEngine(engine, [{ id: "i1", priority: 1, done: false }]);
       const at = (priority: number) =>
@@ -761,8 +764,9 @@ describe("ClientEngine + CollectionIndex", () => {
       // Warm the view and build the index on `priority`.
       expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
 
-      // A direct store write moves i1 from priority 1 to 3; the row stays present.
-      yield* Hydration.hydrate(store, {
+      // Another wrapper around the store cannot detach the write from its engine.
+      const decorated = ClientStore.of({ ...store });
+      yield* engine.hydrate({
         rows: [
           {
             collection: "items",
@@ -774,12 +778,113 @@ describe("ClientEngine + CollectionIndex", () => {
         journal: [],
       });
 
-      // The indexed answers match the stored rows: no wrong row at priority 1, i1 at priority 3.
+      // The decorated store and both indexed answers see the same write.
+      expect(
+        (yield* decorated.listRows("items")).map((stored) => decodePriority(stored.value).priority)
+      ).toEqual([3]);
       expect(yield* at(1)).toEqual([]);
       expect((yield* at(3)).map((r) => r.id)).toEqual(["i1"]);
       // The unindexed view agrees: the row it holds is the stored one.
       const all = yield* engine.query(Subset.make({ collection: "items" }));
       expect(all.map((r) => decodePriority(r.value).priority)).toEqual([3]);
+    })
+  );
+
+  it.effect("ClientEngine.hydrate validates before writing and preserves the existing index", () =>
+    Effect.gen(function* () {
+      const memory = yield* ClientStoreModule.makeMemory;
+      const writes = yield* Ref.make(0);
+      const store = ClientStore.of({
+        ...memory,
+        putRow: (collection, stored) =>
+          Ref.update(writes, (n) => n + 1).pipe(Effect.andThen(memory.putRow(collection, stored))),
+      });
+      const engine = yield* priorityEngine(store);
+      yield* seedEngine(engine, [{ id: "i1", priority: 1, done: false }]);
+      const at = (priority: number) =>
+        engine.query(
+          Subset.make({ collection: "items", where: Predicate.eq("priority", priority) })
+        );
+      expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
+      yield* Ref.set(writes, 0);
+
+      const failure = yield* engine
+        .hydrate({
+          rows: [
+            {
+              collection: "items",
+              id: RowId.make("i2"),
+              version: 2,
+              value: { id: "i2", priority: 3, done: false },
+            },
+          ],
+          journal: [],
+          counters: { c: -1 },
+        })
+        .pipe(Effect.flip);
+
+      expect(failure._tag).toBe("StoreError");
+      expect(yield* Ref.get(writes)).toBe(0);
+      expect((yield* memory.listRows("items")).map((stored) => stored.id)).toEqual(["i1"]);
+      expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
+      expect(yield* at(3)).toEqual([]);
+    })
+  );
+
+  it.effect("ClientEngine.hydrate serializes a local mutation behind its overlay lock", () =>
+    Effect.gen(function* () {
+      const memory = yield* ClientStoreModule.makeMemory;
+      const armed = yield* Ref.make(false);
+      const reached = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const appends = yield* Ref.make(0);
+      const store = ClientStore.of({
+        ...memory,
+        putRow: (collection, stored) =>
+          Effect.gen(function* () {
+            if (stored.id === "snapshot" && (yield* Ref.getAndSet(armed, false))) {
+              yield* Deferred.succeed(reached, undefined);
+              yield* Deferred.await(release);
+            }
+            yield* memory.putRow(collection, stored);
+          }),
+        appendNext: (draft) =>
+          Ref.update(appends, (n) => n + 1).pipe(Effect.andThen(memory.appendNext(draft))),
+      });
+      const engine = yield* priorityEngine(store);
+      yield* seedEngine(engine, [{ id: "i1", priority: 1, done: false }]);
+      yield* Ref.set(armed, true);
+
+      const hydrating = yield* Effect.forkChild(
+        engine.hydrate({
+          rows: [
+            {
+              collection: "items",
+              id: RowId.make("snapshot"),
+              version: 2,
+              value: { id: "snapshot", priority: 3, done: false },
+            },
+          ],
+          journal: [],
+        })
+      );
+      yield* Deferred.await(reached);
+      const mutating = yield* Effect.forkChild(
+        engine.mutate("item/set", { id: "local", priority: 4, done: false })
+      );
+      yield* Effect.forEach(Array.from({ length: 300 }), () => Effect.yieldNow, {
+        concurrency: 1,
+        discard: true,
+      });
+      expect(yield* Ref.get(appends)).toBe(0);
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(hydrating);
+      yield* Fiber.join(mutating);
+
+      expect(yield* Ref.get(appends)).toBe(1);
+      const rows = yield* engine.query(Subset.make({ collection: "items" }));
+      expect(rows.map((r) => r.id).toSorted()).toEqual(["i1", "local", "snapshot"]);
     })
   );
 
@@ -790,7 +895,7 @@ describe("ClientEngine + CollectionIndex", () => {
       yield* seedEngine(engine, [{ id: "i1", priority: 1, done: false }]);
       expect((yield* engine.query(Subset.make({ collection: "items" }))).length).toBe(1);
 
-      yield* Hydration.hydrate(store, { rows: [], cookie: "c-1", journal: [] });
+      yield* engine.hydrate({ rows: [], cookie: "c-1", journal: [] });
       expect(yield* store.getCookie).toBe("c-1");
       expect((yield* engine.query(Subset.make({ collection: "items" }))).map((r) => r.id)).toEqual([
         "i1",
@@ -826,23 +931,25 @@ describe("ClientEngine + CollectionIndex", () => {
       expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
 
       yield* Ref.set(armed, true);
-      const failure = yield* Hydration.hydrate(store, {
-        rows: [
-          {
-            collection: "items",
-            id: RowId.make("i1"),
-            version: 2,
-            value: { id: "i1", priority: 3, done: false },
-          },
-          {
-            collection: "items",
-            id: RowId.make("i2"),
-            version: 2,
-            value: { id: "i2", priority: 4, done: false },
-          },
-        ],
-        journal: [],
-      }).pipe(Effect.flip);
+      const failure = yield* engine
+        .hydrate({
+          rows: [
+            {
+              collection: "items",
+              id: RowId.make("i1"),
+              version: 2,
+              value: { id: "i1", priority: 3, done: false },
+            },
+            {
+              collection: "items",
+              id: RowId.make("i2"),
+              version: 2,
+              value: { id: "i2", priority: 4, done: false },
+            },
+          ],
+          journal: [],
+        })
+        .pipe(Effect.flip);
       expect(failure._tag).toBe("StoreError");
       // i1 was written before the refused write: the store holds it at priority 3.
       expect((yield* memory.listRows("items")).find((r) => r.id === "i1")?.value).toMatchObject({
@@ -853,115 +960,6 @@ describe("ClientEngine + CollectionIndex", () => {
       yield* seedEngine(engine, [{ id: "i3", priority: 5, done: false }]);
       expect(yield* at(1)).toEqual([]);
       expect((yield* at(3)).map((r) => r.id)).toEqual(["i1"]);
-    })
-  );
-
-  it.effect("an engine attached while a hydrate is writing is re-read afterwards", () =>
-    Effect.gen(function* () {
-      const memory = yield* ClientStoreModule.makeMemory;
-      yield* memory.putRow("items", {
-        id: RowId.make("i1"),
-        version: 1,
-        value: { id: "i1", priority: 1, done: false },
-      });
-      // Parks the hydrate's write of i1 once armed, before it reaches the store.
-      const armed = yield* Ref.make(false);
-      const reached = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const store = ClientStore.of({
-        ...memory,
-        putRow: (collection, stored) =>
-          Effect.gen(function* () {
-            if (stored.id === "i1" && (yield* Ref.getAndSet(armed, false))) {
-              yield* Deferred.succeed(reached, undefined);
-              yield* Deferred.await(release);
-            }
-            yield* memory.putRow(collection, stored);
-          }),
-      });
-
-      yield* Ref.set(armed, true);
-      const hydrating = yield* Effect.forkChild(
-        Hydration.hydrate(store, {
-          rows: [
-            {
-              collection: "items",
-              id: RowId.make("i1"),
-              version: 2,
-              value: { id: "i1", priority: 3, done: false },
-            },
-          ],
-          journal: [],
-        })
-      );
-      yield* Deferred.await(reached);
-
-      // An engine built mid-hydrate indexes the pre-hydrate row.
-      const engine = yield* priorityEngine(store);
-      const at = (priority: number) =>
-        engine.query(
-          Subset.make({ collection: "items", where: Predicate.eq("priority", priority) })
-        );
-      expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
-
-      yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(hydrating);
-      // The hydrate's re-read reached it: the index matches the stored row.
-      expect(yield* at(1)).toEqual([]);
-      expect((yield* at(3)).map((r) => r.id)).toEqual(["i1"]);
-    })
-  );
-
-  it.effect("a closed engine is deregistered and is not re-read by a later hydrate", () =>
-    Effect.gen(function* () {
-      const snapshot: Hydration.Snapshot = {
-        rows: [
-          {
-            collection: "items",
-            id: RowId.make("i1"),
-            version: 2,
-            value: { id: "i1", priority: 3, done: false },
-          },
-        ],
-        journal: [],
-      };
-      // A store that counts `listRows`: an engine re-read drops its overlay, so its next query lists rows.
-      const counting = Effect.fn("counting")(function* () {
-        const memory = yield* ClientStoreModule.makeMemory;
-        const reads = yield* Ref.make(0);
-        const store = ClientStore.of({
-          ...memory,
-          listRows: (collection) =>
-            Ref.update(reads, (n) => n + 1).pipe(Effect.andThen(memory.listRows(collection))),
-        });
-        return { store, reads } as const;
-      });
-      const all = Subset.make({ collection: "items" });
-
-      // Build, seed and warm an engine, then close its scope. Its engine value stays in hand.
-      const closed = yield* counting();
-      const engine = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const built = yield* priorityEngine(closed.store);
-          yield* seedEngine(built, [{ id: "i1", priority: 1, done: false }]);
-          yield* built.query(all);
-          return built;
-        })
-      );
-      yield* Hydration.hydrate(closed.store, snapshot);
-      const closedBefore = yield* Ref.get(closed.reads);
-      yield* engine.query(all);
-      expect(yield* Ref.get(closed.reads)).toBe(closedBefore);
-
-      // Control: an engine still open re-reads on the same hydrate, so the same query lists rows.
-      const open = yield* counting();
-      const live = yield* priorityEngine(open.store);
-      yield* seedEngine(live, [{ id: "i1", priority: 1, done: false }]);
-      yield* live.query(all);
-      yield* Hydration.hydrate(open.store, snapshot);
-      const openBefore = yield* Ref.get(open.reads);
-      yield* live.query(all);
-      expect(yield* Ref.get(open.reads)).toBeGreaterThan(openBefore);
     })
   );
 });

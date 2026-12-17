@@ -51,6 +51,11 @@ import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
 import * as Ids from "./internal/Ids.js";
 import * as Json from "./internal/Json.js";
+import {
+  hydrate as hydrateStore,
+  type HydrateOptions,
+  type Snapshot,
+} from "./internal/HydrationStore.js";
 import * as ReadBatch from "./internal/ReadBatch.js";
 import * as Coverage from "./Coverage.js";
 import type { RowId, RowVersion } from "./Collection.js";
@@ -264,8 +269,8 @@ export interface MutationEvent {
  * they are observability, not reconstructable via pull.
  *
  * - `MutationJournaled` — a mutation was journaled locally (from `mutate`,
- *   `mutateEncoded`, or `mutateWithAck`), or a journal entry a direct store write
- *   (`Hydration.hydrate`) appended was adopted into this engine, once per entry.
+ *   `mutateEncoded`, or `mutateWithAck`), or a journal entry hydration appended
+ *   was adopted into this engine, once per entry.
  * - `MutationAcknowledged` — the backend applied a journaled mutation.
  * - `MutationRejected` — the backend permanently refused it, with a `reason`.
  *   Each mutation settles once: a later response that repeats or contradicts
@@ -776,29 +781,6 @@ const indexUnchangedFor = (collection: string, from: IndexState, to: IndexState)
 /** Attempts an index build gets when confirmed-row writes keep racing it; then it full-scans. */
 const MAX_INDEX_BUILD_ATTEMPTS = 3;
 
-/**
- * The re-read each running engine built over a store has registered, keyed by the store object. A
- * direct store write (`Hydration.hydrate`) runs them through {@link resyncAttachedEngines}.
- */
-const liveEngines = new WeakMap<ClientStore, Set<Effect.Effect<void>>>();
-
-/**
- * Tell every running {@link ClientEngine} built over `store` that the store was written directly
- * (`Hydration.hydrate`): each drops its built indexes and materialized view and reveals the
- * result. A store with no running engine is a no-op. Without this a direct write leaves an
- * engine's built indexes and view showing the old rows.
- */
-export const resyncAttachedEngines = (store: ClientStore): Effect.Effect<void> =>
-  // Read the attached set when the effect runs, not when it is built: a caller
-  // that builds this before its writes (`Effect.ensuring`) must still reach an
-  // engine attached during them.
-  Effect.suspend(() =>
-    Effect.forEach([...(liveEngines.get(store) ?? [])], (resync) => resync, {
-      concurrency: 1,
-      discard: true,
-    })
-  );
-
 /** One row of a fallthrough read (ADR-0025). */
 export type ReadRow = ReadResponse["rows"][number];
 
@@ -818,6 +800,12 @@ export interface PullCounts {
    */
   readonly restored: ReadonlySet<string>;
 }
+
+/** Write a hydration snapshot through an engine or while its pulls are held. */
+export type Hydrate = (
+  snapshot: Snapshot,
+  options?: HydrateOptions
+) => Effect.Effect<void, StoreError>;
 
 /**
  * The client-side engine: the journal, the materialized view (confirmed rows plus the optimistic
@@ -925,11 +913,18 @@ export interface ClientEngine {
   readonly subscribe: (subset: Subset.Subset) => Effect.Effect<void>;
   readonly unsubscribe: (subset: Subset.Subset) => Effect.Effect<void>;
   /**
+   * Write a hydration snapshot under the engine's pull and overlay locks, then
+   * reload its views, indexes, journal tracking and unpulled tail. Pulls and
+   * local writes cannot cross the snapshot write; a failed write still reloads
+   * whatever reached the store. Use `Hydration.hydrate` only before an engine
+   * exists over the store.
+   */
+  readonly hydrate: Hydrate;
+  /**
    * Seed the local view with confirmed rows before any transport call, so
-   * observers render them synchronously (the hydration path — pair with
-   * `Hydration.hydrate` for a full store, or use `seed` for a targeted warm-up).
-   * Writes the rows via the store and publishes one change scoped to exactly the
-   * seeded collections.
+   * observers render them synchronously (use {@link hydrate} for a full store,
+   * or `seed` for a targeted warm-up). Writes the rows via the store and
+   * publishes one change scoped to exactly the seeded collections.
    *
    * The `version`s must be genuine backend versions for CVR diffing to converge
    * cheaply on the next pull; self-invented versions are safe but degrade to the
@@ -1214,16 +1209,16 @@ export interface ClientEngine {
   /**
    * Run `body` with pulls held: under the pull lock, so no pull is in
    * flight while it runs and none starts until it ends, given the pull
-   * counters as they stand. It is how a direct store write that must not race
-   * a pull is serialised against the engine's pulls (`Hydration.hydrateUnpulled`):
-   * `counts.started` is `0` exactly when no pull has begun since the
-   * engine was built.
+   * counters as they stand. `counts.started` is `0` exactly when no pull has
+   * begun since the engine was built. The second argument hydrates under the
+   * held pull lock; use it instead of {@link hydrate}, which would wait for
+   * the same non-reentrant lock (`Hydration.hydrateUnpulled`).
    *
    * `body` must not await {@link pull}, or anything that waits on one: the lock
    * is not re-entrant, so that call would wait for `body` forever.
    */
   readonly withPullsHeld: <A, E, R>(
-    body: (counts: PullCounts) => Effect.Effect<A, E, R>
+    body: (counts: PullCounts, hydrate: Hydrate) => Effect.Effect<A, E, R>
   ) => Effect.Effect<A, E, R>;
   /**
    * A subset's **total** as the last applied pull reported it: how many
@@ -1501,7 +1496,7 @@ export const make: (
   );
   const subscriptions = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
   // The windows the stored cookie's pull sent (`PullCounts.restored`). Read on start and whenever the
-  // store is written directly; a failed read leaves nothing restored, which only costs forwarding.
+  // store is hydrated; a failed read leaves nothing restored, which only costs forwarding.
   const restoredWindows = yield* Ref.make<ReadonlySet<string>>(NOTHING_RESTORED);
   const getPulledWindows = store.getPulledWindows;
   const adoptPulledWindows: Effect.Effect<void> =
@@ -1793,7 +1788,7 @@ export const make: (
   // The store holds the tail too, so a restart before the pull that
   // reports it still shows its effects. This is the in-memory copy: seeded
   // from the store at boot, written through under the same lock as every
-  // change, and reloaded when the store is written directly. Written only
+  // change, and reloaded after hydration. Written only
   // under `overlayLock`, so the tail and the journal read together form one
   // snapshot.
   const bootTail = yield* store.unpulled.pipe(
@@ -3411,9 +3406,6 @@ export const make: (
     }))
   );
 
-  const withPullsHeld: ClientEngine["withPullsHeld"] = (body) =>
-    Semaphore.withPermit(pullLock, Effect.flatMap(pullCounts, body));
-
   const subscribeSubset = (subset: Subset.Subset): Effect.Effect<void> =>
     Ref.update(subscriptions, (current) =>
       current.some((s) => Subset.hash(s) === Subset.hash(subset)) ? current : [...current, subset]
@@ -3452,8 +3444,8 @@ export const make: (
     yield* publishChange(rebuildFor(Option.some(touched)));
   });
 
-  // A direct store write (`Hydration.hydrate`) appends journal entries the map does not track;
-  // adopt them so they settle like a locally journaled mutation. A failed read keeps the
+  // Hydration appends journal entries the map does not track; adopt them so they settle like a
+  // locally journaled mutation. A failed read keeps the
   // map as it was (logged); the push claim adopts the journal again before it sends anything.
   // The read and the fold run under `overlayLock`, as every other journal writer does: a pull's
   // trim cannot land between them and leave an adopted id with no journal row behind it.
@@ -3461,18 +3453,17 @@ export const make: (
     overlayLock,
     store.pendingMutations.pipe(
       Effect.catch((error) =>
-        Effect.logWarning(
-          "ClientEngine: could not read the journal to track entries written directly to the store",
-          { error }
-        ).pipe(Effect.as<ReadonlyArray<Mutation>>([]))
+        Effect.logWarning("ClientEngine: could not read the journal to track hydrated entries", {
+          error,
+        }).pipe(Effect.as<ReadonlyArray<Mutation>>([]))
       ),
       Effect.flatMap(adoptPending)
     )
   );
 
-  // Reload the tail's in-memory copy from the store, as `adoptJournal` does for the journal: a
-  // direct store write (`Hydration.hydrate`) parks entries the copy does not hold. A failed
-  // read keeps the copy as it was, and is logged.
+  // Reload the tail's in-memory copy from the store, as `adoptJournal` does for the journal:
+  // hydration parks entries the copy does not hold. A failed read keeps the copy as it was, and
+  // is logged.
   const adoptUnpulled: Effect.Effect<void> = Semaphore.withPermit(
     overlayLock,
     store.unpulled.pipe(
@@ -3493,8 +3484,7 @@ export const make: (
   );
 
   // Re-read everything derived from the store and reveal it: the built indexes, the overlay
-  // (confirmed rows plus the journal) and every observer. Shared by `clearRows` and by a direct
-  // store write (`resyncAttachedEngines`).
+  // (confirmed rows plus the journal) and every observer. Shared by `clearRows` and `hydrate`.
   const reloadFromStore: Effect.Effect<void> = invalidateAllIndexes.pipe(
     Effect.andThen(adoptJournal),
     Effect.andThen(adoptUnpulled),
@@ -3504,20 +3494,29 @@ export const make: (
     Effect.andThen(publishChange(REBUILD))
   );
 
+  const hydrateHeld: Hydrate = (snapshot, hydrateOptions) =>
+    Semaphore.withPermit(overlayLock, hydrateStore(store, snapshot, hydrateOptions)).pipe(
+      Effect.ensuring(reloadFromStore)
+    );
+
+  const hydrate: ClientEngine["hydrate"] = Effect.fn("legation/ClientEngine.hydrate")(
+    function* (snapshot, hydrateOptions) {
+      yield* Semaphore.withPermit(pullLock, hydrateHeld(snapshot, hydrateOptions));
+    }
+  );
+
+  const withPullsHeld: ClientEngine["withPullsHeld"] = (body) =>
+    Semaphore.withPermit(
+      pullLock,
+      Effect.flatMap(pullCounts, (counts) => body(counts, hydrateHeld))
+    );
+
   // Drop every confirmed row and reveal the empty view. A direct `store.clearRows` would
   // leave the view and the indexes showing the cleared rows.
   const clearRows: ClientEngine["clearRows"] = Semaphore.withPermit(
     overlayLock,
     store.clearRows
   ).pipe(Effect.andThen(reloadFromStore));
-
-  // Register this engine for direct store writes for as long as its scope lasts.
-  const attached = liveEngines.get(store) ?? new Set<Effect.Effect<void>>();
-  attached.add(reloadFromStore);
-  liveEngines.set(store, attached);
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => attached.delete(reloadFromStore)).pipe(Effect.asVoid)
-  );
 
   // Register or reuse the in-flight pull for a subset. Returns the deferred to
   // await plus whether this call owns the pull (only the owner runs it), so
@@ -4419,6 +4418,7 @@ export const make: (
         Effect.flatMap((decoded) => beginForm(form, mutator, { encoded: args, decoded }))
       ),
     subscribe: subscribeSubset,
+    hydrate,
     seed,
     clearRows,
     ensureSubset,

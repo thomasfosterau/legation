@@ -200,6 +200,39 @@ describe("pull serialisation", () => {
       })
   );
 
+  it.effect("hydration waits for an in-flight pull, then writes and reloads", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient();
+      const { issued, answers, count } = client.gated;
+
+      const pulling = yield* Effect.forkChild(client.engine.pull);
+      yield* Deferred.await(defined(issued[0]));
+      const hydrating = yield* Effect.forkChild(
+        client.engine.hydrate({
+          rows: [
+            {
+              collection: "todos",
+              id: RowId.make("t1"),
+              version: 2,
+              value: { id: "t1", title: "hydrated", done: false },
+            },
+          ],
+          cookie: "snapshot",
+          journal: [],
+        })
+      );
+
+      yield* settle;
+      expect(yield* count).toBe(1);
+      expect(yield* snapshot(client)).toEqual({ cookie: undefined, titles: [] });
+
+      yield* Deferred.succeed(defined(answers[0]), respond("c1", "pulled"));
+      yield* Fiber.join(pulling);
+      yield* Fiber.join(hydrating);
+      expect(yield* snapshot(client)).toEqual({ cookie: "snapshot", titles: ["hydrated"] });
+    })
+  );
+
   it.effect(
     "an explicit pull issued during a poke-triggered pull resolves only after a later pull is applied",
     () =>
