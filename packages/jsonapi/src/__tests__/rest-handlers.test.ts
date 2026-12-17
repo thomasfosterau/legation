@@ -665,11 +665,11 @@ describe("RestHandlers over the read path", () => {
         Effect.gen(function* () {
           const { getDocument } = yield* makeWorld();
           const { status, body } = yield* getDocument(
-            "/api/products?fields[products]=name&include=variants&fields[variants]="
+            "/api/products?fields[products]=name,category&include=variants&fields[variants]="
           );
           expect(status).toBe(200);
           expect(many(body).every((r) => R.keys(attributesOf(r)).join() === "name")).toBe(true);
-          // Linkage survives the projection; the rows behind it were full.
+          // A relationship is a field too: named, its linkage survives the projection.
           expect(toOne(defined(many(body)[0]), "category").id).toBe("c-audio");
           expect(included(body).every((r) => R.isEmptyReadonlyRecord(attributesOf(r)))).toBe(true);
         })
