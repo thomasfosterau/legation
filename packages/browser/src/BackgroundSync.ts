@@ -102,7 +102,12 @@
  */
 
 import { Defined } from "@thomasfosterau/legation/internal";
-import type { Identity, StoreError, TransportError } from "@thomasfosterau/legation";
+import type {
+  Identity,
+  StoreError,
+  SyncRejectedError,
+  TransportError,
+} from "@thomasfosterau/legation";
 import type { ClientEngine } from "@thomasfosterau/legation/internal";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -375,7 +380,7 @@ export interface FlushOptions {
 export const flush: (
   engine: ClientEngine.ClientEngine,
   options: FlushOptions
-) => Effect.Effect<FlushOutcome, TransportError | StoreError> = Effect.fn(
+) => Effect.Effect<FlushOutcome, TransportError | SyncRejectedError | StoreError> = Effect.fn(
   "legation-browser/BackgroundSync.flush"
 )(function* (engine, options) {
   if (options.identity !== identityUnchecked) {
@@ -468,7 +473,7 @@ export interface Listener {
 }
 
 interface Attached {
-  readonly flush: Effect.Effect<FlushOutcome, TransportError | StoreError>;
+  readonly flush: Effect.Effect<FlushOutcome, TransportError | SyncRejectedError | StoreError>;
   /** The host's services, so a flush logs and traces as the host does. */
   readonly services: Context.Context<never>;
 }
@@ -527,7 +532,9 @@ export const listen = (options: ListenOptions): Listener => {
                       : "Background Sync flush failed; the browser will reschedule it",
                     error
                   )
-                : Effect.logWarning("Background Sync flush failed on the store", error)
+                : P.isTagged(error, "SyncRejectedError")
+                  ? Effect.logWarning("Background Sync flush was refused by the sync server", error)
+                  : Effect.logWarning("Background Sync flush failed on the store", error)
             ),
             Effect.provideContext(services)
           )

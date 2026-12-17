@@ -86,7 +86,12 @@ import {
   StoredRow,
 } from "./ClientStore.js";
 import type { RequestCredentials } from "./Authorization.js";
-import type { MutatorError, TransportError, VersionNotSupportedError } from "./Errors.js";
+import type {
+  MutatorError,
+  SyncRejectedError,
+  TransportError,
+  VersionNotSupportedError,
+} from "./Errors.js";
 import { StoreError } from "./Errors.js";
 import * as Mutator from "./Mutator.js";
 import type * as Client from "./Client.js";
@@ -655,7 +660,12 @@ export interface RemoteSnapshotOptions extends SnapshotOptions {
 }
 
 /** What a snapshot render can fail with. */
-export type SnapshotError = StoreError | TransportError | MutatorError | VersionNotSupportedError;
+export type SnapshotError =
+  | StoreError
+  | TransportError
+  | SyncRejectedError
+  | MutatorError
+  | VersionNotSupportedError;
 
 /**
  * The snapshot render itself, over the carrier in context. The store is the

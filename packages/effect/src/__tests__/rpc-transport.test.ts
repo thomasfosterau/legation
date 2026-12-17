@@ -22,7 +22,7 @@ import { RpcClient, RpcTest } from "effect/rpc";
 import * as Cvr from "../Cvr.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as SyncServer from "../SyncServer.js";
-import { TransportError } from "../Errors.js";
+import { SyncRejectedError, TransportError } from "../Errors.js";
 import * as Authorization from "../Authorization.js";
 import * as Client from "../Client.js";
 import * as ClientEngineModule from "../ClientEngine.js";
@@ -188,13 +188,15 @@ describe("RpcTransport", () => {
   });
 
   layer(serverLayer)((scoped) => {
-    scoped.effect("maps server refusals back to TransportError", () =>
+    scoped.effect("delivers a server refusal as itself, with its reason and a fixed message", () =>
       Effect.gen(function* () {
         const { engine } = yield* makeEngine("a");
         yield* engine.subscribe(Subset.make({ collection: "secrets" }));
         const failure = yield* Effect.flip(engine.pull);
-        expect(failure._tag).toBe("TransportError");
-        expect(failure.message).toContain("secrets");
+        expect(failure).toBeInstanceOf(SyncRejectedError);
+        expect(failure).toMatchObject({ reason: "Forbidden" });
+        expect(failure.message).toBe("the sync server denied the request");
+        expect(failure.message).not.toContain("secrets");
       })
     );
   });

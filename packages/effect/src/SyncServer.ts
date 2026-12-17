@@ -28,6 +28,7 @@ import * as HashMap from "effect/HashMap";
 import type { LazyArg } from "effect/Function";
 import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
+import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
@@ -65,7 +66,8 @@ import {
   BackendError,
   QueryError,
   StoreError,
-  TransportError,
+  SyncRejectedError,
+  type SyncRejectedReason,
   VersionNotSupportedError,
 } from "./Errors.js";
 import type { RowId, RowVersion } from "./Collection.js";
@@ -90,8 +92,29 @@ import { type HandleOptions, ServerHandler } from "./Transport.js";
 import type { Subset } from "./Subset.js";
 import * as Subsets from "./Subset.js";
 
-const asTransportError = (cause: { readonly message: string }): TransportError =>
-  new TransportError({ message: cause.message, cause });
+/** A refusal for `reason`, keeping `error` as its server-side cause. */
+const refused =
+  (reason: SyncRejectedReason) =>
+  (error: { readonly message: string }): SyncRejectedError =>
+    new SyncRejectedError({ reason, message: error.message, cause: error });
+
+/**
+ * A request's failure as the sync server answers it: an auth filter's or
+ * middleware's denial is `Forbidden`, a refused query `Invalid`, a backend or
+ * CVR store failure `Unavailable`. A refusal already classed where it arose (an identity
+ * the resolver refused, a filter the collection does not declare) keeps its
+ * reason.
+ */
+const asRejection = (
+  error: AuthorizationError | QueryError | BackendError | StoreError | SyncRejectedError
+): SyncRejectedError =>
+  Match.valueTags(error, {
+    AuthorizationError: refused("Forbidden"),
+    QueryError: refused("Invalid"),
+    BackendError: refused("Unavailable"),
+    StoreError: refused("Unavailable"),
+    SyncRejectedError: (rejection) => rejection,
+  });
 
 // Whether two `lastMutationIds` watermarks name the same ids at the same values.
 const sameWatermark = (
@@ -673,14 +696,14 @@ export const makeWithIntrospectionWith: (
   const contextFor = (
     clientGroupId: ClientGroupId,
     handleOptions?: HandleOptions
-  ): Effect.Effect<SyncContext, AuthorizationError> =>
+  ): Effect.Effect<SyncContext, SyncRejectedError> =>
     resolveContext(identityOption, {
       clientGroupId,
       credentials: Option.getOrElse(
         handleOptions?.credentials ?? Option.none(),
         () => noCredentials
       ),
-    });
+    }).pipe(Effect.mapError(refused("Unauthorized")));
 
   const pokeHub = yield* PokeHub.make;
   // A request's entries go to the server's own log, caused only by the server's
@@ -697,7 +720,7 @@ export const makeWithIntrospectionWith: (
   // Record a request's failure, then fail with it.
   const failedWith =
     (clientGroupId: ClientGroupId, operation: "push" | "pull" | "read") =>
-    (error: TransportError | VersionNotSupportedError) =>
+    (error: SyncRejectedError | VersionNotSupportedError) =>
       note(() => ({
         _tag: "RequestFailed",
         clientGroupId,
@@ -853,7 +876,7 @@ export const makeWithIntrospectionWith: (
   const handlePush = (
     request: PushRequest,
     handleOptions?: HandleOptions
-  ): Effect.Effect<PushResponse, TransportError | VersionNotSupportedError> =>
+  ): Effect.Effect<PushResponse, SyncRejectedError | VersionNotSupportedError> =>
     Effect.flatMap(
       note(() => ({
         _tag: "PushReceived",
@@ -875,7 +898,7 @@ export const makeWithIntrospectionWith: (
   const applyPush = (
     request: PushRequest,
     handleOptions?: HandleOptions
-  ): Effect.Effect<PushResponse, TransportError | VersionNotSupportedError> =>
+  ): Effect.Effect<PushResponse, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
       Effect.andThen(
         Effect.gen(function* () {
@@ -932,7 +955,7 @@ export const makeWithIntrospectionWith: (
                   : undefined,
             }),
           };
-        }).pipe(Effect.scoped, Effect.mapError(asTransportError))
+        }).pipe(Effect.scoped, Effect.mapError(asRejection))
       )
     );
 
@@ -942,7 +965,8 @@ export const makeWithIntrospectionWith: (
     named: { readonly name: string; readonly args: unknown }
   ) =>
     Option.isNone(resolverOption)
-      ? new TransportError({
+      ? new SyncRejectedError({
+          reason: "Internal",
           message: `No QueryResolver registered for named subscription "${named.name}"`,
         })
       : resolverOption.value.resolve(named.name, named.args, context);
@@ -953,11 +977,11 @@ export const makeWithIntrospectionWith: (
   // server-authored, like the auth filter and a named query's resolution.
   const checkClientSubsets = (
     subsets: ReadonlyArray<Subset>
-  ): Effect.Effect<void, AuthorizationError> =>
+  ): Effect.Effect<void, SyncRejectedError> =>
     Effect.forEach(subsets, (subset) => checkFilterable(authPolicy, subset), {
       concurrency: 1,
       discard: true,
-    });
+    }).pipe(Effect.mapError(refused("Invalid")));
 
   // Authorize middleware-checked subsets and server-resolved named queries
   // alike: AND each with its collection's mandatory filter. Both are
@@ -967,7 +991,7 @@ export const makeWithIntrospectionWith: (
     context: SyncContext,
     request: PullRequest,
     bindSet: SetBinder
-  ): Effect.fn.Return<ReadonlyArray<Subset>, AuthorizationError | TransportError | QueryError> {
+  ): Effect.fn.Return<ReadonlyArray<Subset>, AuthorizationError | SyncRejectedError | QueryError> {
     const direct = yield* Effect.forEach(
       request.subscriptions,
       (subset) => authorize(authPolicy, context, subset, "server", bindSet),
@@ -1113,7 +1137,7 @@ export const makeWithIntrospectionWith: (
   const handlePull = (
     request: PullRequest,
     handleOptions?: HandleOptions
-  ): Effect.Effect<PullResponse, TransportError | VersionNotSupportedError> =>
+  ): Effect.Effect<PullResponse, SyncRejectedError | VersionNotSupportedError> =>
     servePull(request, false, handleOptions).pipe(
       Effect.tap((response) =>
         recordSession(request, Option.fromUndefinedOr(handleOptions), response)
@@ -1130,7 +1154,7 @@ export const makeWithIntrospectionWith: (
     request: PullRequest,
     streamed: boolean,
     handleOptions?: HandleOptions
-  ): Effect.Effect<PullResponse, TransportError | VersionNotSupportedError> =>
+  ): Effect.Effect<PullResponse, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
       Effect.andThen(
         Effect.gen(function* () {
@@ -1245,7 +1269,7 @@ export const makeWithIntrospectionWith: (
             }),
           };
           return placed === undefined ? response : { ...response, totals: placed };
-        }).pipe(Effect.scoped, Effect.mapError(asTransportError))
+        }).pipe(Effect.scoped, Effect.mapError(asRejection))
       )
     );
 
@@ -1441,18 +1465,20 @@ export const makeWithIntrospectionWith: (
   const handleRead = (
     request: ReadRequest,
     handleOptions?: HandleOptions
-  ): Effect.Effect<ReadResponse, TransportError | VersionNotSupportedError> =>
+  ): Effect.Effect<ReadResponse, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
       Effect.andThen(
         Effect.gen(function* () {
           const context = yield* contextFor(request.clientGroupId, handleOptions);
+          // `readSubsets` checks again; checking first classes a refusal as `Invalid`.
+          yield* checkClientSubsets(request.subsets);
           const rows = yield* readSubsets(
             { backend: configured, authPolicy, middleware },
             context,
             request
           );
           return { rows };
-        }).pipe(Effect.mapError(asTransportError))
+        }).pipe(Effect.mapError(asRejection))
       ),
       Effect.tapError(failedWith(request.clientGroupId, "read")),
       asServer(Option.none()),

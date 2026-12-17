@@ -25,7 +25,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Option from "effect/Option";
 import type { RequestCredentials } from "./Authorization.js";
 import { TransportError } from "./Errors.js";
-import type { VersionNotSupportedError } from "./Errors.js";
+import type { SyncRejectedError, SyncRejectedReason, VersionNotSupportedError } from "./Errors.js";
 import type {
   ClientGroupId,
   Poke,
@@ -37,25 +37,46 @@ import type {
   ReadResponse,
 } from "./Protocol.js";
 
+/**
+ * What a push, pull or read can fail with: carrier trouble (`TransportError`,
+ * the only one a fallback or a status inference treats as such), or the
+ * server's answer that it would not serve the request (`SyncRejectedError`, or
+ * `VersionNotSupportedError` for this build's schema version).
+ */
+export type CallError = TransportError | SyncRejectedError | VersionNotSupportedError;
+
+const rejectionMessages = {
+  Unauthorized: "the sync server did not accept the request's credentials",
+  Forbidden: "the sync server denied the request",
+  Invalid: "the sync server refused the request as invalid",
+  Unavailable: "the sync server could not reach its backend",
+  Internal: "the sync server failed to handle the request",
+} as const satisfies Record<SyncRejectedReason, string>;
+
+/**
+ * The fixed message a carrier sends a client in place of a failure's own,
+ * which can carry what the client should not see (a backend's detail, a
+ * policy's wording): one per refusal `reason`, and one for a handler's
+ * `TransportError`.
+ */
+export const publicMessage = (error: TransportError | SyncRejectedError): string =>
+  P.isTagged(error, "SyncRejectedError")
+    ? rejectionMessages[error.reason]
+    : "the sync server could not reach an upstream service";
+
 /** Connectivity of a client transport. */
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
 /** The client side of a sync connection. */
 export interface ClientTransport {
-  readonly push: (
-    request: PushRequest
-  ) => Effect.Effect<PushResponse, TransportError | VersionNotSupportedError>;
-  readonly pull: (
-    request: PullRequest
-  ) => Effect.Effect<PullResponse, TransportError | VersionNotSupportedError>;
+  readonly push: (request: PushRequest) => Effect.Effect<PushResponse, CallError>;
+  readonly pull: (request: PullRequest) => Effect.Effect<PullResponse, CallError>;
   /**
    * Point-in-time fallthrough read (ADR-0025). Optional: carriers that
    * don't offer it simply don't serve the third read tier — the Client
    * degrades to answering locally.
    */
-  readonly read?: (
-    request: ReadRequest
-  ) => Effect.Effect<ReadResponse, TransportError | VersionNotSupportedError>;
+  readonly read?: (request: ReadRequest) => Effect.Effect<ReadResponse, CallError>;
   /** Pokes from the server; may be empty for pull-only carriers. */
   readonly pokes: Stream.Stream<Poke, TransportError>;
   readonly status: Effect.Effect<ConnectionStatus>;
@@ -77,24 +98,26 @@ export const ClientTransport = Context.Service<ClientTransport>(
 /**
  * The server side: what a carrier needs from the sync server to answer
  * clients. Implemented by SyncServer; bound by each carrier (RPC handlers,
- * HTTP routes, message listeners).
+ * HTTP routes, message listeners). SyncServer fails a request only with a
+ * `SyncRejectedError` or a `VersionNotSupportedError`; a `TransportError` is
+ * for a handler that relays to another server and could not reach it.
  */
 export interface ServerHandler {
   /** Apply a push's mutations; `options` carries the transport request's credentials. */
   readonly handlePush: (
     request: PushRequest,
     options?: HandleOptions
-  ) => Effect.Effect<PushResponse, TransportError | VersionNotSupportedError>;
+  ) => Effect.Effect<PushResponse, CallError>;
   /** Answer a pull with a patch; `options` carries the transport request's credentials. */
   readonly handlePull: (
     request: PullRequest,
     options?: HandleOptions
-  ) => Effect.Effect<PullResponse, TransportError | VersionNotSupportedError>;
+  ) => Effect.Effect<PullResponse, CallError>;
   /** Point-in-time fallthrough read (ADR-0025): auth-filtered, no CVR. */
   readonly handleRead: (
     request: ReadRequest,
     options?: HandleOptions
-  ) => Effect.Effect<ReadResponse, TransportError | VersionNotSupportedError>;
+  ) => Effect.Effect<ReadResponse, CallError>;
   /** Pokes addressed to one client group. */
   readonly pokes: (clientGroupId: ClientGroupId) => Stream.Stream<Poke>;
 }
@@ -156,9 +179,7 @@ export const ServerHandler = Context.Service<ServerHandler>(
  */
 const failWhileOffline =
   (isOffline: Effect.Effect<boolean>, message: string) =>
-  <A>(
-    effect: Effect.Effect<A, TransportError | VersionNotSupportedError>
-  ): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+  <A>(effect: Effect.Effect<A, CallError>): Effect.Effect<A, CallError> =>
     Effect.flatMap(isOffline, (offline) =>
       offline ? Effect.fail(new TransportError({ message })) : effect
     );
@@ -184,8 +205,8 @@ export const makeInMemory: (
   const credentials = Effect.isEffect(given) ? given : Effect.succeed(given);
   const gate = failWhileOffline(Ref.get(offline), "in-memory transport offline");
   const call = <A>(
-    f: (handle: HandleOptions) => Effect.Effect<A, TransportError | VersionNotSupportedError>
-  ): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+    f: (handle: HandleOptions) => Effect.Effect<A, CallError>
+  ): Effect.Effect<A, CallError> =>
     gate(Effect.flatMap(credentials, (current) => f({ credentials: current })));
   return {
     push: (request) => call((handle) => handler.handlePush(request, handle)),
@@ -233,9 +254,8 @@ export const layerInMemory = (
     })
   );
 
-/** Only a TransportError signals carrier trouble; version rejections pass through. */
-const isTransportError = (error: TransportError | VersionNotSupportedError): boolean =>
-  P.isTagged(error, "TransportError");
+/** Only a TransportError signals carrier trouble; the server's refusals pass through. */
+const isTransportError = (error: CallError): boolean => P.isTagged(error, "TransportError");
 
 /** A transport wrapped by {@link simulateOffline}, plus the toggle driving it. */
 export interface SimulatedOffline {
@@ -315,9 +335,7 @@ export const withInferredStatus: (
   "legation/Transport.withInferredStatus"
 )(function* (transport) {
   const status = yield* SubscriptionRef.make<ConnectionStatus>("connecting");
-  const observe = <A>(
-    effect: Effect.Effect<A, TransportError | VersionNotSupportedError>
-  ): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+  const observe = <A>(effect: Effect.Effect<A, CallError>): Effect.Effect<A, CallError> =>
     effect.pipe(
       Effect.tap(() => SubscriptionRef.set(status, "connected")),
       Effect.tapError((error) =>
@@ -486,9 +504,7 @@ export const withFallback: (
 
   // A hang is carrier trouble just like a failure: interrupt the primary
   // and surface a TransportError so the sideline-and-fall-back path runs.
-  const budgeted = <A>(
-    effect: Effect.Effect<A, TransportError | VersionNotSupportedError>
-  ): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+  const budgeted = <A>(effect: Effect.Effect<A, CallError>): Effect.Effect<A, CallError> =>
     primaryTimeout === undefined
       ? effect
       : Effect.timeoutOrElse(effect, {
@@ -504,8 +520,8 @@ export const withFallback: (
         });
 
   const call = Effect.fnUntraced(function* <A>(
-    f: (transport: ClientTransport) => Effect.Effect<A, TransportError | VersionNotSupportedError>
-  ): Effect.fn.Return<A, TransportError | VersionNotSupportedError> {
+    f: (transport: ClientTransport) => Effect.Effect<A, CallError>
+  ): Effect.fn.Return<A, CallError> {
     const now = yield* Clock.currentTimeMillis;
     if ((yield* Ref.get(sidelinedUntil)) <= now) {
       const first = yield* Effect.result(budgeted(f(primary)));

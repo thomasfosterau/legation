@@ -9,6 +9,8 @@
  * room ran for that group; any other gets contentless ones. A streamed patch
  * is an optimization a pull recovers, so eviction still loses nothing.
  *
+ * A failed request is answered with a non-2xx status and an {@link ErrorBody}.
+ *
  * Shard ↔ room traffic is not on this wire: it is typed RPC on the Durable
  * Object stubs (`FanoutShard.ShardObject`, `Room.RoomObject`).
  */
@@ -17,8 +19,14 @@ import type * as Effect from "effect/Effect";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { ProtocolError } from "@thomasfosterau/legation";
-import { Protocol } from "@thomasfosterau/legation/internal";
+import {
+  type ProtocolError,
+  SyncRejectedError,
+  SyncRejectedReason,
+  TransportError,
+  VersionNotSupportedError,
+} from "@thomasfosterau/legation";
+import { Defined, Protocol } from "@thomasfosterau/legation/internal";
 
 type Decoder<A> = (input: unknown) => Effect.Effect<A, ProtocolError>;
 
@@ -131,3 +139,64 @@ export const decodePushRequest: Decoder<Protocol.PushRequest> = Protocol.decodeP
 export const decodePullRequest: Decoder<Protocol.PullRequest> = Protocol.decodePullRequest;
 /** The protocol's read-request decoder. */
 export const decodeReadRequest: Decoder<Protocol.ReadRequest> = Protocol.decodeReadRequest;
+
+/**
+ * The HTTP status a room answers a refusal with, by its `reason`: a
+ * credential the resolver refused is `401`, a denial `403`, an invalid request
+ * `400`, an unavailable backend `503`, a misconfigured server `500`.
+ */
+export const refusalStatus = {
+  Unauthorized: 401,
+  Forbidden: 403,
+  Invalid: 400,
+  Unavailable: 503,
+  Internal: 500,
+} as const satisfies Record<SyncRejectedReason, number>;
+
+/** The status a room answers a `VersionNotSupportedError` with. */
+export const versionNotSupportedStatus = 409;
+
+const RefusalBody = Schema.TaggedStruct("SyncRejectedError", {
+  reason: SyncRejectedReason,
+  error: Schema.String,
+});
+const VersionBody = Schema.TaggedStruct("VersionNotSupportedError", {
+  schemaVersion: Schema.optionalKey(Schema.String),
+  error: Schema.String,
+});
+const MessageBody = Schema.Struct({ error: Schema.optionalKey(Schema.String) });
+
+/**
+ * The body of a room's non-2xx answer. `error` is a message for any reader.
+ * A refusal adds `_tag: "SyncRejectedError"` and its `reason`, a version verdict
+ * `_tag: "VersionNotSupportedError"` and the `schemaVersion` it refused, so a
+ * client decodes either as itself; anything else is carrier trouble.
+ */
+export const ErrorBody = Schema.Union([RefusalBody, VersionBody, MessageBody]);
+
+const isRefusalBody = Schema.is(RefusalBody);
+const isVersionBody = Schema.is(VersionBody);
+
+/** The type {@link ErrorBody} decodes to. */
+export type ErrorBody = typeof ErrorBody.Type;
+
+/**
+ * The error a client reads from a room's non-2xx `body`: a refusal or a
+ * version verdict as itself, anything else a `TransportError` with the body's
+ * `error`, or `fallback` when it has none.
+ */
+export const errorOfBody = (
+  body: ErrorBody,
+  fallback: string
+): SyncRejectedError | VersionNotSupportedError | TransportError => {
+  if (isRefusalBody(body)) {
+    return new SyncRejectedError({ reason: body.reason, message: body.error });
+  }
+  if (isVersionBody(body)) {
+    return new VersionNotSupportedError({
+      message: body.error,
+      ...Defined.fields({ schemaVersion: body.schemaVersion }),
+    });
+  }
+  return new TransportError({ message: body.error ?? fallback });
+};

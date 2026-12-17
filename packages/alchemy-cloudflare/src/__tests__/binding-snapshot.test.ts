@@ -43,8 +43,6 @@ import {
   Mutation,
   Node,
   Transport,
-  type TransportError,
-  type VersionNotSupportedError,
 } from "@thomasfosterau/legation";
 import {
   ClientEngine,
@@ -56,6 +54,7 @@ import {
 } from "@thomasfosterau/legation/internal";
 import * as BindingTransport from "../BindingTransport.js";
 import { fakeBinding } from "./harness.js";
+import { answer as roomAnswer } from "../internal/Answer.js";
 import type * as Room from "../Room.js";
 import { routeOf, routes } from "../RoomProtocol.js";
 import { routeSync } from "../Worker.js";
@@ -125,9 +124,6 @@ interface Api {
   readonly rooms: MutableHashSet.MutableHashSet<string>;
 }
 
-const badRequest = (error: TransportError | VersionNotSupportedError) =>
-  Effect.succeed(new Response(encodeJson({ error: error.message }), { status: 400 }));
-
 /**
  * The API Worker: one sync server per room (its own CVR store), all over one
  * shared backend, behind the real `routeSync`. An unauthenticated caller falls
@@ -168,14 +164,11 @@ const makeApi = Effect.fn("makeApi")(function* (): Effect.fn.Return<Api, never, 
     const handler = await runtime.runPromise(handlerFor(room));
     const path = routeOf(new URL(request.url).pathname);
     const body: unknown = await request.json();
-    const answer = (effect: Effect.Effect<unknown, TransportError | VersionNotSupportedError>) =>
+    // The room's own answer, so the round trip through `BindingTransport` is the room's.
+    const answer = (effect: Effect.Effect<unknown, Transport.CallError>) =>
       runtime.runPromise(
-        effect.pipe(
-          Effect.map(json),
-          Effect.catchTags({
-            TransportError: badRequest,
-            VersionNotSupportedError: badRequest,
-          })
+        roomAnswer(effect, { exposeErrorMessages: false }).pipe(
+          Effect.map((response) => HttpServerResponse.toWeb(response))
         )
       );
     if (path === routes.push)

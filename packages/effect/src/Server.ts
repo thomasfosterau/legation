@@ -36,7 +36,12 @@ import * as Scope from "effect/Scope";
 import * as Authorization from "./Authorization.js";
 import { Backend, type Backend as BackendService } from "./Backend.js";
 import * as Cvr from "./Cvr.js";
-import { BackendError, type TransportError, type VersionNotSupportedError } from "./Errors.js";
+import {
+  BackendError,
+  type SyncRejectedError,
+  type TransportError,
+  type VersionNotSupportedError,
+} from "./Errors.js";
 import * as Ids from "./internal/Ids.js";
 import * as InvalidationBus from "./InvalidationBus.js";
 import type * as Mutator from "./Mutator.js";
@@ -141,7 +146,7 @@ export interface Server {
    */
   readonly mutate: <Args, ArgsEncoded>(
     request: MutateRequest<Args, ArgsEncoded>
-  ) => Effect.Effect<Receipt, TransportError | VersionNotSupportedError>;
+  ) => Effect.Effect<Receipt, TransportError | SyncRejectedError | VersionNotSupportedError>;
 }
 
 /**
@@ -227,7 +232,7 @@ export const make: (options: MakeOptions) => Effect.Effect<Server, never, Scope.
   const built = yield* handler;
   const mutate = Effect.fn("legation/Server.mutate")(function* <Args, ArgsEncoded>(
     request: MutateRequest<Args, ArgsEncoded>
-  ): Effect.fn.Return<Receipt, TransportError | VersionNotSupportedError> {
+  ): Effect.fn.Return<Receipt, TransportError | SyncRejectedError | VersionNotSupportedError> {
     // Args that do not encode are a defect of the form layer's hand-over
     // (see `mutate` on the interface), not a field error.
     const args = yield* Schema.encodeEffect(request.mutation.args)(request.args).pipe(Effect.orDie);

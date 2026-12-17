@@ -13,7 +13,9 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { TransportError, type VersionNotSupportedError } from "@thomasfosterau/legation";
+import { TransportError } from "@thomasfosterau/legation";
+import type { Transport } from "@thomasfosterau/legation";
+import { ErrorBody, errorOfBody } from "../RoomProtocol.js";
 
 /** Where and how {@link post} sends. */
 export interface PostTarget {
@@ -36,8 +38,6 @@ export interface PostTarget {
 export const requestTimeout = (input?: Duration.Input): Duration.Duration =>
   Duration.fromInputUnsafe(input ?? Duration.seconds(30));
 
-/** The body a server answers a failed request with (`Room`'s error response). */
-const ErrorBody = Schema.Struct({ error: Schema.optional(Schema.String) });
 const decodeErrorBody = HttpClientResponse.schemaBodyJson(ErrorBody);
 
 /** The Fetch-backed client, built per request so the transports stay requirement-free. */
@@ -47,7 +47,8 @@ const fetchClient = Effect.map(Layer.build(FetchHttpClient.layer), (built) =>
 
 /**
  * POST a JSON body to `route` and decode the answer with `response`. A non-2xx answer fails with
- * the server's stated `error`, or one naming the route and status; an answer that is not
+ * the room's refusal or version verdict as itself (`RoomProtocol.errorOfBody`), and otherwise as a
+ * `TransportError` with the server's stated `error`, or one naming the route and status; an answer that is not
  * `response` fails as "answer is invalid", and anything else (the send) as "request failed",
  * each a `TransportError` naming the route. A request still unanswered after `target.timeout` is
  * interrupted and fails as "timed out after …".
@@ -61,7 +62,7 @@ export const post = <A, I>(target: PostTarget, route: string, response: Schema.C
     });
   const failed = (cause: unknown) =>
     new TransportError({ message: `${target.label} ${route} request failed`, cause });
-  return (body: unknown): Effect.Effect<A, TransportError | VersionNotSupportedError> => {
+  return (body: unknown): Effect.Effect<A, Transport.CallError> => {
     const sent = Effect.gen(function* () {
       const client = yield* fetchClient;
       const request = yield* HttpClientRequest.post(`${target.base}${route}`).pipe(
@@ -72,11 +73,9 @@ export const post = <A, I>(target: PostTarget, route: string, response: Schema.C
       const answer = yield* client.execute(request).pipe(Effect.mapError(failed));
       if (answer.status < 200 || answer.status >= 300) {
         const detail = yield* decodeErrorBody(answer).pipe(
-          Effect.orElseSucceed((): typeof ErrorBody.Type => ({}))
+          Effect.orElseSucceed((): ErrorBody => ({}))
         );
-        return yield* new TransportError({
-          message: detail.error ?? `${target.label} ${route} answered ${answer.status}`,
-        });
+        return yield* errorOfBody(detail, `${target.label} ${route} answered ${answer.status}`);
       }
       return yield* decodeResponse(answer).pipe(
         Effect.mapError(

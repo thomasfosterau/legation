@@ -34,7 +34,7 @@ import type * as ClientEngineModule from "./ClientEngine.js";
 import type * as Collection from "./Collection.js";
 import type * as Coverage from "./Coverage.js";
 import { TransportError } from "./Errors.js";
-import type { MutatorError, QueryError, StoreError } from "./Errors.js";
+import type { MutatorError, QueryError, StoreError, SyncRejectedError } from "./Errors.js";
 import type * as Identity from "./Identity.js";
 import type * as MutationState from "./MutationState.js";
 import type { Mutation } from "./Protocol.js";
@@ -50,7 +50,12 @@ import * as Subscriptions from "./Subscriptions.js";
  * fails on its store/mutators/query registry, a mirror on its channel. Each
  * implementation's channels are narrower.
  */
-export type ClientViewError = MutatorError | StoreError | TransportError | QueryError;
+export type ClientViewError =
+  | MutatorError
+  | StoreError
+  | TransportError
+  | SyncRejectedError
+  | QueryError;
 
 /** {@inheritDoc ClientViewError} */
 export interface ClientView {

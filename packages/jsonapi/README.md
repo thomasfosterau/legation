@@ -321,7 +321,8 @@ client is reset. Two consequences follow:
   stalls the queue in the same way when a later update or delete in the same
   push touches that row. The row is absent, so its read finds a 404.
 - The stall reaches the application through the sync loop. The `BackendError`
-  arrives at the client as a `TransportError`, the client's retry policy retries
+  arrives at the client as a `SyncRejectedError` whose `reason` is `Unavailable`,
+  the client's retry policy retries
   it (by default, exponential backoff from 1 second, capped at 30 seconds, for
   five retries), and the push then surfaces as a `SyncFailure` with
   `operation: "push"` on `syncFailures`. The loop does not retry in a tight

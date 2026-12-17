@@ -69,4 +69,23 @@ describe("PgExecutor.make's client", () => {
       })
     ).pipe(Effect.orDie)
   );
+
+  it.effect(
+    "fails a statement without its text in the message, keeping the driver's error as cause",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const built = yield* Layer.build(SqliteClient.layer({ filename: ":memory:" }));
+          const executor = PgExecutor.make(Context.get(built, SqlClient));
+          const statement = "SELECT secret_column FROM missing_table";
+          const queried = yield* Effect.flip(executor.query({ text: statement, params: [] }));
+          const ran = yield* Effect.flip(executor.run({ text: statement, params: [] }));
+          expect([queried.message, ran.message]).toEqual(["query failed", "statement failed"]);
+          expect([queried.cause, ran.cause]).toEqual([
+            expect.objectContaining({ _tag: "SqlError" }),
+            expect.objectContaining({ _tag: "SqlError" }),
+          ]);
+        })
+      ).pipe(Effect.orDie)
+  );
 });
