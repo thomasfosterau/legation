@@ -8,6 +8,7 @@ import * as McpProtocol from "effect/ai/McpProtocol";
 import * as McpServer from "effect/ai/McpServer";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -23,6 +24,7 @@ import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { ActivityLog } from "@thomasfosterau/legation";
+import packageJson from "../package.json" with { type: "json" };
 import { Sessions } from "@thomasfosterau/legation-devtools";
 import {
   AgentControl as Control,
@@ -37,9 +39,9 @@ export const defaultPort: number = ActivityLog.DEFAULT_PORT;
 export interface Options {
   /** The port, {@link defaultPort} by default. */
   readonly port?: number | undefined;
-  /** The entries kept per session, 1,000 by default. */
+  /** The entries kept per session, a positive integer; 1,000 by default. */
   readonly size?: number | undefined;
-  /** How many closed sessions are kept, 5 by default. */
+  /** How many closed sessions are kept, a non-negative integer; 5 by default. */
   readonly keep?: number | undefined;
   /**
    * Whether the action tools (`force_pull`, `force_push`, `set_offline`,
@@ -47,8 +49,8 @@ export interface Options {
    * agent was also given `actions: true`.
    */
   readonly actions?: boolean | undefined;
-  /** How long a page has to answer a live request, in milliseconds; 10,000 by default. */
-  readonly timeout?: number | undefined;
+  /** How long a page has to answer a live request; 10 seconds by default. */
+  readonly timeout?: Duration.Input | undefined;
 }
 
 /** The server URL for these options; add `/mcp` for the MCP endpoint. */
@@ -86,15 +88,31 @@ const upgrade = <E>(serve: (socket: Socket.Socket) => Effect.Effect<void, E, Sco
 
 const reply = Schema.decodeUnknownOption(Schema.String);
 
+/** The defect {@link make} dies with for a `size` or `keep` out of range. */
+class InvalidOption extends Schema.TaggedError<InvalidOption, { readonly brand: unique symbol }>()(
+  "InvalidOption",
+  { message: Schema.String }
+) {}
+
+// `size` must be a positive integer and `keep` a non-negative one.
+const checkCount = (name: string, value: number, least: number): Effect.Effect<number> =>
+  Number.isInteger(value) && value >= least
+    ? Effect.succeed(value)
+    : Effect.die(
+        new InvalidOption({
+          message: `DevtoolsServer: ${name} must be an integer of at least ${least}, got ${value}`,
+        })
+      );
+
 /** The server's state and routes, without the HTTP listener: what {@link layer} serves. */
 export const make = Effect.fnUntraced(function* (options?: Options) {
   const sessions = yield* Sessions.make({
-    size: Math.max(1, options?.size ?? 1000),
-    keepClosed: Math.max(0, options?.keep ?? 5),
+    size: yield* checkCount("size", options?.size ?? 1000, 1),
+    keepClosed: yield* checkCount("keep", options?.keep ?? 5, 0),
   });
   const pages = new Set<Page>();
   const pageRevision = yield* SubscriptionRef.make(0);
-  const timeout = options?.timeout ?? 10_000;
+  const timeout = Duration.fromInputUnsafe(options?.timeout ?? Duration.seconds(10));
   const pagesChanged = SubscriptionRef.update(pageRevision, (n) => n + 1);
 
   const log = HttpRouter.add(
@@ -146,7 +164,8 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
               return yield* Deferred.await(answer).pipe(
                 Effect.timeoutOrElse({
                   duration: timeout,
-                  orElse: () => Effect.fail(`The page did not answer within ${timeout}ms.`),
+                  orElse: () =>
+                    Effect.fail(`The page did not answer within ${Duration.format(timeout)}.`),
                 })
               );
             }).pipe(Effect.ensuring(Effect.sync(() => pending.delete(id))));
@@ -245,7 +264,7 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
 
   const mcp = McpServer.layerHttp({
     name: "legation-devtools",
-    version: "0.1.0",
+    version: packageJson.version,
     instructions: Tools.instructions,
     path: "/mcp",
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
