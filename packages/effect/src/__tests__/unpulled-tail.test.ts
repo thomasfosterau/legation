@@ -969,7 +969,7 @@ describe("the tail's crash windows and interleavings", () => {
           const engine = yield* makeCounterEngine(server, source);
           yield* engine.subscribe(countersSubset);
           yield* engine.mutate("counter/inc", { id: "c" });
-          const entry = (yield* source.pendingMutations)[0];
+          const entry = defined((yield* source.pendingMutations)[0]);
 
           // The acknowledgement lands between dehydrate's journal read and its tail read.
           const acked = yield* Ref.make(false);

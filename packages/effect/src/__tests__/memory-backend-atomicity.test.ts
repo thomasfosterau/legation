@@ -661,7 +661,7 @@ const runRace = (order: "rejected-first" | "losing-first") =>
       order === "rejected-first" ? [1, 0] : [0, 1],
       (index) =>
         Effect.gen(function* () {
-          yield* Deferred.succeed(gates[index].deliver, undefined);
+          yield* Deferred.succeed(defined(gates[index]).deliver, undefined);
           yield* Fiber.join(defined(pushFibers[index]));
         }),
       { concurrency: 1, discard: true }

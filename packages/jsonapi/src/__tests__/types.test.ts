@@ -31,7 +31,7 @@ describe("JSON:API Types", () => {
       },
     };
 
-    expect(resource.relationships?.author.data).toEqual({
+    expect(resource.relationships?.author?.data).toEqual({
       type: "users",
       id: "1",
     });
@@ -67,7 +67,7 @@ describe("JSON:API Types", () => {
     };
 
     expect(document.errors).toHaveLength(1);
-    expect(document.errors?.[0].status).toBe("400");
+    expect(document.errors?.[0]?.status).toBe("400");
   });
 
   it("should create a document with included resources", () => {
@@ -96,6 +96,6 @@ describe("JSON:API Types", () => {
     };
 
     expect(document.included).toHaveLength(1);
-    expect(document.included?.[0].type).toBe("users");
+    expect(document.included?.[0]?.type).toBe("users");
   });
 });

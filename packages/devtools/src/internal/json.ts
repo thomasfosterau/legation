@@ -109,9 +109,7 @@ const select = (
           ? Arr.get(json, key)
           : Option.none()
         : isJsonObject(json)
-          ? Object.hasOwn(json, key)
-            ? Option.some(json[key])
-            : Option.none()
+          ? R.get<string, Schema.Json>(json, String(key))
           : Option.none();
       return Result.fromOption(
         child,

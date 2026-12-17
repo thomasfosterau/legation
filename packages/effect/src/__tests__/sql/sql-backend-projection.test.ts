@@ -19,6 +19,7 @@ import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import { SqlClient } from "effect/sql/SqlClient";
+import * as Defined from "../../Defined.js";
 import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { awaitPromise } from "../await-promise.js";
@@ -152,7 +153,13 @@ const subsetsOf = (corpus: FilterCorpus.Corpus): ReadonlyArray<Subset.Subset> =>
     return [
       Subset.make({ collection: "corpus", where }),
       Subset.make({ collection: "corpus", where, orderBy, limit: 1 + (index % 7) }),
-      Subset.make({ collection: "corpus", where, orderBy, limit: 4, cursor }),
+      Subset.make({
+        collection: "corpus",
+        where,
+        orderBy,
+        limit: 4,
+        ...Defined.fields({ cursor }),
+      }),
     ];
   });
 

@@ -720,8 +720,10 @@ const corpusSubsets = (
     Subset.make({
       collection: h.evalRows,
       where,
-      orderBy: corpus.orderBys[index % corpus.orderBys.length],
-      ...Defined.fields({ limit: index % 3 === 0 ? 1 + (index % 7) : undefined }),
+      ...Defined.fields({
+        orderBy: Option.getOrUndefined(Arr.get(corpus.orderBys, index % corpus.orderBys.length)),
+        limit: index % 3 === 0 ? 1 + (index % 7) : undefined,
+      }),
     })
   );
 
@@ -806,7 +808,7 @@ const rule6ReferenceSemantics: Rule = Effect.fn("legation/BackendContract.rule6R
       where: Predicate.eq("tag", "keep"),
       orderBy: [{ field: "rank", direction: "desc" }],
       limit: 2,
-      cursor: expectedLimited[expectedLimited.length - 1],
+      ...Defined.fields({ cursor: Option.getOrUndefined(Arr.last(expectedLimited)) }),
     });
     yield* expectEvaluation(
       h,

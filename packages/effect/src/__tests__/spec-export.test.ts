@@ -121,8 +121,8 @@ describe("SpecExport.toOpenApi", () => {
   it("emits push/pull operations at the configured path", () => {
     const doc = decodeOpenApi(SpecExport.openApi(api));
     expect(doc.openapi).toBe("3.1.0");
-    expect(doc.paths["/sync/push"].post.operationId).toBe("push");
-    expect(doc.paths["/sync/pull"].post.operationId).toBe("pull");
+    expect(doc.paths["/sync/push"]?.post.operationId).toBe("push");
+    expect(doc.paths["/sync/pull"]?.post.operationId).toBe("pull");
     expect(doc.components.schemas["Row_todos"]).toBeDefined();
   });
 
@@ -137,8 +137,8 @@ describe("SpecExport.toAsyncApi", () => {
     const doc = decodeAsyncApi(SpecExport.asyncApi(api));
     expect(doc.asyncapi).toBe("3.0.0");
     expect(Arr.sort(R.keys(doc.channels), Order.String)).toEqual(["pokes", "pull", "push"]);
-    expect(doc.operations.receivePokes.action).toBe("receive");
-    expect(doc.operations.push.action).toBe("send");
+    expect(doc.operations.receivePokes?.action).toBe("receive");
+    expect(doc.operations.push?.action).toBe("send");
     expect(doc.components.messages["Poke"]).toBeDefined();
   });
 });
