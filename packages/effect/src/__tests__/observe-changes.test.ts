@@ -8,10 +8,11 @@
  * - an empty-journal pull, or a plain local mutation (the engine tracks
  *   a mutator's local handler directly onto the cached overlay and publishes
  *   exactly what it did), applies a `Patch` → a diffed batch (enter/update/exit);
- * - a pull that races a still-pending mutation — or any other change the
- *   overlay could have shifted in a way that isn't tracked precisely (an
- *   unknown mutator, a `Clear`) — is a `Rebuild` → a `reset` marker + fresh
- *   `enter`s;
+ * - a pull that races a still-pending mutation patches the rows the rebase
+ *   can have moved, so it is a diffed batch too;
+ * - any change the overlay could have shifted in a way that isn't tracked
+ *   precisely (an unknown mutator, a `Clear`) is a `Rebuild` → a `reset`
+ *   marker + fresh `enter`s;
  * - a dropped change (bounded hub under pressure) collapses into a `Rebuild`
  *   too, so it also resets rather than silently losing a delta.
  *
@@ -330,7 +331,7 @@ describe("ClientEngine.observeChanges", () => {
   );
 
   it.effect(
-    "Rebuild path (a pull racing a pending mutation): a reset marker followed by fresh enters",
+    "a pull racing a pending mutation is a patch: the pulled row enters, nothing resets",
     () =>
       Effect.gen(function* () {
         const handler = yield* makeServer();
@@ -349,28 +350,23 @@ describe("ClientEngine.observeChanges", () => {
         yield* reader.mutate("todo/set", { id: "2", title: "optimistic" });
         yield* eventually(Ref.get(batches), (seen) => seen.length === 1);
 
-        // Pulling while a mutation is still pending can't be diffed
-        // precisely (rebase could shift any row the patch or the pending
-        // mutation touches), so `applyPull` falls back to a Rebuild scoped
-        // to the union — the conservative "the overlay could have shifted
-        // any row" fallback `observeChanges` documents.
+        // Pulling while a mutation is still pending rebases the overlay, and
+        // `applyPull` patches the rows that can have moved (the pull's, and
+        // the ones the overlay wrote before and after it) instead of
+        // rebuilding: the pulled row enters, the pending one stays put.
         yield* reader.pull;
         yield* eventually(Ref.get(batches), (seen) => seen.length === 2);
 
         const seen = yield* Ref.get(batches);
-        expect(seen[1]?.[0]).toEqual({ _tag: "reset" });
-        const entered = distinctIds(
-          stripPositions(defined(seen[1]))
-            .slice(1)
-            .map((c) => (P.isTagged(c, "enter") ? c.row.id : undefined))
-        );
-        expect(entered).toEqual(["1", "2"]); // both the pulled row and the still-pending one
+        expect(stripPositions(defined(seen[1]))).toEqual([
+          { _tag: "enter", row: { id: "1", value: { id: "1", title: "from-server" } } },
+        ]);
       }),
     10000
   );
 
   it.effect(
-    "an observer of an untouched collection sees no spurious reset under a scoped rebuild",
+    "an observer of an untouched collection sees nothing when a pull races a pending mutation",
     () =>
       Effect.gen(function* () {
         const handler = yield* makeServer();
@@ -389,18 +385,15 @@ describe("ClientEngine.observeChanges", () => {
         yield* eventually(Ref.get(todoBatches), (seen) => seen.length === 1);
 
         // The writer pushes a "todos" change; the reader's pull races its own
-        // still-pending "todos" mutation — `applyPull` scopes the resulting
-        // Rebuild to exactly {"todos"} (touched ∪ the reader's own pending
-        // mutation's collections), never the unscoped fallback. "users" is
-        // outside that set, so its observer must see nothing at all — not
-        // even a `reset` — for this pull.
+        // still-pending "todos" mutation. `applyPull` patches only "todos"
+        // rows, so the "users" observer must see nothing at all for this pull.
         yield* writer.mutate("todo/set", { id: "1", title: "from-server" });
         yield* writer.push;
         yield* reader.pull;
         yield* eventually(Ref.get(todoBatches), (seen) => seen.length === 2);
 
         const todoSeen = yield* Ref.get(todoBatches);
-        expect(todoSeen[1]?.[0]).toEqual({ _tag: "reset" });
+        expect(todoSeen[1]?.[0]).toMatchObject({ _tag: "enter", row: { id: "1" } });
 
         // Give a spurious "users" batch every chance to arrive before
         // asserting its absence.
