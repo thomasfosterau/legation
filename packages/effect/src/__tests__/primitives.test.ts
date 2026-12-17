@@ -78,6 +78,17 @@ describe("Subset.apply", () => {
     });
     expect(Subset.apply(rows, subset).map((r) => r.id)).toEqual(["a"]);
   });
+
+  it("seeks past an unknown cursor to nothing over the whole relation, not to the first page", () => {
+    const subset = Subset.make({ collection: "items", cursor: "gone", limit: 2 });
+    // Over held rows (the client's, a remote backend's) the cursor row is absent by design.
+    expect(Subset.apply(rows, subset).map((r) => r.id)).toEqual(["a", "b"]);
+    expect(Subset.seekCounted(rows, subset)).toEqual({ rows: [], total: 3 });
+    expect(Subset.seekCounted(rows, { ...subset, cursor: "a" }).rows.map((r) => r.id)).toEqual([
+      "b",
+      "c",
+    ]);
+  });
 });
 
 describe("Cvr.diff", () => {

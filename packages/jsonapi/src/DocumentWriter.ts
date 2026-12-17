@@ -161,6 +161,12 @@ export interface Input {
   /** Prepended to every link (the api's mount path, e.g. `/jsonapi`); default `""`. */
   readonly prefix?: string;
   /**
+   * The row id a single-resource request (`/{type}/{id}`) addressed: a
+   * single-resource document's `links.self` is then that URL, with the read's
+   * `include` and `fields[…]` only. Absent, it is the read's canonical string.
+   */
+  readonly id?: string;
+  /**
    * A collection document's `meta`: the read's total. Written as given;
    * absent, the document has no `meta`. A single-resource document
    * ignores it.
@@ -346,6 +352,19 @@ const linkOf = (input: Input, read: Query.Read): string => {
 const selfLink = (input: Input): string => linkOf(input, input.self ?? input.read);
 
 /**
+ * A single-resource document's `links.self`: `/{type}/{id}` with the read's
+ * `include` and `fields[…]`, the URL that generated it (JSON:API 1.1
+ * §Top Level), when the input names the id; else {@link selfLink}.
+ */
+const resourceSelfLink = (input: Input): string => {
+  if (input.id === undefined) return selfLink(input);
+  const { collection, include } = input.read;
+  const listing = linkOf(input, { collection, ...Defined.fields({ include }) });
+  const path = `${envOf(input).prefix}/${collection}`;
+  return `${path}/${encodeURIComponent(input.id)}${listing.slice(path.length)}`;
+};
+
+/**
  * The read's resolved rows sliced to the page it actually asked for.
  * An offset read's root window was compiled with
  * `limit = offset + first` (`Query.plan`'s `rootLimit`) so a covering
@@ -424,7 +443,8 @@ export const collection = (input: Input): CollectionDocument => {
 /**
  * The single-resource document of a read: the first row as primary data
  * (`null` when the read matched nothing — the caller decides the 404), the
- * included edges compounded, `links.self` canonical.
+ * included edges compounded, `links.self` the resource's own URL when
+ * `input.id` names it.
  */
 export const data = (input: Input): DataDocument => {
   const first = input.rows[0];
@@ -434,6 +454,6 @@ export const data = (input: Input): DataDocument => {
   );
   return Handlers.data(primary[0] ?? null, {
     ...Defined.fields({ included }),
-    links: { self: selfLink(input) },
+    links: { self: resourceSelfLink(input) },
   });
 };

@@ -302,6 +302,7 @@ export const make = (options: Options): ReplicaDocuments => {
           linkage: resolved.linkage,
           ...Option.match(parsed.fields, { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
           ...Option.match(prefix, { onNone: () => ({}), onSome: (mount) => ({ prefix: mount }) }),
+          ...Option.match(parsed.id, { onNone: () => ({}), onSome: (id) => ({ id }) }),
         }))
       )
     );

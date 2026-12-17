@@ -439,7 +439,10 @@ export const make = (options: Options): RestHandlers => {
           if (Arr.isReadonlyArrayEmpty(resolved.rows)) return yield* Effect.fail(notFound());
           // SAFETY: as for `list`: the endpoint's success encoder checks the
           // document against the resource at runtime; `R` only types it.
-          return DocumentWriter.data(input(read, resolved, fields)) as DataDocumentOf<R>;
+          return DocumentWriter.data({
+            ...input(read, resolved, fields),
+            id: params.id,
+          }) as DataDocumentOf<R>;
         })
       );
   };

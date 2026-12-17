@@ -173,7 +173,7 @@ const windows: ReadonlyArray<Subset.Subset> = [
     limit: 3,
     cursor: "u5",
   }),
-  // A cursor naming no live row (u6 is tombstoned) is ignored.
+  // A cursor naming no live row (u6 is tombstoned) gives an empty window.
   Subset.make({ collection: "users", limit: 2, cursor: "u6" }),
   Subset.make({
     collection: "users",
@@ -198,6 +198,27 @@ describe("windows pushed down", () => {
         expect(one.flat()).toEqual(expected);
         // The tombstoned row is neither in a window nor counted.
         expect(expected[0]?.total).toBe(7);
+      })
+    )
+  );
+
+  it.effect("a cursor naming no live row gives an empty window, never the first page", () =>
+    withBackends(({ pushed, reference }) =>
+      Effect.gen(function* () {
+        const gone = [
+          Subset.make({ collection: "users", limit: 2, cursor: "u6" }),
+          Subset.make({ collection: "users", limit: 2, cursor: "nope" }),
+          // Not pushed down: no limit, so every matching row is read.
+          Subset.make({ collection: "users", cursor: "nope" }),
+        ];
+        for (const backend of [pushed, reference]) {
+          const counted = yield* defined(backend.evaluateCounted)(context, gone);
+          expect(counted).toEqual([
+            { entries: [], total: 7 },
+            { entries: [], total: 7 },
+            { entries: [], total: 7 },
+          ]);
+        }
       })
     )
   );

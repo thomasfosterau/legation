@@ -177,7 +177,7 @@ const countedOver = Effect.fnUntraced(function* (
     Effect.succeed(Predicate.existsValues(node, collectionValues(node.collection)))
   );
   const rows = Arr.fromIterable(s.rows.get(subset.collection)?.values() ?? []);
-  const { rows: windowed, total } = Subset.applyCounted(rows, { ...subset, where });
+  const { rows: windowed, total } = Subset.seekCounted(rows, { ...subset, where });
   return { entries: windowed.map((row) => ({ id: row.id, version: row.version })), total };
 });
 
