@@ -104,7 +104,7 @@ describe("the app's reads, at their canonical URLs, against the committed fixtur
         expect(status).toBe(200);
         expect(body.data.id).toBe("p-01");
         expect(body.included.map((v: Json) => v.id)).toEqual(["v-01a", "v-01b"]);
-        expect(body.links.self).toBe("/jsonapi/products?include=variants&filter[id]=p-01&page[limit]=1");
+        expect(body.links.self).toBe(url);
         expect({ url, status, body }).toEqual(fixture("get-product-p-01", { url, status, body }));
         // The single-row route takes the graph's `fields[…]` too.
         const sparse = yield* world.get("/jsonapi/products/p-01?fields[products]=name");

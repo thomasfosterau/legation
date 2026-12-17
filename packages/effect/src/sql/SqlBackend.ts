@@ -118,6 +118,7 @@
  */
 
 import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -645,6 +646,29 @@ const inexactColumns = (text: string): ReadonlyArray<string> => {
   return Arr.dedupe(Arr.getSomes(found));
 };
 
+/** An instant already in the fixed `Date#toISOString` format. */
+const CANONICAL_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/** ISO-8601 date-time text with an explicit zone, as `row_to_json` renders a `timestamptz`. */
+const ZONED_INSTANT =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+
+/**
+ * A stored instant's value in the fixed `Date#toISOString` format, when it is
+ * not in it already: a `Date` (a driver's `timestamptz`) or zoned ISO text
+ * (`row_to_json`'s). `None` for a value already canonical, or one that names
+ * no instant unambiguously (zone-less text, anything else), which is left as
+ * stored. The fixed format holds milliseconds, so a finer stored precision is
+ * truncated: store instants as `timestamptz(3)`.
+ */
+const instantText = (value: unknown): Option.Option<string> => {
+  if (P.isDate(value)) return Option.map(DateTime.make(value), DateTime.formatIso);
+  if (!P.isString(value) || CANONICAL_INSTANT.test(value) || !ZONED_INSTANT.test(value)) {
+    return Option.none();
+  }
+  return Option.map(DateTime.make(value.replace(/([+-]\d{2})$/, "$1:00")), DateTime.formatIso);
+};
+
 /** Content-hash fallback version when no version column is mapped. */
 export const versionOf = Hash.contentHash;
 
@@ -704,21 +728,27 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       mapping.kinds === undefined ? [] : [[collection, mapping.kinds] as const]
     )
   );
-  // The columns declared `boolean` per collection, fixed once so decoding a
-  // row costs nothing for a collection with none.
-  const booleanColumns: Record<string, ReadonlyArray<string>> = R.fromEntries(
-    R.toEntries(config.tables).map(([collection, mapping]) => [
-      collection,
-      R.toEntries(mapping.kinds ?? {})
-        .filter(([, kind]) => kind === "boolean")
-        .map(([field]) => field),
-    ])
-  );
+  // The columns declared `boolean` and `instant` per collection, fixed once
+  // so decoding a row costs nothing for a collection with neither.
+  const columnsOfKind = (kind: Predicate.LiteralKind): Record<string, ReadonlyArray<string>> =>
+    R.fromEntries(
+      R.toEntries(config.tables).map(([collection, mapping]) => [
+        collection,
+        R.toEntries(mapping.kinds ?? {})
+          .filter(([, declared]) => declared === kind)
+          .map(([field]) => field),
+      ])
+    );
+  const booleanColumns = columnsOfKind("boolean");
+  const instantColumns = columnsOfKind("instant");
 
   // Map a driver row back to the engine's values: a column declared
   // `boolean` comes back as `0`/`1` from SQLite and is decoded to a boolean;
-  // every other column stays exactly as the driver returned it, and a row
-  // with nothing to decode is returned as is (no copy).
+  // a column declared `instant` comes back as a `Date` from a driver or as
+  // offset text from `row_to_json` (a `timestamptz`) and is decoded to the
+  // fixed `Date#toISOString` text ADR-0028 rule (e) compares; every other
+  // column stays exactly as the driver returned it, and a row with nothing to
+  // decode is returned as is (no copy).
   const decodeRow = (collection: string, row: SqlRow): SqlRow => {
     let decoded: SqlRow | undefined;
     Arr.forEach(booleanColumns[collection] ?? [], (field) => {
@@ -726,6 +756,12 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       if (value !== 0 && value !== 1) return;
       decoded ??= { ...row };
       decoded[field] = value === 1;
+    });
+    Arr.forEach(instantColumns[collection] ?? [], (field) => {
+      Option.map(instantText(row[field]), (text) => {
+        decoded ??= { ...row };
+        decoded[field] = text;
+      });
     });
     return decoded ?? row;
   };
@@ -801,7 +837,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     rows: ReadonlyArray<SqlRow>
   ): Backend.CountedEntries => {
     const values = liveRowsOf(subset.collection, rows);
-    const { rows: windowed, total } = Subset.applyCounted(values, { ...subset, where });
+    const { rows: windowed, total } = Subset.seekCounted(values, { ...subset, where });
     return { entries: entriesOf(subset.collection, windowed), total };
   };
 
@@ -878,29 +914,37 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     window: Sql.Window & { readonly limit: number }
   ): Effect.fn.Return<Option.Option<Backend.CountedEntries>, BackendError> {
     const relation = q(readTableOf(mapping));
-    let keyset: Predicate.Predicate = Predicate.always;
+    // `None` when the cursor names no live matching row: its window is empty,
+    // as `Subset.seekWindow`'s is.
+    let keyset: Option.Option<Predicate.Predicate> = Option.some(Predicate.always);
     if (subset.cursor !== undefined) {
       const at = liveWhere(mapping, Predicate.and(where, Predicate.eq(window.id, subset.cursor)));
       const [cursorRow] = yield* executor.query({
         text: `SELECT * FROM ${relation} WHERE ${at.text}`,
         params: at.params,
       });
-      // A cursor that names no live matching row is ignored, as `Subset.window` ignores it.
-      if (cursorRow !== undefined) {
+      if (cursorRow === undefined) {
+        keyset = Option.none();
+      } else {
         const after = keysetAfter(
           mapping.kinds ?? {},
           window,
           decodeRow(subset.collection, cursorRow)
         );
         if (Option.isNone(after)) return Option.none();
-        keyset = after.value;
+        keyset = after;
       }
     }
-    const selected = liveWhere(mapping, Predicate.and(where, keyset));
     const order = Sql.compileOrderBy(window, dialect, mapping.kinds);
-    const rows = yield* executor.query({
-      text: `SELECT * FROM ${relation} WHERE ${selected.text} ORDER BY ${order} LIMIT ${window.limit}`,
-      params: selected.params,
+    const rows = yield* Option.match(keyset, {
+      onNone: () => Effect.succeed(Arr.empty<SqlRow>()),
+      onSome: (after) => {
+        const selected = liveWhere(mapping, Predicate.and(where, after));
+        return executor.query({
+          text: `SELECT * FROM ${relation} WHERE ${selected.text} ORDER BY ${order} LIMIT ${window.limit}`,
+          params: selected.params,
+        });
+      },
     });
     const counted = liveWhere(mapping, where);
     const [count] = yield* executor.query({

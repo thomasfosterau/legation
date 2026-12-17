@@ -685,7 +685,7 @@ describe("RestHandlers over the read path", () => {
           expect(one(found.body).id).toBe("p-2");
           expect(ids(included(found.body))).toEqual(["v-3"]);
           expect(found.body.links).toEqual({
-            self: "/api/products?include=variants&filter[id]=p-2&page[limit]=1",
+            self: "/api/products/p-2?include=variants",
           });
           const missing = yield* getDocument("/api/products/p-9");
           expect(missing.status).toBe(404);

@@ -76,7 +76,7 @@
       }
     ],
     "links": {
-      "self": "/jsonapi/products?include=variants&filter[id]=p-01&page[limit]=1"
+      "self": "/jsonapi/products/p-01?include=variants"
     }
   }
 }

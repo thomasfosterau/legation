@@ -266,6 +266,9 @@ const rootLimit = (read: Read): Option.Option<number> =>
     read.offset === undefined ? first : read.offset + first
   );
 
+/** Whether a window size is a non-negative safe integer, the only kind every backend cuts alike. */
+const isCount = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
+
 /** A `where` given as a predicate tree, not a field → literal record: it carries a `_tag`. */
 const isPredicateWhere = (where: NonNullable<Read["where"]>): where is Predicate.Predicate =>
   "_tag" in where;
@@ -298,13 +301,31 @@ export interface Plan {
 
 /**
  * {@link plan} as a `Result`: the compiled read, or a `QueryError` for an
- * unknown collection or edge. {@link plan} and {@link tryPlan} are this one
+ * unknown collection or edge, or a `first` / `offset` that is not a
+ * non-negative integer. {@link plan} and {@link tryPlan} are this one
  * check, thrown and failed.
  */
 export const planResult = (
   nodes: Node.NodeRegistry,
   read: Read
 ): Result.Result<Plan, QueryError> => {
+  const counts = [
+    ["first", read.first],
+    ["offset", read.offset],
+    ...R.toEntries(read.include ?? {}).map(
+      ([name, options]) =>
+        [`include.${name}.first`, options === true ? undefined : options.first] as const
+    ),
+  ] as const;
+  const invalid = counts.find(([, value]) => value !== undefined && !isCount(value));
+  if (invalid !== undefined) {
+    return Result.fail(
+      new QueryError({
+        message: `${invalid[0]} must be a non-negative integer, got ${String(invalid[1])}`,
+        query: read.collection,
+      })
+    );
+  }
   const limit = Option.getOrUndefined(rootLimit(read));
   const root = Subset.make({
     collection: read.collection,

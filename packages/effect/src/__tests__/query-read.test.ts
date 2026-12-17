@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -21,7 +22,7 @@ import {
   Query,
   Transport,
 } from "../index.js";
-import { ClientEngine, ClientView, Cvr, InvalidationBus, SyncServer } from "../internal.js";
+import { ClientEngine, ClientView, Cvr, InvalidationBus, Subset, SyncServer } from "../internal.js";
 import { defined } from "./defined.js";
 import { TestFailure } from "./test-failure.js";
 import { idOf, idsOf } from "./shapes.js";
@@ -92,6 +93,30 @@ describe("Query.plan", () => {
     expect(() =>
       Query.plan(nodes, Query.make({ collection: "products", include: { nope: true } }))
     ).toThrow(/Unknown edge/);
+  });
+
+  it("rejects a window size that is not a non-negative integer", () => {
+    for (const first of [2.5, -1, Number.NaN]) {
+      expect(() => Query.plan(nodes, { collection: "products", first })).toThrow(
+        /first must be a non-negative integer/
+      );
+    }
+    expect(() => Query.plan(nodes, { collection: "products", first: 1, offset: -2 })).toThrow(
+      /offset must be/
+    );
+    expect(() =>
+      Query.plan(nodes, { collection: "products", include: { reviews: { first: 0.5 } } })
+    ).toThrow(/include.reviews.first must be/);
+    expect(Query.plan(nodes, { collection: "products", first: 0 }).root.limit).toBe(0);
+  });
+
+  it("decodes a wire Subset's limit only as a non-negative integer", () => {
+    const decode = Schema.decodeUnknownExit(Subset.Subset);
+    const wire = { collection: "products", where: { _tag: "True" }, orderBy: [] };
+    expect(Exit.isSuccess(decode({ ...wire, limit: 3 }))).toBe(true);
+    for (const limit of [2.5, -1, Number.NaN]) {
+      expect(Exit.isFailure(decode({ ...wire, limit }))).toBe(true);
+    }
   });
 
   it("keeps the named-contract overload working", () => {
