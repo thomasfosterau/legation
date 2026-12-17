@@ -536,6 +536,21 @@ export interface SqlBackendConfig {
  */
 const MANY_ROW_ALIAS = "__legation_row";
 
+/**
+ * A subset's `where` with its `Exists` nodes resolved: `sql` for its
+ * statement, `memory` for windowing the rows the statement selected.
+ */
+interface Resolved {
+  readonly sql: Predicate.Predicate;
+  readonly memory: Predicate.Predicate;
+}
+
+/** One `UNION ALL` statement of a pull: its arms' SQL and their binds. */
+interface ManyStatement {
+  readonly texts: ReadonlyArray<string>;
+  readonly params: ReadonlyArray<unknown>;
+}
+
 /** The subset index each row of `evaluateMany`'s statement carries. */
 const ManyIndex = Schema.Struct({ subset: Schema.Int });
 
@@ -759,6 +774,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           .map(([field]) => field),
       ])
     );
+  // Each mapped collection's relation and tombstone, for an `Exists` kept as
+  // a subquery (see `resolveWhere`).
+  const relations: Record<string, Sql.ExistsRelation> = R.map(config.tables, (mapping) => ({
+    table: readTableOf(mapping),
+    tombstone: mapping.tombstone,
+  }));
+  const compileOptions = (mapping: TableMapping): Sql.CompileOptions => ({
+    kinds: mapping.kinds,
+    foreignKinds,
+    relations,
+  });
   const booleanColumns = columnsOfKind("boolean");
   const instantColumns = columnsOfKind("instant");
 
@@ -799,7 +825,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   ): Effect.Effect<ReadonlyArray<Predicate.Literal>, BackendError> => {
     const mapping = config.tables[node.collection];
     if (mapping === undefined) return Effect.succeed([]);
-    const where = Sql.compileWhere(node.where, dialect, { kinds: mapping.kinds, foreignKinds });
+    const where = Sql.compileWhere(node.where, dialect, compileOptions(mapping));
     // The tombstone is tested on the rows read back, so its columns are
     // selected beside the foreign field.
     const columns = Arr.dedupe([
@@ -826,6 +852,66 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         Effect.map(Arr.dedupe)
       );
   };
+
+  // The most values a resolved `Exists` binds as a list of literals: a
+  // quarter of the dialect's parameter limit, so one subset's statement keeps
+  // room for its other binds. A larger allow-set stays a subquery.
+  const maxParams = dialect.maxParams ?? Number.POSITIVE_INFINITY;
+  const maxCompoundTerms = dialect.maxCompoundTerms ?? Number.POSITIVE_INFINITY;
+  const inlineCap =
+    dialect.maxParams === undefined ? Number.POSITIVE_INFINITY : Math.floor(dialect.maxParams / 4);
+
+  // A subset's `where` with its `Exists` nodes resolved, innermost first, as
+  // `Predicate.resolveExists` resolves them: to an `In` over the values they
+  // matched, or, past `inlineCap`, kept as an `Exists` that `Sql.compileWhere`
+  // writes as a subquery against the mapped relation. `memory` is the
+  // predicate to window the selected rows by in memory: the same, or, when an
+  // `Exists` was kept (which `Predicate.evaluate` cannot answer), `always`,
+  // since the statement's `WHERE` is exact and already selected the rows.
+  const resolveNode = (
+    predicate: Predicate.Predicate
+  ): Effect.Effect<{ readonly sql: Predicate.Predicate; readonly kept: boolean }, BackendError> =>
+    Match.value(predicate).pipe(
+      Match.tag("Exists", (node) =>
+        Effect.gen(function* () {
+          const inner = yield* resolveNode(node.where);
+          const resolved = { ...node, where: inner.sql };
+          const values = yield* resolveExistsNode(resolved);
+          return values.length <= inlineCap
+            ? { sql: Predicate.isIn(node.localField, values), kept: false }
+            : { sql: resolved, kept: true };
+        })
+      ),
+      Match.tag("And", "Or", (node) =>
+        Effect.forEach(node.predicates, resolveNode, { concurrency: 1 }).pipe(
+          Effect.map((parts) => {
+            const predicates = parts.map((part) => part.sql);
+            return {
+              sql: P.isTagged(node, "And")
+                ? Predicate.and(...predicates)
+                : Predicate.or(...predicates),
+              kept: parts.some((part) => part.kept),
+            };
+          })
+        )
+      ),
+      Match.tag("Not", (node) =>
+        Effect.map(resolveNode(node.predicate), (inner) => ({
+          sql: Predicate.not(inner.sql),
+          kept: inner.kept,
+        }))
+      ),
+      Match.tag("True", "Compare", "In", "NotIn", "IsNull", "InSet", (node) =>
+        Effect.succeed({ sql: node, kept: false })
+      ),
+      Match.exhaustive
+    );
+
+  const resolveWhere = (predicate: Predicate.Predicate): Effect.Effect<Resolved, BackendError> =>
+    Effect.map(resolveNode(predicate), ({ sql, kept }) => ({
+      sql,
+      memory: kept ? Predicate.always : sql,
+    }));
 
   // A subset's live rows, decoded, as `(id, value)` pairs. A tombstoned row is
   // dropped here, before ordering/limit/cursor: it is not a live row to page
@@ -887,7 +973,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // tombstone predicate is not true, exactly the rows `isLive` keeps. Binds
   // are numbered on from `offset`.
   const liveWhere = (mapping: TableMapping, where: Predicate.Predicate, offset = 0) => {
-    const options = { kinds: mapping.kinds, foreignKinds };
+    const options = compileOptions(mapping);
     const compiled = Sql.compileWhere(where, numberedFrom(offset), options);
     if (mapping.tombstone === undefined) return compiled;
     const tombstone = Sql.compileWhere(
@@ -930,7 +1016,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const evaluateWindowed = Effect.fnUntraced(function* (
     subset: Subset.Subset,
     mapping: TableMapping,
-    where: Predicate.Predicate,
+    where: Resolved,
     window: Sql.Window & { readonly limit: number }
   ): Effect.fn.Return<Option.Option<Backend.CountedEntries>, BackendError> {
     const relation = q(readTableOf(mapping));
@@ -938,7 +1024,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     // as `Subset.seekWindow`'s is.
     let keyset: Option.Option<Predicate.Predicate> = Option.some(Predicate.always);
     if (subset.cursor !== undefined) {
-      const at = liveWhere(mapping, Predicate.and(where, Predicate.eq(window.id, subset.cursor)));
+      const at = liveWhere(
+        mapping,
+        Predicate.and(where.sql, Predicate.eq(window.id, subset.cursor))
+      );
       const [cursorRow] = yield* executor.query({
         text: `SELECT * FROM ${relation} WHERE ${at.text}`,
         params: at.params,
@@ -959,19 +1048,19 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const rows = yield* Option.match(keyset, {
       onNone: () => Effect.succeed(Arr.empty<SqlRow>()),
       onSome: (after) => {
-        const selected = liveWhere(mapping, Predicate.and(where, after));
+        const selected = liveWhere(mapping, Predicate.and(where.sql, after));
         return executor.query({
           text: `SELECT * FROM ${relation} WHERE ${selected.text} ORDER BY ${order} LIMIT ${window.limit}`,
           params: selected.params,
         });
       },
     });
-    const counted = liveWhere(mapping, where);
+    const counted = liveWhere(mapping, where.sql);
     const [count] = yield* executor.query({
       text: `SELECT COUNT(*) AS ${q("count")} FROM ${relation} WHERE ${counted.text}`,
       params: counted.params,
     });
-    return Option.some(windowedOf(subset, where, rows, Number(count?.["count"] ?? 0)));
+    return Option.some(windowedOf(subset, where.memory, rows, Number(count?.["count"] ?? 0)));
   });
 
   // A subset's answer once its `Exists` nodes are resolved: its window pushed
@@ -979,7 +1068,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const evaluateResolved = Effect.fnUntraced(function* (
     subset: Subset.Subset,
     mapping: TableMapping,
-    where: Predicate.Predicate
+    where: Resolved
   ): Effect.fn.Return<Backend.CountedEntries, BackendError> {
     const window = windowOf(mapping, subset);
     if (Option.isSome(window)) {
@@ -989,13 +1078,12 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const rows = yield* executor.query(
       Sql.compileSelect({
         table: readTableOf(mapping),
-        where,
+        where: where.sql,
         dialect,
-        kinds: mapping.kinds,
-        foreignKinds,
+        ...compileOptions(mapping),
       })
     );
-    return countedOf(subset, where, rows);
+    return countedOf(subset, where.memory, rows);
   });
 
   const evaluateOne = Effect.fnUntraced(function* (
@@ -1003,7 +1091,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   ): Effect.fn.Return<Backend.CountedEntries, BackendError> {
     const mapping = config.tables[subset.collection];
     if (mapping === undefined) return NO_ROWS;
-    const where = yield* Predicate.resolveExists(subset.where, resolveExistsNode);
+    const where = yield* resolveWhere(subset.where);
     return yield* evaluateResolved(subset, mapping, where);
   });
 
@@ -1041,7 +1129,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     readonly index: number;
     readonly subset: Subset.Subset;
     readonly mapping: TableMapping;
-    readonly where: Predicate.Predicate;
+    readonly where: Resolved;
     /** The relation's columns, in order, for a `Columns` dialect; empty for `Json`. */
     readonly columns: ReadonlyArray<string>;
     /** The window the arm orders, limits and counts itself, when it can. */
@@ -1058,7 +1146,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       if (mapping === undefined) return Effect.succeedNone;
       return Effect.all(
         {
-          where: Predicate.resolveExists(subset.where, resolveExistsNode),
+          where: resolveWhere(subset.where),
           columns: columnsOf(union, readTableOf(mapping)),
         },
         { concurrency: 1 }
@@ -1102,17 +1190,18 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const columns = projection(union, arm, width);
     return Option.match(arm.window, {
       onNone: () => {
-        const compiled = Sql.compileWhere(arm.where, numberedFrom(offset), {
-          kinds: arm.mapping.kinds,
-          foreignKinds,
-        });
+        const compiled = Sql.compileWhere(
+          arm.where.sql,
+          numberedFrom(offset),
+          compileOptions(arm.mapping)
+        );
         return {
           text: `SELECT ${arm.index} AS ${q("subset")}, CAST(NULL AS INTEGER) AS ${q("total")}, ${columns} FROM ${relation} WHERE ${compiled.text}`,
           params: compiled.params,
         };
       },
       onSome: (window) => {
-        const live = liveWhere(arm.mapping, arm.where, offset);
+        const live = liveWhere(arm.mapping, arm.where.sql, offset);
         const order = Sql.compileOrderBy(window, dialect, arm.mapping.kinds, alias);
         return {
           text: `SELECT * FROM (SELECT ${arm.index} AS ${q("subset")}, COUNT(*) OVER () AS ${q("total")}, ${columns} FROM ${relation} WHERE ${live.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${q(`${MANY_ROW_ALIAS}${arm.index}`)}`,
@@ -1175,13 +1264,13 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     Option.isSome(arm.window)
       ? windowedOf(
           arm.subset,
-          arm.where,
+          arm.where.memory,
           rows.map((row) => row.row),
           rows[0]?.total ?? 0
         )
       : countedOf(
           arm.subset,
-          arm.where,
+          arm.where.memory,
           rows.map((row) => row.row)
         );
 
@@ -1191,24 +1280,48 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // mappings' columns differ per collection. The arms' `WHERE`s are the ones
   // `evaluate` compiles, numbered on from the previous arm's binds, a window
   // `evaluate` pushes down is pushed down in its arm, and the rows are
-  // finished per subset exactly as `evaluate` finishes them. Round trips: one
-  // statement, plus one per `Exists` node (resolved first, as in `evaluate`),
+  // finished per subset exactly as `evaluate` finishes them. The arms are
+  // split across as many statements as `Dialect.maxParams` and
+  // `maxCompoundTerms` need, and an arm that alone binds more than
+  // `maxParams` runs as `evaluate` runs it. Round trips: one statement per
+  // split, plus one per `Exists` node (resolved first, as in `evaluate`),
   // plus on SQLite one column lookup per read relation the first time it is
   // read, plus `evaluate`'s statements for each windowed subset with a cursor.
   const evaluateCounted = (union: Sql.UnionRows) =>
     ((_context, subsets) =>
       Effect.gen(function* () {
         const arms = yield* Effect.forEach(subsets, manyArm(union), { concurrency: 1 });
-        const present = Arr.getSomes(arms).filter((arm) => !isSolo(arm));
-        const width = Math.max(0, ...present.map((arm) => arm.columns.length));
-        const noBinds: ReadonlyArray<unknown> = [];
-        const [params, texts] = Arr.mapAccum(present, noBinds, (bound, arm) => {
-          const statement = armStatement(union, arm, width, bound.length);
-          return [[...bound, ...statement.params], statement.text] as const;
+        const joined = Arr.getSomes(arms).filter((arm) => !isSolo(arm));
+        const width = Math.max(0, ...joined.map((arm) => arm.columns.length));
+        // An arm that alone binds more than a statement may runs in its own
+        // statements, as `evaluate` runs it.
+        const oversized = new Set(
+          joined
+            .filter((arm) => armStatement(union, arm, width, 0).params.length > maxParams)
+            .map((arm) => arm.index)
+        );
+        const present = joined.filter((arm) => !oversized.has(arm.index));
+        const statements = Arr.reduce(present, Arr.empty<ManyStatement>(), (done, arm) => {
+          const last = Arr.last(done);
+          const appended = Option.flatMap(last, (current) => {
+            const statement = armStatement(union, arm, width, current.params.length);
+            return current.texts.length < maxCompoundTerms &&
+              current.params.length + statement.params.length <= maxParams
+              ? Option.some<ManyStatement>({
+                  texts: [...current.texts, statement.text],
+                  params: [...current.params, ...statement.params],
+                })
+              : Option.none();
+          });
+          if (Option.isSome(appended)) return [...done.slice(0, -1), appended.value];
+          const statement = armStatement(union, arm, width, 0);
+          return [...done, { texts: [statement.text], params: statement.params }];
         });
-        const rows = Arr.isReadonlyArrayNonEmpty(texts)
-          ? yield* executor.query({ text: texts.join(" UNION ALL "), params })
-          : [];
+        const rows = (yield* Effect.forEach(
+          statements,
+          ({ texts, params }) => executor.query({ text: texts.join(" UNION ALL "), params }),
+          { concurrency: 1 }
+        )).flat();
         const read = yield* Effect.forEach(rows, readManyRow(union, arms), {
           concurrency: 1,
         });
@@ -1236,7 +1349,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             Option.match(arm, {
               onNone: () => Effect.succeed(NO_ROWS),
               onSome: (each) =>
-                isSolo(each)
+                isSolo(each) || oversized.has(each.index)
                   ? evaluateResolved(each.subset, each.mapping, each.where)
                   : Effect.succeed(answerOf(each, bySubset[String(each.index)] ?? [])),
             }),

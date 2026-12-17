@@ -35,7 +35,7 @@
  *     const db = yield* Cloudflare.D1.QueryDatabase(AppDatabase);
  *     return yield* Room.make({
  *       nodes,
- *       backend: Effect.map(D1Executor.make(db), (executor) => SqlBackend.make({ executor, ... })),
+ *       backend: Effect.map(D1Executor.make(db), (executor) => SqlBackend.make({ executor, dialect: Sql.d1, ... })),
  *       policy: Effect.succeed(Authorization.policy({ ... })),
  *       shards: LegationShard,
  *     });

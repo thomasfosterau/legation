@@ -120,6 +120,30 @@ export interface Dialect {
    * in memory.
    */
   readonly pushesWindow?: boolean;
+  /**
+   * The most bind parameters one statement may carry. `SqlBackend` splits a
+   * pull's `UNION ALL` into as many statements as this needs, and keeps a
+   * resolved `Exists` whose matching values would take more than a quarter of
+   * it as a subquery instead of a list of literals. Absent, a statement binds
+   * any number.
+   */
+  readonly maxParams?: number | undefined;
+  /**
+   * The most `SELECT`s one compound statement (`UNION ALL`) may join.
+   * `SqlBackend` splits a pull's statement to stay within it. Absent, any
+   * number.
+   */
+  readonly maxCompoundTerms?: number | undefined;
+}
+
+/**
+ * Where an `Exists` kept as a subquery reads its collection: the relation
+ * mapped for it and the tombstone that hides a soft-deleted row
+ * ({@link CompileOptions.relations}).
+ */
+export interface ExistsRelation {
+  readonly table: string;
+  readonly tombstone?: Predicate.Predicate | undefined;
 }
 
 /**
@@ -155,13 +179,20 @@ export interface CompileOptions {
   readonly kinds?: Kinds | undefined;
   /** Declared kinds of other collections' fields, keyed by collection, for the inner `where` of an `Exists`. */
   readonly foreignKinds?: Readonly<Record<string, Kinds>> | undefined;
+  /**
+   * The relation and tombstone of each collection an `Exists` subquery reads,
+   * keyed by collection. A collection without an entry is read from the table
+   * named after it, with no tombstone.
+   */
+  readonly relations?: Readonly<Record<string, ExistsRelation>> | undefined;
 }
 
 const quoteDouble = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`;
 
 /**
  * SQLite: `?` placeholders, `COLLATE BINARY`, booleans as `0`/`1`, a `UNION
- * ALL` arm's row as its own columns by position (`pragma_table_info`).
+ * ALL` arm's row as its own columns by position (`pragma_table_info`), and
+ * SQLite's default limits: 32,766 bind parameters and 500 compound terms.
  */
 export const sqlite: Dialect = {
   placeholder: () => "?",
@@ -170,6 +201,8 @@ export const sqlite: Dialect = {
   boolean: (value) => (value ? 1 : 0),
   greatest: (left, right) => `MAX(${left}, ${right})`,
   pushesWindow: true,
+  maxParams: 32_766,
+  maxCompoundTerms: 500,
   unionRows: {
     _tag: "Columns",
     columnsOf: (relation) => ({
@@ -192,7 +225,14 @@ export const postgres: Dialect = {
   serializable: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
   pushesWindow: true,
   unionRows: { _tag: "Json", rowJson: (alias) => `row_to_json(${alias})::text` },
+  maxParams: 65_535,
 };
+
+/**
+ * Cloudflare D1 and Durable Object SQLite storage: {@link sqlite} with their
+ * limit of 100 bind parameters per statement.
+ */
+export const d1: Dialect = { ...sqlite, maxParams: 100 };
 
 const comparators: Record<Predicate.Comparison, string> = {
   eq: "=",
@@ -219,6 +259,7 @@ interface Compilation {
   readonly params: Params;
   readonly kinds: Option.Option<Kinds>;
   readonly foreignKinds: Option.Option<Readonly<Record<string, Kinds>>>;
+  readonly relations: Option.Option<Readonly<Record<string, ExistsRelation>>>;
 }
 
 /** The declared kind of `field` in this compilation, when it has one. */
@@ -295,7 +336,8 @@ const compileList = (node: ListNode, compilation: Compilation): string => {
  * Correlated set membership: `localField IN (SELECT foreignField FROM … WHERE …)`.
  * NULL foreign values are left out of the subquery, as `Predicate.existsValues`
  * leaves them out of an allow-set (ADR-0028 rule (b)): NULL equals nothing, so
- * it must not make `NOT (… IN …)` unknown.
+ * it must not make `NOT (… IN …)` unknown. A row whose tombstone is true is
+ * left out too, as `SqlBackend` leaves it out of a resolved allow-set.
  */
 const compileExists = (node: ExistsNode, compilation: Compilation): string => {
   // The inner `where` names the foreign collection's fields: its kinds come
@@ -304,10 +346,26 @@ const compileExists = (node: ExistsNode, compilation: Compilation): string => {
     compilation.foreignKinds,
     (foreign) => foreign[node.collection]
   );
-  const inner = compileNode(node.where, { ...compilation, kinds });
+  const foreignCompilation = { ...compilation, kinds };
+  const inner = compileNode(node.where, foreignCompilation);
+  const relation = Option.flatMapNullishOr(
+    compilation.relations,
+    (relations) => relations[node.collection]
+  );
+  const table = Option.match(relation, {
+    onNone: () => node.collection,
+    onSome: (mapped) => mapped.table,
+  });
+  const live = Option.match(
+    Option.flatMapNullishOr(relation, (mapped) => mapped.tombstone),
+    {
+      onNone: () => "",
+      onSome: (tombstone) => ` AND (${compileNode(tombstone, foreignCompilation)}) IS NOT TRUE`,
+    }
+  );
   const { quote } = compilation.dialect;
   const foreign = quote(node.foreignField);
-  return `${quote(node.localField)} IN (SELECT ${foreign} FROM ${quote(node.collection)} WHERE ${foreign} IS NOT NULL AND ${inner})`;
+  return `${operand(compilation, node.localField)} IN (SELECT ${foreign} FROM ${quote(table)} WHERE ${foreign} IS NOT NULL AND ${inner}${live})`;
 };
 
 const compileNode: (predicate: Predicate.Predicate, compilation: Compilation) => string = Match.fn(
@@ -360,6 +418,7 @@ export const compileWhere = (
     params,
     kinds: Option.fromUndefinedOr(options.kinds),
     foreignKinds: Option.fromUndefinedOr(options.foreignKinds),
+    relations: Option.fromUndefinedOr(options.relations),
   });
   return { text, params: params.values };
 };
@@ -397,6 +456,7 @@ export const compileOrderBy = (
     params: new Params(dialect),
     kinds: Option.some(kinds),
     foreignKinds: Option.none(),
+    relations: Option.none(),
   };
   const prefix = qualifier === "" ? "" : `${qualifier}.`;
   const term = ({ field, direction }: OrderTerm) =>
@@ -423,6 +483,7 @@ export const compileSelect = (
   const { text, params } = compileWhere(options.where, dialect, {
     kinds: options.kinds,
     foreignKinds: options.foreignKinds,
+    relations: options.relations,
   });
   const columns =
     options.columns === undefined
