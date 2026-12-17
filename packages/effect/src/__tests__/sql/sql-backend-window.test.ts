@@ -248,8 +248,8 @@ describe("windows pushed down", () => {
           Subset.make({ collection: "users", limit: 2, cursor: "u3" })
         );
         expect(yield* Ref.get(log)).toEqual([
-          `SELECT * FROM "users" WHERE (1 = 1 AND "id" COLLATE BINARY = ?) AND ("deleted" = ?) IS NOT TRUE`,
-          `SELECT * FROM "users" WHERE (1 = 1 AND ("id" COLLATE BINARY > ? OR "id" IS NULL)) AND ("deleted" = ?) IS NOT TRUE ORDER BY "id" COLLATE BINARY ASC NULLS LAST LIMIT 2`,
+          `SELECT "id", "name", "rank", "deleted" FROM "users" WHERE (1 = 1 AND "id" COLLATE BINARY = ?) AND ("deleted" = ?) IS NOT TRUE`,
+          `SELECT "id", "name", "rank", "deleted" FROM "users" WHERE (1 = 1 AND ("id" COLLATE BINARY > ? OR "id" IS NULL)) AND ("deleted" = ?) IS NOT TRUE ORDER BY "id" COLLATE BINARY ASC NULLS LAST LIMIT 2`,
           `SELECT COUNT(*) AS "count" FROM "users" WHERE (1 = 1) AND ("deleted" = ?) IS NOT TRUE`,
         ]);
       })

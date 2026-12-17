@@ -158,7 +158,9 @@ export interface ExistsRelation {
  * - `Json`: one column of JSON text, `rowJson(alias)` for the row aliased
  *   `alias` (PostgreSQL's `row_to_json`). JSON carries text, booleans, `NULL`
  *   and numbers that fit a double as the driver does; other column types reach
- *   the backend as JSON gives them.
+ *   the backend as JSON gives them. `columnsJson(alias, columns)`, when given,
+ *   is the same object with only the named columns (PostgreSQL's
+ *   `json_build_object`), for an arm that needs no others.
  */
 export type UnionRows =
   | {
@@ -168,6 +170,9 @@ export type UnionRows =
   | {
       readonly _tag: "Json";
       readonly rowJson: (alias: string) => string;
+      readonly columnsJson?:
+        | ((alias: string, columns: ReadonlyArray<string>) => string)
+        | undefined;
     };
 
 /** Field → literal kind, for the collation clause and typed binds. */
@@ -212,6 +217,8 @@ export const sqlite: Dialect = {
   },
 };
 
+const postgresRowJson = (alias: string): string => `row_to_json(${alias})::text`;
+
 /**
  * PostgreSQL: `$1`, `$2`, … placeholders, `COLLATE "C"`, native booleans,
  * SERIALIZABLE transactions, a `UNION ALL` arm's row as JSON (`row_to_json`).
@@ -224,7 +231,17 @@ export const postgres: Dialect = {
   greatest: (left, right) => `GREATEST(${left}, ${right})`,
   serializable: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
   pushesWindow: true,
-  unionRows: { _tag: "Json", rowJson: (alias) => `row_to_json(${alias})::text` },
+  unionRows: {
+    _tag: "Json",
+    rowJson: postgresRowJson,
+    // A function takes at most 100 arguments, so a wider row is read whole.
+    columnsJson: (alias, columns) =>
+      columns.length > 50
+        ? postgresRowJson(alias)
+        : `json_build_object(${columns
+            .map((column) => `'${column.replace(/'/g, "''")}', ${alias}.${quoteDouble(column)}`)
+            .join(", ")})::text`,
+  },
   maxParams: 65_535,
 };
 

@@ -115,6 +115,12 @@
  * problem naming the column. Integer, double and text values belong in typed
  * columns (`integer`, `double precision`, `text`) rather than in JSON. The rows read back are finished
  * by the same code as `evaluate`'s.
+ *
+ * Evaluating a subset reads only the columns the steps after the statement
+ * need (the id, the version, the `where`, `orderBy` and tombstone fields) when
+ * the mapping declares `columns` and every such field is among them; with a
+ * `versionColumn` that is a few narrow columns per row. Otherwise it reads
+ * every column, as a content hash over an undeclared row needs.
  */
 
 import * as Arr from "effect/Array";
@@ -437,6 +443,33 @@ const readColumnsOf = (mapping: TableMapping): Option.Option<ReadonlyArray<strin
   );
 
 /**
+ * The columns evaluating a subset reads: the id, the version (its column, or
+ * the declared `columns` a content hash covers), the fields of `where` (with
+ * its `Exists` nodes resolved), the `orderBy` fields and the tombstone's, which
+ * are every field the in-memory steps after the statement read. `None`, to
+ * read every column, unless the mapping declares `columns` and every one of
+ * those fields is among what `getRows` reads (`readColumnsOf`), so each is
+ * known to exist: a field missing from the projection would read as NULL.
+ */
+const evaluationColumnsOf = (
+  mapping: TableMapping,
+  where: Predicate.Predicate,
+  orderBy: Subset.Subset["orderBy"]
+): Option.Option<ReadonlyArray<string>> =>
+  Option.flatMap(readColumnsOf(mapping), (readable) => {
+    const needed = Arr.dedupe([
+      mapping.idColumn ?? "id",
+      ...(mapping.versionColumn === undefined ? (mapping.columns ?? []) : [mapping.versionColumn]),
+      ...rowFieldsOf(where),
+      ...orderBy.map((term) => term.field),
+      ...(mapping.tombstone === undefined ? [] : rowFieldsOf(mapping.tombstone)),
+    ]);
+    return needed.every((column) => readable.includes(column))
+      ? Option.some(needed)
+      : Option.none();
+  });
+
+/**
  * The encoded field names of a collection's row schema, when it is a struct:
  * the columns its rows carry. `None` for a row schema of another shape.
  */
@@ -740,7 +773,8 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     );
   };
   // A content-hash version covers the value the row carries off the server,
-  // so `evaluate` (which reads every column) and `getRows` agree on it.
+  // so `evaluate` (which reads at least the declared columns, see
+  // `evaluationColumnsOf`) and `getRows` agree on it.
   const versionFor = (collection: string, row: SqlRow): string | number => {
     const column = config.tables[collection]?.versionColumn;
     // SAFETY: a declared `versionColumn` holds the row's version, which the
@@ -1020,6 +1054,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     window: Sql.Window & { readonly limit: number }
   ): Effect.fn.Return<Option.Option<Backend.CountedEntries>, BackendError> {
     const relation = q(readTableOf(mapping));
+    const selected = Option.match(evaluationColumnsOf(mapping, where.memory, subset.orderBy), {
+      onNone: () => "*",
+      onSome: (columns) => columns.map(q).join(", "),
+    });
     // `None` when the cursor names no live matching row: its window is empty,
     // as `Subset.seekWindow`'s is.
     let keyset: Option.Option<Predicate.Predicate> = Option.some(Predicate.always);
@@ -1029,7 +1067,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         Predicate.and(where.sql, Predicate.eq(window.id, subset.cursor))
       );
       const [cursorRow] = yield* executor.query({
-        text: `SELECT * FROM ${relation} WHERE ${at.text}`,
+        text: `SELECT ${selected} FROM ${relation} WHERE ${at.text}`,
         params: at.params,
       });
       if (cursorRow === undefined) {
@@ -1048,10 +1086,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const rows = yield* Option.match(keyset, {
       onNone: () => Effect.succeed(Arr.empty<SqlRow>()),
       onSome: (after) => {
-        const selected = liveWhere(mapping, Predicate.and(where.sql, after));
+        const page = liveWhere(mapping, Predicate.and(where.sql, after));
         return executor.query({
-          text: `SELECT * FROM ${relation} WHERE ${selected.text} ORDER BY ${order} LIMIT ${window.limit}`,
-          params: selected.params,
+          text: `SELECT ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}`,
+          params: page.params,
         });
       },
     });
@@ -1081,6 +1119,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         where: where.sql,
         dialect,
         ...compileOptions(mapping),
+        ...Option.match(evaluationColumnsOf(mapping, where.memory, subset.orderBy), {
+          onNone: () => ({}),
+          onSome: (columns) => ({ columns }),
+        }),
       })
     );
     return countedOf(subset, where.memory, rows);
@@ -1130,8 +1172,14 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     readonly subset: Subset.Subset;
     readonly mapping: TableMapping;
     readonly where: Resolved;
-    /** The relation's columns, in order, for a `Columns` dialect; empty for `Json`. */
+    /**
+     * The columns the arm carries, in order, for a `Columns` dialect (the
+     * relation's, narrowed to `evaluationColumnsOf` when it has some); empty
+     * for `Json`.
+     */
     readonly columns: ReadonlyArray<string>;
+    /** The columns a `Json` arm's row carries (`evaluationColumnsOf`), or `None` for all. */
+    readonly projected: Option.Option<ReadonlyArray<string>>;
     /** The window the arm orders, limits and counts itself, when it can. */
     readonly window: Option.Option<Sql.Window & { readonly limit: number }>;
   }
@@ -1151,9 +1199,21 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         },
         { concurrency: 1 }
       ).pipe(
-        Effect.map(({ where, columns }) =>
-          Option.some({ index, subset, mapping, where, columns, window: windowOf(mapping, subset) })
-        )
+        Effect.map(({ where, columns }) => {
+          const projected = evaluationColumnsOf(mapping, where.memory, subset.orderBy);
+          return Option.some({
+            index,
+            subset,
+            mapping,
+            where,
+            columns: Option.match(projected, {
+              onNone: () => columns,
+              onSome: (needed) => columns.filter((column) => needed.includes(column)),
+            }),
+            projected,
+            window: windowOf(mapping, subset),
+          });
+        })
       );
     };
 
@@ -1167,7 +1227,16 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // columns by position (`c0`, `c1`, …) padded with NULL to `width`.
   const projection = (union: Sql.UnionRows, arm: ManyArm, width: number): string => {
     const alias = q(MANY_ROW_ALIAS);
-    if (P.isTagged(union, "Json")) return `${union.rowJson(alias)} AS ${q("row")}`;
+    if (P.isTagged(union, "Json")) {
+      const json = Option.match(arm.projected, {
+        onNone: () => union.rowJson(alias),
+        onSome: (columns) =>
+          union.columnsJson === undefined
+            ? union.rowJson(alias)
+            : union.columnsJson(alias, columns),
+      });
+      return `${json} AS ${q("row")}`;
+    }
     return Arr.makeBy(width, (position) => {
       const column = arm.columns[position];
       const value = column === undefined ? "NULL" : `${alias}.${q(column)}`;
