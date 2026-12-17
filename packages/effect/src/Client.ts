@@ -1235,8 +1235,9 @@ const build = <Graph extends Node.NodeRegistry>(
   ): Effect.Effect<Coverage.Verdict> =>
     Coverage.requestedOf(nodes.collections, plan, rowsOf).pipe(
       Effect.zipWith(entriesOf(), (requested, entries) => Coverage.verdictOf(entries, requested)),
-      Effect.catchTag(["MutatorError", "StoreError", "TransportError", "QueryError"], () =>
-        Effect.succeed<Coverage.Verdict>({ _tag: "Uncovered" })
+      Effect.catchTag(
+        ["MutatorError", "StoreError", "TransportError", "SyncRejectedError", "QueryError"],
+        () => Effect.succeed<Coverage.Verdict>({ _tag: "Uncovered" })
       )
     );
 
@@ -1704,6 +1705,12 @@ export interface MakeOptions<
    */
   readonly autoIndex?: boolean;
   /**
+   * Whether each optimistic mutate runs its handler a second time to report
+   * a handler that is not replayable (`HandlerNotReplayable`). Defaults to
+   * `"always"`; `"never"` halves handler time for an app with heavy handlers.
+   */
+  readonly checkReplayable?: "always" | "never";
+  /**
    * Start the sync loop automatically. Defaults to `true` with a
    * transport, `false` when the Client defaulted to offline. This alone
    * does not auto-push journaled mutations — see {@link MakeOptions.syncLoop}.
@@ -1798,7 +1805,10 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     mutators,
     ...Defined.fields({ queries: options.queries, syncLoop: options.syncLoop }),
     ...Defined.fields({ indexes: !R.isEmptyReadonlyRecord(indexes) ? indexes : undefined }),
-    ...Defined.fields({ autoIndex: options.autoIndex }),
+    ...Defined.fields({
+      autoIndex: options.autoIndex,
+      checkReplayable: options.checkReplayable,
+    }),
   }).pipe(
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)

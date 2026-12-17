@@ -11,7 +11,9 @@
  * (`__tests__/differential.test.ts`) proves it against a real
  * Postgres and SQLite over the generated corpus, set and per-row verdict
  * both. The `SqlBackend` still finalises order/limit/cursor locally with
- * `Subset.apply`; that is redundancy, not correction.
+ * `Subset.apply`; that is redundancy, not correction. A window it pushes
+ * down (`compileSelect`'s `window`) runs `Subset.comparator`'s order in the
+ * statement ({@link compileOrderBy}).
  *
  * Predicate → SQL:
  * - `True` → `1 = 1`
@@ -110,6 +112,38 @@ export interface Dialect {
    * evaluates its subsets one statement each. See {@link UnionRows}.
    */
   readonly unionRows?: UnionRows | undefined;
+  /**
+   * Whether the dialect takes `NULLS FIRST` / `NULLS LAST`, `IS NOT TRUE` and
+   * `COUNT(*) OVER ()`, so `SqlBackend` can run a windowed subset's order,
+   * limit and total in the statement rather than reading every matching row.
+   * Absent on a hand-written dialect, every subset is read whole and windowed
+   * in memory.
+   */
+  readonly pushesWindow?: boolean;
+  /**
+   * The most bind parameters one statement may carry. `SqlBackend` splits a
+   * pull's `UNION ALL` into as many statements as this needs, and keeps a
+   * resolved `Exists` whose matching values would take more than a quarter of
+   * it as a subquery instead of a list of literals. Absent, a statement binds
+   * any number.
+   */
+  readonly maxParams?: number | undefined;
+  /**
+   * The most `SELECT`s one compound statement (`UNION ALL`) may join.
+   * `SqlBackend` splits a pull's statement to stay within it. Absent, any
+   * number.
+   */
+  readonly maxCompoundTerms?: number | undefined;
+}
+
+/**
+ * Where an `Exists` kept as a subquery reads its collection: the relation
+ * mapped for it and the tombstone that hides a soft-deleted row
+ * ({@link CompileOptions.relations}).
+ */
+export interface ExistsRelation {
+  readonly table: string;
+  readonly tombstone?: Predicate.Predicate | undefined;
 }
 
 /**
@@ -124,7 +158,9 @@ export interface Dialect {
  * - `Json`: one column of JSON text, `rowJson(alias)` for the row aliased
  *   `alias` (PostgreSQL's `row_to_json`). JSON carries text, booleans, `NULL`
  *   and numbers that fit a double as the driver does; other column types reach
- *   the backend as JSON gives them.
+ *   the backend as JSON gives them. `columnsJson(alias, columns)`, when given,
+ *   is the same object with only the named columns (PostgreSQL's
+ *   `json_build_object`), for an arm that needs no others.
  */
 export type UnionRows =
   | {
@@ -134,6 +170,9 @@ export type UnionRows =
   | {
       readonly _tag: "Json";
       readonly rowJson: (alias: string) => string;
+      readonly columnsJson?:
+        | ((alias: string, columns: ReadonlyArray<string>) => string)
+        | undefined;
     };
 
 /** Field → literal kind, for the collation clause and typed binds. */
@@ -145,13 +184,20 @@ export interface CompileOptions {
   readonly kinds?: Kinds | undefined;
   /** Declared kinds of other collections' fields, keyed by collection, for the inner `where` of an `Exists`. */
   readonly foreignKinds?: Readonly<Record<string, Kinds>> | undefined;
+  /**
+   * The relation and tombstone of each collection an `Exists` subquery reads,
+   * keyed by collection. A collection without an entry is read from the table
+   * named after it, with no tombstone.
+   */
+  readonly relations?: Readonly<Record<string, ExistsRelation>> | undefined;
 }
 
 const quoteDouble = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`;
 
 /**
  * SQLite: `?` placeholders, `COLLATE BINARY`, booleans as `0`/`1`, a `UNION
- * ALL` arm's row as its own columns by position (`pragma_table_info`).
+ * ALL` arm's row as its own columns by position (`pragma_table_info`), and
+ * SQLite's default limits: 32,766 bind parameters and 500 compound terms.
  */
 export const sqlite: Dialect = {
   placeholder: () => "?",
@@ -159,6 +205,9 @@ export const sqlite: Dialect = {
   textCollation: "BINARY",
   boolean: (value) => (value ? 1 : 0),
   greatest: (left, right) => `MAX(${left}, ${right})`,
+  pushesWindow: true,
+  maxParams: 32_766,
+  maxCompoundTerms: 500,
   unionRows: {
     _tag: "Columns",
     columnsOf: (relation) => ({
@@ -167,6 +216,8 @@ export const sqlite: Dialect = {
     }),
   },
 };
+
+const postgresRowJson = (alias: string): string => `row_to_json(${alias})::text`;
 
 /**
  * PostgreSQL: `$1`, `$2`, … placeholders, `COLLATE "C"`, native booleans,
@@ -179,8 +230,26 @@ export const postgres: Dialect = {
   boolean: (value) => value,
   greatest: (left, right) => `GREATEST(${left}, ${right})`,
   serializable: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-  unionRows: { _tag: "Json", rowJson: (alias) => `row_to_json(${alias})::text` },
+  pushesWindow: true,
+  unionRows: {
+    _tag: "Json",
+    rowJson: postgresRowJson,
+    // A function takes at most 100 arguments, so a wider row is read whole.
+    columnsJson: (alias, columns) =>
+      columns.length > 50
+        ? postgresRowJson(alias)
+        : `json_build_object(${columns
+            .map((column) => `'${column.replace(/'/g, "''")}', ${alias}.${quoteDouble(column)}`)
+            .join(", ")})::text`,
+  },
+  maxParams: 65_535,
 };
+
+/**
+ * Cloudflare D1 and Durable Object SQLite storage: {@link sqlite} with their
+ * limit of 100 bind parameters per statement.
+ */
+export const d1: Dialect = { ...sqlite, maxParams: 100 };
 
 const comparators: Record<Predicate.Comparison, string> = {
   eq: "=",
@@ -207,6 +276,7 @@ interface Compilation {
   readonly params: Params;
   readonly kinds: Option.Option<Kinds>;
   readonly foreignKinds: Option.Option<Readonly<Record<string, Kinds>>>;
+  readonly relations: Option.Option<Readonly<Record<string, ExistsRelation>>>;
 }
 
 /** The declared kind of `field` in this compilation, when it has one. */
@@ -283,7 +353,8 @@ const compileList = (node: ListNode, compilation: Compilation): string => {
  * Correlated set membership: `localField IN (SELECT foreignField FROM … WHERE …)`.
  * NULL foreign values are left out of the subquery, as `Predicate.existsValues`
  * leaves them out of an allow-set (ADR-0028 rule (b)): NULL equals nothing, so
- * it must not make `NOT (… IN …)` unknown.
+ * it must not make `NOT (… IN …)` unknown. A row whose tombstone is true is
+ * left out too, as `SqlBackend` leaves it out of a resolved allow-set.
  */
 const compileExists = (node: ExistsNode, compilation: Compilation): string => {
   // The inner `where` names the foreign collection's fields: its kinds come
@@ -292,10 +363,26 @@ const compileExists = (node: ExistsNode, compilation: Compilation): string => {
     compilation.foreignKinds,
     (foreign) => foreign[node.collection]
   );
-  const inner = compileNode(node.where, { ...compilation, kinds });
+  const foreignCompilation = { ...compilation, kinds };
+  const inner = compileNode(node.where, foreignCompilation);
+  const relation = Option.flatMapNullishOr(
+    compilation.relations,
+    (relations) => relations[node.collection]
+  );
+  const table = Option.match(relation, {
+    onNone: () => node.collection,
+    onSome: (mapped) => mapped.table,
+  });
+  const live = Option.match(
+    Option.flatMapNullishOr(relation, (mapped) => mapped.tombstone),
+    {
+      onNone: () => "",
+      onSome: (tombstone) => ` AND (${compileNode(tombstone, foreignCompilation)}) IS NOT TRUE`,
+    }
+  );
   const { quote } = compilation.dialect;
   const foreign = quote(node.foreignField);
-  return `${quote(node.localField)} IN (SELECT ${foreign} FROM ${quote(node.collection)} WHERE ${foreign} IS NOT NULL AND ${inner})`;
+  return `${operand(compilation, node.localField)} IN (SELECT ${foreign} FROM ${quote(table)} WHERE ${foreign} IS NOT NULL AND ${inner}${live})`;
 };
 
 const compileNode: (predicate: Predicate.Predicate, compilation: Compilation) => string = Match.fn(
@@ -348,28 +435,79 @@ export const compileWhere = (
     params,
     kinds: Option.fromUndefinedOr(options.kinds),
     foreignKinds: Option.fromUndefinedOr(options.foreignKinds),
+    relations: Option.fromUndefinedOr(options.relations),
   });
   return { text, params: params.values };
 };
 
+/** One term of a window's order: a column and its direction. */
+export interface OrderTerm {
+  readonly field: string;
+  readonly direction: "asc" | "desc";
+}
+
+/** The order of a subset's window, for {@link compileOrderBy}. */
+export interface Window {
+  readonly orderBy: ReadonlyArray<OrderTerm>;
+  /** The id column, the order's last term (ascending), as `Subset.comparator` breaks ties. */
+  readonly id: string;
+}
+
 /**
- * Compile a `SELECT * FROM <table> WHERE <predicate>` for a subset. The
- * `WHERE` is exact (see the module doc). Order, limit and cursor are not
- * pushed down: this statement may later grow an `ORDER BY … LIMIT` for
- * backends that want it, but today the backend's `Subset.apply` finalises
- * them locally, so this stays a single, safe statement.
+ * The `ORDER BY` list of a window in `Subset.comparator`'s order: each term
+ * `NULLS LAST` ascending and `NULLS FIRST` descending, then the id column
+ * ascending. A column declared `text` (the id among them) takes the
+ * code-point collation, so the order is the comparator's only where every
+ * term's kind is declared; `SqlBackend` pushes a window down only then.
+ * `kinds` are the columns' declared kinds; `qualifier`, when given,
+ * prefixes each column (an alias).
+ */
+export const compileOrderBy = (
+  window: Window,
+  dialect: Dialect = sqlite,
+  kinds: Kinds = {},
+  qualifier = ""
+): string => {
+  const compilation: Compilation = {
+    dialect,
+    params: new Params(dialect),
+    kinds: Option.some(kinds),
+    foreignKinds: Option.none(),
+    relations: Option.none(),
+  };
+  const prefix = qualifier === "" ? "" : `${qualifier}.`;
+  const term = ({ field, direction }: OrderTerm) =>
+    `${prefix}${operand(compilation, field)} ${direction === "asc" ? "ASC NULLS LAST" : "DESC NULLS FIRST"}`;
+  return [...window.orderBy, { field: window.id, direction: "asc" as const }].map(term).join(", ");
+};
+
+/**
+ * Compile a `SELECT <columns> FROM <table> WHERE <predicate>` for a subset:
+ * every column (`*`) unless `columns` names them. The `WHERE` is exact (see
+ * the module doc). Order, limit and cursor are not part of it: `SqlBackend`
+ * adds a pushed-down window's `ORDER BY` ({@link compileOrderBy}) and
+ * `LIMIT` itself, beside its tombstone test.
  */
 export const compileSelect = (
   options: {
     readonly table: string;
     readonly where: Predicate.Predicate;
     readonly dialect?: Dialect;
+    readonly columns?: ReadonlyArray<string>;
   } & CompileOptions
 ): SqlFragment => {
   const dialect = options.dialect ?? sqlite;
   const { text, params } = compileWhere(options.where, dialect, {
     kinds: options.kinds,
     foreignKinds: options.foreignKinds,
+    relations: options.relations,
   });
-  return { text: `SELECT * FROM ${dialect.quote(options.table)} WHERE ${text}`, params };
+  const columns =
+    options.columns === undefined
+      ? "*"
+      : options.columns.map((column) => dialect.quote(column)).join(", ");
+  return {
+    text: `SELECT ${columns} FROM ${dialect.quote(options.table)} WHERE ${text}`,
+    params,
+  };
 };

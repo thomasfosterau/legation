@@ -91,13 +91,10 @@ class NotFound extends ApiError.make<NotFound>()("NotFound", {
 /**
  * A 422 whose error objects point at the failed operation (`source.pointer`),
  * as the extension recommends. `ApiError.make` has no `source` member, so the
- * error is declared structurally: any `{ wire, status }` is an `ErrorClass`.
+ * error is the error document schema itself, with its status.
  */
-const OperationRejected = {
-  status: 422,
-  wire: Document.ErrorDocument().pipe(HttpApiSchema.status(422)),
-};
-type Rejection = (typeof OperationRejected.wire)["Type"];
+const OperationRejected = Document.ErrorDocument().pipe(HttpApiSchema.status(422));
+type Rejection = (typeof OperationRejected)["Type"];
 const rejection = (index: number, detail: string): Rejection => ({
   errors: [
     {
@@ -147,7 +144,7 @@ const api = HttpApi.make("contract")
     Group.make(
       "operations",
       Endpoint.operations([Row, EvalRow], {
-        errors: [OperationRejected],
+        error: OperationRejected,
         payload: ClientIdRequest,
       })
     )

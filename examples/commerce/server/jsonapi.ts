@@ -86,9 +86,8 @@ export {
 /**
  * One operation's failure inside an atomic batch — the in-handler form. The
  * extension wants the error document to name the failing operation through
- * `source.pointer`; `ApiError.make` carries custom fields under `meta`, not
- * `source`, so the wire shape is declared structurally in `src/lib/api.ts`
- * (any `{ status, wire }` is an `ErrorClass`, one per status) and this class
+ * `source.pointer`; its wire shape is declared as a schema in
+ * `src/lib/api.ts` (one per status) and this class
  * is what the batch logic fails with. `detail` doubles as the rejection reason a pushing
  * `JsonApiBackend` records, so it mirrors the sync mutators' reasons.
  */
@@ -99,7 +98,7 @@ class OperationFailed extends Data.TaggedError("OperationFailed")<{
   readonly detail: string;
 }> {}
 
-type OperationFailureDocument = (typeof OperationRejected.wire)["Type"];
+type OperationFailureDocument = (typeof OperationRejected)["Type"];
 
 const failureDocument = (failure: OperationFailed): OperationFailureDocument => ({
   errors: [

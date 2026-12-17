@@ -1,5 +1,48 @@
 # @thomasfosterau/legation-jsonapi
 
+## 0.12.0
+
+### Patch Changes
+
+- Updated dependencies [4662aac]
+  - @thomasfosterau/legation@0.12.0
+
+## 0.11.0
+
+### Minor Changes
+
+- 74ab080: A cursor window whose cursor names no live matching row (deleted, no longer matching, or never existing) is now empty on `MemoryBackend` and `SqlBackend`, pushed down or not, instead of restarting at the first page; its total is unchanged. The REST `list` handler therefore answers a stale or bogus `page[after]` with an empty page. New `Subset.seekWindow` / `Subset.seekCounted` give this rule over a whole relation; `Subset.window` keeps skipping an absent cursor row, as rows held for a cursor window (the client's, `JsonApiBackend`'s) never include it.
+
+### Patch Changes
+
+- 2f522f8: New `SyncServer.readSubsetsCounted` (on `./internal`): `readSubsets` with the request's total beside its rows, from one pass through the filterable check, `onRead` middleware and auth filters, and, on a backend with `evaluateCounted`, one evaluation. The REST `list` handler uses it for its root read, so `meta.total` costs no second authorisation or evaluation; the total is the same.
+- 74ab080: A single-resource document's `links.self` is the resource's own URL (`/products/p-2?include=variants`), as JSON:API 1.1 defines it, not the collection read it compiles to. `DocumentWriter.Input` takes the addressed `id`; the REST `get` handler and `ReplicaDocuments` pass it.
+- Updated dependencies [2f522f8]
+- Updated dependencies [74ab080]
+- Updated dependencies [74ab080]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [74ab080]
+  - @thomasfosterau/legation@0.11.0
+
+## 0.10.0
+
+### Minor Changes
+
+- 95878d7: Derived REST lists are paged by default, and `JsonApiBackend` refuses row ids that are not one URL path segment.
+
+  - **`RestHandlers` `list` pages every request** (`JsonApiQuery.defaultPageSize`: 50 rows when the request names no `page[limit]`, a 400 on `page[limit]` past 500), with `links.next` on a full page. `links.self` stays the request as asked. Set `pageSize` on `RestHandlers.make` or per endpoint (`rest.list(Product, { pageSize })`) to change it; `pageSize: "unbounded"` restores the old behaviour. **Migration:** a client that relied on one request returning a whole collection follows `links.next`, or the server opts out. `JsonApiFacade.fetchHandler` takes the same `pageSize` (same default), so a replica-served list pages as the server's does: give it the server's setting.
+  - **`JsonApiBackend` builds upstream URLs from one encoded path segment per id**: an empty id or a dot segment (`.`, `..`), which URL resolution would turn into another path, is never sent. `getRows` treats such an id as absent; a write to one fails the push with a `BackendError`. A route's `:id` (or its only parameter) takes the id; a route with any other parameter fails rather than being filled with it.
+
+### Patch Changes
+
+- Updated dependencies [61c666d]
+- Updated dependencies [c48962d]
+- Updated dependencies [95878d7]
+  - @thomasfosterau/legation@0.10.0
+
 ## 0.9.0
 
 ### Minor Changes

@@ -38,7 +38,7 @@ import {
   type SyncFailure as SyncFailureType,
 } from "./ClientEngine.js";
 import { ClientStore } from "./ClientStore.js";
-import { MutatorError, StoreError, TransportError } from "./Errors.js";
+import { MutatorError, StoreError, SyncRejectedError, TransportError } from "./Errors.js";
 import * as HostRequest from "./HostRequest.js";
 import * as Protocol from "./Protocol.js";
 import * as Subset from "./Subset.js";
@@ -158,7 +158,7 @@ export type EngineEvent = typeof EngineEvent.Type;
 /** Wire codec for one `ClientEngine.SyncFailure`: its operation and its tagged error. */
 export const SyncFailure: Schema.Codec<SyncFailureType, unknown> = Schema.Struct({
   operation: Schema.Literals(["push", "pull", "pokes"]),
-  error: Schema.Union([TransportError, StoreError, MutatorError]),
+  error: Schema.Union([TransportError, SyncRejectedError, StoreError, MutatorError]),
 });
 
 /** The type {@link SyncFailure} decodes to: `ClientEngine.SyncFailure`. */

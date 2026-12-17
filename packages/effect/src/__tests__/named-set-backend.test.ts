@@ -119,7 +119,8 @@ describe("Authorization.namedSet", () => {
       const error = yield* Effect.flip(followingOver(failing).resolve(viewer("alice")));
       expect(error).toBeInstanceOf(AuthorizationError);
       expect(error.collection).toBe("follows");
-      expect(error.message).toContain("connection reset");
+      expect(error.message).not.toContain("connection reset");
+      expect(error.cause).toBeInstanceOf(BackendError);
       // Bound for a request, a failed resolution narrows: it binds nothing.
       const bound = yield* Authorization.resolveSet(
         viewer("alice"),

@@ -282,7 +282,11 @@ const byHeader: IdentitySeam = {
   },
 };
 
-const makeWorld = (policy: Authorization.AuthPolicy = fullPolicy, seam: IdentitySeam = byHeader) =>
+const makeWorld = (
+  policy: Authorization.AuthPolicy = fullPolicy,
+  seam: IdentitySeam = byHeader,
+  pageSize: JsonApiQuery.PageSize | "unbounded" = "unbounded"
+) =>
   Effect.gen(function* () {
     const memory = yield* MemoryBackend.make({
       "seed/put": (args, writer) => {
@@ -319,6 +323,7 @@ const makeWorld = (policy: Authorization.AuthPolicy = fullPolicy, seam: Identity
       policy,
       ...seam,
       prefix: "/api",
+      pageSize,
     });
     const groups = Layer.mergeAll(
       HttpApiBuilder.group(api, "products", (handlers) =>
@@ -538,14 +543,15 @@ describe("RestHandlers over the read path", () => {
       Effect.gen(function* () {
         const { getDocument, calls } = yield* makeWorld(narrowPolicy);
         // `sellers` has a `contracts` edge and the policy knows no `contracts`:
-        // the resource declares no relationships, so one phase and a 200.
+        // the resource declares no relationships, so one phase and a 200,
+        // whose rows and `meta.total` come from one counted evaluation.
         const before = calls();
         const listed = yield* getDocument("/api/sellers");
         expect(listed.status).toBe(200);
         expect(listed.body.data).toEqual([
           { type: "sellers", id: "s-1", attributes: { name: "Acme" } },
         ]);
-        expect(calls() - before).toBe(2);
+        expect(calls() - before).toBe(1);
         // `products` links to `categories` by key alone; the policy's silence
         // on `categories` costs nothing until a request names it.
         const linked = yield* getDocument("/api/products");
@@ -564,11 +570,12 @@ describe("RestHandlers over the read path", () => {
         const { getDocument, calls } = yield* makeWorld(narrowPolicy);
         // Phase 2 is one batch: the declared `variants` and `reviews` linkage
         // subsets first, then the requested `categories`. The last is denied,
-        // so the phase evaluates nothing — only phase 1's two calls happen.
+        // so the phase evaluates nothing — only phase 1's one counted call
+        // (rows and total together) happens.
         const before = calls();
         const { status } = yield* getDocument("/api/products?include=category");
         expect(status).toBe(403);
-        expect(calls() - before).toBe(2);
+        expect(calls() - before).toBe(1);
       })
     )
   );
@@ -620,6 +627,26 @@ describe("RestHandlers over the read path", () => {
       )
   );
 
+  it.effect("pages a list that names no page[limit] and refuses one past the maximum", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { getDocument } = yield* makeWorld(fullPolicy, byHeader, { default: 2, max: 3 });
+        const first = yield* getDocument("/api/products?sort=name");
+        expect(ids(many(first.body))).toEqual(["p-3", "p-1"]);
+        expect(first.body.links).toEqual({
+          self: "/api/products?sort=name",
+          next: "/api/products?sort=name&page[limit]=2&page[after]=p-1",
+        });
+        expect(first.body.meta).toEqual({ total: 3 });
+        const most = yield* getDocument("/api/products?sort=name&page[limit]=3");
+        expect(ids(many(most.body))).toEqual(["p-3", "p-1", "p-2"]);
+        const { status, body } = yield* getDocument("/api/products?page[limit]=4");
+        expect(status).toBe(400);
+        expect(firstError(body).source).toEqual({ parameter: "page[limit]" });
+      })
+    )
+  );
+
   it.effect("rejects page[offset] and page[after] together", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -638,11 +665,11 @@ describe("RestHandlers over the read path", () => {
         Effect.gen(function* () {
           const { getDocument } = yield* makeWorld();
           const { status, body } = yield* getDocument(
-            "/api/products?fields[products]=name&include=variants&fields[variants]="
+            "/api/products?fields[products]=name,category&include=variants&fields[variants]="
           );
           expect(status).toBe(200);
           expect(many(body).every((r) => R.keys(attributesOf(r)).join() === "name")).toBe(true);
-          // Linkage survives the projection; the rows behind it were full.
+          // A relationship is a field too: named, its linkage survives the projection.
           expect(toOne(defined(many(body)[0]), "category").id).toBe("c-audio");
           expect(included(body).every((r) => R.isEmptyReadonlyRecord(attributesOf(r)))).toBe(true);
         })
@@ -660,7 +687,7 @@ describe("RestHandlers over the read path", () => {
           expect(one(found.body).id).toBe("p-2");
           expect(ids(included(found.body))).toEqual(["v-3"]);
           expect(found.body.links).toEqual({
-            self: "/api/products?include=variants&filter[id]=p-2&page[limit]=1",
+            self: "/api/products/p-2?include=variants",
           });
           const missing = yield* getDocument("/api/products/p-9");
           expect(missing.status).toBe(404);

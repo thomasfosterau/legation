@@ -45,6 +45,7 @@
     "packages/alchemy-cloudflare/src/DurableFanoutBroker.ts",
     "packages/alchemy-cloudflare/src/EdgeInvalidation.ts",
     "packages/alchemy-cloudflare/src/FanoutShard.ts",
+    "packages/alchemy-cloudflare/src/KvStore.ts",
     "packages/alchemy-cloudflare/src/Room.ts",
     "packages/alchemy-cloudflare/src/RoomProtocol.ts",
     "packages/alchemy-cloudflare/src/RoomTransport.ts",

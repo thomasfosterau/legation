@@ -156,7 +156,8 @@ describe("named queries", () => {
       const engine = yield* makeClient(yield* withoutResolver);
       yield* engine.subscribeQuery("visibleTodos", {});
       const error = yield* engine.pull.pipe(Effect.flip);
-      expect(error._tag).toBe("TransportError");
+      expect(error._tag).toBe("SyncRejectedError");
+      expect(error).toMatchObject({ reason: "Internal" });
     }).pipe(Effect.scoped)
   );
 });

@@ -8,10 +8,11 @@
  * - an empty-journal pull, or a plain local mutation (the engine tracks
  *   a mutator's local handler directly onto the cached overlay and publishes
  *   exactly what it did), applies a `Patch` → a diffed batch (enter/update/exit);
- * - a pull that races a still-pending mutation — or any other change the
- *   overlay could have shifted in a way that isn't tracked precisely (an
- *   unknown mutator, a `Clear`) — is a `Rebuild` → a `reset` marker + fresh
- *   `enter`s;
+ * - a pull that races a still-pending mutation patches the rows the rebase
+ *   can have moved, so it is a diffed batch too;
+ * - any change the overlay could have shifted in a way that isn't tracked
+ *   precisely (an unknown mutator, a `Clear`) is a `Rebuild` → a `reset`
+ *   marker + fresh `enter`s;
  * - a dropped change (bounded hub under pressure) collapses into a `Rebuild`
  *   too, so it also resets rather than silently losing a delta.
  *
@@ -19,18 +20,11 @@
  * whole-page `MirrorUpdate`s, so its own suite checks the same three
  * semantics land correctly from page diffing alone.
  *
- * Timing rules, both load-bearing:
- * - `Effect.forkScoped` schedules a fiber but does not preempt — the forking
- *   fiber keeps running until it hits a genuine async boundary. A collector
- *   forked right before a synchronous `mutate` call may not even reach its
- *   `PubSub.subscribe` until that boundary, by which point the mutate's one
- *   and only change has already been published and lost (no replay). So
- *   every collector here is followed by one real `settle` *before* the first
- *   write it must observe — not to "wait long enough", but to hand control
- *   back to the scheduler at all.
- * - Everything after that first synchronization point polls via `eventually`
- *   rather than guessing a fixed duration, since CI's scheduling variance
- *   makes a fixed sleep an unreliable proxy for "has this propagated yet".
+ * Timing: a collector is forked with `startImmediately`, so it reaches its
+ * `PubSub.subscribe` before the next write (the hub never replays). After
+ * that, every wait polls with `eventually`, and every "nothing arrived"
+ * check waits for a later sentinel change on the same observer instead of
+ * for time.
  *
  * `LiveView` rows carry a stable `position` (fractional index), and
  * `enter`/`update`/`move` now surface it on the `RowChange` itself (since
@@ -45,6 +39,7 @@ import * as Defined from "../Defined.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -69,7 +64,7 @@ import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
 import { defined } from "./defined.js";
-import { TestFailure } from "./test-failure.js";
+import { eventually } from "./wait.js";
 import * as Json from "../internal/Json.js";
 import { idOf } from "./shapes.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
@@ -138,21 +133,6 @@ const makeClient = (handler: ServerHandler, group: string, changeHubCapacity?: n
 const todos = Subset.make({ collection: "todos" });
 const users = Subset.make({ collection: "users" });
 
-/** Real timers, independent of the test clock (matches backpressure.test.ts). */
-const sleepReal = (millis: number) =>
-  Effect.callback<void>((resume) => {
-    const timer = setTimeout(() => resume(Effect.void), millis);
-    return Effect.sync(() => clearTimeout(timer));
-  });
-
-/**
- * The mandatory yield after forking a collector: hands control back to the
- * scheduler so the forked fiber reaches its `PubSub.subscribe` before any
- * subsequent write. Not a "hope it's enough" guess — any real async boundary
- * does this — just generous for CI's scheduling variance.
- */
-const settle = sleepReal(300);
-
 /** The distinct values in a canonical (string) order, for comparing as a set. */
 const distinctIds = <A>(values: ReadonlyArray<A>) =>
   Arr.sort(Arr.dedupe(values), Order.mapInput(Order.String, String));
@@ -203,35 +183,19 @@ const stripPositions = (batch: ReadonlyArray<RowChange.RowChange<ClientEngineMod
     })
   );
 
-/** Poll until `read` passes `until`, bounded — never a fixed-duration guess. */
-const eventually = <A, E>(
-  read: Effect.Effect<A, E>,
-  until: (value: A) => boolean,
-  attemptsLeft = 400
-): Effect.Effect<A> =>
-  Effect.gen(function* () {
-    if (attemptsLeft === 0) {
-      return yield* Effect.die(new TestFailure({ message: "eventually: condition never held" }));
-    }
-    const value = yield* read.pipe(Effect.orDie);
-    if (until(value)) return value;
-    yield* sleepReal(5);
-    return yield* eventually(read, until, attemptsLeft - 1);
-  });
-
-/** Fork a collector and settle once, so its subscription is guaranteed live. */
+/** Fork a collector that is subscribed by the time this returns. */
 const collect = <A, E>(stream: Stream.Stream<A, E>) =>
   Effect.gen(function* () {
     const batches = yield* Ref.make<Array<A>>([]);
     yield* Effect.forkScoped(
-      Stream.runForEach(stream, (b) => Ref.update(batches, (a) => [...a, b])).pipe(Effect.ignore)
+      Stream.runForEach(stream, (b) => Ref.update(batches, (a) => [...a, b])).pipe(Effect.ignore),
+      { startImmediately: true }
     );
-    yield* settle;
     return batches;
   });
 
 describe("ClientEngine.observeChanges", () => {
-  it.effect(
+  it.live(
     "Patch path: enter, then update, then exit",
     () =>
       Effect.gen(function* () {
@@ -276,7 +240,7 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.effect(
+  it.live(
     "includeInitial emits the current window as enters, exactly once, for a late subscriber",
     () =>
       Effect.gen(function* () {
@@ -302,7 +266,7 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.effect(
+  it.live(
     "a local mutation produces a precise Patch enter",
     () =>
       Effect.gen(function* () {
@@ -329,8 +293,8 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.effect(
-    "Rebuild path (a pull racing a pending mutation): a reset marker followed by fresh enters",
+  it.live(
+    "a pull racing a pending mutation is a patch: the pulled row enters, nothing resets",
     () =>
       Effect.gen(function* () {
         const handler = yield* makeServer();
@@ -349,28 +313,23 @@ describe("ClientEngine.observeChanges", () => {
         yield* reader.mutate("todo/set", { id: "2", title: "optimistic" });
         yield* eventually(Ref.get(batches), (seen) => seen.length === 1);
 
-        // Pulling while a mutation is still pending can't be diffed
-        // precisely (rebase could shift any row the patch or the pending
-        // mutation touches), so `applyPull` falls back to a Rebuild scoped
-        // to the union — the conservative "the overlay could have shifted
-        // any row" fallback `observeChanges` documents.
+        // Pulling while a mutation is still pending rebases the overlay, and
+        // `applyPull` patches the rows that can have moved (the pull's, and
+        // the ones the overlay wrote before and after it) instead of
+        // rebuilding: the pulled row enters, the pending one stays put.
         yield* reader.pull;
         yield* eventually(Ref.get(batches), (seen) => seen.length === 2);
 
         const seen = yield* Ref.get(batches);
-        expect(seen[1]?.[0]).toEqual({ _tag: "reset" });
-        const entered = distinctIds(
-          stripPositions(defined(seen[1]))
-            .slice(1)
-            .map((c) => (P.isTagged(c, "enter") ? c.row.id : undefined))
-        );
-        expect(entered).toEqual(["1", "2"]); // both the pulled row and the still-pending one
+        expect(stripPositions(defined(seen[1]))).toEqual([
+          { _tag: "enter", row: { id: "1", value: { id: "1", title: "from-server" } } },
+        ]);
       }),
     10000
   );
 
-  it.effect(
-    "an observer of an untouched collection sees no spurious reset under a scoped rebuild",
+  it.live(
+    "an observer of an untouched collection sees nothing when a pull races a pending mutation",
     () =>
       Effect.gen(function* () {
         const handler = yield* makeServer();
@@ -389,28 +348,27 @@ describe("ClientEngine.observeChanges", () => {
         yield* eventually(Ref.get(todoBatches), (seen) => seen.length === 1);
 
         // The writer pushes a "todos" change; the reader's pull races its own
-        // still-pending "todos" mutation — `applyPull` scopes the resulting
-        // Rebuild to exactly {"todos"} (touched ∪ the reader's own pending
-        // mutation's collections), never the unscoped fallback. "users" is
-        // outside that set, so its observer must see nothing at all — not
-        // even a `reset` — for this pull.
+        // still-pending "todos" mutation. `applyPull` patches only "todos"
+        // rows, so the "users" observer must see nothing at all for this pull.
         yield* writer.mutate("todo/set", { id: "1", title: "from-server" });
         yield* writer.push;
         yield* reader.pull;
         yield* eventually(Ref.get(todoBatches), (seen) => seen.length === 2);
 
         const todoSeen = yield* Ref.get(todoBatches);
-        expect(todoSeen[1]?.[0]).toEqual({ _tag: "reset" });
+        expect(todoSeen[1]?.[0]).toMatchObject({ _tag: "enter", row: { id: "1" } });
 
-        // Give a spurious "users" batch every chance to arrive before
-        // asserting its absence.
-        yield* settle;
-        expect(yield* Ref.get(userBatches)).toEqual([]);
+        // A later "users" write is the sentinel: a spurious batch from the
+        // pull would arrive before it.
+        yield* reader.mutate("user/set", { id: "u1", name: "sentinel" });
+        const userSeen = yield* eventually(Ref.get(userBatches), Arr.isReadonlyArrayNonEmpty);
+        expect(userSeen).toHaveLength(1);
+        expect(userSeen[0]?.[0]).toMatchObject({ _tag: "enter", row: { id: "u1" } });
       }),
     10000
   );
 
-  it.effect(
+  it.live(
     "a seq-gap collapse resets rather than losing the dropped deltas",
     () =>
       Effect.gen(function* () {
@@ -434,9 +392,9 @@ describe("ClientEngine.observeChanges", () => {
               // engine-change-hub test rather than hoping one occurs.
               if (n === 1) yield* Deferred.await(release);
             })
-          ).pipe(Effect.ignore)
+          ).pipe(Effect.ignore),
+          { startImmediately: true }
         );
-        yield* settle; // let the collector subscribe before the first mutate
 
         yield* engine.mutate("todo/set", { id: "s0", title: "t0" }); // first live batch: stalls the consumer
         yield* eventually(Ref.get(seenCount), (n) => n === 1);
@@ -455,8 +413,15 @@ describe("ClientEngine.observeChanges", () => {
         // contiguous seq and goes quiet, no gap ever revealed (matching
         // backpressure.test.ts's engine-change-hub test, which mutates once
         // more post-release for exactly this reason).
-        yield* settle;
-        yield* engine.mutate("todo/set", { id: "final", title: "final" });
+        // Keep writing until one lands after the drain and reveals the gap.
+        let final = 0;
+        yield* eventually(
+          Effect.suspend(() =>
+            engine.mutate("todo/set", { id: "final", title: `final-${final++}` })
+          ).pipe(Effect.andThen(Ref.get(batches))),
+          (seen) => seen.some((batch) => RowChange.$is("reset")(batch[0])),
+          { every: Duration.millis(20) }
+        );
 
         // A gap forces a reset; keep polling until the folded state matches
         // the engine's own query (more batches may still be draining).
@@ -493,7 +458,7 @@ const makeEngine = (handler: ServerHandler) =>
   });
 
 describe("Mirror.observeChanges", () => {
-  it.effect(
+  it.live(
     "diffs consecutive whole-page mirror updates into enter/update/exit",
     () =>
       Effect.gen(function* () {
@@ -505,7 +470,6 @@ describe("Mirror.observeChanges", () => {
 
         const batches = yield* collect(mirror.observeChanges(todos));
         yield* mirror.subscribe(todos);
-        yield* settle; // let the host register the mirror's subscription
 
         yield* mirror.mutate("todo/set", { id: "1", title: "first" });
         yield* eventually(
@@ -530,7 +494,7 @@ describe("Mirror.observeChanges", () => {
     10000
   );
 
-  it.effect(
+  it.live(
     "includeInitial emits current rows as enters for a late subscriber",
     () =>
       Effect.gen(function* () {
@@ -603,7 +567,7 @@ const sortedIdValue = (state: MutableHashMap.MutableHashMap<string, unknown>) =>
   [...state].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 describe("ClientEngine.observeChanges — randomized property through the real engine", () => {
-  it.effect(
+  it.live(
     "folding the real observeChanges stream matches engine.query at every step",
     () =>
       Effect.gen(function* () {
@@ -627,9 +591,9 @@ describe("ClientEngine.observeChanges — randomized property through the real e
                 yield* Effect.forkScoped(
                   Stream.runForEach(engine.observeChanges(todos), (batch) =>
                     Ref.update(batches, (a) => [...a, batch])
-                  ).pipe(Effect.ignore)
+                  ).pipe(Effect.ignore),
+                  { startImmediately: true }
                 );
-                yield* settle;
 
                 const rand = mulberry32(seed);
                 const pick = <A>(xs: ReadonlyArray<A>): A =>

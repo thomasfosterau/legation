@@ -463,5 +463,14 @@ describe("DocumentWriter.data", () => {
       included: [],
       links: { self: "/products?include=variants&filter[id]=p-1&page[limit]=1" },
     });
+    // Given the id the request addressed, `self` is that resource's own URL.
+    const addressed = DocumentWriter.data({
+      nodes,
+      read,
+      rows: [row(desk, { variants: [v1] })],
+      id: "p/1",
+      prefix: "/api",
+    });
+    expect(addressed.links).toEqual({ self: "/api/products/p%2F1?include=variants" });
   });
 });

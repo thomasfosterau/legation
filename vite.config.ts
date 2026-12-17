@@ -108,6 +108,9 @@ const alias = {
   "@thomasfosterau/legation-alchemy-cloudflare/EdgeInvalidation": source(
     "packages/alchemy-cloudflare/src/EdgeInvalidation.ts"
   ),
+  "@thomasfosterau/legation-alchemy-cloudflare/KvStore": source(
+    "packages/alchemy-cloudflare/src/KvStore.ts"
+  ),
   "@thomasfosterau/legation-alchemy-cloudflare/FanoutShard": source(
     "packages/alchemy-cloudflare/src/FanoutShard.ts"
   ),
@@ -919,14 +922,14 @@ export default defineConfig({
       reportsDirectory: "./coverage",
       include: ["packages/*/src/**/*.ts"],
       exclude: ["packages/*/src/**/__tests__/**", "packages/*/dist/**"],
-      // Temporarily lowered during the v2 rebuild (ADRs 0007-0010) while
-      // skeleton modules await their phase-2/3 implementations; restore to
-      // 85/70/80/85 as coverage recovers.
+      // A point or two under the measured totals (about 94/88/91/95), so a
+      // suite that stops running fails the gate while deleting well-covered
+      // code still passes.
       thresholds: {
-        statements: 70,
-        branches: 55,
-        functions: 65,
-        lines: 70,
+        statements: 93,
+        branches: 86,
+        functions: 90,
+        lines: 94,
       },
     },
   },

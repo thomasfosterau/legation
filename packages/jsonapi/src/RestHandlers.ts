@@ -24,6 +24,12 @@
  * text order, NULLs last, the id tie-break, `page[after]` as the cursor —
  * the REST tier inherits them by construction.
  *
+ * **A `list` is always paged** unless its options say otherwise
+ * (`JsonApiQuery.PageSize`): a request naming no `page[limit]` is answered with the
+ * default page (and `links.next` when it is full), and one naming more than
+ * the maximum is a 400 on `page[limit]`, so no request makes the backend read
+ * and serialise a whole collection.
+ *
  * **Linkage follows the resource's declaration** ({@link Linkage}, shared
  * with the replica-side writer): beside the URL's includes, the rows of
  * every `Relationship.many` the endpoint's resource declares are resolved —
@@ -53,6 +59,7 @@
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -97,6 +104,19 @@ export interface BaseOptions {
   readonly middleware?: Authorization.SyncMiddleware;
   /** The api's mount path, prepended to every link (`/jsonapi`); default `""`. */
   readonly prefix?: string;
+  /**
+   * The page size every `list` enforces, unless the `list` names its own;
+   * default `JsonApiQuery.defaultPageSize`. `"unbounded"` takes no default and no
+   * maximum: a request without `page[limit]` gets every row its auth filter
+   * admits, as before pages were enforced.
+   */
+  readonly pageSize?: JsonApiQuery.PageSize | "unbounded";
+}
+
+/** Options of a derived `list`. */
+export interface ListOptions {
+  /** This endpoint's page size, overriding the handlers' {@link BaseOptions.pageSize}. */
+  readonly pageSize?: JsonApiQuery.PageSize | "unbounded";
 }
 
 /**
@@ -185,7 +205,8 @@ export interface RestHandlers {
    * (an attribute the node calls an edge) fails there, not silently.
    */
   readonly list: <R extends Resource.Any>(
-    resource: R
+    resource: R,
+    options?: ListOptions
   ) => (
     input: ListInput
   ) => Effect.Effect<CollectionDocumentOf<R> | HttpServerResponse.HttpServerResponse>;
@@ -355,6 +376,38 @@ export const make = (options: Options): RestHandlers => {
       read
     );
 
+  // `run` with the root's total: the first fetch `Related.queryVia` makes is
+  // the root subset alone, so it goes through `readSubsetsCounted` and its
+  // total is the one the rows came with (one auth pass, one statement).
+  const runCounted = Effect.fnUntraced(function* (
+    context: Backend.SyncContext,
+    node: Node.AnyNode,
+    plan: Linkage.Plan,
+    read: Query.Read
+  ): Effect.fn.Return<
+    { readonly resolved: Linkage.Resolved; readonly total: number },
+    AuthorizationError | BackendError
+  > {
+    const total = yield* Ref.make(Option.none<number>());
+    const resolved = yield* Linkage.resolve(
+      (subsets: ReadonlyArray<Subset.Subset>) =>
+        Effect.flatMap(Ref.get(total), (counted) => {
+          const request = { clientGroupId: context.clientGroupId, subsets };
+          return Option.isSome(counted)
+            ? SyncServer.readSubsets(deps, context, request)
+            : SyncServer.readSubsetsCounted(deps, context, request).pipe(
+                Effect.tap((answer) => Ref.set(total, Option.some(answer.total))),
+                Effect.map((answer) => answer.rows)
+              );
+        }),
+      nodes,
+      node,
+      plan,
+      read
+    );
+    return { resolved, total: Option.getOrElse(yield* Ref.get(total), () => 0) };
+  });
+
   /** The writer's input for a read's rows (the projection and prefix only when given). */
   const input = (
     read: Query.Read,
@@ -372,29 +425,28 @@ export const make = (options: Options): RestHandlers => {
     ...Option.match(prefix, { onNone: () => ({}), onSome: (mount) => ({ prefix: mount }) }),
   });
 
-  const list = <R extends Resource.Any>(resource: R) => {
+  const list = <R extends Resource.Any>(resource: R, listOptions: ListOptions = {}) => {
     const node = nodeOf(resource);
+    const pageSize = listOptions.pageSize ?? options.pageSize ?? JsonApiQuery.defaultPageSize;
     const plan = Linkage.planOf(nodes, resource, node);
     return ({ request }: ListInput) =>
       respondToFailures<CollectionDocumentOf<R>, never>(
         Effect.gen(function* () {
           const context = yield* contextOf(request);
-          const { read, fields } = yield* JsonApiQuery.parseParams(
-            nodes,
-            node.type,
-            searchParamsOf(request)
-          );
-          const resolved = yield* run(context, node, plan, read);
+          const parsed = yield* JsonApiQuery.parseParams(nodes, node.type, searchParamsOf(request));
+          const { fields } = parsed;
+          const read = yield* JsonApiQuery.pageRead(parsed.read, pageSize);
           // `meta.total`: the read's filter counted behind the same auth
           // path as its rows, whatever the page, so it matches the total a pull
           // reports for the same subscription and the façade writes for the URL.
-          const root = yield* Query.tryPlan(nodes, read);
-          const total = yield* SyncServer.readTotal(deps, context, root.root);
+          const { resolved, total } = yield* runCounted(context, node, plan, read);
           // The endpoint's success encoder checks the document against the
           // resource at runtime; the type here is the default collection
           // document the resource declares.
           return DocumentWriter.collection({
             ...input(read, resolved, fields),
+            // The URL's identity is the request as asked, not as paged.
+            self: parsed.read,
             meta: { total },
           });
         })
@@ -418,7 +470,10 @@ export const make = (options: Options): RestHandlers => {
           if (Arr.isReadonlyArrayEmpty(resolved.rows)) return yield* Effect.fail(notFound());
           // SAFETY: as for `list`: the endpoint's success encoder checks the
           // document against the resource at runtime; `R` only types it.
-          return DocumentWriter.data(input(read, resolved, fields)) as DataDocumentOf<R>;
+          return DocumentWriter.data({
+            ...input(read, resolved, fields),
+            id: params.id,
+          }) as DataDocumentOf<R>;
         })
       );
   };

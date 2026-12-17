@@ -22,8 +22,10 @@ defaults:
     working-directory: clients/dotnet
 
 jobs:
+  # Explicit images, so a runner refresh can't change the SDK or build tools
+  # under an unchanged commit; move them by hand.
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -37,7 +39,7 @@ jobs:
       - run: dotnet test Legation.slnx
 
   winui:
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     timeout-minutes: 20
     permissions:
       contents: read

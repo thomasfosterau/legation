@@ -47,7 +47,7 @@ Without Vite, `DevtoolsServer.layer(options)` serves the same server, and
 - `port`: 4775 by default, fixed so a project can commit its MCP entry.
 - `actions`: serve `force_pull`, `force_push`, `set_offline` and `mutate`. Off by default; the page answers them only when its `Agent` was also given `actions: true`.
 - `size` and `keep`: entries kept per session (1,000) and closed sessions kept (5).
-- `timeout`: how long a page has to answer a live read, 10 seconds by default.
+- `timeout`: how long a page has to answer a live read (a `Duration.Input`), 10 seconds by default.
 
 ## Security
 

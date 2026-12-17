@@ -13,11 +13,23 @@ import * as Stream from "effect/Stream";
 import { Query as UiQuery } from "effect/ui";
 import * as Client from "./Client.js";
 import * as Defined from "./Defined.js";
-import { MutatorError, QueryError, StoreError, TransportError } from "./Errors.js";
+import {
+  MutatorError,
+  QueryError,
+  StoreError,
+  SyncRejectedError,
+  TransportError,
+} from "./Errors.js";
 import * as LegationQuery from "./Query.js";
 
-/** What a read fails with, as a Schema: the four errors of `ClientView.ClientViewError`. */
-export const ReadError = Schema.Union([MutatorError, StoreError, TransportError, QueryError]);
+/** What a read fails with, as a Schema: the errors of `ClientView.ClientViewError`. */
+export const ReadError = Schema.Union([
+  MutatorError,
+  StoreError,
+  TransportError,
+  SyncRejectedError,
+  QueryError,
+]);
 
 /** {@inheritDoc ReadError} */
 export type ReadError = typeof ReadError.Type;

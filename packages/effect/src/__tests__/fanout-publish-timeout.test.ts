@@ -1,11 +1,12 @@
 /**
  * A hung broker cannot hold the publish open. `SyncServer.handlePush`
  * runs `bus.publish` inside an uninterruptible region, so the bus bounds each broker
- * call itself: a publish that never returns is dropped at its timeout, and the lease
- * refresh that follows it still runs. Time is the TestClock, so the bound is crossed by
+ * call itself: a publish that never returns is dropped at its timeout. The lease
+ * renewal beside a publish runs off its path. Time is the TestClock, so the bound is crossed by
  * advancing virtual time, not by waiting.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -13,7 +14,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { Node } from "../index.js";
-import { FanoutBroker, FanoutBus } from "../internal.js";
+import { FanoutBroker, FanoutBus, Subset } from "../internal.js";
 import { TestFailure } from "./test-failure.js";
 import { RowId } from "../Protocol.js";
 
@@ -49,9 +50,56 @@ describe("FanoutBus broker timeouts", () => {
         yield* TestClock.adjust("2 seconds");
         const exit = yield* Fiber.await(publishing);
         expect(Exit.isSuccess(exit)).toBe(true);
-        // The lease refresh after the dropped publish ran: the initial registration
-        // at make, plus the one that follows the publish.
-        expect(yield* Ref.get(registrations)).toBe(2);
+        // The lease registered at make is under half a beat old, for the same
+        // topics, so the publish renews nothing.
+        expect(yield* Ref.get(registrations)).toBe(1);
+      }).pipe(Effect.scoped)
+  );
+
+  it.effect(
+    "a publish renews the lease off its path, once it is half a beat old or the topics move",
+    () =>
+      Effect.gen(function* () {
+        const registered = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
+        const subsets = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
+        const broker: FanoutBroker.FanoutBroker = {
+          // A slow registration: a publish that awaited it would not return.
+          register: (_room, topics) =>
+            Effect.sleep("1 second").pipe(
+              Effect.andThen(Ref.update(registered, (all) => [...all, [...topics]]))
+            ),
+          publish: () => Effect.void,
+          pokes: () => Effect.die(new TestFailure({ message: "unused" })),
+        };
+        const bus = yield* FanoutBus.make({
+          roomId: "room-a",
+          broker,
+          nodes,
+          subsets: Ref.get(subsets),
+          heartbeat: "10 seconds",
+        }).pipe(
+          Effect.forkScoped,
+          Effect.tap(() => TestClock.adjust("1 second")),
+          Effect.flatMap(Fiber.join)
+        );
+        const hint = [{ collection: "products", ids: [RowId.make("p-1")] }];
+        expect(yield* Ref.get(registered)).toHaveLength(1);
+        // Fresh and unchanged: nothing to renew.
+        yield* bus.publish(hint);
+        yield* TestClock.adjust("1 second");
+        expect(yield* Ref.get(registered)).toHaveLength(1);
+        // A new window registers beside the write, and the publish does not wait for it.
+        yield* Ref.set(subsets, [Subset.make({ collection: "products" })]);
+        const started = yield* Clock.currentTimeMillis;
+        yield* bus.publish(hint);
+        expect(yield* Clock.currentTimeMillis).toBe(started);
+        yield* TestClock.adjust("1 second");
+        expect(yield* Ref.get(registered)).toHaveLength(2);
+        // Past half a beat, the same topics renew too.
+        yield* TestClock.adjust("5 seconds");
+        yield* bus.publish(hint);
+        yield* TestClock.adjust("1 second");
+        expect(yield* Ref.get(registered)).toHaveLength(3);
       }).pipe(Effect.scoped)
   );
 

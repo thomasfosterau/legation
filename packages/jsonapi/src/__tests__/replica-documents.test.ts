@@ -152,6 +152,8 @@ const makeRest = (prefix?: string) =>
       ),
       context: () => Effect.succeed({ clientGroupId: Protocol.ClientGroupId.make("http") }),
       ...Defined.fields({ prefix }),
+      // Parity with the replica writer, which writes the read as given.
+      pageSize: "unbounded",
     });
   });
 
@@ -322,7 +324,7 @@ describe("ReplicaDocuments over the replica", () => {
             },
           },
           included: [{ type: "categories", id: "c-audio", attributes: { name: "Audio" } }],
-          links: { self: "/products?include=category&filter[id]=p-2&page[limit]=1" },
+          links: { self: "/products/p-2?include=category" },
         });
         const missing = yield* docs.fromUrl(view, "/products/p-9");
         expect(missing.data).toBeNull();

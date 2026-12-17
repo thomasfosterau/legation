@@ -120,3 +120,41 @@ updates:
       prefix: "chore"
     cooldown:
       default-days: 1
+
+  # The native .NET client's NuGet packages, in one weekly PR.
+  - package-ecosystem: "nuget"
+    directory: "/clients/dotnet"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "06:00"
+      timezone: "Australia/Melbourne"
+    assignees:
+      - thomasfosterau
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+    cooldown:
+      default-days: 1
+    groups:
+      nuget:
+        patterns:
+          - "*"
+
+  # The .NET SDK that clients/dotnet/global.json pins.
+  - package-ecosystem: "dotnet-sdk"
+    directory: "/clients/dotnet"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "06:00"
+      timezone: "Australia/Melbourne"
+    assignees:
+      - thomasfosterau
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+    cooldown:
+      default-days: 1

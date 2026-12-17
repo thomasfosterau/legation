@@ -21,7 +21,7 @@ import * as ClientStoreModule from "../ClientStore.js";
 import * as ClientView from "../ClientView.js";
 import { ClientStore } from "../ClientStore.js";
 import * as Cvr from "../Cvr.js";
-import { TransportError, VersionNotSupportedError } from "../Errors.js";
+import { TransportError } from "../Errors.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
@@ -32,6 +32,7 @@ import * as Undo from "../Undo.js";
 import {
   ClientTransport,
   makeInMemory,
+  type CallError,
   type ClientTransport as CT,
   type ServerHandler,
 } from "../Transport.js";
@@ -200,9 +201,7 @@ describe("Undo", () => {
       const online = yield* Ref.make(false);
       // A transport that fails push/pull while "offline" (like the demo + the
       // sync-loop tests). Mutations then queue in the journal.
-      const gated = <A>(
-        effect: Effect.Effect<A, TransportError | VersionNotSupportedError>
-      ): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+      const gated = <A>(effect: Effect.Effect<A, CallError>): Effect.Effect<A, CallError> =>
         Ref.get(online).pipe(
           Effect.flatMap((on) =>
             on ? effect : Effect.fail(new TransportError({ message: "offline" }))

@@ -62,6 +62,7 @@ import {
   MutatorError,
   QueryError,
   StoreError,
+  SyncRejectedError,
   TransportError,
   VersionNotSupportedError,
 } from "./Errors.js";
@@ -397,6 +398,29 @@ const pulledWith = (
   named: ReadonlyArray<NamedSubscription>
 ): string => Hash.canonicalJson({ subsets: subsets.map(Subset.hash), named });
 
+/**
+ * The subsets a pull asks for: the raw subscriptions, then the foreign rows
+ * each `exists` filter of a subscription tests (its collection where its
+ * `where` holds), so the replica can resolve the filter itself. A window
+ * already asked for is not repeated.
+ */
+const withExistsWindows = (
+  raw: ReadonlyArray<Subset.Subset>,
+  named: ReadonlyArray<Subset.Subset>
+): ReadonlyArray<Subset.Subset> => {
+  const windows = [...raw, ...named].flatMap((subset) =>
+    PredicateModule.existsNodes(subset.where).map((node) =>
+      Subset.make({ collection: node.collection, where: node.where })
+    )
+  );
+  const asked = new Set(raw.map(Subset.hash));
+  const extra = Arr.dedupeWith(
+    windows.filter((window) => !asked.has(Subset.hash(window))),
+    (a, b) => Subset.hash(a) === Subset.hash(b)
+  );
+  return Arr.isReadonlyArrayEmpty(extra) ? raw : [...raw, ...extra];
+};
+
 /** The client every mutation belongs to, or `undefined` when there are none or several. */
 const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined => {
   const clientId = mutations[0]?.clientId;
@@ -419,6 +443,12 @@ type OverlayOp =
   | { readonly _tag: "Del"; readonly collection: string; readonly id: RowId };
 
 /** Narrows an op to the patch's `Clear`, the one variant that names no row. */
+/** A row of a collection. */
+interface RowRef {
+  readonly collection: string;
+  readonly id: RowId;
+}
+
 // One key for a row of a collection, for maps over rows of several collections.
 const rowKey = (collection: string, id: RowId): string => JSON.stringify([collection, id]);
 
@@ -427,9 +457,10 @@ const isClear = (op: PatchOp | OverlayOp): op is Extract<PatchOp, { readonly _ta
 
 /**
  * A local-view change. `Patch` carries per-row deltas that drive incremental
- * `LiveView` maintenance: confirmed-row ops from a pull (only when the journal
- * was empty, so they equal the materialized-view deltas) or the ops a mutator's
- * local handler just performed on the optimistic overlay. `Rebuild` is
+ * `LiveView` maintenance: confirmed-row ops from a pull (when the journal was
+ * empty, so they equal the materialized-view deltas), the effective values of
+ * the rows a pull's rebase can have moved (when it was not), or the ops a
+ * mutator's local handler just performed on the optimistic overlay. `Rebuild` is
  * the conservative fallback when the overlay could have shifted in a way we
  * did not track precisely, so observers re-materialize; its `collections`
  * names exactly which collections the shift touched, so an observer of a
@@ -566,9 +597,10 @@ export interface SyncLoopOptions {
 /**
  * Retry/backoff policies for the sync loop's network legs. The scheduler
  * decides *when* to attempt; these `Schedule`s decide *how* an attempt
- * survives transient failure — kept orthogonal to avoid double-retry. Only
- * `TransportError` is retried; `StoreError`/`MutatorError` are not transient and
- * propagate to the failure surface immediately. Unset legs use
+ * survives transient failure — kept orthogonal to avoid double-retry. Only a
+ * `TransportError` and a `SyncRejectedError` whose `reason` is `Unavailable`
+ * are retried; any other refusal, and `StoreError`/`MutatorError`, are not
+ * transient and propagate to the failure surface immediately. Unset legs use
  * {@link defaultRetryPolicy}.
  */
 export interface RetryOptions {
@@ -613,7 +645,7 @@ export const RECENT_SYNC_FAILURES = 50;
 /** A terminal sync failure surfaced after the retry policy was exhausted. */
 export interface SyncFailure {
   readonly operation: "push" | "pull" | "pokes";
-  readonly error: TransportError | StoreError | MutatorError;
+  readonly error: TransportError | SyncRejectedError | StoreError | MutatorError;
 }
 
 /**
@@ -689,6 +721,14 @@ export interface ClientEngineOptions {
    * MutationState.DEFAULT_MAX_TERMINAL}.
    */
   readonly mutationStateRetention?: MutationState.RetentionOptions;
+  /**
+   * Whether each optimistic mutate rehearses its handler to check it is
+   * replayable, reporting a `HandlerNotReplayable` problem when it mutates its
+   * args or writes differently on a second run. `"always"` (the default) runs
+   * every handler twice per mutate; `"never"` runs it once, for an app with
+   * heavy handlers that has already checked them. The check only reports.
+   */
+  readonly checkReplayable?: "always" | "never";
 }
 
 /**
@@ -919,7 +959,10 @@ export interface ClientEngine {
    */
   readonly ensureSubset: (
     subset: Subset.Subset
-  ) => Effect.Effect<void, TransportError | StoreError | MutatorError | VersionNotSupportedError>;
+  ) => Effect.Effect<
+    void,
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
+  >;
   /**
    * Subscribe a named query (Query.ts): the server resolves it to the
    * authoritative subset it syncs; the client renders it locally with its own
@@ -927,12 +970,18 @@ export interface ClientEngine {
    */
   readonly subscribeQuery: (name: string, args: unknown) => Effect.Effect<void, QueryError>;
   readonly unsubscribeQuery: (name: string, args: unknown) => Effect.Effect<void, QueryError>;
-  /** Query a named query's local result (confirmed + overlay). */
+  /**
+   * Query a named query's local result (confirmed + overlay). An `exists`
+   * filter in its local subset is resolved against the local rows it tests,
+   * which every pull asks for beside the subscription, so the answer matches
+   * the server's once they are pulled; before then it can miss rows, never
+   * add them.
+   */
   readonly queryNamed: (
     name: string,
     args: unknown
   ) => Effect.Effect<ReadonlyArray<LocalRow>, StoreError | MutatorError | QueryError>;
-  /** Live named query: re-emits on every local change. */
+  /** Live named query: re-emits on every local change, with `exists` resolved as {@link queryNamed} does. */
   readonly observeNamed: (
     name: string,
     args: unknown
@@ -1065,7 +1114,10 @@ export interface ClientEngine {
    * `VersionNotSupportedError` when the server rejects this build's `schemaVersion` — the journal
    * is retained, and `onUpdateNeeded` fires (deduped) as a side effect.
    */
-  readonly push: Effect.Effect<void, TransportError | StoreError | VersionNotSupportedError>;
+  readonly push: Effect.Effect<
+    void,
+    TransportError | SyncRejectedError | StoreError | VersionNotSupportedError
+  >;
   /**
    * Compact the unpushed tail of the journal (pacing strategies:
    * debounce/throttle/coalesce drop a superseded entry) and **renumber the
@@ -1148,7 +1200,7 @@ export interface ClientEngine {
    */
   readonly pull: Effect.Effect<
     void,
-    TransportError | StoreError | MutatorError | VersionNotSupportedError
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
   >;
   /**
    * The pull counters, read-only: `started` numbers the pulls that have
@@ -1196,7 +1248,10 @@ export interface ClientEngine {
    */
   readonly readThrough?: (
     subsets: ReadonlyArray<Subset.Subset>
-  ) => Effect.Effect<ReadonlyArray<ReadRow>, TransportError | VersionNotSupportedError>;
+  ) => Effect.Effect<
+    ReadonlyArray<ReadRow>,
+    TransportError | SyncRejectedError | VersionNotSupportedError
+  >;
   /**
    * Run the sync loop: pull on poke; push+pull on reconnect. The loop's legs
    * are forked into the given scope and run until it closes. It never fails:
@@ -1258,9 +1313,13 @@ const infoOf = (error: VersionNotSupportedError) => ({
   message: error.message,
 });
 
-// Retry only transient (transport) failures; store/mutator errors are not
-// transient and go straight to the failure surface.
-const isTransient = P.isTagged("TransportError");
+// Retry only transient failures: carrier trouble, and a server whose backend
+// was unavailable. A refusal for any other reason, and store and mutator
+// errors, would fail the same way again, so they go straight to the failure
+// surface.
+const isTransient = (error: unknown): boolean =>
+  P.isTagged(error, "TransportError") ||
+  (error instanceof SyncRejectedError && error.reason === "Unavailable");
 
 const namedKey = (name: string, argsEncoded: unknown) =>
   `${name}:${Hash.canonicalJson(argsEncoded)}`;
@@ -1471,7 +1530,10 @@ export const make: (
   const ensurePulls = yield* Ref.make(
     HashMap.empty<
       string,
-      Deferred.Deferred<void, TransportError | StoreError | MutatorError | VersionNotSupportedError>
+      Deferred.Deferred<
+        void,
+        TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
+      >
     >()
   );
   const namedSubs = yield* Ref.make<
@@ -1710,6 +1772,18 @@ export const make: (
   // tracked-write path's own failure fallback) must use `Ref.set` directly
   // to avoid deadlocking on the non-reentrant semaphore.
   const invalidateOverlay = Semaphore.withPermit(overlayLock, Ref.set(overlayCache, Option.none()));
+  // The rows each materialized overlay's replay wrote (`rowKey`s), keyed by the
+  // overlay's map: every row whose effective value can differ from its
+  // confirmed one. A pull with pending mutations patches exactly these rows of
+  // the overlay before it and the one after it, plus its own patch's rows.
+  const overlayWrites = new WeakMap<Map<string, Map<RowId, LocalRow>>, Map<string, RowRef>>();
+  const writesOf = (view: Map<string, Map<RowId, LocalRow>>): Map<string, RowRef> => {
+    const existing = overlayWrites.get(view);
+    if (existing !== undefined) return existing;
+    const created = new Map<string, RowRef>();
+    overlayWrites.set(view, created);
+    return created;
+  };
 
   // The acknowledged-but-unpulled tail (ADR-0008). A push trims the
   // entries the backend applied from the journal, so they are never sent
@@ -1810,6 +1884,7 @@ export const make: (
           const id = Ids.rowId(raw);
           const prior = priorValue(rows, id);
           rows.set(id, { id, value });
+          writesOf(view).set(rowKey(collection, id), { collection, id });
           onPut?.(collection, id, value, prior);
         })
       ),
@@ -1819,6 +1894,7 @@ export const make: (
           const id = Ids.rowId(raw);
           const prior = priorValue(rows, id);
           rows.delete(id);
+          writesOf(view).set(rowKey(collection, id), { collection, id });
           onDel?.(collection, id, prior);
         })
       ),
@@ -2252,6 +2328,8 @@ export const make: (
     };
   };
 
+  const checksReplayable = options.checkReplayable !== "never";
+
   // Mutators already reported as not replayable, by mutator and kind, so a
   // handler that differs on every mutate reports once.
   const notReplayable = MutableHashSet.empty<string>();
@@ -2347,11 +2425,15 @@ export const make: (
     // The replay check's first run records over `view` without touching it,
     // so the real run below sees the same rows.
     const recorded: Array<OverlayOp> = [];
-    const rehearsed = yield* Effect.exit(handler(decodedArgs, recordingWriter(view, recorded)));
+    const rehearsed = checksReplayable
+      ? yield* Effect.exit(handler(decodedArgs, recordingWriter(view, recorded)))
+      : Exit.void;
     const ops: Array<PatchOp | OverlayOp> = [];
     const writes = MutableHashMap.empty<string, TrackedWrite>();
     const ran = yield* Effect.exit(handler(decodedArgs, trackedWriter(view, ops, writes)));
-    yield* checkReplayable(mutator, encodedArgs, decodedArgs, rehearsed, recorded, ran, ops);
+    if (checksReplayable) {
+      yield* checkReplayable(mutator, encodedArgs, decodedArgs, rehearsed, recorded, ran, ops);
+    }
     if (Exit.isFailure(ran)) {
       yield* Ref.set(overlayCache, Option.none());
       const touched = yield* collectionsTouchedBy(mutator, decodedArgs);
@@ -2982,6 +3064,48 @@ export const make: (
       )
     );
 
+  // The rebase of a pull that landed under pending mutations, as a patch: each
+  // row whose effective value (confirmed, then the overlay) can have moved,
+  // with its value now. Those are the pull's rows and the rows the overlay
+  // wrote before the pull and writes after it; the overlay is a replay over
+  // confirmed rows, so it leaves every other row as confirmed, which the pull
+  // did not touch. `None`, for a rebuild instead, when the overlay cannot be
+  // materialized (an unknown mutator, a handler that failed, a store error).
+  const rebasedPatch = Effect.fnUntraced(
+    function* (
+      patch: ReadonlyArray<PatchOp>,
+      before: ReadonlyMap<string, RowRef>
+    ): Effect.fn.Return<Option.Option<ViewChange>, StoreError | MutatorError> {
+      const view = yield* materialize;
+      const rows = new Map(before);
+      Arr.forEach(patch, (op) => {
+        if (!isClear(op)) rows.set(rowKey(op.collection, op.id), op);
+      });
+      for (const [key, row] of writesOf(view)) rows.set(key, row);
+      const ops = yield* Effect.forEach(
+        rows.values(),
+        ({ collection, id }) =>
+          Effect.gen(function* () {
+            const overlaid = view.get(collection);
+            const value =
+              overlaid === undefined
+                ? Option.map(
+                    Option.fromUndefinedOr(yield* store.getRow(collection, id)),
+                    (row) => row.value
+                  )
+                : Option.map(Option.fromUndefinedOr(overlaid.get(id)), (row) => row.value);
+            return Option.match(value, {
+              onNone: (): OverlayOp => ({ _tag: "Del", collection, id }),
+              onSome: (current): OverlayOp => ({ _tag: "Put", collection, id, value: current }),
+            });
+          }),
+        { concurrency: 1 }
+      );
+      return Option.some<ViewChange>({ _tag: "Patch", ops });
+    },
+    Effect.catchTag(["MutatorError", "StoreError"], () => Effect.succeedNone)
+  );
+
   // `windows` are the hashes of the subscriptions the pull sent, stored beside its cookie.
   const applyPull = Effect.fn("legation/ClientEngine.applyPull")(function* (
     response: PullResponse,
@@ -2995,12 +3119,14 @@ export const make: (
     yield* settleRejected(response);
     // With an empty journal the patch ops are exactly the materialized-view
     // deltas, so observers maintain incrementally. With a pending overlay,
-    // rebase (confirmed patch + replay of whatever mutations remain
+    // the rebase (confirmed patch + replay of whatever mutations remain
     // pending, and the vanishing of whatever just got acknowledged or
-    // rejected) could shift any row the patch or those pending-before-this-
-    // pull mutations touch — scope a Rebuild to their union rather than
-    // forcing a global one ("stays a scoped Rebuild" rebase path);
-    // a reset (`Clear`) still forces the unscoped fallback.
+    // rejected) moves only the patch's rows and the rows either overlay
+    // wrote, so observers get those rows' new effective values
+    // (`rebasedPatch`). When the overlay before the pull was not
+    // materialized, or the one after cannot be, the change is a Rebuild
+    // scoped to the patch's and the pending mutations' collections; a reset
+    // (`Clear`) still forces the unscoped fallback.
     const hasClear = response.patch.some(isClear);
     const touched = yield* pullTouchedCollections(response.patch);
     // One critical section: the overlay journal before this pull
@@ -3012,10 +3138,16 @@ export const make: (
     // not failure-atomic: a store error after `applyPatch` leaves the rows
     // written and the tail unreleased, so the view double-counts until the
     // next successful pull.
-    const journalBefore = yield* Semaphore.withPermit(
+    const section = yield* Semaphore.withPermit(
       overlayLock,
       Effect.gen(function* () {
         const before = yield* overlayJournalLocked();
+        // The rows the overlay before this pull wrote, when it is materialized:
+        // with the pull's rows and the next overlay's, every row the rebase can move.
+        const beforeWrites = Option.map(
+          yield* Ref.get(overlayCache),
+          (view) => new Map(writesOf(view))
+        );
         // With an atomic batch in the store, the release is one commit: the rows, the cookie,
         // the journal trim and the tail release, with no record. A failure before the commit point
         // leaves the store as it was; a failure reported after it may still have committed, so the
@@ -3041,7 +3173,7 @@ export const make: (
             yield* Ref.set(overlayCache, Option.none());
             yield* sampleJournalDepth;
           }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
-          return before;
+          return { before, beforeWrites };
         }
         // A failure in this scope is rolled forward here, from the same record, as the open does.
         // If that fails too, the store finishes the record on its next write or pull. It seals itself
@@ -3064,9 +3196,10 @@ export const make: (
           yield* store.setCookie(response.cookie, windows);
           yield* acknowledgeLocked(response.lastMutationIds);
         }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
-        return before;
+        return { before, beforeWrites };
       })
     );
+    const { before: journalBefore, beforeWrites } = section;
     const hadPending = Arr.isReadonlyArrayNonEmpty(journalBefore);
     let change: ViewChange;
     if (hasClear) {
@@ -3074,10 +3207,18 @@ export const make: (
     } else if (!hadPending) {
       change = { _tag: "Patch", ops: response.patch };
     } else {
-      const mutationCollections = yield* collectionsTouchedByMutations(journalBefore);
-      change = rebuildFor(
-        Option.map(mutationCollections, (scoped) => new Set([...touched.collections, ...scoped]))
-      );
+      const rebased = yield* Option.match(beforeWrites, {
+        onNone: () => Effect.succeedNone,
+        onSome: (written) => rebasedPatch(response.patch, written),
+      });
+      if (Option.isSome(rebased)) {
+        change = rebased.value;
+      } else {
+        const mutationCollections = yield* collectionsTouchedByMutations(journalBefore);
+        change = rebuildFor(
+          Option.map(mutationCollections, (scoped) => new Set([...touched.collections, ...scoped]))
+        );
+      }
     }
     // Atomic reveal: one change event after patch + ack (rebase is
     // recomputation in `materialize`).
@@ -3109,12 +3250,23 @@ export const make: (
       })
     );
 
+  // The raw subscriptions plus the foreign windows their `exists` filters and
+  // the named subscriptions' local subsets test (`withExistsWindows`).
+  const subsetsToPull = (
+    named: ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown }>
+  ): Effect.Effect<ReadonlyArray<Subset.Subset>> =>
+    Effect.gen(function* () {
+      const raw = yield* Ref.get(subscriptions);
+      const resolved = yield* Effect.forEach(named, resolveNamedSubset, { concurrency: 1 });
+      return withExistsWindows(raw, Arr.getSomes(resolved));
+    });
+
   // The body of `pullOnce`, after `PullStarted`: what it records is caused by that entry.
   const pullApplied = (number: number) =>
     Effect.gen(function* () {
       const cookie = yield* store.getCookie;
-      const subsets = yield* Ref.get(subscriptions);
       const named = yield* Ref.get(namedSubs);
+      const subsets = yield* subsetsToPull(named);
       const namedSubscriptions: ReadonlyArray<NamedSubscription> = named.map((entry) => ({
         name: entry.name,
         args: entry.argsEncoded,
@@ -3203,8 +3355,8 @@ export const make: (
       pullLock,
       Effect.gen(function* () {
         const cookie = yield* store.getCookie;
-        const subsets = yield* Ref.get(subscriptions);
         const named = yield* Ref.get(namedSubs);
+        const subsets = yield* subsetsToPull(named);
         const asked = pulledWith(
           subsets,
           named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
@@ -3372,7 +3524,7 @@ export const make: (
   // concurrent prefetches of one subset collapse to a single pull.
   type PullDeferred = Deferred.Deferred<
     void,
-    TransportError | StoreError | MutatorError | VersionNotSupportedError
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
   >;
   type PullMap = HashMap.HashMap<string, PullDeferred>;
   type PullClaim = { readonly deferred: PullDeferred; readonly owner: boolean };
@@ -3391,11 +3543,14 @@ export const make: (
   // shared deferred; everyone else just awaits it.
   const dedupedPull = Effect.fn("legation/ClientEngine.dedupedPull")(function* (
     subset: Subset.Subset
-  ): Effect.fn.Return<void, TransportError | StoreError | MutatorError | VersionNotSupportedError> {
+  ): Effect.fn.Return<
+    void,
+    TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
+  > {
     const hash = Subset.hash(subset);
     const own = yield* Deferred.make<
       void,
-      TransportError | StoreError | MutatorError | VersionNotSupportedError
+      TransportError | SyncRejectedError | StoreError | MutatorError | VersionNotSupportedError
     >();
     const { deferred, owner } = yield* claimPull(hash, own);
     if (!owner) return yield* Deferred.await(deferred);
@@ -3482,28 +3637,29 @@ export const make: (
   // does not surface its failure: the push fails with it, and the sync loop's push retry and failure
   // surface take it from there. Transient failures are retried under `pullPolicy` first. A version
   // rejection already reached `onUpdateNeeded`, and a pull that is refused is still a stopped push, so
-  // both fail the push as a TransportError. Stopping is the only safe choice: sending on over a tail
+  // both fail the push as a TransportError; a server's refusal fails it as itself. Stopping is the only safe choice: sending on over a tail
   // that no pull has released would take it past the bound.
-  const pullBetweenChunks: Effect.Effect<void, TransportError | StoreError> = pull.pipe(
-    Telemetry.withTrigger("push"),
-    Effect.retry(pullPolicy),
-    Effect.catchTags({
-      VersionNotSupportedError: (error) =>
-        Effect.fail(
-          new TransportError({
-            message: `A pull between chunks was refused: ${error.message}`,
-            cause: error,
-          })
-        ),
-      MutatorError: (error) =>
-        Effect.fail(
-          new TransportError({
-            message: `A pull between chunks failed: ${error.message}`,
-            cause: error,
-          })
-        ),
-    })
-  );
+  const pullBetweenChunks: Effect.Effect<void, TransportError | SyncRejectedError | StoreError> =
+    pull.pipe(
+      Telemetry.withTrigger("push"),
+      Effect.retry(pullPolicy),
+      Effect.catchTags({
+        VersionNotSupportedError: (error) =>
+          Effect.fail(
+            new TransportError({
+              message: `A pull between chunks was refused: ${error.message}`,
+              cause: error,
+            })
+          ),
+        MutatorError: (error) =>
+          Effect.fail(
+            new TransportError({
+              message: `A pull between chunks failed: ${error.message}`,
+              cause: error,
+            })
+          ),
+      })
+    );
 
   const runSync = Effect.fnUntraced(function* (): Effect.fn.Return<void, never, Scope.Scope> {
     // Subscribe to the push trigger here, before anything is forked.
@@ -3787,6 +3943,42 @@ export const make: (
           Stream.fromSubscription(subscription).pipe(
             Stream.mapEffect((item) => stepView(viewRef, lastSeenRef, readSubset, item))
           )
+        ).pipe(Stream.changesWith(sameResult));
+      })
+    );
+
+  // A subset whose `exists` filters are resolved against the local rows of
+  // the collections they test, as a backend resolves them against its own
+  // (`Predicate.resolveExists`). The rows a filter tests are pulled with the
+  // subscription that holds it (`withExistsWindows`), so once pulled the
+  // answer is the server's; before then it can only miss rows, never add them.
+  const resolvedSubset = (subset: Subset.Subset) =>
+    PredicateModule.resolveExists(subset.where, (node) =>
+      collectionRows(node.collection).pipe(
+        Effect.map((rows) =>
+          PredicateModule.existsValues(
+            node,
+            Arr.map(Arr.fromIterable(rows.values()), (row) => row.value)
+          )
+        )
+      )
+    ).pipe(Effect.map((where): Subset.Subset => ({ ...subset, where })));
+
+  const queryResolved = (subset: Subset.Subset) =>
+    PredicateModule.hasExists(subset.where)
+      ? Effect.flatMap(resolvedSubset(subset), query)
+      : query(subset);
+
+  // Live form of `queryResolved`: a change to any collection can move an
+  // `exists` filter's answer, so each change re-resolves and re-reads the
+  // subset rather than stepping a view over one collection.
+  const observeResolved = (subset: Subset.Subset) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(changes);
+        return Stream.concat(
+          Stream.fromEffect(queryResolved(subset)),
+          Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => queryResolved(subset)))
         ).pipe(Stream.changesWith(sameResult));
       })
     );
@@ -4241,7 +4433,7 @@ export const make: (
     unsubscribeQuery: (name, args) =>
       updateNamedSubs(name, args, (current, entry) => current.filter((e) => e.key !== entry.key)),
     query,
-    queryNamed: (name, args) => localSubsetOf(name, args).pipe(Effect.flatMap(query)),
+    queryNamed: (name, args) => localSubsetOf(name, args).pipe(Effect.flatMap(queryResolved)),
     observe: observeProjected,
     observeWindow,
     observeChanges: observeSubsetChanges,
@@ -4250,7 +4442,15 @@ export const make: (
     observeAggregate,
     observeAggregateGrouped,
     observeNamed: (name, args) =>
-      Stream.unwrap(localSubsetOf(name, args).pipe(Effect.map(observeSubset))),
+      Stream.unwrap(
+        localSubsetOf(name, args).pipe(
+          Effect.map((subset) =>
+            PredicateModule.hasExists(subset.where)
+              ? observeResolved(subset)
+              : observeSubset(subset)
+          )
+        )
+      ),
     push,
     pull,
     pullCounts,

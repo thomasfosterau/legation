@@ -30,11 +30,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Socket from "effect/socket/Socket";
-import {
-  TransportError,
-  type Transport,
-  type VersionNotSupportedError,
-} from "@thomasfosterau/legation";
+import { TransportError, type Transport } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
 import { post, requestTimeout } from "./internal/JsonPost.js";
 import { clientGroupParam, pingFrame, pokeOfFrame, pongFrame, routes } from "./RoomProtocol.js";
@@ -57,15 +53,15 @@ export interface MakeOptions {
    */
   readonly clientGroupId?: Protocol.ClientGroupId;
   /**
-   * Socket reconnect backoff cap in milliseconds, for the default
-   * {@link reconnect} schedule. Default 10_000. Ignored when `reconnect` is set.
+   * Socket reconnect backoff cap, for the default {@link reconnect} schedule.
+   * Default 10 seconds. Ignored when `reconnect` is set.
    */
-  readonly maxReconnectDelayMillis?: number;
+  readonly maxReconnectDelay?: Duration.Input;
   /**
    * When to re-dial the poke socket after it closes, fails to open or goes
    * silent. It restarts once a socket opens, and is fed the socket's
    * `SocketError`. Defaults to {@link defaultReconnect} with
-   * `maxReconnectDelayMillis`; a schedule that ends stops re-dialling, and the
+   * `maxReconnectDelay`; a schedule that ends stops re-dialling, and the
    * poke stream fails with a `TransportError`.
    */
   readonly reconnect?: Schedule.Schedule<unknown, Socket.SocketError>;
@@ -186,8 +182,7 @@ export const make = (options: MakeOptions): RoomClientTransport => {
       ? socketBase
       : `${socketBase}?${new URLSearchParams({ [clientGroupParam]: options.clientGroupId }).toString()}`;
   const reconnect =
-    options.reconnect ??
-    defaultReconnect(Duration.millis(options.maxReconnectDelayMillis ?? 10_000));
+    options.reconnect ?? defaultReconnect(options.maxReconnectDelay ?? Duration.seconds(10));
   const pingInterval = Duration.fromInputUnsafe(options.pingInterval ?? Duration.seconds(5));
   const pingTimeout = Option.fromUndefinedOr(options.pingTimeout).pipe(
     Option.map(Duration.fromInputUnsafe),
@@ -226,14 +221,15 @@ export const make = (options: MakeOptions): RoomClientTransport => {
     Effect.flatMap(statuses, ({ http }) => SubscriptionRef.set(http, next));
 
   // A success shows the room is reachable; a TransportError that it isn't. A
-  // `VersionNotSupportedError` is the room's verdict, so it leaves the status alone.
+  // refusal or a `VersionNotSupportedError` is the room's answer, so it shows the
+  // room is reachable too.
   const observed =
-    <R, A>(call: (request: R) => Effect.Effect<A, TransportError | VersionNotSupportedError>) =>
-    (request: R): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
+    <R, A>(call: (request: R) => Effect.Effect<A, Transport.CallError>) =>
+    (request: R): Effect.Effect<A, Transport.CallError> =>
       call(request).pipe(
         Effect.tap(() => setHttpStatus("connected")),
         Effect.tapError((error) =>
-          P.isTagged(error, "TransportError") ? setHttpStatus("disconnected") : Effect.void
+          setHttpStatus(P.isTagged(error, "TransportError") ? "disconnected" : "connected")
         )
       );
 

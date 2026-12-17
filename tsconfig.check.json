@@ -75,6 +75,9 @@
       "@thomasfosterau/legation-alchemy-cloudflare/EdgeInvalidation": [
         "./packages/alchemy-cloudflare/src/EdgeInvalidation.ts"
       ],
+      "@thomasfosterau/legation-alchemy-cloudflare/KvStore": [
+        "./packages/alchemy-cloudflare/src/KvStore.ts"
+      ],
       "@thomasfosterau/legation-alchemy-cloudflare/FanoutShard": [
         "./packages/alchemy-cloudflare/src/FanoutShard.ts"
       ],

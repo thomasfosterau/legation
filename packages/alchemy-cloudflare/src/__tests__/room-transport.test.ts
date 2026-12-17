@@ -9,6 +9,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -364,9 +365,9 @@ describe("RoomTransport poke socket", () => {
     })
   );
 
-  it.effect("caps the backoff at maxReconnectDelayMillis", () =>
+  it.effect("caps the backoff at maxReconnectDelay", () =>
     Effect.gen(function* () {
-      const run = yield* runPokes({ maxReconnectDelayMillis: 1500 });
+      const run = yield* runPokes({ maxReconnectDelay: Duration.millis(1500) });
       run.last().drop();
       yield* advance(1000);
       run.last().drop();

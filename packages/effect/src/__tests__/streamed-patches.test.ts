@@ -163,6 +163,67 @@ describe("streamed patches: the server", () => {
     )
   );
 
+  it.effect("sends nothing when a fanned-out pull changes no row, total or watermark", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler, cvrs } = yield* makeServer({ streamPatches: true });
+        const first = Subset.make({
+          collection: "todos",
+          orderBy: [{ field: "id", direction: "asc" }],
+          limit: 1,
+        });
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [first] });
+        const { seen: pokes } = yield* collectPokes(handler, reader);
+        const streamedOf = Effect.map(pokes, (all) => all.flatMap((poke) => poke.streamed ?? []));
+        yield* write(handler, "a", "in the window", 1);
+        yield* advanceUntil(streamedOf, (all) => all.length === 1);
+        // Past the window: no row moves, but the total does.
+        yield* write(handler, "b", "past the window", 2);
+        const [, counted] = yield* advanceUntil(streamedOf, (all) => all.length === 2);
+        expect(defined(counted).response.patch).toEqual([]);
+        expect(defined(counted).response.cookie).toBe(defined(counted).baseCookie);
+        // Past the window again, the total unchanged: nothing to send.
+        yield* write(handler, "b", "still past it", 3);
+        yield* TestClock.adjust(Duration.millis(50));
+        expect(yield* streamedOf).toHaveLength(2);
+        // The session still streams from the cookie it kept.
+        yield* write(handler, "0", "first now", 4);
+        const [, , moved] = yield* advanceUntil(streamedOf, (all) => all.length === 3);
+        expect(defined(moved).baseCookie).toBe(defined(counted).response.cookie);
+        expect(titles(defined(moved).response)).toEqual(["first now"]);
+        expect(yield* cvrs.get(defined(moved).baseCookie)).toBeDefined();
+      })
+    )
+  );
+
+  it.effect("a pull whose view is unchanged keeps its cookie and writes no CVR", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer();
+        yield* write(handler, "1", "one");
+        const first = yield* handler.handlePull({
+          clientGroupId: reader,
+          subscriptions: [allTodos],
+        });
+        const again = yield* handler.handlePull({
+          clientGroupId: reader,
+          subscriptions: [allTodos],
+          cookie: first.cookie,
+        });
+        expect(again.cookie).toBe(first.cookie);
+        expect(again.patch).toEqual([]);
+        yield* write(handler, "2", "two", 2);
+        const moved = yield* handler.handlePull({
+          clientGroupId: reader,
+          subscriptions: [allTodos],
+          cookie: again.cookie,
+        });
+        expect(moved.cookie).not.toBe(first.cookie);
+        expect(titles(moved)).toEqual(["two"]);
+      })
+    )
+  );
+
   it.effect("is off by default: the poke is contentless", () =>
     Effect.scoped(
       Effect.gen(function* () {

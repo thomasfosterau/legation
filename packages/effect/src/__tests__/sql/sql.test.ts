@@ -241,6 +241,26 @@ describe("Sql.compileWhere", () => {
     expect(Sql.compileWhere(Predicate.ne("i", "1")).params).toEqual(["1"]);
   });
 
+  it("reads an Exists subquery from its mapped relation, skipping tombstoned rows", () => {
+    const exists = Predicate.exists({
+      collection: "memberships",
+      localField: "projectId",
+      foreignField: "projectId",
+      where: Predicate.eq("userId", "alice"),
+    });
+    expect(
+      Sql.compileWhere(exists, Sql.postgres, {
+        kinds: { projectId: "text" },
+        relations: {
+          memberships: { table: "membership_rows", tombstone: Predicate.eq("deleted", true) },
+        },
+      })
+    ).toEqual({
+      text: `"projectId" COLLATE "C" IN (SELECT "projectId" FROM "membership_rows" WHERE "projectId" IS NOT NULL AND "userId" = $1 AND ("deleted" = $2) IS NOT TRUE)`,
+      params: ["alice", true],
+    });
+  });
+
   it("compiles a correlated Exists into a subquery without NULL foreign values, collating by the foreign kinds", () => {
     const exists = Predicate.exists({
       collection: "memberships",

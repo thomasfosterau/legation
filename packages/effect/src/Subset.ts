@@ -47,7 +47,11 @@ export const Subset = Schema.Struct({
   collection: Schema.String,
   where: Predicate.PredicateSchema,
   orderBy: Schema.Array(OrderBy),
-  limit: Schema.optional(Schema.Number),
+  /**
+   * The window's row count: a non-negative integer, so every backend's
+   * `slice` and the client's `LiveView` cut the same rows.
+   */
+  limit: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Opaque continuation: sync rows ordered after this cursor. */
   cursor: Schema.optional(Schema.String),
 });
@@ -260,7 +264,11 @@ export const sortFiltered = <R extends Row>(
 
 /**
  * Apply the subset's window to already-filtered, already-sorted rows: cursor
- * (rows strictly after the row whose id equals the cursor) then limit.
+ * (rows strictly after the row whose id equals the cursor) then limit. A
+ * cursor naming no row of `rows` is skipped, so the window starts at the
+ * first row: rows a client or a remote backend holds for a cursor window are
+ * the rows after the cursor, without the cursor row itself (`Coverage`). A
+ * backend holding the whole relation uses {@link seekWindow} instead.
  */
 export const window = <R extends Row>(rows: ReadonlyArray<R>, subset: Subset): ReadonlyArray<R> => {
   let result = rows;
@@ -271,6 +279,20 @@ export const window = <R extends Row>(rows: ReadonlyArray<R>, subset: Subset): R
   if (subset.limit !== undefined) result = result.slice(0, subset.limit);
   return result;
 };
+
+/**
+ * {@link window} over **every** row the subset matches, as a backend holding
+ * the whole relation reads them: a cursor naming none of them (deleted, no
+ * longer matching, never existing) gives an empty window, since its position
+ * is unknown and starting from the first row would repeat an earlier page.
+ */
+export const seekWindow = <R extends Row>(
+  rows: ReadonlyArray<R>,
+  subset: Subset
+): ReadonlyArray<R> =>
+  subset.cursor !== undefined && !rows.some((row) => row.id === subset.cursor)
+    ? []
+    : window(rows, subset);
 
 /**
  * Reference in-memory evaluation of a subset over `(id, value)` rows: filter,
@@ -291,6 +313,15 @@ export const applyCounted = <R extends Row>(rows: ReadonlyArray<R>, subset: Subs
   const windowed = window(matching, subset);
   const total = matching.length;
   return { rows: windowed, total };
+};
+
+/**
+ * {@link applyCounted} over every row of the relation, windowed by
+ * {@link seekWindow}: what a backend holding the whole relation answers.
+ */
+export const seekCounted = <R extends Row>(rows: ReadonlyArray<R>, subset: Subset) => {
+  const matching = sortFiltered(rows, subset);
+  return { rows: seekWindow(matching, subset), total: matching.length };
 };
 
 /** The subset without its window: the same `where` and `orderBy`, no `limit` or `cursor`. */

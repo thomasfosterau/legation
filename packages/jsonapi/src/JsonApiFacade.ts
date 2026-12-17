@@ -24,7 +24,11 @@
  *    whether or not the request is covered, because the server rejects it
  *    identically — except an `include` the graph does not declare, which
  *    goes to the network where the server rules on it (ADR-0029 §1), and a
- *    path the graph cannot place, likewise.
+ *    path the graph cannot place, likewise. A URL naming vocabulary the
+ *    engine's grammar has no form for (`JsonApiQuery.foreignParameter`: a
+ *    text or custom filter operator, a relationship path, a `page[…]` member
+ *    such as the Cursor Pagination profile's `page[size]`) is never parsed:
+ *    it is uncovered, so a server that declares that vocabulary rules on it.
  * 3. **Coverage.** Every read `ReplicaDocuments.toCover` names for the
  *    request — the read itself and the whole collections its declared
  *    linkage resolves from — is checked with {@link Options.coverageOf}, the
@@ -193,6 +197,14 @@ export interface Options<Id extends string, Groups extends HttpApiGroup.Constrai
    * a server mounting the api at its declared prefix writes.
    */
   readonly prefix?: string;
+  /**
+   * The page size a collection read is answered with: the one the server's
+   * `RestHandlers` `list` enforces (`JsonApiQuery.defaultPageSize` unless it
+   * names another), so a URL answered from the replica pages, and refuses a
+   * `page[limit]` past the maximum, as the server does. Default
+   * `JsonApiQuery.defaultPageSize`.
+   */
+  readonly pageSize?: JsonApiQuery.PageSize | "unbounded";
   /** Whether the network is reachable; default `navigator.onLine !== false` (reachable where there is no `navigator`). */
   readonly online?: () => boolean;
   /**
@@ -598,6 +610,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
   const base = baseOf(options.baseUrl ?? "");
   const online = options.online ?? navigatorOnline;
   const prefixOption = Option.fromUndefinedOr(options.prefix);
+  const pageSize = options.pageSize ?? JsonApiQuery.defaultPageSize;
   const totalOf = Option.fromUndefinedOr(options.totalOf);
   const pull = Option.fromUndefinedOr(options.pull);
   /** The cookie at the time of an answer; read only when a response is synthesised. */
@@ -733,7 +746,17 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     // Every route's prefix has a writer (built above); an unknown one is the server's to answer.
     if (Option.isNone(writer)) return yield* Effect.fail(forward);
     const docs = writer.value;
-    const parsed = yield* JsonApiQuery.parseRead(nodes, url).pipe(Effect.catch(rejected));
+    // Vocabulary the engine cannot express is the server's to rule on, never a local 400.
+    if (Option.isSome(JsonApiQuery.foreignParameter(url.searchParams))) return yield* uncovered;
+    const read = yield* JsonApiQuery.parseRead(nodes, url).pipe(Effect.catch(rejected));
+    // A collection read pages as the server's `list` pages it; a single row is never paged.
+    const parsed = Option.isSome(read.id)
+      ? read
+      : {
+          ...read,
+          read: yield* JsonApiQuery.pageRead(read.read, pageSize).pipe(Effect.catch(rejected)),
+          self: read.read,
+        };
     // A collection no bound resource declares: the server rules on it.
     const needed = yield* docs.toCover(parsed.read).pipe(Effect.mapError(() => forward));
     const root = yield* Query.tryPlan(nodes, parsed.read).pipe(Effect.mapError(() => forward));

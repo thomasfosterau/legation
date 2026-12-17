@@ -297,10 +297,12 @@ export const make = (options: Options): ReplicaDocuments => {
         Effect.map((resolved) => ({
           nodes,
           read: parsed.read,
+          ...(parsed.self !== undefined && { self: parsed.self }),
           rows: resolved.rows,
           linkage: resolved.linkage,
           ...Option.match(parsed.fields, { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
           ...Option.match(prefix, { onNone: () => ({}), onSome: (mount) => ({ prefix: mount }) }),
+          ...Option.match(parsed.id, { onNone: () => ({}), onSome: (id) => ({ id }) }),
         }))
       )
     );

@@ -1,5 +1,49 @@
 # @thomasfosterau/legation
 
+## 0.12.0
+
+### Minor Changes
+
+- 4662aac: A server's refusal is no longer carrier trouble. **Breaking, and a wire-format change.**
+
+  - **New `SyncRejectedError`** with a `reason`: `Unauthorized` (the `IdentityResolver` refused the credentials), `Forbidden` (an auth filter or middleware denied the request), `Invalid` (an unknown query, or a filter or sort the collection does not declare), `Unavailable` (the backend or CVR store failed) or `Internal` (misconfiguration, such as a named subscription with no `QueryResolver`). `SyncServer` fails push, pull and read with it (or `VersionNotSupportedError`) instead of a `TransportError`.
+  - **The client branches on it.** Only `Unavailable` is retried; any other refusal surfaces on `syncFailures` at once. `Transport.withFallback` and `withInferredStatus` never treat a refusal as a carrier failure, and `RoomTransport`'s `status` stays `connected` on one. `SyncRejectedError` joins `Transport.CallError` (the new alias for what a push, pull or read can fail with), `ClientEngine.SyncFailure["error"]`, `ClientView.ClientViewError`, `StreamQuery.ReadError`, `Hydration.SnapshotError`, `Server.mutate`'s error, `BackgroundSync.flush`'s error and devtools' `forcePush`. Code that matches on these unions exhaustively needs a `SyncRejectedError` case.
+  - **Typed failures are redacted on the wire.** The RPC carrier and the Cloudflare room log a refusal's message and cause on the server and send a fixed message per `reason` (`Transport.publicMessage`); a handler's `TransportError` is redacted the same way. For development, `RpcTransport.layerHandlersWith({ exposeErrorMessages: true })` and `Room.make({ exposeErrorMessages: true })` send the server's own message. `RpcTransport.layerHandlers` is `layerHandlersWith()`.
+  - **`PgExecutor` keeps SQL out of messages.** A failed statement's `BackendError` reads `query failed` / `statement failed`; the statement's text is on the current span as `db.query.text`, and the driver's `SqlError` stays its `cause`. `Authorization.namedSet` no longer appends the backend's message; the `BackendError` is the `AuthorizationError`'s new optional `cause`.
+  - **Wire, RPC carrier.** The push, pull and read error union gains `SyncRejectedError` (`{ _tag, reason, message }`); `SpecExport` lists it. Native clients that decode by tag treat it as an unknown error until they learn it.
+  - **Wire, Cloudflare room.** A refusal is answered with its reason's status (401, 403, 400, 503, 500) and `{ _tag: "SyncRejectedError", reason, error }`; a `VersionNotSupportedError` with `409` and `{ _tag: "VersionNotSupportedError", schemaVersion, error }`, so `RoomTransport` and `BindingTransport` deliver it as itself and `onUpdateNeeded` fires; a relaying handler's `TransportError` with `502`. An undecodable body is still `400 { error }`. An older client still reads `error` as a `TransportError`, as before. `RoomProtocol` exports the body (`ErrorBody`, `errorOfBody`) and statuses (`refusalStatus`, `versionNotSupportedStatus`).
+
+## 0.11.0
+
+### Minor Changes
+
+- 2f522f8: New `checkReplayable: "always" | "never"` option on `Client.make` and `ClientEngine.make`. `"always"`, the default, keeps today's behaviour: each optimistic mutate rehearses its handler and reports `HandlerNotReplayable`. `"never"` runs each handler once per mutate, for an app with heavy handlers that has already checked them.
+- 74ab080: A cursor window whose cursor names no live matching row (deleted, no longer matching, or never existing) is now empty on `MemoryBackend` and `SqlBackend`, pushed down or not, instead of restarting at the first page; its total is unchanged. The REST `list` handler therefore answers a stale or bogus `page[after]` with an empty page. New `Subset.seekWindow` / `Subset.seekCounted` give this rule over a whole relation; `Subset.window` keeps skipping an absent cursor row, as rows held for a cursor window (the client's, `JsonApiBackend`'s) never include it.
+- 74ab080: `SqlBackend` decodes a column declared `instant` to ADR-0028's fixed `Date#toISOString` text: a driver's `Date` (a PostgreSQL `timestamptz`) and `row_to_json`'s offset text both. The local re-filter and sort after the `WHERE` now agree with it, so `evaluate` no longer drops the rows a `Compare` on such a column matched, nor orders them by weekday name, and `evaluateMany` no longer compares offset text by code point. `getRows` carries the same text, so a row whose `instant` column the driver gave as a `Date` gets a new content-hash version once (one re-put per client). Sub-millisecond precision is truncated: store instants as `timestamptz(3)`.
+- 2f522f8: A push no longer waits for its fan-out publish. `SyncServer` forks the publish into the server's scope from inside the push's uninterruptible commit region, so the push answers as soon as its transaction commits, and a slow or hung broker no longer holds a Room's request open for `publishTimeout`. The publish still runs to its bound, and pokes stay best effort (ADR-0009). `FanoutBus.publish` now publishes first and then renews the room's lease off the publish's path, only when the leased topics changed or the last registration is older than half a heartbeat, instead of registering on every publish.
+
+  `FanoutShard` keeps its leases in memory, loaded from storage once per instance. A publish reads no storage, and a renewal writes storage only when the stored lease would expire within two thirds of its TTL. Breaking: `FanoutShard.leases` is now a function, `leases(storage)`, returning `{ register(roomId, ttlMillis, now), live(now) }`, in place of an object whose methods took the storage as their first argument. `live` returns room ids in key order.
+
+- 2f522f8: New `SyncServer.readSubsetsCounted` (on `./internal`): `readSubsets` with the request's total beside its rows, from one pass through the filterable check, `onRead` middleware and auth filters, and, on a backend with `evaluateCounted`, one evaluation. The REST `list` handler uses it for its root read, so `meta.total` costs no second authorisation or evaluation; the total is the same.
+- 2f522f8: A pull whose view did not change (no puts, no deletes, same scope epoch) now answers with the cookie it was given, and writes no CVR and drops none. A streamed pull that would send a kept cookie with the same watermarks, rejections and totals the session last sent no longer pokes the client; it counts in `legation_pokes_suppressed_total`. Clients see the same rows; only the cookie no longer changes on an empty pull.
+- 74ab080: Wire format: a `Subset`'s `limit` now decodes only as a non-negative integer, so a push or pull carrying `2.5`, `-1` or `NaN` is refused rather than windowed differently by the server (`slice`) and the client (`LiveView`). `Query.plan` / `planResult` / `tryPlan` refuse a read whose `first`, `offset` or an `include`'s `first` is not a non-negative integer with a `QueryError`.
+
+### Patch Changes
+
+- 2f522f8: Faster hot paths, with identical results: `Hash.contentHash` caches each object key list's sorted, quoted keys (versions are byte-identical, so stored CVRs stay valid); the PostgreSQL `evaluateMany` scanner for inexact JSON numbers is one pass and checks only number tokens that could be inexact; a push ensures each client's ledger row once per transaction rather than once per mutation; and `assemblePatch` appends ids without copying arrays. The docs of `fromCollection` and `TableMapping.versionColumn` now recommend a version column, which spares the content hash.
+
+## 0.10.0
+
+### Minor Changes
+
+- 61c666d: Add `MaintainedView` on `./internal`: a public subset's ordered, capped windows, per group, kept in a `KeyValueStore` and updated from each write's change hints instead of reloaded (ADR-0037).
+- c48962d: Add `ReadThroughCache` and `PageSizes` on `./internal`: a read-through cache of rows and collection pages over Effect's `KeyValueStore`, made race-safe by generation tokens and kept current as an `InvalidationSink`, and a ladder of page sizes that limits and offset windows snap onto so nearby reads share an entry, with `PageSizes.subscription` for the replica window that covers them. `legation-alchemy-cloudflare` adds `KvStore`, Effect's `KeyValueStore` over a Workers KV namespace, with `readThroughTtl` for the cache's expiries.
+- 95878d7: The SQL backend sends only a collection's declared columns, and pushes windows into SQL.
+
+  - **`TableMapping.columns`** lists the columns a mapping reads and sends. `SqlBackend.fromCollection` derives it from the collection's row schema, so a column the schema does not declare (a password hash, an internal flag) no longer leaves the server in `getRows` or a pull. A hand-written mapping without `columns` still reads every column: add the list to close it. The row's content-hash version is taken over the projected row, so rows of a mapping that gains `columns` get a new version once and are re-sent to every client on its next pull; nothing on the wire or in a client store changes shape.
+  - **Windows are pushed down** on SQLite and PostgreSQL (`Dialect.pushesWindow`): a read with `first` compiles to `ORDER BY … LIMIT n`, a cursor to a keyset predicate, and its total to `COUNT(*)` (`COUNT(*) OVER ()` inside `evaluateMany`), instead of reading the whole filtered table into memory. A window is pushed only when the mapping's `kinds` declare its id as `text` and every order field as `text`, `integer`, `double` or `boolean`; otherwise it is applied in memory as before. Results are unchanged (`BackendContract`).
+  - `Sql.compileSelect` takes an optional `columns` list, and `Sql.compileOrderBy` compiles a window's order with the engine's NULL ordering and id tie-break.
+
 ## 0.9.0
 
 ### Minor Changes

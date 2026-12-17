@@ -57,6 +57,7 @@ import {
   withoutTransaction,
   type Commit,
   type CountedEntries,
+  type Ledger,
   type Opened,
   type Outcome,
   type RejectedMutation,
@@ -65,6 +66,7 @@ import {
 import { BackendError, MutationRejected } from "./Errors.js";
 import type { Mutator } from "./Mutator.js";
 import * as Ids from "./internal/Ids.js";
+import * as InvalidArgs from "./InvalidArgs.js";
 import type { Mutation, MutationId, RowId } from "./Protocol.js";
 import * as Predicate from "./Predicate.js";
 import * as RejectionMemory from "./RejectionMemory.js";
@@ -125,13 +127,7 @@ export const validatedHandlers = (
       mutator.name,
       ((args, writer, context) =>
         Schema.decodeUnknownEffect(mutator.args)(args).pipe(
-          Effect.mapError(
-            (cause) =>
-              new BackendError({
-                message: `Invalid args for mutator "${mutator.name}"`,
-                cause,
-              })
-          ),
+          Effect.mapError((cause) => InvalidArgs.make(mutator.name, cause)),
           Effect.flatMap((decoded) => handle(decoded, writer, context))
         )) satisfies BackendHandler,
     ])
@@ -177,7 +173,7 @@ const countedOver = Effect.fnUntraced(function* (
     Effect.succeed(Predicate.existsValues(node, collectionValues(node.collection)))
   );
   const rows = Arr.fromIterable(s.rows.get(subset.collection)?.values() ?? []);
-  const { rows: windowed, total } = Subset.applyCounted(rows, { ...subset, where });
+  const { rows: windowed, total } = Subset.seekCounted(rows, { ...subset, where });
   return { entries: windowed.map((row) => ({ id: row.id, version: row.version })), total };
 });
 
@@ -187,6 +183,14 @@ const emptyState: MemoryState = {
   lastMutationIds: new Map(),
   rejections: new Map(),
 };
+
+// A client group's watermark and remembered rejections in one state.
+const ledgerIn = (s: MemoryState, clientGroupId: string): Ledger => ({
+  lastMutationIds: R.fromEntries(s.lastMutationIds.get(clientGroupId) ?? []),
+  rejections: [...(s.rejections.get(clientGroupId) ?? [])].flatMap(([clientId, ids]) =>
+    [...ids].map(([mutationId, reason]): RejectedMutation => ({ clientId, mutationId, reason }))
+  ),
+});
 
 /** A write a handler made: a `put` of a value, or a `del`. */
 type StagedWrite = { readonly _tag: "put"; readonly value: unknown } | { readonly _tag: "del" };
@@ -543,21 +547,11 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
     return Backend.of({
       applyMutations,
       lastMutationIds: (context) =>
-        Ref.get(state).pipe(
-          Effect.map((s) => R.fromEntries(s.lastMutationIds.get(context.clientGroupId) ?? []))
-        ),
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId).lastMutationIds)),
       rejections: (context) =>
-        Ref.get(state).pipe(
-          Effect.map((s) =>
-            [...(s.rejections.get(context.clientGroupId) ?? [])].flatMap(([clientId, ids]) =>
-              [...ids].map(([mutationId, reason]): RejectedMutation => ({
-                clientId,
-                mutationId,
-                reason,
-              }))
-            )
-          )
-        ),
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId).rejections)),
+      ledger: (context) =>
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId))),
       evaluate: (_context, subset) =>
         Ref.get(state).pipe(
           Effect.flatMap((s) => countedOver(s, subset)),

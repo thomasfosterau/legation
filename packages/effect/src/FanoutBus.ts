@@ -19,8 +19,11 @@
  */
 
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type { FanoutBroker } from "./FanoutBroker.js";
@@ -52,8 +55,7 @@ export interface MakeOptions {
   /**
    * Bound on each broker call the bus makes (a publish, a lease registration). A call that
    * exceeds it is logged and dropped, since a lost poke only delays the next pull (ADR-0009).
-   * `publish` makes two such calls in turn (the broker publish, then a lease registration), each
-   * with its own bound, so a hung broker can hold one `publish` for up to two bounds. `publish`
+   * `publish` awaits only the broker publish; the lease renewal beside it runs in the bus's scope. `publish`
    * runs inside the sync server's uninterruptible commit-and-publish region, so these bounds are
    * what keep a hung broker from holding that region open indefinitely. With Durable Objects one
    * broker publish is many shard calls under its single bound, so a multi-topic publish can be cut
@@ -62,6 +64,9 @@ export interface MakeOptions {
    */
   readonly timeout?: Duration.Input | undefined;
 }
+
+/** A topic set's identity, whatever its order. */
+const keyOf = (topics: ReadonlySet<string>): string => [...topics].toSorted().join("\u0000");
 
 /** Build the bus; the lease heartbeat runs until the scope closes. */
 export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, never, Scope.Scope> =
@@ -83,32 +88,54 @@ export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, neve
         })
       );
 
-    const registerNow = bounded(
-      "lease registration",
-      options.subsets.pipe(
-        Effect.flatMap((subsets) =>
-          options.broker.register(
-            options.roomId,
-            new Set(
-              subsets.map((subset) =>
-                FanoutTopics.topicForSubset(subset, derivable.get(subset.collection))
-              )
-            ),
-            ttl
+    const halfBeat = Duration.toMillis(Duration.fromInputUnsafe(heartbeat)) / 2;
+    const leasedTopics = options.subsets.pipe(
+      Effect.map(
+        (subsets) =>
+          new Set(
+            subsets.map((subset) =>
+              FanoutTopics.topicForSubset(subset, derivable.get(subset.collection))
+            )
           )
-        )
       )
     );
+    // The topic set last registered and when, so a publish renews only what
+    // the heartbeat has not: a new topic, or a lease older than half a beat.
+    const lastRegistered = yield* Ref.make(
+      Option.none<{ readonly key: string; readonly at: number }>()
+    );
+    const register = (topics: ReadonlySet<string>) =>
+      bounded(
+        "lease registration",
+        options.broker.register(options.roomId, topics, ttl).pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.flatMap((at) => Ref.set(lastRegistered, Option.some({ key: keyOf(topics), at })))
+        )
+      );
+    const registerNow = Effect.flatMap(leasedTopics, register);
     yield* registerNow;
     yield* Effect.forkScoped(
       Effect.forever(Effect.sleep(heartbeat).pipe(Effect.andThen(registerNow)))
     );
+    const scope = yield* Effect.scope;
+    // Freshen the lease beside a write, off the publish's path: a busy room's
+    // new windows register before the next beat, and its lease never lapses
+    // (the TTL is three beats).
+    const renew = Effect.fnUntraced(function* () {
+      const topics = yield* leasedTopics;
+      const now = yield* Clock.currentTimeMillis;
+      const last = yield* Ref.get(lastRegistered);
+      const fresh = Option.exists(
+        last,
+        (registered) => registered.key === keyOf(topics) && now - registered.at < halfBeat
+      );
+      if (!fresh) yield* Effect.forkIn(register(topics), scope);
+    });
 
     return {
       publish: (hints) => {
         const topics = FanoutTopics.topicsForHints(hints, derivable);
-        // Freshen the lease alongside the write — a busy room never expires.
-        return bounded("publish", options.broker.publish(topics)).pipe(Effect.andThen(registerNow));
+        return bounded("publish", options.broker.publish(topics)).pipe(Effect.andThen(renew()));
       },
       subscribe: Effect.map(
         options.broker.pokes(options.roomId),

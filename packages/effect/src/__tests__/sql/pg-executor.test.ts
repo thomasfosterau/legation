@@ -30,7 +30,7 @@ import { ClientGroupId, MutationId, RowId } from "../../Protocol.js";
 const databaseUrl = Env.databaseUrl;
 const context = { clientGroupId: ClientGroupId.make("g") };
 
-const DROP_TABLES = `DROP TABLE IF EXISTS pgx_projects, pgx_todos, pgx_big, pgx_levels, pgx_sync_mutations`;
+const DROP_TABLES = `DROP TABLE IF EXISTS pgx_projects, pgx_todos, pgx_big, pgx_levels, pgx_events, pgx_sync_mutations`;
 
 const DDL: ReadonlyArray<string> = [
   DROP_TABLES,
@@ -45,6 +45,8 @@ const DDL: ReadonlyArray<string> = [
   `CREATE TABLE pgx_levels (id TEXT COLLATE "C" PRIMARY KEY)`,
   `CREATE TABLE pgx_big (id BIGINT PRIMARY KEY, version BIGINT NOT NULL, rank BIGINT)`,
   `INSERT INTO pgx_big (id, version, rank) VALUES (1, 5, 9007199254740993), (9007199254740993, 9007199254740995, 2)`,
+  `CREATE TABLE pgx_events (id TEXT COLLATE "C" PRIMARY KEY, at TIMESTAMPTZ NOT NULL)`,
+  `INSERT INTO pgx_events (id, at) VALUES ('late', '2024-01-05T10:00:00Z'), ('early', '2024-01-02T10:00:00Z'), ('before', '2024-01-01T10:00:00Z')`,
   `INSERT INTO pgx_todos (id, project_id, done) VALUES ('t1', 'p1', false), ('t2', 'p1', true), ('t3', 'p2', false)`,
 ];
 
@@ -90,6 +92,7 @@ const backendOver = (executor: SqlBackend.SqlExecutor) =>
       todos: { table: "pgx_todos", kinds: { project_id: "text", done: "boolean" } },
       big: { table: "pgx_big", versionColumn: "version", kinds: { rank: "integer" } },
       levels: { table: "pgx_levels" },
+      events: { table: "pgx_events", kinds: { id: "text", at: "instant" } },
     },
     mutators: Mutation.registry([
       { mutator: setDone, local: () => Effect.void },
@@ -136,6 +139,33 @@ const withCounted = <A, E>(
   ).pipe(Effect.orDie);
 
 const describePostgres = databaseUrl === undefined ? describe.skip : describe;
+
+const idsOf = (entries: ReadonlyArray<{ readonly id: string }>) => entries.map((entry) => entry.id);
+
+describePostgres("SqlBackend over a timestamptz instant on PostgreSQL", () => {
+  const window = Subset.make({
+    collection: "events",
+    where: Predicate.gte("at", "2024-01-02T10:00:00.000Z"),
+    orderBy: [{ field: "at", direction: "asc" }],
+    limit: 2,
+  });
+
+  it.live("evaluate and evaluateMany keep the WHERE's rows, in chronological order", () =>
+    withCounted(databaseUrl ?? "", (backend) =>
+      Effect.gen(function* () {
+        expect(idsOf(yield* backend.evaluate(context, window))).toEqual(["early", "late"]);
+        const exact = Subset.make({
+          collection: "events",
+          where: Predicate.eq("at", "2024-01-05T10:00:00.000Z"),
+        });
+        const many = yield* defined(backend.evaluateMany)(context, [window, exact]);
+        expect(many.map(idsOf)).toEqual([["early", "late"], ["late"]]);
+        const [row] = yield* backend.getRows(context, "events", [RowId.make("late")]);
+        expect(row?.value).toEqual({ id: "late", at: "2024-01-05T10:00:00.000Z" });
+      })
+    )
+  );
+});
 
 describePostgres("PgExecutor round trips", () => {
   // `it.live`: the PostgreSQL client and its pool run on real I/O (docs/CONTRIBUTING.md).

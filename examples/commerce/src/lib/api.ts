@@ -36,9 +36,8 @@ export class NotFound extends ApiError.make<NotFound>()("NotFound", {
 
 /**
  * The atomic `operations` endpoint's errors name the failing operation
- * through `source.pointer`; `ApiError.make` carries custom fields under
- * `meta`, not `source`, so the wire shape is declared structurally (any
- * `{ status, wire }` is an `ErrorClass`), one per status. The handler's
+ * through `source.pointer`, so each is declared as its wire schema (any
+ * error schema is an `ErrorClass`), one per status. The handler's
  * in-batch failure (`OperationFailed`, in `server/jsonapi.ts`) encodes to
  * one of these. Each is a JSON:API error document at its status,
  * discriminated inside the endpoint's error union by the error object's
@@ -54,13 +53,13 @@ const operationErrorWire = (status: number) =>
   );
 
 /** No identity for an operation that needs one. */
-export const OperationUnauthorized = { status: 401, wire: operationErrorWire(401) } as const;
+export const OperationUnauthorized = operationErrorWire(401);
 /** The operation's target row does not exist (or is not the caller's). */
-export const OperationNotFound = { status: 404, wire: operationErrorWire(404) } as const;
+export const OperationNotFound = operationErrorWire(404);
 /** A client-generated id on `add` that names another user's row. */
-export const OperationConflict = { status: 409, wire: operationErrorWire(409) } as const;
+export const OperationConflict = operationErrorWire(409);
 /** A business rule refused the operation (stock, rating, unsupported op). */
-export const OperationRejected = { status: 422, wire: operationErrorWire(422) } as const;
+export const OperationRejected = operationErrorWire(422);
 
 // ─── API shape ───────────────────────────────────────────────────────────────
 
@@ -100,7 +99,7 @@ export const api = HttpApi.make("commerce")
     Group.make(
       Product,
       Endpoint.list(Product, { query: query("products") }),
-      Endpoint.get(Product, { query: singleRowQuery("products"), errors: [NotFound] })
+      Endpoint.get(Product, { query: singleRowQuery("products"), error: NotFound })
     )
   )
   // The catalog page reads every variant (`allVariants`) for its stock badges.
@@ -111,7 +110,7 @@ export const api = HttpApi.make("commerce")
       Endpoint.list(Review, { query: query("reviews") }),
       Endpoint.create(Review, {
         payload: withClientId(Review.createPayload.fields.data),
-        errors: [Unauthorized, ApiError.BadRequest, ApiError.Conflict],
+        error: [Unauthorized, ApiError.BadRequest, ApiError.Conflict],
       })
     )
   )
@@ -120,12 +119,12 @@ export const api = HttpApi.make("commerce")
       CartItem,
       Endpoint.list(CartItem, { query: query("cartItems") }),
       // The row a JsonApiBackend reads before it deletes the row.
-      Endpoint.get(CartItem, { query: singleRowQuery("cartItems"), errors: [NotFound] }),
+      Endpoint.get(CartItem, { query: singleRowQuery("cartItems"), error: [NotFound] }),
       Endpoint.create(CartItem, {
         payload: withClientId(CartItem.createPayload.fields.data),
-        errors: [Unauthorized, ApiError.BadRequest, ApiError.Conflict],
+        error: [Unauthorized, ApiError.BadRequest, ApiError.Conflict],
       }),
-      Endpoint.delete(CartItem, { errors: [Unauthorized, NotFound] })
+      Endpoint.delete(CartItem, { error: [Unauthorized, NotFound] })
     )
   )
   .add(
@@ -134,7 +133,7 @@ export const api = HttpApi.make("commerce")
       Endpoint.list(Order, { query: query("orders") }),
       Endpoint.create(Order, {
         payload: withClientId(Order.createPayload.fields.data),
-        errors: [Unauthorized, ApiError.BadRequest, ApiError.Conflict],
+        error: [Unauthorized, ApiError.BadRequest, ApiError.Conflict],
       })
     )
   )
@@ -147,7 +146,7 @@ export const api = HttpApi.make("commerce")
       "operations",
       Endpoint.operations([Review, CartItem, Order], {
         payload: OperationsRequest,
-        errors: [OperationUnauthorized, OperationNotFound, OperationConflict, OperationRejected],
+        error: [OperationUnauthorized, OperationNotFound, OperationConflict, OperationRejected],
       })
     )
   )

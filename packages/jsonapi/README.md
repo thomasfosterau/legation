@@ -29,14 +29,14 @@ resource-agnostic loaders on top (ADR-0016).
 npm install @thomasfosterau/legation-jsonapi @thomasfosterau/legation @thomasfosterau/effect-jsonapi effect
 ```
 
-`effect`, `@thomasfosterau/effect-jsonapi` (`^0.22.0`) and
+`effect`, `@thomasfosterau/effect-jsonapi` (`^0.29.1`) and
 `@thomasfosterau/legation` are required alongside this package.
 effect-jsonapi is a peer: the resources, documents and errors your app builds
 with it are passed into this package, so there must be one copy of it.
 
 ## Effect version
 
-Peers `effect ^4.2.0`, the core's floor (`@thomasfosterau/effect-jsonapi` 0.22 requires `^4.1.0`). Tested against `4.2.0`, both the version CI pins and the floor; install one copy of `effect` in your app (ADR-0003).
+Peers `effect ^4.2.0`, the core's floor and `@thomasfosterau/effect-jsonapi` 0.29's. Tested against `4.2.0`, both the version CI pins and the floor; install one copy of `effect` in your app (ADR-0003).
 
 ## The happy path: sync an existing JSON:API
 
@@ -321,7 +321,8 @@ client is reset. Two consequences follow:
   stalls the queue in the same way when a later update or delete in the same
   push touches that row. The row is absent, so its read finds a 404.
 - The stall reaches the application through the sync loop. The `BackendError`
-  arrives at the client as a `TransportError`, the client's retry policy retries
+  arrives at the client as a `SyncRejectedError` whose `reason` is `Unavailable`,
+  the client's retry policy retries
   it (by default, exponential backoff from 1 second, capped at 30 seconds, for
   five retries), and the push then surfaces as a `SyncFailure` with
   `operation: "push"` on `syncFailures`. The loop does not retry in a tight
@@ -514,6 +515,13 @@ const productsLive = HttpApiBuilder.group(api, "products", (handlers) =>
     .handle("get", rest.get(Product, { notFound: () => new NotFound() }))
 );
 ```
+
+**Paging.** A `list` is always paged: a request naming no `page[limit]` gets
+`JsonApiQuery.defaultPageSize` (50 rows, with `links.next` when the page is
+full), and one naming more than its maximum (500) is a 400 on `page[limit]`.
+`pageSize` on `RestHandlers.make`, or `rest.list(Product, { pageSize })` for one
+endpoint, changes it; `"unbounded"` turns it off. A façade serving the same
+lists takes the same `pageSize`.
 
 **Identity.** With `identity`, a request's headers become its
 `Authorization.RequestCredentials` and the resolver is called with them and

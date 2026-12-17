@@ -11,7 +11,7 @@ import * as Client from "./Client.js";
 import * as Mutation from "./Mutator.js";
 import { ReadError } from "./StreamQuery.js";
 
-/** What a write fails with, as a Schema: the four errors of `ClientView.ClientViewError`. */
+/** What a write fails with, as a Schema: the errors of `ClientView.ClientViewError`. */
 export const WriteError = ReadError;
 
 /** {@inheritDoc WriteError} */

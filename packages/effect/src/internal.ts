@@ -15,6 +15,7 @@ export * as Related from "./Related.js";
 export * as Coverage from "./Coverage.js";
 export * as Hash from "./Hash.js";
 export * as UnknownMutator from "./UnknownMutator.js";
+export * as InvalidArgs from "./InvalidArgs.js";
 // Forwards optional values into an option bag without `undefined` members.
 export * as Defined from "./Defined.js";
 export * as CollectionIndex from "./CollectionIndex.js";
@@ -63,6 +64,9 @@ export * as FilterCorpus from "./FilterCorpus.js";
 export * as Cvr from "./Cvr.js";
 export * as InvalidationBus from "./InvalidationBus.js";
 export * as InvalidationSink from "./InvalidationSink.js";
+export * as PageSizes from "./PageSizes.js";
+export * as MaintainedView from "./MaintainedView.js";
+export * as ReadThroughCache from "./ReadThroughCache.js";
 export * as PushPoke from "./PushPoke.js";
 export * as FanoutTopics from "./FanoutTopics.js";
 export * as FanoutBroker from "./FanoutBroker.js";

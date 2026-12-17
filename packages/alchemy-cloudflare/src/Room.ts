@@ -35,7 +35,7 @@
  *     const db = yield* Cloudflare.D1.QueryDatabase(AppDatabase);
  *     return yield* Room.make({
  *       nodes,
- *       backend: Effect.map(D1Executor.make(db), (executor) => SqlBackend.make({ executor, ... })),
+ *       backend: Effect.map(D1Executor.make(db), (executor) => SqlBackend.make({ executor, dialect: Sql.d1, ... })),
  *       policy: Effect.succeed(Authorization.policy({ ... })),
  *       shards: LegationShard,
  *     });
@@ -67,15 +67,7 @@ import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import {
-  Authorization,
-  Backend,
-  Query,
-  type Node,
-  type ProtocolError,
-  type TransportError,
-  type VersionNotSupportedError,
-} from "@thomasfosterau/legation";
+import { Authorization, Backend, Query, type Node } from "@thomasfosterau/legation";
 import {
   Cvr,
   FanoutBus,
@@ -87,6 +79,7 @@ import {
   SyncServer,
 } from "@thomasfosterau/legation/internal";
 import * as DurableCvrStore from "./DurableCvrStore.js";
+import { answer } from "./internal/Answer.js";
 import * as DurableFanoutBroker from "./DurableFanoutBroker.js";
 import type * as FanoutShard from "./FanoutShard.js";
 import {
@@ -201,7 +194,8 @@ export interface RoomConfig<R = never> {
   /**
    * Bound on each shard or room call the room makes and each lease
    * registration; a call that exceeds it is logged and dropped, so a hung
-   * shard cannot hold a push's publish open. Default 5 seconds.
+   * shard cannot keep a push's publish running in the room. A push answers
+   * without waiting for its publish. Default 5 seconds.
    */
   readonly publishTimeout?: Duration.Input | undefined;
   /**
@@ -221,6 +215,13 @@ export interface RoomConfig<R = never> {
    * from the sync server.
    */
   readonly streamPatches?: boolean | SyncServer.StreamPatchesOptions;
+  /**
+   * Answer a refused request with the sync server's own message instead of
+   * the fixed message for its reason. For development: the message can carry
+   * what a client should not see (a backend's detail, a policy's wording).
+   * Default `false`; every refusal is logged with its message either way.
+   */
+  readonly exposeErrorMessages?: boolean | undefined;
 }
 
 /** Run an effect on the room's clock: the configured one, or the real clock when none is set. */
@@ -232,24 +233,6 @@ const onRoomClock = <A, E, R>(
     onNone: () => effect,
     onSome: (configured) => effect.pipe(Effect.provideService(Clock.Clock, configured)),
   });
-
-/** What a protocol request can fail with: an undecodable body, or the handler's own errors. */
-type AnswerError = ProtocolError | TransportError | VersionNotSupportedError;
-
-/** A failed protocol request, answered as a 400 carrying the error's message. */
-const badRequest = (error: AnswerError) =>
-  Effect.succeed(HttpServerResponse.jsonUnsafe({ error: error.message }, { status: 400 }));
-
-/** Answer one JSON protocol request with the matching handler operation. */
-const answer = (handle: Effect.Effect<unknown, AnswerError>) =>
-  handle.pipe(
-    Effect.map((response) => HttpServerResponse.jsonUnsafe(response)),
-    Effect.catchTags({
-      ProtocolError: badRequest,
-      TransportError: badRequest,
-      VersionNotSupportedError: badRequest,
-    })
-  );
 
 const notFound = HttpServerResponse.text("not found", { status: 404 });
 
@@ -398,6 +381,7 @@ export const make = <R>(
               build = build.pipe(Effect.provideService(Query.QueryResolver, yield* config.queries));
             }
             const { handler, introspection } = yield* build;
+            const answerOptions = { exposeErrorMessages: config.exposeErrorMessages ?? false };
             if (config.hints !== undefined) {
               yield* HintSource.run(yield* config.hints).pipe(
                 Effect.provideService(InvalidationBus.InvalidationBus, bus)
@@ -530,7 +514,8 @@ export const make = <R>(
                   return yield* answer(
                     Effect.flatMap(decodePushRequest(body), (decoded) =>
                       handler.handlePush(decoded, presented)
-                    )
+                    ),
+                    answerOptions
                   );
                 }
                 if (route === routes.pull) {
@@ -538,7 +523,8 @@ export const make = <R>(
                   return yield* answer(
                     Effect.flatMap(decodePullRequest(body), (decoded) =>
                       handler.handlePull(decoded, presented)
-                    )
+                    ),
+                    answerOptions
                   );
                 }
                 if (route === routes.read) {
@@ -546,7 +532,8 @@ export const make = <R>(
                   return yield* answer(
                     Effect.flatMap(decodeReadRequest(body), (decoded) =>
                       handler.handleRead(decoded, presented)
-                    )
+                    ),
+                    answerOptions
                   );
                 }
                 return notFound;

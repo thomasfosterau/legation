@@ -544,6 +544,25 @@ const hasExistsNode = Match.type<Predicate>().pipe(
 /** Whether a predicate contains any (unresolved) `Exists` node. */
 export const hasExists = (predicate: Predicate): boolean => hasExistsNode(predicate);
 
+/**
+ * Every `Exists` node of a predicate, nested ones included (an `Exists`
+ * inside another's `where` follows its parent), with repeats. Each names the
+ * foreign rows its test reads: `collection` where `where` holds.
+ */
+export const existsNodes = (predicate: Predicate): ReadonlyArray<ExistsNode> =>
+  Match.valueTags(predicate, {
+    Exists: (node): ReadonlyArray<ExistsNode> => [node, ...existsNodes(node.where)],
+    And: (node) => node.predicates.flatMap(existsNodes),
+    Or: (node) => node.predicates.flatMap(existsNodes),
+    Not: (node) => existsNodes(node.predicate),
+    True: () => [],
+    Compare: () => [],
+    In: () => [],
+    NotIn: () => [],
+    IsNull: () => [],
+    InSet: () => [],
+  });
+
 // ─── Named sets ───────────────────────────────────────────────────────
 
 /** The sets a predicate's `InSet` nodes refer to, by name, with repeats. */
