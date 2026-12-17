@@ -8,8 +8,8 @@
 import * as P from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as R from "effect/Record";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -32,6 +32,7 @@ import { defined } from "./defined.js";
 import * as Json from "../internal/Json.js";
 import { idOf } from "./shapes.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
+import { eventually } from "./wait.js";
 
 const rowsOf = (...values: ReadonlyArray<unknown>) =>
   values.map((value, i) => ({ id: `${i}`, value }));
@@ -158,7 +159,6 @@ const makeClient = (handler: ServerHandler, group: string) =>
 
 const allTodos = Subset.make({ collection: "todos" });
 const activeTodos = Subset.make({ collection: "todos", where: Predicate.eq("done", false) });
-const settle = Effect.sleep(Duration.millis(50));
 
 describe("observeAggregate over a synced collection", () => {
   it.live("re-emits on a relevant write and stays silent on a no-op write", () =>
@@ -179,29 +179,28 @@ describe("observeAggregate over a synced collection", () => {
           Ref.update(emissions, (acc) => [...acc, value])
         )
       );
-      yield* settle;
-      expect(yield* Ref.get(emissions)).toEqual([2]); // initial: two active todos
+      // initial: two active todos
+      expect(yield* eventually(Ref.get(emissions), (seen) => seen.length === 1)).toEqual([2]);
 
       // A no-op for the aggregate: edit t1's title, leave it active. The rows
       // change, but the active count stays 2 → no re-emission.
       yield* writer.mutate("todo/set", { id: "t1", title: "one (edited)", done: false });
       yield* writer.push;
       yield* reader.pull;
-      yield* settle;
-      expect(yield* Ref.get(emissions)).toEqual([2]);
 
-      // A relevant write: a new active todo bumps the count to 3.
+      // A relevant write: a new active todo bumps the count to 3. It is also
+      // the sentinel for the no-op: a re-emission for that would come first.
       yield* writer.mutate("todo/set", { id: "t3", title: "three", done: false });
       yield* writer.push;
       yield* reader.pull;
-      yield* settle;
+      yield* eventually(Ref.get(emissions), (seen) => seen.includes(3));
       expect(yield* Ref.get(emissions)).toEqual([2, 3]);
 
       // Completing t1 removes it from the active subset → count back to 2.
       yield* writer.mutate("todo/set", { id: "t1", title: "one (edited)", done: true });
       yield* writer.push;
       yield* reader.pull;
-      yield* settle;
+      yield* eventually(Ref.get(emissions), (seen) => seen.length === 3);
       expect(yield* Ref.get(emissions)).toEqual([2, 3, 2]);
     }).pipe(Effect.scoped)
   );
@@ -226,8 +225,10 @@ describe("observeAggregate over a synced collection", () => {
           (value) => Ref.set(latest, value)
         )
       );
-      yield* settle;
-      expect(yield* Ref.get(latest)).toEqual({ false: 1, true: 2 });
+      expect(yield* eventually(Ref.get(latest), (value) => !R.isEmptyRecord(value))).toEqual({
+        false: 1,
+        true: 2,
+      });
     }).pipe(Effect.scoped)
   );
 
@@ -249,18 +250,24 @@ describe("observeAggregate over a synced collection", () => {
             (value) => Ref.set(latest, value)
           )
         );
-        yield* settle;
-        expect(yield* Ref.get(latest)).toEqual({ false: 1, true: 1 });
+        expect(yield* eventually(Ref.get(latest), (value) => !R.isEmptyRecord(value))).toEqual({
+          false: 1,
+          true: 1,
+        });
 
         // A new row joins a group, then an existing row moves between groups:
         // each arrives as a row-level delta the grouped state folds in place.
         yield* client.mutate("todo/set", { id: "t3", title: "c", done: true });
-        yield* settle;
-        expect(yield* Ref.get(latest)).toEqual({ false: 1, true: 2 });
+        expect(yield* eventually(Ref.get(latest), (value) => value["true"] === 2)).toEqual({
+          false: 1,
+          true: 2,
+        });
 
         yield* client.mutate("todo/set", { id: "t2", title: "b", done: false });
-        yield* settle;
-        expect(yield* Ref.get(latest)).toEqual({ false: 2, true: 1 });
+        expect(yield* eventually(Ref.get(latest), (value) => value["false"] === 2)).toEqual({
+          false: 2,
+          true: 1,
+        });
       }).pipe(Effect.scoped)
   );
 });

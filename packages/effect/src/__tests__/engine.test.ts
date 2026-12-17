@@ -8,7 +8,7 @@ import * as Arr from "effect/Array";
 import * as R from "effect/Record";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
+import { eventually } from "./wait.js";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
@@ -30,7 +30,6 @@ import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
 import { defined } from "./defined.js";
-import { TestFailure } from "./test-failure.js";
 import { countOf, idOf, optionalCountOf, titleOf as titleOfValue } from "./shapes.js";
 import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
 
@@ -299,22 +298,6 @@ describe("mutator args validation", () => {
   );
 });
 
-/** Real-clock wait: lets a forked observer process the changes published so far. */
-const settle = Effect.sleep(Duration.millis(200));
-
-/** Poll until `read` passes `until`, bounded, so a missed change fails rather than hangs. */
-const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => {
-  const poll = (remaining: number): Effect.Effect<A> =>
-    Effect.gen(function* () {
-      const value = yield* read;
-      if (until(value)) return value;
-      yield* Effect.sleep(Duration.millis(5));
-      if (remaining > 1) return yield* poll(remaining - 1);
-      return yield* Effect.die(new TestFailure({ message: "eventually: condition never held" }));
-    });
-  return poll(400);
-};
-
 const titleOf = (
   rows: ReadonlyArray<{ readonly id: string; readonly value: unknown }>,
   id: string
@@ -334,12 +317,16 @@ describe("a push acknowledgement keeps the overlay until a pull reports it", () 
       yield* engine.pull;
 
       const seen = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+      const sawSentinel = yield* Ref.make(false);
       yield* Effect.forkScoped(
         Stream.runForEach(engine.observe(allTodos), (rows) =>
-          Ref.update(seen, (titles) => [...titles, titleOf(rows, "1")])
+          Effect.andThen(
+            Ref.update(seen, (titles) => [...titles, titleOf(rows, "1")]),
+            Ref.set(sawSentinel, titleOf(rows, "sentinel") !== undefined)
+          )
         )
       );
-      yield* settle;
+      yield* eventually(Ref.get(seen), Arr.isReadonlyArrayNonEmpty);
       expect((yield* Ref.get(seen)).at(-1)).toBe("first");
 
       yield* engine.mutate("todo/set", { id: "1", title: "edited", done: false });
@@ -348,9 +335,6 @@ describe("a push acknowledgement keeps the overlay until a pull reports it", () 
       // The push acknowledges the edit. The edit stays overlaid, so no emission
       // may show the pre-edit title again.
       yield* engine.push;
-      yield* settle;
-      const titles = yield* Ref.get(seen);
-      expect(titles.slice(titles.indexOf("edited"))).not.toContain("first");
       expect(titleOf(yield* engine.query(allTodos), "1")).toBe("edited");
       expect(yield* store.pendingMutations).toEqual([]);
 
@@ -360,6 +344,13 @@ describe("a push acknowledgement keeps the overlay until a pull reports it", () 
       expect(titleOf(yield* engine.query(allTodos), "1")).toBe("edited");
       expect(yield* store.pendingMutations).toEqual([]);
       expect(yield* store.listRows("todos")).toHaveLength(1);
+
+      // The observer handles changes in order, so once it shows a later write
+      // it has handled every emission the push and the pull caused.
+      yield* engine.mutate("todo/set", { id: "sentinel", title: "s", done: false });
+      yield* eventually(Ref.get(sawSentinel), (saw) => saw);
+      const titles = yield* Ref.get(seen);
+      expect(titles.slice(titles.indexOf("edited"))).not.toContain("first");
     }).pipe(Effect.scoped)
   );
 

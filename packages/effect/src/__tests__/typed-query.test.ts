@@ -38,6 +38,7 @@ import * as SyncRoom from "../SyncRoom.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, layerInMemory, makeInMemory, type ServerHandler } from "../Transport.js";
 import { idOf } from "./shapes.js";
+import { eventually } from "./wait.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
 
 interface Todo {
@@ -94,12 +95,6 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
   );
   return { engine, store };
 });
-
-const sleepReal = (millis: number) =>
-  Effect.callback<void>((resume) => {
-    const timer = setTimeout(() => resume(Effect.void), millis);
-    return Effect.sync(() => clearTimeout(timer));
-  });
 
 // ─── A. Canonical arg keys ─────────────────────────────────────────────────────
 
@@ -244,7 +239,7 @@ describe("typed subset builder + reads", () => {
 describe("observe select projection", () => {
   const allTodos = Subset.for(todos).make({ orderBy: [{ field: "id", direction: "asc" }] });
 
-  it.effect("re-emits only when the projected value changes", () =>
+  it.live("re-emits only when the projected value changes", () =>
     Effect.gen(function* () {
       const { engine } = yield* makeEngine();
       yield* engine.subscribe(allTodos);
@@ -257,19 +252,19 @@ describe("observe select projection", () => {
       const fiber = yield* Effect.forkScoped(
         Stream.runForEach(projected, (value) =>
           Ref.update(emissions, (current) => [...current, value])
-        )
+        ),
+        { startImmediately: true }
       );
 
-      const settle = sleepReal(30);
-      yield* settle; // initial empty projection ("")
+      yield* eventually(Ref.get(emissions), (seen) => seen.length === 1); // initial ""
       yield* engine.mutate("todo/set", { id: "1", title: "a", isDone: false });
-      yield* settle;
+      yield* eventually(Ref.get(emissions), (seen) => seen.length === 2);
       // Mutating a field the projection ignores must NOT re-emit.
       yield* engine.mutate("todo/set", { id: "1", title: "a", isDone: true });
-      yield* settle;
-      // Mutating a projected field must re-emit.
+      // Mutating a projected field must re-emit; it is also the sentinel that
+      // any emission from the ignored change would have arrived before.
       yield* engine.mutate("todo/set", { id: "1", title: "b", isDone: true });
-      yield* settle;
+      yield* eventually(Ref.get(emissions), (seen) => seen.at(-1) === "b");
 
       yield* Fiber.interrupt(fiber);
       expect(yield* Ref.get(emissions)).toEqual(["", "a", "b"]);

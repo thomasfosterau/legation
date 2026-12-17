@@ -6,10 +6,11 @@
  * LiveView id index (O(1) absent-id no-op, binary-search locate).
  *
  * Observer fibers drain the changes PubSub asynchronously, so these use
- * `it.live` (real clock) with a short settle, mirroring `incremental.test.ts`.
+ * `it.live` (real clock) and wait on what the observers report, as
+ * `incremental.test.ts` does: a later change each observer must report is the
+ * sentinel for an earlier one it must not.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -26,6 +27,7 @@ import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
+import { eventually } from "./wait.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
 import { idOf } from "./shapes.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
@@ -90,67 +92,82 @@ const makeClient = (handler: ServerHandler, group: string) =>
 
 const todos = Subset.make({ collection: "todos" });
 const users = Subset.make({ collection: "users" });
-const settle = Effect.sleep(Duration.millis(50));
 
+// Record each emission as the ids the observer saw.
 const observeInto = (
   engine: ClientEngineModule.ClientEngine,
   subset: Subset.Subset,
-  counter: Ref.Ref<number>
+  seen: Ref.Ref<ReadonlyArray<ReadonlyArray<string>>>
 ) =>
   Effect.forkScoped(
-    Stream.runForEach(engine.observe(subset), () => Ref.update(counter, (n) => n + 1))
+    Stream.runForEach(engine.observe(subset), (rows) =>
+      Ref.update(seen, (acc) => [...acc, rows.map((row) => row.id)])
+    )
   );
+
+const emissions = Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
+const sawId = (id: string) => (seen: ReadonlyArray<ReadonlyArray<string>>) =>
+  seen.some((ids) => ids.includes(id));
 
 describe("write-path selective re-evaluation", () => {
   it.live("a mutate does not re-emit an observer of an untouched collection", () =>
     Effect.gen(function* () {
       const { engine } = yield* makeClient(yield* makeServer(), "w");
-      const todosCount = yield* Ref.make(0);
-      const usersCount = yield* Ref.make(0);
-      yield* observeInto(engine, todos, todosCount);
-      yield* observeInto(engine, users, usersCount);
-      yield* settle;
-      expect(yield* Ref.get(todosCount)).toBe(1); // initial page
-      expect(yield* Ref.get(usersCount)).toBe(1);
+      const todosSeen = yield* emissions;
+      const usersSeen = yield* emissions;
+      yield* observeInto(engine, todos, todosSeen);
+      yield* observeInto(engine, users, usersSeen);
+      // The initial pages: both observers are subscribed.
+      yield* eventually(Ref.get(todosSeen), (seen) => seen.length === 1);
+      yield* eventually(Ref.get(usersSeen), (seen) => seen.length === 1);
 
       yield* engine.mutate("todo/set", { id: "t1", title: "x" });
-      yield* settle;
-      expect(yield* Ref.get(todosCount)).toBe(2); // optimistic row appeared
-      expect(yield* Ref.get(usersCount)).toBe(1); // untouched collection: no re-emit
+      yield* eventually(Ref.get(todosSeen), sawId("t1")); // optimistic row appeared
+
+      // The sentinel: a users change the users observer must report, after
+      // anything the todos change made it emit.
+      yield* engine.mutate("user/set", { id: "u1", name: "a" });
+      yield* eventually(Ref.get(usersSeen), sawId("u1"));
+      expect(yield* Ref.get(usersSeen)).toEqual([[], ["u1"]]); // no re-emit for todos
+      expect(yield* Ref.get(todosSeen)).toEqual([[], ["t1"]]);
     })
   );
 
   it.live("a push acknowledgement does not rebuild an observer of an untouched collection", () =>
     Effect.gen(function* () {
       const { engine } = yield* makeClient(yield* makeServer(), "w");
-      const todosCount = yield* Ref.make(0);
-      const usersCount = yield* Ref.make(0);
-      yield* observeInto(engine, todos, todosCount);
-      yield* observeInto(engine, users, usersCount);
-      yield* settle;
-      const usersBefore = yield* Ref.get(usersCount);
+      const todosSeen = yield* emissions;
+      const usersSeen = yield* emissions;
+      yield* observeInto(engine, todos, todosSeen);
+      yield* observeInto(engine, users, usersSeen);
+      yield* eventually(Ref.get(todosSeen), (seen) => seen.length === 1);
+      yield* eventually(Ref.get(usersSeen), (seen) => seen.length === 1);
 
       yield* engine.mutate("todo/set", { id: "t1", title: "x" });
       yield* engine.push; // acknowledges + trims the todos mutation
-      yield* settle;
-      expect(yield* Ref.get(usersCount)).toBe(usersBefore); // untouched by mutate or ack
-      expect(yield* Ref.get(todosCount)).toBeGreaterThan(1); // todos did move
+      yield* eventually(Ref.get(todosSeen), sawId("t1")); // todos did move
+
+      yield* engine.mutate("user/set", { id: "u1", name: "a" });
+      yield* eventually(Ref.get(usersSeen), sawId("u1"));
+      expect(yield* Ref.get(usersSeen)).toEqual([[], ["u1"]]); // untouched by mutate or ack
     })
   );
 
   it.live("a mutate on a warm cache patches the overlay in place, with no replay", () =>
     Effect.gen(function* () {
       const { engine, listRowsCount } = yield* makeClient(yield* makeServer(), "w");
-      yield* Effect.forEach(
-        Array.from({ length: 5 }),
-        () => Effect.forkScoped(Stream.runForEach(engine.observe(todos), () => Effect.void)),
-        { concurrency: 1 }
-      );
-      yield* settle;
+      const seen = yield* emissions;
+      yield* Effect.forEach(Array.from({ length: 5 }), () => observeInto(engine, todos, seen), {
+        concurrency: 1,
+      });
+      yield* eventually(Ref.get(seen), (all) => all.length === 5); // every initial page
       yield* Ref.set(listRowsCount, 0); // measure only the mutate-triggered work
 
       yield* engine.mutate("todo/set", { id: "t1", title: "x" });
-      yield* settle;
+      yield* eventually(
+        Ref.get(seen),
+        (all) => all.filter((ids) => ids.includes("t1")).length === 5
+      );
       // The tracked writer mutates the already-cached overlay in place
       // instead of invalidating it, so a mutate costs zero further replays
       // regardless of how many observers are watching.

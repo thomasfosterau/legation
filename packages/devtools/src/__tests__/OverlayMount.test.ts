@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as Devtools from "../Devtools.js";
@@ -48,8 +49,12 @@ const Saved = Schema.fromJsonString(
   Schema.Struct({ isOpen: Schema.Boolean, position: Schema.String })
 );
 
-/** Let the view render: the host draws on the next frames. */
-const settle = Effect.sleep("50 millis");
+/** Wait for the view to render: the host draws on the next frames. */
+const rendered = (check: () => boolean) =>
+  Effect.suspend(() => (check() ? Effect.void : Effect.fail("not rendered yet"))).pipe(
+    Effect.retry({ schedule: Schedule.spaced("5 millis"), times: 400 }),
+    Effect.orDie
+  );
 
 afterEach(() => {
   window.localStorage.clear();
@@ -62,7 +67,7 @@ describe("Overlay.mount", () => {
         Effect.gen(function* () {
           yield* Overlay.mount(core, { position: "TopLeft" });
           expect(styleOf()).toContain("top:12px;left:12px;");
-          yield* settle;
+          yield* rendered(() => Option.isSome(inFrame(".launcher")));
           expect(Option.map(inFrame(".launcher"), (launcher) => launcher.textContent)).toEqual(
             Option.some("Legation")
           );
@@ -81,7 +86,7 @@ describe("Overlay.mount", () => {
         );
         yield* Overlay.mount(core, { position: "TopRight" });
         expect(styleOf()).toContain("bottom:12px;left:12px;");
-        yield* settle;
+        yield* rendered(() => Option.isSome(inFrame("select[aria-label='Corner']")));
         const corner = inFrame("select[aria-label='Corner']");
         expect(Option.isSome(corner)).toBe(true);
         Option.map(corner, (select) => {
@@ -90,7 +95,7 @@ describe("Overlay.mount", () => {
             new (select.ownerDocument.defaultView?.Event ?? Event)("change", { bubbles: true })
           );
         });
-        yield* settle;
+        yield* rendered(() => styleOf().includes("top:12px;right:12px;"));
         expect(styleOf()).toContain("top:12px;right:12px;");
         expect(
           yield* Schema.decodeUnknownEffect(Saved)(window.localStorage.getItem(STORAGE_KEY))

@@ -10,7 +10,6 @@
  * were it re-subscribing/rebuilding, a `Rebuild` (and its `ViewRebuilt`)
  * would fire.
  */
-import * as P from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
@@ -32,7 +31,7 @@ import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
 import { defined } from "./defined.js";
-import { TestFailure } from "./test-failure.js";
+import { eventually } from "./wait.js";
 import { idOf } from "./shapes.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
 
@@ -85,32 +84,10 @@ const ranked = Subset.make({
   limit: 3,
 });
 
-const sleepReal = (millis: number) =>
-  Effect.callback<void>((resume) => {
-    const timer = setTimeout(() => resume(Effect.void), millis);
-    return Effect.sync(() => clearTimeout(timer));
-  });
-const settle = sleepReal(200);
-
-const eventually = <A, E>(
-  read: Effect.Effect<A, E>,
-  until: (value: A) => boolean,
-  attemptsLeft = 400
-): Effect.Effect<A> =>
-  Effect.gen(function* () {
-    if (attemptsLeft === 0) {
-      return yield* Effect.die(new TestFailure({ message: "eventually: condition never held" }));
-    }
-    const value = yield* read.pipe(Effect.orDie);
-    if (until(value)) return value;
-    yield* sleepReal(5);
-    return yield* eventually(read, until, attemptsLeft - 1);
-  });
-
 const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id);
 
 describe("ClientEngine.observeWindow", () => {
-  it.effect(
+  it.live(
     "retarget widens the page without an extra rebuild, over rows already synced",
     () =>
       Effect.gen(function* () {
@@ -133,14 +110,13 @@ describe("ClientEngine.observeWindow", () => {
           (rows) => rows.length === 6
         );
 
-        const rebuilds = yield* Ref.make(0);
+        const events = yield* Ref.make<ReadonlyArray<string>>([]);
         yield* Effect.forkScoped(
           Stream.runForEach(reader.engineEvents, (event) =>
-            P.isTagged(event, "ViewRebuilt") ? Ref.update(rebuilds, (n) => n + 1) : Effect.void
-          ).pipe(Effect.ignore)
+            Ref.update(events, (seen) => [...seen, event._tag])
+          ).pipe(Effect.ignore),
+          { startImmediately: true }
         );
-        yield* settle;
-        const rebuildsBefore = yield* Ref.get(rebuilds);
 
         const observation = yield* reader.observeWindow(ranked);
         const pages = yield* Ref.make<Array<ReadonlyArray<{ readonly id: string }>>>([]);
@@ -149,9 +125,7 @@ describe("ClientEngine.observeWindow", () => {
             Ref.update(pages, (a) => [...a, page])
           ).pipe(Effect.ignore)
         );
-        yield* settle;
-
-        const initial = yield* Ref.get(pages);
+        const initial = yield* eventually(Ref.get(pages), Arr.isReadonlyArrayNonEmpty);
         expect(ids(defined(initial[initial.length - 1]))).toEqual(["i0", "i1", "i2"]);
 
         yield* observation.retarget({ limit: 6 });
@@ -172,13 +146,18 @@ describe("ClientEngine.observeWindow", () => {
 
         // The whole point: reslicing the maintained order, not a re-subscribe
         // + rebuild — no extra `ViewRebuilt` fired for the retarget itself.
-        const rebuildsAfter = yield* Ref.get(rebuilds);
-        expect(rebuildsAfter).toBe(rebuildsBefore);
+        // A later local write is the sentinel: the events stream is ordered,
+        // so a rebuild the retarget caused would arrive before its journal event.
+        yield* reader.mutate("item/set", { id: "sentinel", rank: 99 });
+        const seen = yield* eventually(Ref.get(events), (tags) =>
+          tags.includes("MutationJournaled")
+        );
+        expect(seen.slice(0, seen.indexOf("MutationJournaled"))).not.toContain("ViewRebuilt");
       }),
     10000
   );
 
-  it.effect(
+  it.live(
     "advancing the cursor slides the window forward, reusing the maintained order",
     () =>
       Effect.gen(function* () {
@@ -206,8 +185,7 @@ describe("ClientEngine.observeWindow", () => {
             Ref.update(pages, (a) => [...a, page])
           ).pipe(Effect.ignore)
         );
-        yield* settle;
-        const initial = yield* Ref.get(pages);
+        const initial = yield* eventually(Ref.get(pages), Arr.isReadonlyArrayNonEmpty);
         expect(ids(defined(initial[initial.length - 1]))).toEqual(["i0", "i1", "i2"]);
 
         // Advance the cursor past "i2" — the window slides to the next 3.
@@ -222,7 +200,7 @@ describe("ClientEngine.observeWindow", () => {
     10000
   );
 
-  it.effect(
+  it.live(
     "a genuine engine change after a retarget is folded over the retargeted window",
     () =>
       Effect.gen(function* () {
@@ -250,7 +228,7 @@ describe("ClientEngine.observeWindow", () => {
             Ref.update(pages, (a) => [...a, page])
           ).pipe(Effect.ignore)
         );
-        yield* settle;
+        yield* eventually(Ref.get(pages), Arr.isReadonlyArrayNonEmpty);
 
         yield* observation.retarget({ limit: 10 }); // widen past the current 4 rows
         yield* eventually(
@@ -276,7 +254,7 @@ describe("ClientEngine.observeWindow", () => {
 });
 
 describe("Subscriptions.acquireWindow", () => {
-  it.effect(
+  it.live(
     "retarget keeps the engine's tracked subscription in step, and release drops the current one",
     () =>
       Effect.gen(function* () {
