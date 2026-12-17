@@ -65,6 +65,7 @@ import {
 import { BackendError, MutationRejected } from "./Errors.js";
 import type { Mutator } from "./Mutator.js";
 import * as Ids from "./internal/Ids.js";
+import * as InvalidArgs from "./InvalidArgs.js";
 import type { Mutation, MutationId, RowId } from "./Protocol.js";
 import * as Predicate from "./Predicate.js";
 import * as RejectionMemory from "./RejectionMemory.js";
@@ -125,13 +126,7 @@ export const validatedHandlers = (
       mutator.name,
       ((args, writer, context) =>
         Schema.decodeUnknownEffect(mutator.args)(args).pipe(
-          Effect.mapError(
-            (cause) =>
-              new BackendError({
-                message: `Invalid args for mutator "${mutator.name}"`,
-                cause,
-              })
-          ),
+          Effect.mapError((cause) => InvalidArgs.make(mutator.name, cause)),
           Effect.flatMap((decoded) => handle(decoded, writer, context))
         )) satisfies BackendHandler,
     ])

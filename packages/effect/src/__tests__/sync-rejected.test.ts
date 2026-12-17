@@ -27,7 +27,7 @@ import { BackendError, SyncRejectedError, TransportError } from "../Errors.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import { ClientGroupId } from "../Protocol.js";
+import { ClientGroupId, MutationId } from "../Protocol.js";
 import * as RpcTransport from "../RpcTransport.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
@@ -90,6 +90,27 @@ describe("SyncServer's refusals", () => {
         );
         expect(refusalOf(failure).reason).toBe("Forbidden");
         expect(failure.message).toContain("secrets");
+      })
+    );
+
+    scoped.effect("a push for an unknown mutator is Invalid, so the client does not retry it", () =>
+      Effect.gen(function* () {
+        const handler = yield* Transport.ServerHandler;
+        const failure = yield* Effect.flip(
+          handler.handlePush({
+            clientGroupId: group,
+            mutations: [
+              {
+                clientId: "c",
+                mutationId: MutationId.make(1),
+                mutator: "todo/unregistered",
+                args: {},
+                createdAt: 0,
+              },
+            ],
+          })
+        );
+        expect(refusalOf(failure).reason).toBe("Invalid");
       })
     );
   });

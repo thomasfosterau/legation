@@ -139,7 +139,7 @@ import {
   UnknownMutator,
   Defined,
 } from "@thomasfosterau/legation/internal";
-import { Subset } from "@thomasfosterau/legation/internal";
+import { InvalidArgs, Subset } from "@thomasfosterau/legation/internal";
 import type { Mutation } from "@thomasfosterau/legation";
 import {
   documentToRows,
@@ -1117,11 +1117,11 @@ export const make: (
     if (definition === undefined || (Option.isNone(custom) && operation === undefined))
       return yield* UnknownMutator.make(mutation.mutator);
     const args = yield* Schema.decodeUnknownEffect(definition.args)(mutation.args).pipe(
-      Effect.mapError(backendError(`Invalid args for mutator "${mutation.mutator}"`))
+      Effect.mapError((cause) => InvalidArgs.make(mutation.mutator, cause))
     );
     const write = Option.isSome(custom)
       ? yield* Effect.fromResult(custom.value(args)).pipe(
-          Effect.mapError(backendError(`Invalid args for mutator "${mutation.mutator}"`))
+          Effect.mapError((cause) => InvalidArgs.make(mutation.mutator, cause))
         )
       : operation === undefined
         ? yield* UnknownMutator.make(mutation.mutator)
@@ -1129,9 +1129,11 @@ export const make: (
     // The id is a path segment of the write's URL: one that is empty or a dot
     // segment would address another resource, so it is refused as invalid args.
     if (!isPathSafe(write.id))
-      return yield* new BackendError({
-        message: `Invalid args for mutator "${mutation.mutator}": row id "${write.id}" cannot name a resource in a URL`,
-      });
+      return yield* InvalidArgs.make(
+        mutation.mutator,
+        write.id,
+        `row id "${write.id}" cannot name a resource in a URL`
+      );
     return write;
   });
 
