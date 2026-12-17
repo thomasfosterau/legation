@@ -18,10 +18,35 @@ public enum SyncError: Error, Sendable, Equatable {
   case transport(String)
   /// The server answered the call with a `SyncRpcError` (a refused push, a backend failure).
   case server(String)
+  /// The server refused the request (`SyncRejectedError`). Only
+  /// ``SyncRejectionReason/unavailable`` is worth retrying; the others fail
+  /// the same way again.
+  case rejected(SyncRejectionReason, message: String)
   /// The server refuses this build's `schemaVersion`: the app must update.
   case versionNotSupported(schemaVersion: String?, message: String)
   /// The server's answer did not decode, or the server reported a defect.
   case protocolViolation(String)
+}
+
+/// Why the server refused a request (`SyncRejectedReason` in `Errors.ts`).
+public enum SyncRejectionReason: String, Sendable, Equatable {
+  case unauthorized = "Unauthorized"
+  case forbidden = "Forbidden"
+  case invalid = "Invalid"
+  case unavailable = "Unavailable"
+  case `internal` = "Internal"
+}
+
+extension SyncError {
+  /// Whether the sync loop retries it: everything but a version verdict and
+  /// a refusal whose reason isn't ``SyncRejectionReason/unavailable``.
+  public var isRetryable: Bool {
+    switch self {
+    case .transport, .server, .protocolViolation: return true
+    case .rejected(let reason, _): return reason == .unavailable
+    case .versionNotSupported: return false
+    }
+  }
 }
 
 /// The sync RPCs' names.
@@ -120,14 +145,35 @@ enum Rpc {
     // The first typed failure wins; a defect or interruption is a violation.
     for cause in causes where cause["_tag"]?.stringValue == "Fail" {
       let error = cause["error"] ?? .null
-      let text = error["message"]?.stringValue ?? describe(error)
-      if error["_tag"]?.stringValue == "VersionNotSupportedError" {
-        return .failure(.versionNotSupported(schemaVersion: error["schemaVersion"]?.stringValue, message: text))
-      }
-      return .failure(.server(text))
+      let message = error["message"]?.stringValue
+      return .failure(typedError(error, message: message) ?? .server(message ?? describe(error)))
     }
     let first = causes.first
     return .failure(.protocolViolation("\(first?["_tag"]?.stringValue ?? "Failure"): \(describe(first?["defect"]))"))
+  }
+
+  /// A typed refusal: an RPC failure's `error`, or the JSON body a carrier
+  /// answers with a non-2xx status (`{"_tag":…,"reason":…,"error":"…"}`).
+  static func typedError(_ error: JSONValue, message: String?) -> SyncError? {
+    let text = message ?? describe(error)
+    switch error["_tag"]?.stringValue {
+    case "VersionNotSupportedError":
+      return .versionNotSupported(schemaVersion: error["schemaVersion"]?.stringValue, message: text)
+    case "SyncRejectedError":
+      // An unknown reason from a newer server is treated as permanent.
+      let reason = error["reason"]?.stringValue.flatMap(SyncRejectionReason.init(rawValue:)) ?? .internal
+      return .rejected(reason, message: text)
+    default:
+      return nil
+    }
+  }
+
+  /// The typed error in a non-2xx answer's body, if it carries one: the
+  /// Alchemy room answers a refusal with 400, 401, 403, 500 or 503 and a
+  /// `SyncRejectedError` body, and a version verdict with 409.
+  static func httpError(body: Data) -> SyncError? {
+    guard let value = try? JSONDecoder().decode(JSONValue.self, from: body) else { return nil }
+    return typedError(value, message: value["error"]?.stringValue ?? value["message"]?.stringValue)
   }
 
   private static func describe(_ value: JSONValue?) -> String {

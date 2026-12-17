@@ -74,6 +74,19 @@ import Testing
       return
     }
 
+    let refused = try Rpc.decodeMessage(
+      Data(
+        #"{"_tag":"Exit","requestId":"4","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Invalid","message":"the sync server refused the request as invalid"}}]}}"#
+          .utf8))
+    guard case .exit("4", .failure(let rejection)) = refused,
+      case .rejected(.invalid, _) = rejection
+    else {
+      Issue.record("expected an Invalid refusal, got \(refused)")
+      return
+    }
+    #expect(!rejection.isRetryable)
+    #expect(SyncError.rejected(.unavailable, message: "").isRetryable)
+
     let died = try Rpc.decodeMessage(
       Data(
         #"{"_tag":"Exit","requestId":"9","exit":{"_tag":"Failure","cause":[{"_tag":"Die","defect":"Missing key\n  at [\"subscriptions\"][0][\"orderBy\"]"}]}}"#
@@ -83,6 +96,17 @@ import Testing
       return
     }
     #expect(defect.contains("orderBy"))
+  }
+
+  @Test func readsTheTypedBodyOfAnHTTPError() {
+    // The Alchemy room's answers to a refusal and to a version verdict.
+    let forbidden = Rpc.httpError(
+      body: Data(#"{"_tag":"SyncRejectedError","reason":"Forbidden","error":"not yours"}"#.utf8))
+    #expect(forbidden == .rejected(.forbidden, message: "not yours"))
+    let version = Rpc.httpError(
+      body: Data(#"{"_tag":"VersionNotSupportedError","error":"update","schemaVersion":"v1"}"#.utf8))
+    #expect(version == .versionNotSupported(schemaVersion: "v1", message: "update"))
+    #expect(Rpc.httpError(body: Data("<html>Bad Gateway</html>".utf8)) == nil)
   }
 
   @Test func decodesPokeChunksAndPongs() throws {

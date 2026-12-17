@@ -73,7 +73,7 @@ public struct HTTPSyncTransport: SyncTransport {
       throw SyncError.transport("\(tag.rawValue): \(error.localizedDescription)")
     }
     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-      throw SyncError.transport("\(tag.rawValue): HTTP \(http.statusCode)")
+      throw Rpc.httpError(body: data) ?? SyncError.transport("\(tag.rawValue): HTTP \(http.statusCode)")
     }
     for message in try Rpc.decodeLines(data) {
       switch message {

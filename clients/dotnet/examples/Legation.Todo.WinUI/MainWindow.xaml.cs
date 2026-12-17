@@ -81,6 +81,7 @@ public sealed partial class MainWindow : Window
             SyncStatus.Online => (InfoBarSeverity.Success, "Synced", string.Empty, false),
             SyncStatus.Offline => (InfoBarSeverity.Warning, "Offline", "Changes are saved on this device and will sync when the server is back.", true),
             SyncStatus.UpdateNeeded => (InfoBarSeverity.Error, "Update needed", "The server no longer accepts this version of the app.", true),
+            SyncStatus.Refused => (InfoBarSeverity.Error, "Sync refused", _engine.LastError?.Message ?? string.Empty, true),
             _ => (InfoBarSeverity.Informational, "Connecting", string.Empty, true),
         };
     }

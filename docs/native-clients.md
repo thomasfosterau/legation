@@ -51,6 +51,8 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 
 `cause` is a list; a `Fail` carries a `SyncRpcError` (carrier trouble: retry), a `SyncRejectedError` (the server refused the request: retry only when its `reason` is `Unavailable`; `Unauthorized`, `Forbidden`, `Invalid` and `Internal` fail the same way again) or a `VersionNotSupportedError` (this build's `schemaVersion` is refused: tell the user to update). A refusal's `message` is a fixed one per `reason` unless the server exposes its own (`RpcTransport.layerHandlersWith({ exposeErrorMessages: true })`). A `Die` entry is a server defect, answered generically.
 
+A carrier that answers with an HTTP status, such as the Alchemy room (`@thomasfosterau/legation-alchemy-cloudflare`), puts the same errors in a non-2xx body: a refusal as `{"_tag":"SyncRejectedError","reason":"Forbidden","error":"…"}` with 401, 403, 400, 503 or 500 by `reason`, and a version verdict as `{"_tag":"VersionNotSupportedError","error":"…","schemaVersion":"v1"}` with 409. Read a non-2xx body before treating it as carrier trouble; anything else is (`{"error":"…"}` at most). The prototypes all do: Swift's `SyncError.rejected` / `.versionNotSupported`, Kotlin's `SyncRejectedException` / `VersionNotSupportedException`, .NET's `SyncRejectedException` / `VersionNotSupportedException`. Each retries a refusal only when its `reason` is `Unavailable`; any other stops retrying (Kotlin and .NET report status `Refused`) until the next write, poke or interval, and a version verdict stops the sync loop.
+
 **Pokes** are a streamed RPC, on the WebSocket:
 
 ```

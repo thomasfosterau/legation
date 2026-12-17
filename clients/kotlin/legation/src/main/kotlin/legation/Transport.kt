@@ -20,9 +20,11 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -81,11 +83,17 @@ class RpcTransport(
                 contentType(ContentType("application", "ndjson"))
                 setBody(envelope(tag, LegationJson.encodeToJsonElement(input, payload), id))
             }
-            if (!response.status.isSuccess()) throw TransportException("$tag: HTTP ${response.status}")
+            if (!response.status.isSuccess()) {
+                throw httpError(response.bodyAsText()) ?: TransportException("$tag: HTTP ${response.status}")
+            }
             response.bodyAsText()
         } catch (e: CancellationException) {
             throw e
         } catch (e: TransportException) {
+            throw e
+        } catch (e: SyncRejectedException) {
+            throw e
+        } catch (e: VersionNotSupportedException) {
             throw e
         } catch (e: Exception) {
             throw TransportException("$tag: ${e.message}", e)
@@ -134,15 +142,52 @@ class RpcTransport(
                 val failure = exit["cause"]?.jsonArray?.firstOrNull()?.jsonObject
                 val error = failure?.get("error") as? JsonObject
                 val message = error?.get("message")?.jsonPrimitive?.content ?: failure.toString()
-                val errorTag = error?.get("_tag")?.jsonPrimitive?.content
-                if (errorTag == "VersionNotSupportedError") throw VersionNotSupportedException(message)
-                throw TransportException("$tag: $message")
+                throw error?.let { typedError(it, message) } ?: TransportException("$tag: $message")
             }
         }
 }
 
 /** The server refused this build's `schemaVersion`: the app must update. */
-class VersionNotSupportedException(message: String) : Exception(message)
+class VersionNotSupportedException(message: String, val schemaVersion: String? = null) : Exception(message)
+
+/** Why the server refused a request (`SyncRejectedReason` in `Errors.ts`). */
+enum class SyncRejectionReason {
+    Unauthorized, Forbidden, Invalid, Unavailable, Internal;
+
+    /** Only a backend failure may succeed on a retry; the others fail the same way again. */
+    val retryable: Boolean get() = this == Unavailable
+}
+
+/** The server refused the request (`SyncRejectedError`). Retried only when [reason] is `Unavailable`. */
+class SyncRejectedException(val reason: SyncRejectionReason, message: String) : Exception(message)
+
+/** A typed refusal: an RPC failure's `error`, or the body of a non-2xx answer. */
+internal fun typedError(error: JsonObject, message: String): Exception? =
+    when (error["_tag"]?.jsonPrimitive?.content) {
+        "VersionNotSupportedError" ->
+            VersionNotSupportedException(message, (error["schemaVersion"] as? JsonPrimitive)?.contentOrNull)
+        "SyncRejectedError" -> SyncRejectedException(
+            // An unknown reason from a newer server is treated as permanent.
+            SyncRejectionReason.entries.firstOrNull { it.name == (error["reason"] as? JsonPrimitive)?.contentOrNull }
+                ?: SyncRejectionReason.Internal,
+            message,
+        )
+        else -> null
+    }
+
+/**
+ * The typed error in a non-2xx answer's body, if it carries one: the Alchemy
+ * room answers a refusal with 400, 401, 403, 500 or 503 and a
+ * `SyncRejectedError` body (`{"_tag":…,"reason":…,"error":"…"}`), and a
+ * version verdict with 409.
+ */
+internal fun httpError(body: String): Exception? {
+    val value = runCatching { LegationJson.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
+    val message = (value["error"] as? JsonPrimitive)?.contentOrNull
+        ?: (value["message"] as? JsonPrimitive)?.contentOrNull
+        ?: body
+    return typedError(value, message)
+}
 
 /** Wraps a transport with a switch that makes every call fail, as the demo's offline toggle. */
 class SwitchableTransport(private val inner: SyncTransport) : SyncTransport {

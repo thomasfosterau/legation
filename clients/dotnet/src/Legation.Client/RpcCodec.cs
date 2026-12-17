@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Legation.Client;
@@ -51,7 +52,8 @@ public static class RpcCodec
 
     /// <summary>
     /// The value of a successful <c>Exit</c>, or the exception its failure maps to: a
-    /// <see cref="VersionNotSupportedException"/> for the server's version verdict, else a
+    /// <see cref="VersionNotSupportedException"/> for the server's version verdict, a
+    /// <see cref="SyncRejectedException"/> for its refusal, else a
     /// <see cref="SyncTransportException"/> (a <c>SyncRpcError</c>, a defect or an interruption).
     /// </summary>
     public static JsonNode? ExitValue(JsonObject exitMessage)
@@ -72,13 +74,51 @@ public static class RpcCodec
             if ((string?)reason["_tag"] != "Fail") continue;
             var error = reason["error"] as JsonObject;
             var message = (string?)error?["message"] ?? "the sync call failed";
-            return (string?)error?["_tag"] == "VersionNotSupportedError"
-                ? new VersionNotSupportedException(message, (string?)error?["schemaVersion"])
-                : new SyncTransportException(message);
+            return (error is null ? null : TypedError(error, message)) ?? new SyncTransportException(message);
         }
         // A Die or an Interrupt: the server never sends a defect's detail (RpcTransport.served).
         return new SyncTransportException("the sync server failed to handle the request");
     }
+
+    /// <summary>
+    /// The typed error in a non-2xx answer's body, if it carries one: the Alchemy room answers a
+    /// refusal with 400, 401, 403, 500 or 503 and a <c>SyncRejectedError</c> body
+    /// (<c>{"_tag":…,"reason":…,"error":"…"}</c>), and a version verdict with 409.
+    /// </summary>
+    public static Exception? HttpError(string body)
+    {
+        JsonObject? value;
+        try
+        {
+            value = JsonNode.Parse(body) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (value is null) return null;
+        var message = (value["error"] as JsonValue)?.TryGetValue<string>(out var error) == true ? error
+            : (value["message"] as JsonValue)?.TryGetValue<string>(out var text) == true ? text
+            : body;
+        return TypedError(value, message);
+    }
+
+    private static Exception? TypedError(JsonObject error, string message) =>
+        ((error["_tag"] as JsonValue)?.TryGetValue<string>(out var tag) == true ? tag : null) switch
+        {
+            "VersionNotSupportedError" => new VersionNotSupportedException(
+                message,
+                (error["schemaVersion"] as JsonValue)?.TryGetValue<string>(out var version) == true ? version : null),
+            // An unknown reason from a newer server is treated as permanent.
+            "SyncRejectedError" => new SyncRejectedException(
+                (error["reason"] as JsonValue)?.TryGetValue<string>(out var reason) == true
+                    && Enum.TryParse<SyncRejectionReason>(reason, ignoreCase: false, out var parsed)
+                    && Enum.IsDefined(parsed)
+                    ? parsed
+                    : SyncRejectionReason.Internal,
+                message),
+            _ => null,
+        };
 
     private static string Truncate(string text) =>
         text.Length <= 80 ? text : new StringBuilder(text, 0, 80, 83).Append("...").ToString();

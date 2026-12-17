@@ -17,6 +17,12 @@ public enum SyncStatus
 
     /// <summary>The server refused this client's schema version; sync has stopped.</summary>
     UpdateNeeded,
+
+    /// <summary>
+    /// The server refused the last sync for a reason a retry won't fix (<see cref="SyncEngine.LastError"/>
+    /// is the <see cref="SyncRejectedException"/>); the next write, poke or interval tries again.
+    /// </summary>
+    Refused,
 }
 
 /// <summary>How to build a <see cref="SyncEngine"/>.</summary>
@@ -257,7 +263,12 @@ public sealed class SyncEngine : IAsyncDisposable
                 SetStatus(SyncStatus.UpdateNeeded);
                 return;
             }
-            catch (SyncTransportException error)
+            catch (SyncRejectedException error) when (!error.IsRetryable)
+            {
+                LastError = error;
+                SetStatus(SyncStatus.Refused);
+            }
+            catch (Exception error) when (error is SyncTransportException or SyncRejectedException)
             {
                 LastError = error;
                 backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, _options.MaxBackoff.Ticks));
@@ -283,7 +294,7 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 return;
             }
-            catch (SyncTransportException)
+            catch (Exception error) when (error is SyncTransportException or SyncRejectedException)
             {
                 // The interval pull still runs; reconnect after a pause.
             }

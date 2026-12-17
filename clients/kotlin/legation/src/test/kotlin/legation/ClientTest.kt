@@ -124,4 +124,17 @@ class ClientTest {
         assertEquals(listOf("c", "a", "b"), Subset("t", orderBy = listOf(OrderBy("k"))).apply(rows).map { it.id })
         assertEquals(listOf("b", "a", "c"), Subset("t", orderBy = listOf(OrderBy("k", OrderBy.Direction.desc))).apply(rows).map { it.id })
     }
+
+    @Test
+    fun readsTheTypedBodyOfAnHttpError() {
+        // The Alchemy room's answers to a refusal and to a version verdict.
+        val forbidden = httpError("""{"_tag":"SyncRejectedError","reason":"Forbidden","error":"not yours"}""")
+        assertEquals(SyncRejectionReason.Forbidden, (forbidden as SyncRejectedException).reason)
+        assertEquals("not yours", forbidden.message)
+        assertEquals(false, forbidden.reason.retryable)
+        val version = httpError("""{"_tag":"VersionNotSupportedError","error":"update","schemaVersion":"v1"}""")
+        assertEquals("v1", (version as VersionNotSupportedException).schemaVersion)
+        assertNull(httpError("<html>Bad Gateway</html>"))
+        assertEquals(true, SyncRejectionReason.Unavailable.retryable)
+    }
 }

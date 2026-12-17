@@ -45,7 +45,13 @@ class MutatorDef<A>(
     internal fun run(tx: WriteTransaction, args: JsonElement) = tx.body(LegationJson.decodeFromJsonElement(this.args, args))
 }
 
-enum class ConnectionStatus { Connecting, Connected, Disconnected }
+/**
+ * The sync loop's state. [Refused]: the server refused the last sync for a
+ * reason a retry won't fix ([LegationClient.lastError]); the next mutation,
+ * poke or timer tries again. [UpdateNeeded]: the server refuses this build's
+ * `schemaVersion`, and the loop has stopped.
+ */
+enum class ConnectionStatus { Connecting, Connected, Disconnected, Refused, UpdateNeeded }
 
 /**
  * A native Legation client: a persisted replica of the server's rows for the
@@ -80,6 +86,10 @@ class LegationClient(
 
     private val _status = MutableStateFlow(ConnectionStatus.Connecting)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
+    private val _lastError = MutableStateFlow<Exception?>(null)
+
+    /** Why the last sync failed, or null after one succeeds. */
+    val lastError: StateFlow<Exception?> = _lastError.asStateFlow()
 
     private val _rejections = MutableSharedFlow<RejectedMutation>(extraBufferCapacity = 64)
     /** Mutations the server permanently rejected; their optimistic effects are already gone. */
@@ -146,10 +156,30 @@ class LegationClient(
             try {
                 syncOnce()
                 _status.value = ConnectionStatus.Connected
+                _lastError.value = null
                 backoff = 500L
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VersionNotSupportedException) {
+                // No retry can succeed until the app updates.
+                _lastError.value = e
+                _status.value = ConnectionStatus.UpdateNeeded
+                return
+            } catch (e: SyncRejectedException) {
+                if (e.reason.retryable) {
+                    _lastError.value = e
+                    _status.value = ConnectionStatus.Disconnected
+                    withTimeoutOrNull(backoff) { wake.receive() }
+                    wake.trySend(Unit)
+                    backoff = (backoff * 2).coerceAtMost(15_000L)
+                    continue
+                }
+                // Not retried: the next mutation, poke or timer tries again.
+                _lastError.value = e
+                _status.value = ConnectionStatus.Refused
             } catch (e: Exception) {
+                // Carrier trouble, or a refusal a retry may get past.
+                _lastError.value = e
                 _status.value = ConnectionStatus.Disconnected
                 // Retry with backoff; a mutation or poke meanwhile wakes us sooner.
                 withTimeoutOrNull(backoff) { wake.receive() }
