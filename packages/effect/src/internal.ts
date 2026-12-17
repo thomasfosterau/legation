@@ -15,6 +15,7 @@ export * as Related from "./Related.js";
 export * as Coverage from "./Coverage.js";
 export * as Hash from "./Hash.js";
 export * as UnknownMutator from "./UnknownMutator.js";
+export * as InvalidArgs from "./InvalidArgs.js";
 // Forwards optional values into an option bag without `undefined` members.
 export * as Defined from "./Defined.js";
 export * as CollectionIndex from "./CollectionIndex.js";

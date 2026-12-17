@@ -15,6 +15,7 @@ import { BackendError } from "../Errors.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Subset from "../Subset.js";
 import * as UnknownMutator from "../UnknownMutator.js";
+import * as InvalidArgs from "../InvalidArgs.js";
 import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
 
 /** The reference handlers without the named contract mutator, i.e. an unregistered one. */
@@ -150,8 +151,9 @@ layer(BackendContract.layerParkGates)("verifyBackendContract", (it) => {
   it.effect("does not mistake a registered handler's error that mentions an unknown mutator", () =>
     Effect.gen(function* () {
       const inner = yield* MemoryBackend.make(yield* BackendContract.makeMemoryHandlers);
-      // Rewords every handler failure except the typed unknown-mutator one, so a
-      // registered failAlways fails with text that contains "Unknown mutator".
+      // Rewords every handler failure except the typed unknown-mutator and
+      // invalid-args ones, so a registered failAlways fails with text that
+      // contains "Unknown mutator".
       const wordy: Backend = {
         ...inner,
         applyMutations: (context, mutations) =>
@@ -159,7 +161,7 @@ layer(BackendContract.layerParkGates)("verifyBackendContract", (it) => {
             .applyMutations(context, mutations)
             .pipe(
               Effect.mapError((error) =>
-                UnknownMutator.isError(error)
+                UnknownMutator.isError(error) || InvalidArgs.isError(error)
                   ? error
                   : new BackendError({ message: `Unknown mutator: none here (${error.message})` })
               )
@@ -228,13 +230,20 @@ layer(BackendContract.layerParkGates)("verifyBackendContract", (it) => {
       const inner = yield* MemoryBackend.make(
         yield* withoutHandler(BackendContract.writeThenFail.name)
       );
-      // Drops the typed cause, keeping the "Unknown mutator" message.
+      // Drops the typed cause of the missing handler's failure, keeping the
+      // "Unknown mutator" message.
       const broken: Backend = {
         ...inner,
         applyMutations: (context, mutations) =>
           inner
             .applyMutations(context, mutations)
-            .pipe(Effect.mapError((error) => new BackendError({ message: error.message }))),
+            .pipe(
+              Effect.mapError((error) =>
+                error.message.includes(BackendContract.writeThenFail.name)
+                  ? new BackendError({ message: error.message })
+                  : error
+              )
+            ),
       };
       const failure = yield* Effect.flip(BackendContract.verifyBackendContract(broken));
       expect(failure.rule).toContain("discards");

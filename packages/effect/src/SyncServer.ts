@@ -87,7 +87,9 @@ import * as Problems from "./Problems.js";
 import * as Query from "./Query.js";
 import * as Telemetry from "./Telemetry.js";
 import * as Background from "./internal/Background.js";
+import * as InvalidArgs from "./InvalidArgs.js";
 import * as PokeHub from "./PokeHub.js";
+import * as UnknownMutator from "./UnknownMutator.js";
 import { type HandleOptions, ServerHandler } from "./Transport.js";
 import type { Subset } from "./Subset.js";
 import * as Subsets from "./Subset.js";
@@ -100,8 +102,9 @@ const refused =
 
 /**
  * A request's failure as the sync server answers it: an auth filter's or
- * middleware's denial is `Forbidden`, a refused query `Invalid`, a backend or
- * CVR store failure `Unavailable`. A refusal already classed where it arose (an identity
+ * middleware's denial is `Forbidden`, a refused query `Invalid`, a push no
+ * retry can fix (an unknown mutator, args that fail their schema) `Invalid`,
+ * any other backend or CVR store failure `Unavailable`. A refusal already classed where it arose (an identity
  * the resolver refused, a filter the collection does not declare) keeps its
  * reason.
  */
@@ -111,7 +114,12 @@ const asRejection = (
   Match.valueTags(error, {
     AuthorizationError: refused("Forbidden"),
     QueryError: refused("Invalid"),
-    BackendError: refused("Unavailable"),
+    BackendError: (backendError) =>
+      refused(
+        UnknownMutator.isError(backendError) || InvalidArgs.isError(backendError)
+          ? "Invalid"
+          : "Unavailable"
+      )(backendError),
     StoreError: refused("Unavailable"),
     SyncRejectedError: (rejection) => rejection,
   });

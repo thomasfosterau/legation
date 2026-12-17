@@ -140,7 +140,7 @@ import {
   Problems,
   type Mutation,
 } from "../index.js";
-import { Hash, Protocol, Subset, UnknownMutator } from "../internal.js";
+import { Hash, InvalidArgs, Protocol, Subset, UnknownMutator } from "../internal.js";
 import * as Sql from "./Sql.js";
 
 // Decode pushed args against the mutator's schema (untrusted input).
@@ -150,9 +150,7 @@ const decodeArgs = (
   name: string
 ): Effect.Effect<unknown, BackendError> =>
   Schema.decodeUnknownEffect(definition.args)(args).pipe(
-    Effect.mapError(
-      (cause) => new BackendError({ message: `Invalid args for mutator "${name}"`, cause })
-    )
+    Effect.mapError((cause) => InvalidArgs.make(name, cause))
   );
 
 /** One pushed mutation, as `applyMutations` receives it. */

@@ -85,6 +85,7 @@ import * as Ids from "./internal/Ids.js";
 import { ClientGroupId, type Mutation, RowId } from "./Protocol.js";
 import * as Subset from "./Subset.js";
 import * as Json from "./internal/Json.js";
+import * as InvalidArgs from "./InvalidArgs.js";
 import * as UnknownMutator from "./UnknownMutator.js";
 
 /** A backend broke one of the contract's guarantees. */
@@ -1425,6 +1426,54 @@ const rule16NestedExists: Rule = Effect.fn("legation/BackendContract.rule16Neste
   }
 );
 
+/**
+ * 17. A push no retry can fix fails as such: an unknown mutator with
+ * `UnknownMutator.make`, args that fail their mutator's schema with
+ * `InvalidArgs.make`, so the sync server refuses it as `Invalid` and the
+ * client does not retry it. Neither bumps the ledger.
+ */
+const rule17PermanentRequestFailures: Rule = Effect.fn(
+  "legation/BackendContract.rule17PermanentRequestFailures"
+)(function* (h) {
+  const rule = "fails an unknown mutator or invalid args as a request that can never succeed";
+  const startId = yield* h.lastIdOf(rule);
+  const expectTyped = (
+    pushed: Mutation,
+    isTyped: (error: unknown) => boolean,
+    what: string,
+    builder: string
+  ) =>
+    Effect.exit(h.backend.applyMutations(h.context, [pushed])).pipe(
+      Effect.flatMap((exit) => {
+        const failure = Exit.findErrorOption(exit);
+        return h.check(
+          rule,
+          Option.isSome(failure) && isTyped(failure.value),
+          Option.isSome(failure)
+            ? `${what} must fail with ${builder}, got: ${failure.value.message}`
+            : `${what} must fail`
+        );
+      })
+    );
+  yield* expectTyped(
+    h.mutation(startId + 1, "contract/__unregistered", {}),
+    UnknownMutator.isError,
+    "A push for an unregistered mutator",
+    "UnknownMutator.make"
+  );
+  yield* expectTyped(
+    h.mutation(startId + 1, putRow.name, { collection: h.rows }),
+    InvalidArgs.isError,
+    `A push whose args fail ${putRow.name}'s schema`,
+    "InvalidArgs.make"
+  );
+  yield* h.check(
+    rule,
+    (yield* h.lastIdOf(rule)) === startId,
+    "A push that can never succeed must not bump lastMutationId"
+  );
+});
+
 /** The contract, in the order the rules build on one another's state. */
 const rules: ReadonlyArray<Rule> = [
   rule1InOrderApplication,
@@ -1436,6 +1485,7 @@ const rules: ReadonlyArray<Rule> = [
   // Before the rejection rules: a later push makes a backend forget the
   // rejections they leave, which a restarted run reads back.
   rule16NestedExists,
+  rule17PermanentRequestFailures,
   rule7OmitsMissingIds,
   rule8ClientGroupIsolation,
   rule9PermanentRejection,
