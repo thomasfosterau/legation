@@ -7,6 +7,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as Layer from "effect/Layer";
@@ -299,6 +300,32 @@ describe("Agent.registerWebMcp", () => {
       const refused = yield* execute("legation_get_rows", { collection: "nope" });
       expect(refused).toMatchObject({ isError: true });
     }).pipe(Effect.scoped)
+  );
+
+  it.effect("refuses a size or keep out of range instead of clamping it", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<DevtoolsServer.Options> = [
+        { size: 0 },
+        { size: Number.NaN },
+        { size: 1.5 },
+        { keep: -1 },
+        { keep: Number.NaN },
+      ];
+      const exits = yield* Effect.forEach(
+        cases,
+        (options) => Effect.exit(Effect.scoped(DevtoolsServer.make(options))),
+        { concurrency: 1 }
+      );
+      expect(exits.map((exit) => Exit.hasDies(exit))).toEqual([true, true, true, true, true]);
+      const first = yield* Effect.exit(Effect.scoped(DevtoolsServer.make({ size: 0 })));
+      expect(Exit.findDefect(first)).toMatchObject({
+        _tag: "Success",
+        success: { _tag: "InvalidOption", message: expect.stringContaining("size") },
+      });
+      expect(
+        Exit.isSuccess(yield* Effect.exit(Effect.scoped(DevtoolsServer.make({ keep: 0 }))))
+      ).toBe(true);
+    })
   );
 
   it.effect("does nothing without WebMCP", () =>
