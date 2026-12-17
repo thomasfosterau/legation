@@ -51,7 +51,8 @@ public static class RpcCodec
 
     /// <summary>
     /// The value of a successful <c>Exit</c>, or the exception its failure maps to: a
-    /// <see cref="VersionNotSupportedException"/> for the server's version verdict, else a
+    /// <see cref="VersionNotSupportedException"/> for the server's version verdict, a
+    /// <see cref="SyncRejectedException"/> for a refusal, else a
     /// <see cref="SyncTransportException"/> (a <c>SyncRpcError</c>, a defect or an interruption).
     /// </summary>
     public static JsonNode? ExitValue(JsonObject exitMessage)
@@ -72,12 +73,39 @@ public static class RpcCodec
             if ((string?)reason["_tag"] != "Fail") continue;
             var error = reason["error"] as JsonObject;
             var message = (string?)error?["message"] ?? "the sync call failed";
-            return (string?)error?["_tag"] == "VersionNotSupportedError"
-                ? new VersionNotSupportedException(message, (string?)error?["schemaVersion"])
-                : new SyncTransportException(message);
+            return (string?)error?["_tag"] switch
+            {
+                "VersionNotSupportedError" =>
+                    new VersionNotSupportedException(message, (string?)error?["schemaVersion"]),
+                "SyncRejectedError" =>
+                    new SyncRejectedException(message, SyncRejectedException.ReasonFromWire((string?)error?["reason"])),
+                _ => new SyncTransportException(message),
+            };
         }
         // A Die or an Interrupt: the server never sends a defect's detail (RpcTransport.served).
         return new SyncTransportException("the sync server failed to handle the request");
+    }
+
+    /// <summary>
+    /// The exception a non-2xx HTTP body from the room carrier maps to
+    /// (packages/alchemy-cloudflare/src/RoomProtocol.ts <c>ErrorBody</c>): a typed
+    /// <c>SyncRejectedError</c> or <c>VersionNotSupportedError</c> body as itself,
+    /// anything else as carrier trouble.
+    /// </summary>
+    public static SyncTransportException ErrorBodyException(string body, int statusCode)
+    {
+        JsonObject? json = null;
+        try { json = JsonNode.Parse(body) as JsonObject; } catch (System.Text.Json.JsonException) { }
+        var message =
+            (string?)json?["error"] ?? (string?)json?["message"] ?? $"HTTP {statusCode}";
+        return (string?)json?["_tag"] switch
+        {
+            "SyncRejectedError" =>
+                new SyncRejectedException(message, SyncRejectedException.ReasonFromWire((string?)json?["reason"])),
+            "VersionNotSupportedError" =>
+                new VersionNotSupportedException(message, (string?)json?["schemaVersion"]),
+            _ => new SyncTransportException(message),
+        };
     }
 
     private static string Truncate(string text) =>

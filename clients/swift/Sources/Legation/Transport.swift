@@ -73,7 +73,10 @@ public struct HTTPSyncTransport: SyncTransport {
       throw SyncError.transport("\(tag.rawValue): \(error.localizedDescription)")
     }
     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-      throw SyncError.transport("\(tag.rawValue): HTTP \(http.statusCode)")
+      // The room carrier answers a refusal with a typed body (RoomProtocol.ErrorBody):
+      // decode it so a SyncRejectedError keeps its reason and a version verdict
+      // reaches the update-needed path, instead of collapsing into a generic transport error.
+      throw Rpc.decodeErrorBody(data, statusCode: http.statusCode)
     }
     for message in try Rpc.decodeLines(data) {
       switch message {

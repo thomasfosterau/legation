@@ -353,8 +353,9 @@ public actor SyncEngine {
       do {
         try await sync()
         backoff = .seconds(1)
-      } catch SyncError.versionNotSupported {
-        break  // No retry can succeed until the app updates.
+      } catch let error as SyncError where !error.isRetryable {
+        // A permanent refusal or a version verdict: no retry can succeed.
+        break
       } catch {
         // Retry with backoff while there is work the server hasn't seen.
         if loop != nil || !snapshot.pending.isEmpty {

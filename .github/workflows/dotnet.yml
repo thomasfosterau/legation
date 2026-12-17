@@ -5,10 +5,30 @@ name: .NET client
 
 on:
   pull_request:
-    paths: ["clients/dotnet/**", ".github/workflows/dotnet.yml"]
+    paths:
+      - "clients/dotnet/**"
+      - "packages/effect/src/Protocol.ts"
+      - "packages/effect/src/Subset.ts"
+      - "packages/effect/src/Predicate.ts"
+      - "packages/effect/src/RpcTransport.ts"
+      - "packages/effect/src/Transport.ts"
+      - "packages/effect/src/SyncServer.ts"
+      - "packages/effect/src/Errors.ts"
+      - "examples/native-server/**"
+      - ".github/workflows/dotnet.yml"
   push:
     branches: [trunk]
-    paths: ["clients/dotnet/**", ".github/workflows/dotnet.yml"]
+    paths:
+      - "clients/dotnet/**"
+      - "packages/effect/src/Protocol.ts"
+      - "packages/effect/src/Subset.ts"
+      - "packages/effect/src/Predicate.ts"
+      - "packages/effect/src/RpcTransport.ts"
+      - "packages/effect/src/Transport.ts"
+      - "packages/effect/src/SyncServer.ts"
+      - "packages/effect/src/Errors.ts"
+      - "examples/native-server/**"
+      - ".github/workflows/dotnet.yml"
   workflow_dispatch:
 
 concurrency:
