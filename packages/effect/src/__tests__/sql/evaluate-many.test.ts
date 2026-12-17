@@ -14,6 +14,7 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { BackendError, Mutation, Predicate } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
+import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { defined } from "../defined.js";
 import { ClientGroupId } from "../../Protocol.js";
@@ -29,9 +30,18 @@ const DDL: ReadonlyArray<string> = [
 ];
 
 /** A counted `SqlExecutor` over the Effect SQL sqlite client: one count per statement. */
-const countedExecutor = (sql: SqlClient, statements: Ref.Ref<number>): SqlBackend.SqlExecutor => ({
+const countedExecutor = (
+  sql: SqlClient,
+  statements: Ref.Ref<number>,
+  binds?: Ref.Ref<ReadonlyArray<number>>
+): SqlBackend.SqlExecutor => ({
   query: (fragment) =>
     Ref.update(statements, (n) => n + 1).pipe(
+      Effect.andThen(
+        binds === undefined
+          ? Effect.void
+          : Ref.update(binds, (seen) => [...seen, fragment.params.length])
+      ),
       Effect.andThen(sql.unsafe<SqlBackend.SqlRow>(fragment.text, fragment.params)),
       Effect.mapError((cause) => new BackendError({ message: fragment.text, cause }))
     ),
@@ -48,8 +58,10 @@ const withBackend = <A, E>(
   use: (
     backend: ReturnType<typeof SqlBackend.make>,
     statements: Ref.Ref<number>,
-    sql: SqlClient
-  ) => Effect.Effect<A, E>
+    sql: SqlClient,
+    binds: Ref.Ref<ReadonlyArray<number>>
+  ) => Effect.Effect<A, E>,
+  dialect: Sql.Dialect = Sql.sqlite
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -60,8 +72,10 @@ const withBackend = <A, E>(
         discard: true,
       });
       const statements = yield* Ref.make(0);
+      const binds = yield* Ref.make<ReadonlyArray<number>>([]);
       const backend = SqlBackend.make({
-        executor: countedExecutor(sql, statements),
+        executor: countedExecutor(sql, statements, binds),
+        dialect,
         tables: {
           projects: { table: "projects", kinds: { archived: "boolean" } },
           todos: { table: "todos", kinds: { project_id: "text", done: "boolean" } },
@@ -69,7 +83,7 @@ const withBackend = <A, E>(
         mutators: Mutation.registry([]).mutators,
         handlers: {},
       });
-      return yield* use(backend, statements, sql);
+      return yield* use(backend, statements, sql, binds);
     })
   ).pipe(Effect.orDie);
 
@@ -171,6 +185,97 @@ describe("SqlBackend.evaluateMany on SQLite", () => {
         // The column lookup and the one batched statement: no fallback.
         expect(yield* Ref.get(statements)).toBe(2);
       })
+    )
+  );
+
+  // Four binds a statement and two arms a compound: the pull splits, and an
+  // `Exists` past a quarter of the limit (one value) stays a subquery.
+  const tight: Sql.Dialect = { ...Sql.sqlite, maxParams: 4, maxCompoundTerms: 2 };
+  const pull = [
+    ...subsets,
+    Subset.make({
+      collection: "todos",
+      where: Predicate.not(
+        Predicate.exists({
+          collection: "projects",
+          localField: "project_id",
+          foreignField: "id",
+          where: Predicate.always,
+        })
+      ),
+    }),
+    Subset.make({
+      collection: "todos",
+      where: Predicate.isIn("id", ["t1", "t2", "t3", "t4", "t5"]),
+    }),
+  ];
+
+  it.effect("splits a pull across statements within the dialect's limits", () =>
+    withBackend((reference) =>
+      Effect.gen(function* () {
+        const expected = yield* defined(reference.evaluateMany)(context, pull);
+        yield* withBackend(
+          (backend, _statements, _sql, binds) =>
+            Effect.gen(function* () {
+              const evaluateMany = defined(backend.evaluateMany);
+              expect(yield* evaluateMany(context, pull)).toEqual(expected);
+              const single = yield* Effect.forEach(
+                pull,
+                (subset) => backend.evaluate(context, subset),
+                { concurrency: 1 }
+              );
+              expect(single).toEqual(expected);
+              // The five-value list alone binds more than four: it ran as
+              // `evaluate` runs it, past the limit, and nothing else did.
+              const seen = yield* Ref.get(binds);
+              expect(seen.filter((count) => count > 4)).toEqual([5, 5]);
+            }),
+          tight
+        );
+      })
+    )
+  );
+
+  it.effect("keeps a large Exists as a subquery that skips tombstoned rows", () =>
+    withBackend(
+      (backend, _statements, sql) =>
+        Effect.gen(function* () {
+          const exists = Subset.make({
+            collection: "todos",
+            where: Predicate.exists({
+              collection: "projects",
+              localField: "project_id",
+              foreignField: "id",
+              where: Predicate.always,
+            }),
+          });
+          expect((yield* backend.evaluate(context, exists)).map((entry) => entry.id)).toEqual([
+            "t1",
+            "t2",
+            "t3",
+          ]);
+          // A tombstoned project matches nothing, as in a resolved allow-set.
+          yield* sql.unsafe(`UPDATE projects SET "it's" = 'gone' WHERE id = 'p2'`).unprepared;
+          const tombstoned = SqlBackend.make({
+            executor: countedExecutor(sql, yield* Ref.make(0)),
+            dialect: tight,
+            tables: {
+              projects: {
+                table: "projects",
+                kinds: { archived: "boolean" },
+                tombstone: Predicate.eq("it's", "gone"),
+              },
+              todos: { table: "todos", kinds: { project_id: "text", done: "boolean" } },
+            },
+            mutators: Mutation.registry([]).mutators,
+            handlers: {},
+          });
+          expect((yield* tombstoned.evaluate(context, exists)).map((entry) => entry.id)).toEqual([
+            "t1",
+            "t2",
+          ]);
+        }),
+      tight
     )
   );
 });

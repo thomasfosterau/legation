@@ -2,7 +2,7 @@
  * D1Executor
  *
  * A `SqlBackend` executor over Alchemy's Effect-native D1 client: point
- * `SqlBackend.make({ executor, ... })` at the `QueryDatabaseClient` that
+ * `SqlBackend.make({ executor, dialect: Sql.d1, ... })` at the `QueryDatabaseClient` that
  * `Cloudflare.D1.QueryDatabase(database)` binds, and the room's push/pull runs
  * against it. Statements go through the client's `prepare` / `bind` / `all` /
  * `run`, so the database is bound, named and typed the way the rest of an
@@ -10,7 +10,9 @@
  *
  * The client's statements need Alchemy's `RuntimeContext` (they run only
  * inside a Worker or Durable Object event); {@link make} captures it once, so
- * the executor it returns needs nothing. The client reports a failed statement
+ * the executor it returns needs nothing. Pass `Sql.d1` as the dialect: D1 binds
+ * at most 100 parameters a statement, and `SqlBackend` splits its statements to
+ * that limit only when the dialect names it. The client reports a failed statement
  * as a defect (its effects have no error channel); the executor turns that
  * defect into a `BackendError`.
  *
