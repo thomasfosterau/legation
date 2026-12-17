@@ -3,7 +3,8 @@
  * in one `UNION ALL` statement, counted at the executor seam, and the same
  * entries as one `evaluate` per subset. The PostgreSQL bound is asserted in
  * `pg-executor.test.ts`; the equivalence over the generated corpus is
- * `BackendContract` rule 14, run in `backend-contract.test.ts`.
+ * `BackendContract` rule 14, run in `backend-contract.test.ts`. Also the
+ * pull's ledger read, one statement for the watermark and the rejections.
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -27,6 +28,12 @@ const DDL: ReadonlyArray<string> = [
   `INSERT INTO projects (id, archived, "it's") VALUES ('p1', 0, 'quoted'), ('p2', 1, NULL)`,
   `INSERT INTO todos (id, project_id, done, rank, note) VALUES
     ('t1', 'p1', 0, 1.5, 'a 𝄞'), ('t2', 'p1', 1, 2, NULL), ('t3', 'p2', 0, NULL, '{"x":1}')`,
+  `CREATE TABLE sync_mutations (
+    client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
+    rejections TEXT,
+    PRIMARY KEY (client_group_id, client_id)
+  )`,
+  `INSERT INTO sync_mutations VALUES ('g', 'c1', 3, '{"2":"rejected"}'), ('g', 'c2', 1, NULL)`,
 ];
 
 /** A counted `SqlExecutor` over the Effect SQL sqlite client: one count per statement. */
@@ -276,6 +283,20 @@ describe("SqlBackend.evaluateMany on SQLite", () => {
           ]);
         }),
       tight
+    )
+  );
+});
+
+describe("SqlBackend.ledger on SQLite", () => {
+  it.effect("reads a group's watermark and rejections in one statement", () =>
+    withBackend((backend, statements) =>
+      Effect.gen(function* () {
+        const ledger = defined(backend.ledger)(context);
+        const read = yield* ledger;
+        expect(yield* Ref.get(statements)).toBe(1);
+        expect(read.lastMutationIds).toEqual({ c1: 3, c2: 1 });
+        expect(read.rejections).toEqual([{ clientId: "c1", mutationId: 2, reason: "rejected" }]);
+      })
     )
   );
 });

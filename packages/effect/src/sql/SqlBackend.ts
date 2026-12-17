@@ -1807,21 +1807,28 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
 
   // The group's remembered rejections, from every client's ledger row. A pull
   // reports the ones its watermark covers.
-  const rememberedRejections = (
-    clientGroupId: string
-  ): Effect.Effect<ReadonlyArray<Backend.RejectedMutation>, BackendError> =>
+  // The group's watermark and remembered rejections, from one ledger read.
+  const readGroupLedger = (clientGroupId: string): Effect.Effect<Backend.Ledger, BackendError> =>
     readLedger(clientGroupId).pipe(
-      Effect.map((ledger) =>
-        [...ledger].flatMap(([clientId, row]) =>
+      Effect.map((ledger) => ({
+        lastMutationIds: R.fromEntries(
+          [...ledger].map(
+            ([clientId, row]) => [clientId, Protocol.MutationId.make(row.last)] as const
+          )
+        ),
+        rejections: [...ledger].flatMap(([clientId, row]) =>
           [...row.rejections].map(([mutationId, reason]) => ({ clientId, mutationId, reason }))
-        )
-      )
+        ),
+      }))
     );
 
   return Backend.Backend.of({
     applyMutations,
     lastMutationIds: (context) => readLastIds(context.clientGroupId),
-    rejections: (context) => rememberedRejections(context.clientGroupId),
+    rejections: (context) =>
+      readGroupLedger(context.clientGroupId).pipe(Effect.map((ledger) => ledger.rejections)),
+    // One ledger statement for both, so a pull's tail is one round trip.
+    ledger: (context) => readGroupLedger(context.clientGroupId),
     evaluate,
     evaluateMany: dialect.unionRows === undefined ? undefined : evaluateMany(dialect.unionRows),
     // Without a batched statement, each subset is its own (as `evaluate`).

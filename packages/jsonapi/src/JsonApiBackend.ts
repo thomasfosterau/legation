@@ -1302,17 +1302,7 @@ export const make: (
 
   /** The group's remembered rejections, each with its reason. A pull reports those its watermark covers. */
   const rememberedRejections = (context: Backend.SyncContext) =>
-    readGroup(context.clientGroupId).pipe(
-      Effect.map((group) =>
-        [...group.rejections].flatMap(([clientId, ids]) =>
-          [...ids].map(([mutationId, reason]): Backend.RejectedMutation => ({
-            clientId,
-            mutationId,
-            reason,
-          }))
-        )
-      )
-    );
+    readGroup(context.clientGroupId).pipe(Effect.map((group) => ledgerOf(group).rejections));
 
   /**
    * The mutations a push still has to send, in order, each with its write. A
@@ -1610,6 +1600,7 @@ export const make: (
     applyMutations,
     lastMutationIds: lastMutationIdsOf,
     rejections: rememberedRejections,
+    ledger: (context) => readGroup(context.clientGroupId).pipe(Effect.map(ledgerOf)),
     evaluate,
     evaluateCounted,
     getRows,
