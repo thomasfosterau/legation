@@ -5,7 +5,6 @@
  * collection-scoped changes; we count emissions per query.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -23,6 +22,7 @@ import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
 import { idOf } from "./shapes.js";
+import { eventually } from "./wait.js";
 import { ClientGroupId, RowId } from "../Protocol.js";
 
 const put =
@@ -76,11 +76,13 @@ const makeClient = (handler: ServerHandler, group: string) =>
 
 const todos = Subset.make({ collection: "todos" });
 const users = Subset.make({ collection: "users" });
-const settle = Effect.sleep(Duration.millis(50));
 
 const page = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id);
 
 describe("selective live-query re-evaluation", () => {
+  // Each observer's emissions are recorded as the ids it saw. An observer
+  // handles changes in order, so once it reports a later change, any
+  // emission an earlier change caused has already been recorded.
   it.live(
     "re-evaluates a query only when its collection changes",
     () =>
@@ -96,33 +98,43 @@ describe("selective live-query re-evaluation", () => {
         yield* reader.subscribe(users);
         yield* reader.pull;
 
-        const todosCount = yield* Ref.make(0);
-        const usersCount = yield* Ref.make(0);
+        const todosSeen = yield* Ref.make<Array<ReadonlyArray<string>>>([]);
+        const usersSeen = yield* Ref.make<Array<ReadonlyArray<string>>>([]);
         yield* Effect.forkScoped(
-          Stream.runForEach(reader.observe(todos), () => Ref.update(todosCount, (n) => n + 1))
+          Stream.runForEach(reader.observe(todos), (rows) =>
+            Ref.update(todosSeen, (acc) => [...acc, page(rows)])
+          )
         );
         yield* Effect.forkScoped(
-          Stream.runForEach(reader.observe(users), () => Ref.update(usersCount, (n) => n + 1))
+          Stream.runForEach(reader.observe(users), (rows) =>
+            Ref.update(usersSeen, (acc) => [...acc, page(rows)])
+          )
         );
-        yield* settle;
-        expect(yield* Ref.get(todosCount)).toBe(1); // initial
-        expect(yield* Ref.get(usersCount)).toBe(1);
+        // The initial emissions: both observers are subscribed.
+        yield* eventually(Ref.get(todosSeen), (seen) => seen.length === 1);
+        yield* eventually(Ref.get(usersSeen), (seen) => seen.length === 1);
 
         // A todos-only change: the reader's pull patches only `todos`.
         yield* writer.mutate("todo/set", { id: "t2", title: "y" });
         yield* writer.push;
         yield* reader.pull;
-        yield* settle;
-        expect(yield* Ref.get(todosCount)).toBe(2); // re-evaluated
-        expect(yield* Ref.get(usersCount)).toBe(1); // skipped — different collection
+        yield* eventually(Ref.get(todosSeen), (seen) => seen.length === 2);
 
-        // A users-only change re-evaluates the users query (and not todos).
+        // A users-only change re-evaluates the users query. It is also the
+        // sentinel for the todos change: had that re-evaluated users, its
+        // emission would come before this one.
         yield* writer.mutate("user/set", { id: "u2", name: "b" });
         yield* writer.push;
         yield* reader.pull;
-        yield* settle;
-        expect(yield* Ref.get(usersCount)).toBe(2);
-        expect(yield* Ref.get(todosCount)).toBe(2);
+        yield* eventually(Ref.get(usersSeen), (seen) => seen.some((ids) => ids.includes("u2")));
+        expect(yield* Ref.get(usersSeen)).toEqual([["u1"], ["u1", "u2"]]);
+
+        // A last todos change is the sentinel for the users change.
+        yield* writer.mutate("todo/set", { id: "t3", title: "z" });
+        yield* writer.push;
+        yield* reader.pull;
+        yield* eventually(Ref.get(todosSeen), (seen) => seen.some((ids) => ids.includes("t3")));
+        expect(yield* Ref.get(todosSeen)).toEqual([["t1"], ["t1", "t2"], ["t1", "t2", "t3"]]);
       }),
     10000
   );
@@ -153,23 +165,28 @@ describe("selective live-query re-evaluation", () => {
             Ref.update(pages, (acc) => [...acc, page(rows)])
           )
         );
-        yield* settle;
+        yield* eventually(Ref.get(pages), (seen) => seen.length === 1);
 
         // A row that sorts into the page pushes the last visible row out.
         yield* writer.mutate("todo/set", { id: "t2", rank: 2 });
         yield* writer.push;
         yield* reader.pull;
-        yield* settle;
+        yield* eventually(Ref.get(pages), (seen) => seen.length === 2);
 
-        // A row beyond the limit does not move the page → no re-emit.
+        // A row beyond the limit does not move the page → no re-emit. The
+        // sentinel, a row at the head, must be the very next page.
         yield* writer.mutate("todo/set", { id: "t4", rank: 4 });
         yield* writer.push;
         yield* reader.pull;
-        yield* settle;
+        yield* writer.mutate("todo/set", { id: "t0", rank: 0 });
+        yield* writer.push;
+        yield* reader.pull;
+        yield* eventually(Ref.get(pages), (seen) => seen.length >= 3);
 
         expect(yield* Ref.get(pages)).toEqual([
           ["t1", "t3"],
           ["t1", "t2"],
+          ["t0", "t1"],
         ]);
       }),
     10000
