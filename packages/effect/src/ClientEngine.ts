@@ -398,6 +398,29 @@ const pulledWith = (
   named: ReadonlyArray<NamedSubscription>
 ): string => Hash.canonicalJson({ subsets: subsets.map(Subset.hash), named });
 
+/**
+ * The subsets a pull asks for: the raw subscriptions, then the foreign rows
+ * each `exists` filter of a subscription tests (its collection where its
+ * `where` holds), so the replica can resolve the filter itself. A window
+ * already asked for is not repeated.
+ */
+const withExistsWindows = (
+  raw: ReadonlyArray<Subset.Subset>,
+  named: ReadonlyArray<Subset.Subset>
+): ReadonlyArray<Subset.Subset> => {
+  const windows = [...raw, ...named].flatMap((subset) =>
+    PredicateModule.existsNodes(subset.where).map((node) =>
+      Subset.make({ collection: node.collection, where: node.where })
+    )
+  );
+  const asked = new Set(raw.map(Subset.hash));
+  const extra = Arr.dedupeWith(
+    windows.filter((window) => !asked.has(Subset.hash(window))),
+    (a, b) => Subset.hash(a) === Subset.hash(b)
+  );
+  return Arr.isReadonlyArrayEmpty(extra) ? raw : [...raw, ...extra];
+};
+
 /** The client every mutation belongs to, or `undefined` when there are none or several. */
 const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined => {
   const clientId = mutations[0]?.clientId;
@@ -940,12 +963,18 @@ export interface ClientEngine {
    */
   readonly subscribeQuery: (name: string, args: unknown) => Effect.Effect<void, QueryError>;
   readonly unsubscribeQuery: (name: string, args: unknown) => Effect.Effect<void, QueryError>;
-  /** Query a named query's local result (confirmed + overlay). */
+  /**
+   * Query a named query's local result (confirmed + overlay). An `exists`
+   * filter in its local subset is resolved against the local rows it tests,
+   * which every pull asks for beside the subscription, so the answer matches
+   * the server's once they are pulled; before then it can miss rows, never
+   * add them.
+   */
   readonly queryNamed: (
     name: string,
     args: unknown
   ) => Effect.Effect<ReadonlyArray<LocalRow>, StoreError | MutatorError | QueryError>;
-  /** Live named query: re-emits on every local change. */
+  /** Live named query: re-emits on every local change, with `exists` resolved as {@link queryNamed} does. */
   readonly observeNamed: (
     name: string,
     args: unknown
@@ -3141,12 +3170,23 @@ export const make: (
       })
     );
 
+  // The raw subscriptions plus the foreign windows their `exists` filters and
+  // the named subscriptions' local subsets test (`withExistsWindows`).
+  const subsetsToPull = (
+    named: ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown }>
+  ): Effect.Effect<ReadonlyArray<Subset.Subset>> =>
+    Effect.gen(function* () {
+      const raw = yield* Ref.get(subscriptions);
+      const resolved = yield* Effect.forEach(named, resolveNamedSubset, { concurrency: 1 });
+      return withExistsWindows(raw, Arr.getSomes(resolved));
+    });
+
   // The body of `pullOnce`, after `PullStarted`: what it records is caused by that entry.
   const pullApplied = (number: number) =>
     Effect.gen(function* () {
       const cookie = yield* store.getCookie;
-      const subsets = yield* Ref.get(subscriptions);
       const named = yield* Ref.get(namedSubs);
+      const subsets = yield* subsetsToPull(named);
       const namedSubscriptions: ReadonlyArray<NamedSubscription> = named.map((entry) => ({
         name: entry.name,
         args: entry.argsEncoded,
@@ -3235,8 +3275,8 @@ export const make: (
       pullLock,
       Effect.gen(function* () {
         const cookie = yield* store.getCookie;
-        const subsets = yield* Ref.get(subscriptions);
         const named = yield* Ref.get(namedSubs);
+        const subsets = yield* subsetsToPull(named);
         const asked = pulledWith(
           subsets,
           named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
@@ -3827,6 +3867,42 @@ export const make: (
       })
     );
 
+  // A subset whose `exists` filters are resolved against the local rows of
+  // the collections they test, as a backend resolves them against its own
+  // (`Predicate.resolveExists`). The rows a filter tests are pulled with the
+  // subscription that holds it (`withExistsWindows`), so once pulled the
+  // answer is the server's; before then it can only miss rows, never add them.
+  const resolvedSubset = (subset: Subset.Subset) =>
+    PredicateModule.resolveExists(subset.where, (node) =>
+      collectionRows(node.collection).pipe(
+        Effect.map((rows) =>
+          PredicateModule.existsValues(
+            node,
+            Arr.map(Arr.fromIterable(rows.values()), (row) => row.value)
+          )
+        )
+      )
+    ).pipe(Effect.map((where): Subset.Subset => ({ ...subset, where })));
+
+  const queryResolved = (subset: Subset.Subset) =>
+    PredicateModule.hasExists(subset.where)
+      ? Effect.flatMap(resolvedSubset(subset), query)
+      : query(subset);
+
+  // Live form of `queryResolved`: a change to any collection can move an
+  // `exists` filter's answer, so each change re-resolves and re-reads the
+  // subset rather than stepping a view over one collection.
+  const observeResolved = (subset: Subset.Subset) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(changes);
+        return Stream.concat(
+          Stream.fromEffect(queryResolved(subset)),
+          Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => queryResolved(subset)))
+        ).pipe(Stream.changesWith(sameResult));
+      })
+    );
+
   const observeSubsetChanges = (
     subset: Subset.Subset,
     changeOptions?: ObserveChangesOptions
@@ -4277,7 +4353,7 @@ export const make: (
     unsubscribeQuery: (name, args) =>
       updateNamedSubs(name, args, (current, entry) => current.filter((e) => e.key !== entry.key)),
     query,
-    queryNamed: (name, args) => localSubsetOf(name, args).pipe(Effect.flatMap(query)),
+    queryNamed: (name, args) => localSubsetOf(name, args).pipe(Effect.flatMap(queryResolved)),
     observe: observeProjected,
     observeWindow,
     observeChanges: observeSubsetChanges,
@@ -4286,7 +4362,15 @@ export const make: (
     observeAggregate,
     observeAggregateGrouped,
     observeNamed: (name, args) =>
-      Stream.unwrap(localSubsetOf(name, args).pipe(Effect.map(observeSubset))),
+      Stream.unwrap(
+        localSubsetOf(name, args).pipe(
+          Effect.map((subset) =>
+            PredicateModule.hasExists(subset.where)
+              ? observeResolved(subset)
+              : observeSubset(subset)
+          )
+        )
+      ),
     push,
     pull,
     pullCounts,
