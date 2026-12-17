@@ -995,7 +995,8 @@ describe("SqlBackend watermark without transactions", () => {
 const applyOnce = (
   dialect: Sql.Dialect,
   transactional: boolean,
-  serializableTransaction?: SqlBackend.SqlExecutor["serializableTransaction"]
+  serializableTransaction?: SqlBackend.SqlExecutor["serializableTransaction"],
+  count = 1
 ) => {
   const mock = makeMock({ transactional });
   const statements: Array<string> = [];
@@ -1024,17 +1025,28 @@ const applyOnce = (
     dialect,
   });
   return backend
-    .applyMutations({ clientGroupId: ClientGroupId.make("g") }, [
-      {
+    .applyMutations(
+      { clientGroupId: ClientGroupId.make("g") },
+      Arr.makeBy(count, (index) => ({
         clientId: "c1",
-        mutationId: MutationId.make(1),
+        mutationId: MutationId.make(index + 1),
         mutator: "todo/set",
-        args: { id: "1" },
+        args: { id: String(index + 1) },
         createdAt: 0,
-      },
-    ])
+      }))
+    )
     .pipe(Effect.as(statements));
 };
+
+describe("SqlBackend ledger row", () => {
+  it.effect("ensures a client's ledger row once per push, however many mutations it has", () =>
+    Effect.gen(function* () {
+      const statements = yield* applyOnce(Sql.sqlite, true, undefined, 3);
+      expect(statements.filter((text) => text.endsWith("DO NOTHING"))).toHaveLength(1);
+      expect(statements.filter((text) => /^UPDATE .* RETURNING/.test(text))).toHaveLength(3);
+    })
+  );
+});
 
 describe("SqlBackend isolation statement", () => {
   it.effect(

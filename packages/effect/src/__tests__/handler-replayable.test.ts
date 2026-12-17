@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as ClientEngine from "../ClientEngine.js";
 import * as ClientStore from "../ClientStore.js";
+import * as Defined from "../Defined.js";
 import * as Mutator from "../Mutator.js";
 import * as Problems from "../Problems.js";
 import { ClientGroupId } from "../Protocol.js";
@@ -22,13 +23,17 @@ const Args = Schema.Struct({
 const Item = Schema.Struct({ count: Schema.Finite });
 const decodeItem = Schema.decodeUnknownEffect(Schema.UndefinedOr(Item));
 
-const engineWith = (local: Mutator.LocalHandler<typeof Args.Type>) =>
+const engineWith = (
+  local: Mutator.LocalHandler<typeof Args.Type>,
+  checkReplayable?: "always" | "never"
+) =>
   Effect.gen(function* () {
     const store = yield* ClientStore.makeMemory;
     const engine = yield* ClientEngine.make({
       clientId: "client",
       clientGroupId: ClientGroupId.make("group-1"),
       mutators: Mutator.registry([{ mutator: Mutator.make("tag", Args), local }]),
+      ...Defined.fields({ checkReplayable }),
     }).pipe(
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, Transport.offline)
@@ -95,6 +100,22 @@ describe("HandlerNotReplayable", () => {
         expect(problems).toEqual([
           new Problems.HandlerNotReplayable({ mutator: "tag", kind: "MutatedArgs" }),
         ]);
+      })
+    )
+  );
+
+  it.effect('checkReplayable: "never" runs each handler once and reports nothing', () =>
+    withProblems((problems) =>
+      Effect.gen(function* () {
+        let runs = 0;
+        const engine = yield* engineWith(
+          (args, writer) =>
+            Effect.suspend(() => writer.put("items", args.id, { tags: args.tags, run: ++runs })),
+          "never"
+        );
+        yield* twice(engine);
+        expect(runs).toBe(2);
+        expect(problems).toEqual([]);
       })
     )
   );

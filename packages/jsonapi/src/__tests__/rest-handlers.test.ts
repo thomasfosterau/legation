@@ -543,14 +543,15 @@ describe("RestHandlers over the read path", () => {
       Effect.gen(function* () {
         const { getDocument, calls } = yield* makeWorld(narrowPolicy);
         // `sellers` has a `contracts` edge and the policy knows no `contracts`:
-        // the resource declares no relationships, so one phase and a 200.
+        // the resource declares no relationships, so one phase and a 200,
+        // whose rows and `meta.total` come from one counted evaluation.
         const before = calls();
         const listed = yield* getDocument("/api/sellers");
         expect(listed.status).toBe(200);
         expect(listed.body.data).toEqual([
           { type: "sellers", id: "s-1", attributes: { name: "Acme" } },
         ]);
-        expect(calls() - before).toBe(2);
+        expect(calls() - before).toBe(1);
         // `products` links to `categories` by key alone; the policy's silence
         // on `categories` costs nothing until a request names it.
         const linked = yield* getDocument("/api/products");
@@ -569,11 +570,12 @@ describe("RestHandlers over the read path", () => {
         const { getDocument, calls } = yield* makeWorld(narrowPolicy);
         // Phase 2 is one batch: the declared `variants` and `reviews` linkage
         // subsets first, then the requested `categories`. The last is denied,
-        // so the phase evaluates nothing — only phase 1's two calls happen.
+        // so the phase evaluates nothing — only phase 1's one counted call
+        // (rows and total together) happens.
         const before = calls();
         const { status } = yield* getDocument("/api/products?include=category");
         expect(status).toBe(403);
-        expect(calls() - before).toBe(2);
+        expect(calls() - before).toBe(1);
       })
     )
   );

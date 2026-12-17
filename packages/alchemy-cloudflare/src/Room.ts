@@ -201,7 +201,8 @@ export interface RoomConfig<R = never> {
   /**
    * Bound on each shard or room call the room makes and each lease
    * registration; a call that exceeds it is logged and dropped, so a hung
-   * shard cannot hold a push's publish open. Default 5 seconds.
+   * shard cannot keep a push's publish running in the room. A push answers
+   * without waiting for its publish. Default 5 seconds.
    */
   readonly publishTimeout?: Duration.Input | undefined;
   /**

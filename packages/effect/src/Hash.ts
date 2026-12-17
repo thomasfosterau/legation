@@ -8,15 +8,38 @@
  * share one implementation here rather than each rolling their own.
  */
 
+import * as MutableHashMap from "effect/MutableHashMap";
+import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+
+/** One key of an object key list, in sorted order, with its quoted `"key":` prefix. */
+interface SortedKey {
+  readonly key: string;
+  readonly prefix: string;
+}
+
+// Rows of one collection share a handful of key lists, so the sort and the
+// key quoting are done once per list (keyed by the list in insertion order,
+// each key length-prefixed so no two lists share an id) rather than once per
+// object. Bounded: past `KEY_LIST_LIMIT` lists it starts over.
+const KEY_LIST_LIMIT = 1024;
+const keyLists = MutableHashMap.empty<string, ReadonlyArray<SortedKey>>();
+
+const sortedKeysOf = (keys: ReadonlyArray<string>): ReadonlyArray<SortedKey> => {
+  const id = keys.map((key) => `${key.length}:${key}`).join("");
+  return Option.getOrElse(MutableHashMap.get(keyLists, id), () => {
+    if (MutableHashMap.size(keyLists) >= KEY_LIST_LIMIT) MutableHashMap.clear(keyLists);
+    const sorted = keys.toSorted().map((key) => ({ key, prefix: `${JSON.stringify(key)}:` }));
+    MutableHashMap.set(keyLists, id, sorted);
+    return sorted;
+  });
+};
 
 const canonical = (value: unknown): string => {
   if (!P.isObjectOrArray(value)) return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  return `{${Object.keys(value)
-    .toSorted()
-    .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
-    .join(",")}}`;
+  const sorted = sortedKeysOf(Object.keys(value));
+  return `{${sorted.map(({ key, prefix }) => `${prefix}${canonical(value[key])}`).join(",")}}`;
 };
 
 /**

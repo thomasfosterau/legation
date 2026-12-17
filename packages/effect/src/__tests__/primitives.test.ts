@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Cvr from "../Cvr.js";
+import * as Hash from "../Hash.js";
 import * as Predicate from "../Predicate.js";
 import * as Protocol from "../Protocol.js";
 import * as Subset from "../Subset.js";
@@ -139,4 +140,26 @@ describe("Protocol schemas", () => {
       expect(result._tag).toBe("Failure");
     })
   );
+});
+
+describe("Hash.contentHash", () => {
+  // Stored CVRs carry these versions, so they must not move: the values were
+  // computed by the implementation before its key-list cache.
+  it("keeps every version byte-identical", () => {
+    const cases: ReadonlyArray<readonly [unknown, string, string]> = [
+      [
+        { b: 1, a: [1, { d: undefined, c: "x" }] },
+        "5bf1aeba",
+        `{"a":[1,{"c":"x","d":null}],"b":1}`,
+      ],
+      [{ z: null, 'a"b': true, n: -0 }, "6f5011", `{"a\\"b":true,"n":0,"z":null}`],
+      [[undefined, {}], "e8e50108", "[null,{}]"],
+      ["s", "c9ce0040", `"s"`],
+    ];
+    expect(cases.map(([value]) => [Hash.contentHash(value), Hash.canonicalJson(value)])).toEqual(
+      cases.map(([, hash, text]) => [hash, text])
+    );
+    // Two insertion orders of one key list agree, through the cache.
+    expect(Hash.contentHash({ a: 1, b: 2 })).toBe(Hash.contentHash({ b: 2, a: 1 }));
+  });
 });

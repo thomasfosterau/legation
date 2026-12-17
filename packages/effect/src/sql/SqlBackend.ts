@@ -158,10 +158,15 @@ const decodeArgs = (
 /** One pushed mutation, as `applyMutations` receives it. */
 type Mutation = Parameters<Backend.Backend["applyMutations"]>[1][number];
 
-/** A push's state: its context, and the counter that names each handler run's savepoint. */
+/**
+ * A push's state: its context, the counter that names each handler run's
+ * savepoint, and the clients whose ledger row this transaction has already
+ * ensured (the row cannot disappear inside it, so one insert per client).
+ */
 interface SqlBatch {
   readonly context: Backend.SyncContext;
   readonly savepoints: { next: number };
+  readonly ledgerRows: MutableHashSet.MutableHashSet<string>;
 }
 
 /**
@@ -295,7 +300,11 @@ export interface TableMapping {
   readonly columns?: ReadonlyArray<string>;
   /** Primary-key column. Defaults to `"id"`. */
   readonly idColumn?: string;
-  /** Column holding the row version; if absent, a content hash is used. */
+  /**
+   * Column holding the row version; if absent, a content hash of the row's
+   * value is used, computed for every matching row on every pull. Name one
+   * whenever the table has one.
+   */
   readonly versionColumn?: string;
   /**
    * Declared literal kinds of the filterable columns (field → kind), passed
@@ -456,6 +465,10 @@ const rowColumnsOf = (
  * list, which a row schema that is not a struct needs (without either, every
  * column is sent). The hand-written record shape (this function's return
  * type) remains the override path for a mapping derivation can't cover.
+ *
+ * Give a `versionColumn` whenever the table has one (an `updated_at` or a
+ * revision counter bumped on every write): it cannot be derived, and without
+ * it every pull hashes every matching row's value to version it.
  */
 export const fromCollection = (
   collection: Collection.AnyCollection,
@@ -612,15 +625,14 @@ const isExactJsonNumber = (token: string): boolean => {
 /** JSON's tokens, for {@link inexactColumns}: strings, numbers and punctuation. */
 const JSON_TOKEN = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\]:,]/g;
 
-/** How a JSON token changes the nesting depth: `{` / `[` open, `}` / `]` close. */
-const nestingOf = (token: string): number => {
-  if (token === "{" || token === "[") return 1;
-  return token === "}" || token === "]" ? -1 : 0;
-};
-
-/** Whether a JSON token is a number `JSON.parse` cannot carry exactly. */
+/**
+ * Whether a JSON number token may be one `JSON.parse` cannot carry exactly. A
+ * token under 16 characters with no exponent has at most 15 significant
+ * digits and a magnitude under 10^15, which a double always holds exactly, so
+ * only a longer one or one with an exponent is checked.
+ */
 const isInexactNumberToken = (token: string): boolean =>
-  /^-?\d/.test(token) && !isExactJsonNumber(token);
+  (token.length >= 16 || token.includes("e") || token.includes("E")) && !isExactJsonNumber(token);
 
 /** A JSON string token's value (a column name, escapes decoded). */
 const decodeJsonString = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String));
@@ -628,22 +640,32 @@ const decodeJsonString = Schema.decodeUnknownOption(Schema.fromJsonString(Schema
 /**
  * The columns of a JSON row whose values hold a number JSON cannot carry
  * exactly (see {@link InexactJsonNumber}), nested values included: each
- * distinct top-level key such a number sits under, in order.
+ * distinct top-level key such a number sits under, in order. One pass over
+ * the tokens, run on every row of a pull, so it keeps no per-token state.
  */
 const inexactColumns = (text: string): ReadonlyArray<string> => {
-  const tokens = Array.from(text.matchAll(JSON_TOKEN), (match) => match[0]);
-  const start = { depth: 0, key: "", previous: "" };
-  const [, found] = Arr.mapAccum(tokens, start, (state, token) => {
-    const depth = state.depth + nestingOf(token);
-    // A string followed by `:` directly inside the row's object is a column name.
-    const key =
-      token === ":" && state.depth === 1
-        ? Option.getOrElse(decodeJsonString(state.previous), () => state.previous)
-        : state.key;
-    const inexact = isInexactNumberToken(token) ? Option.some(key) : Option.none<string>();
-    return [{ depth, key, previous: token }, inexact] as const;
-  });
-  return Arr.dedupe(Arr.getSomes(found));
+  // One pass over the tokens: depth, the last top-level key, and the columns
+  // holding an inexact number, nested or not.
+  const scan = Arr.reduce(
+    text.matchAll(JSON_TOKEN),
+    { depth: 0, key: "", previous: "", found: MutableHashSet.empty<string>() },
+    (state, [token]) => {
+      const first = token.charCodeAt(0);
+      if (token === "{" || token === "[") state.depth += 1;
+      else if (token === "}" || token === "]") state.depth -= 1;
+      else if (token === ":") {
+        if (state.depth === 1) {
+          const previous = state.previous;
+          state.key = Option.getOrElse(decodeJsonString(previous), () => previous);
+        }
+      } else if ((first === 45 || (first >= 48 && first <= 57)) && isInexactNumberToken(token)) {
+        MutableHashSet.add(state.found, state.key);
+      }
+      state.previous = token;
+      return state;
+    }
+  );
+  return Arr.fromIterable(scan.found);
 };
 
 /** An instant already in the fixed `Date#toISOString` format. */
@@ -1458,7 +1480,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     mutation: Mutation
   ): Effect.fn.Return<Backend.Opened<SqlUnit>, BackendError> {
     const { clientGroupId } = batch.context;
-    yield* ensureLedgerRow(clientGroupId, mutation.clientId);
+    if (!MutableHashSet.has(batch.ledgerRows, mutation.clientId)) {
+      yield* ensureLedgerRow(clientGroupId, mutation.clientId);
+      MutableHashSet.add(batch.ledgerRows, mutation.clientId);
+    }
     if (yield* claimLedger(clientGroupId, mutation.clientId, mutation.mutationId)) {
       return { _tag: "Opened", unit: unitOf(batch, mutation, false) };
     }
@@ -1646,7 +1671,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     // The rejections this push has moved past are forgotten first.
     begin: (context, floors) =>
       forgetRejections(context.clientGroupId, floors).pipe(
-        Effect.as({ context, savepoints: { next: 0 } })
+        Effect.as({ context, savepoints: { next: 0 }, ledgerRows: MutableHashSet.empty<string>() })
       ),
     open: transactional ? openClaimFirst : openBumpAfter,
     run: runHandler,

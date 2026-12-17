@@ -148,13 +148,33 @@ describe("FanoutShard", () => {
   it.effect("leases: keeps live rooms and drops expired ones", () =>
     Effect.gen(function* () {
       const storage = makeStorage();
-      yield* inRuntime(FanoutShard.leases.register(storage, "room-a", 1000, 0));
-      yield* inRuntime(FanoutShard.leases.register(storage, "room-b", 1000, 500));
-      expect(yield* inRuntime(FanoutShard.leases.live(storage, 900))).toEqual(["room-a", "room-b"]);
+      const leases = FanoutShard.leases(storage);
+      yield* inRuntime(leases.register("room-a", 1000, 0));
+      yield* inRuntime(leases.register("room-b", 1000, 500));
+      expect(yield* inRuntime(leases.live(900))).toEqual(["room-a", "room-b"]);
       // room-a expired at 1000; room-b at 1500.
-      expect(yield* inRuntime(FanoutShard.leases.live(storage, 1200))).toEqual(["room-b"]);
-      // The expired entry was deleted as a side effect.
-      expect(yield* inRuntime(FanoutShard.leases.live(storage, 900))).toEqual(["room-b"]);
+      expect(yield* inRuntime(leases.live(1200))).toEqual(["room-b"]);
+      // The expired entry was deleted from storage too: a new instance reads only room-b.
+      expect(yield* inRuntime(FanoutShard.leases(storage).live(900))).toEqual(["room-b"]);
+    })
+  );
+
+  it.effect("leases: a renewal writes storage only when the stored lease would lapse first", () =>
+    Effect.gen(function* () {
+      const storage = makeStorage();
+      const leases = FanoutShard.leases(storage);
+      yield* inRuntime(leases.register("room-a", 3000, 0));
+      // A renewal one heartbeat (a third of the TTL) later: the stored expiry,
+      // 3000, still outlives the next renewal, so nothing is written.
+      yield* inRuntime(leases.register("room-a", 3000, 1000));
+      expect(yield* inRuntime(FanoutShard.leases(storage).live(2999))).toEqual(["room-a"]);
+      expect(yield* inRuntime(FanoutShard.leases(storage).live(3000))).toEqual([]);
+      // Past it, the renewal is written.
+      const renewed = makeStorage();
+      const fresh = FanoutShard.leases(renewed);
+      yield* inRuntime(fresh.register("room-a", 3000, 0));
+      yield* inRuntime(fresh.register("room-a", 3000, 1001));
+      expect(yield* inRuntime(FanoutShard.leases(renewed).live(3500))).toEqual(["room-a"]);
     })
   );
 
@@ -800,9 +820,12 @@ const makeHungShards = () =>
     const received = yield* SubscriptionRef.make<
       ReadonlyArray<{ readonly shard: string; readonly method: string }>
     >([]);
+    // The calls a bound abandoned, by method.
+    const dropped = yield* SubscriptionRef.make<ReadonlyArray<string>>([]);
     const hang = (shard: string, method: string) =>
       SubscriptionRef.update(received, (all) => [...all, { shard, method }]).pipe(
-        Effect.andThen(Effect.never)
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() => SubscriptionRef.update(dropped, (all) => [...all, method]))
       );
     const namespace = fakeBinding<Workers.DurableObject<FanoutShard.ShardObject>>({
       getByName: (shard: string) => ({
@@ -813,8 +836,15 @@ const makeHungShards = () =>
     return {
       namespace,
       received: SubscriptionRef.get(received),
+      dropped: SubscriptionRef.get(dropped),
       arrived: (count: number) =>
         SubscriptionRef.changes(received).pipe(
+          Stream.filter((all) => all.length >= count),
+          Stream.take(1),
+          Stream.runDrain
+        ),
+      droppedAtLeast: (count: number) =>
+        SubscriptionRef.changes(dropped).pipe(
           Stream.filter((all) => all.length >= count),
           Stream.take(1),
           Stream.runDrain
@@ -846,7 +876,7 @@ const hungRoom = (
 const writeReview = (writer: ClientEngine.ClientEngine, id: string, productId: string) =>
   writer.mutate("review/set", { id, body: "hung shard", createdAt: "2026-01-01", productId });
 
-/** Fork a push and report whether it has finished: the push waits on the hung shards. */
+/** Fork a push and report whether it has finished. */
 const forkPush = (writer: ClientEngine.ClientEngine) =>
   Effect.gen(function* () {
     const state = { pushed: false };
@@ -877,14 +907,16 @@ describe("Room publishTimeout", () => {
         const writer = yield* makeClient(room, "client-hung", "group-hung");
         yield* writeReview(writer, "r-1", "p-1");
 
-        // The push's change hint publishes to the hung shards, so it cannot finish
-        // until the bound drops them.
+        // The push answers without waiting for its publish, which hangs on the
+        // shards until the bound drops it.
         const { state, fiber } = yield* forkPush(writer);
-        yield* hung.arrived(1);
-        yield* clock.adjust("199 millis");
-        expect(state.pushed).toBe(false);
-        yield* clock.adjust("1 millis");
         yield* Fiber.join(fiber);
+        expect(state.pushed).toBe(true);
+        yield* hung.arrived(2);
+        yield* clock.adjust("199 millis");
+        expect(yield* hung.dropped).toEqual([]);
+        yield* clock.adjust("1 millis");
+        yield* hung.droppedAtLeast(2);
         expect((yield* hung.received).map((call) => call.method)).toEqual(["publish", "publish"]);
       }),
     20_000
@@ -908,13 +940,15 @@ describe("Room publishTimeout", () => {
           { concurrency: 1, discard: true }
         );
 
-        const { state, fiber } = yield* forkPush(writer);
+        const { fiber } = yield* forkPush(writer);
+        yield* Fiber.join(fiber);
         yield* hung.arrived(8);
         yield* clock.adjust("199 millis");
-        expect(state.pushed).toBe(false);
-        // One bound covers the whole publish: the second wave is dropped with the first.
+        expect(yield* hung.dropped).toEqual([]);
+        // One bound covers the whole publish: the first wave is dropped at it, not
+        // a bound later.
         yield* clock.adjust("1 millis");
-        yield* Fiber.join(fiber);
+        yield* hung.droppedAtLeast(8);
       }),
     20_000
   );
@@ -976,16 +1010,17 @@ describe("Room publishTimeout", () => {
         const writer = yield* makeClient(room, "client-long", "group-long");
         yield* writeReview(writer, "r-1", "p-1");
 
-        const { state, fiber } = yield* forkPush(writer);
+        const { fiber } = yield* forkPush(writer);
+        yield* Fiber.join(fiber);
         yield* hung.arrived(2);
         // Past the broker's 5 second default the hung calls are still pending: were the broker
-        // bounded at its default, the push would have finished here.
+        // bounded at its default, they would have been dropped here.
         yield* clock.adjust("5 seconds");
-        expect(state.pushed).toBe(false);
+        expect(yield* hung.dropped).toEqual([]);
         yield* clock.adjust("2999 millis");
-        expect(state.pushed).toBe(false);
+        expect(yield* hung.dropped).toEqual([]);
         yield* clock.adjust("1 millis");
-        yield* Fiber.join(fiber);
+        yield* hung.droppedAtLeast(2);
         expect((yield* hung.received).map((call) => call.method)).toEqual(["publish", "publish"]);
       }),
     20_000
@@ -1063,8 +1098,8 @@ describe("Room per-request backend", () => {
             headers: { "content-type": "application/json" },
           })
         );
-      // The push's hint publishes to the hung shards, so it answers once the bound drops them;
-      // its acquisition is held until then.
+      // The push answers without waiting for its publish to the hung shards, and
+      // releases its acquisition as it answers.
       const push = yield* Effect.forkScoped(
         post(
           routes.push,
@@ -1082,11 +1117,9 @@ describe("Room per-request backend", () => {
           })
         )
       );
-      yield* hung.arrived(1);
-      expect(client).toMatchObject({ acquired: 1, released: 0 });
-      yield* clock.adjust("200 millis");
       expect((yield* Fiber.join(push)).status).toBe(200);
       expect(client).toMatchObject({ acquired: 1, released: 1 });
+      yield* hung.arrived(1);
       const pulled = yield* post(
         routes.pull,
         encodeBody({
