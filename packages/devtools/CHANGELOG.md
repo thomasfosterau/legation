@@ -1,5 +1,19 @@
 # @thomasfosterau/legation-devtools
 
+## 0.11.0
+
+### Patch Changes
+
+- Updated dependencies [2f522f8]
+- Updated dependencies [74ab080]
+- Updated dependencies [74ab080]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [2f522f8]
+- Updated dependencies [74ab080]
+  - @thomasfosterau/legation@0.11.0
+
 ## 0.10.0
 
 ### Patch Changes

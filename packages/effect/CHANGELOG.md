@@ -1,5 +1,24 @@
 # @thomasfosterau/legation
 
+## 0.11.0
+
+### Minor Changes
+
+- 2f522f8: New `checkReplayable: "always" | "never"` option on `Client.make` and `ClientEngine.make`. `"always"`, the default, keeps today's behaviour: each optimistic mutate rehearses its handler and reports `HandlerNotReplayable`. `"never"` runs each handler once per mutate, for an app with heavy handlers that has already checked them.
+- 74ab080: A cursor window whose cursor names no live matching row (deleted, no longer matching, or never existing) is now empty on `MemoryBackend` and `SqlBackend`, pushed down or not, instead of restarting at the first page; its total is unchanged. The REST `list` handler therefore answers a stale or bogus `page[after]` with an empty page. New `Subset.seekWindow` / `Subset.seekCounted` give this rule over a whole relation; `Subset.window` keeps skipping an absent cursor row, as rows held for a cursor window (the client's, `JsonApiBackend`'s) never include it.
+- 74ab080: `SqlBackend` decodes a column declared `instant` to ADR-0028's fixed `Date#toISOString` text: a driver's `Date` (a PostgreSQL `timestamptz`) and `row_to_json`'s offset text both. The local re-filter and sort after the `WHERE` now agree with it, so `evaluate` no longer drops the rows a `Compare` on such a column matched, nor orders them by weekday name, and `evaluateMany` no longer compares offset text by code point. `getRows` carries the same text, so a row whose `instant` column the driver gave as a `Date` gets a new content-hash version once (one re-put per client). Sub-millisecond precision is truncated: store instants as `timestamptz(3)`.
+- 2f522f8: A push no longer waits for its fan-out publish. `SyncServer` forks the publish into the server's scope from inside the push's uninterruptible commit region, so the push answers as soon as its transaction commits, and a slow or hung broker no longer holds a Room's request open for `publishTimeout`. The publish still runs to its bound, and pokes stay best effort (ADR-0009). `FanoutBus.publish` now publishes first and then renews the room's lease off the publish's path, only when the leased topics changed or the last registration is older than half a heartbeat, instead of registering on every publish.
+
+  `FanoutShard` keeps its leases in memory, loaded from storage once per instance. A publish reads no storage, and a renewal writes storage only when the stored lease would expire within two thirds of its TTL. Breaking: `FanoutShard.leases` is now a function, `leases(storage)`, returning `{ register(roomId, ttlMillis, now), live(now) }`, in place of an object whose methods took the storage as their first argument. `live` returns room ids in key order.
+
+- 2f522f8: New `SyncServer.readSubsetsCounted` (on `./internal`): `readSubsets` with the request's total beside its rows, from one pass through the filterable check, `onRead` middleware and auth filters, and, on a backend with `evaluateCounted`, one evaluation. The REST `list` handler uses it for its root read, so `meta.total` costs no second authorisation or evaluation; the total is the same.
+- 2f522f8: A pull whose view did not change (no puts, no deletes, same scope epoch) now answers with the cookie it was given, and writes no CVR and drops none. A streamed pull that would send a kept cookie with the same watermarks, rejections and totals the session last sent no longer pokes the client; it counts in `legation_pokes_suppressed_total`. Clients see the same rows; only the cookie no longer changes on an empty pull.
+- 74ab080: Wire format: a `Subset`'s `limit` now decodes only as a non-negative integer, so a push or pull carrying `2.5`, `-1` or `NaN` is refused rather than windowed differently by the server (`slice`) and the client (`LiveView`). `Query.plan` / `planResult` / `tryPlan` refuse a read whose `first`, `offset` or an `include`'s `first` is not a non-negative integer with a `QueryError`.
+
+### Patch Changes
+
+- 2f522f8: Faster hot paths, with identical results: `Hash.contentHash` caches each object key list's sorted, quoted keys (versions are byte-identical, so stored CVRs stay valid); the PostgreSQL `evaluateMany` scanner for inexact JSON numbers is one pass and checks only number tokens that could be inexact; a push ensures each client's ledger row once per transaction rather than once per mutation; and `assemblePatch` appends ids without copying arrays. The docs of `fromCollection` and `TableMapping.versionColumn` now recommend a version column, which spares the content hash.
+
 ## 0.10.0
 
 ### Minor Changes
