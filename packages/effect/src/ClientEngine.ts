@@ -46,7 +46,7 @@ import * as ActivityLog from "./ActivityLog.js";
 import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
 import * as EngineOverlay from "./internal/engine/Overlay.js";
-import type { OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
+import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
 import { REBUILD, rebuildFor, isClear } from "./internal/engine/Overlay.js";
 import {
   hydrate as hydrateStore,
@@ -428,6 +428,10 @@ const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined =>
   const clientId = mutations[0]?.clientId;
   return Arr.every(mutations, (mutation) => mutation.clientId === clientId) ? clientId : undefined;
 };
+
+/** Whether two row lists hold the same ids and values in the same order. */
+const sameResult = (a: ReadonlyArray<LocalRow>, b: ReadonlyArray<LocalRow>): boolean =>
+  a.length === b.length && a.every((row, i) => row.id === b[i]?.id && row.value === b[i]?.value);
 
 /**
  * A local-view change. `Patch` carries per-row deltas that drive incremental
@@ -1662,7 +1666,7 @@ export const make: (
   // The overlay subsystem: the materialized view cache, the unpulled tail,
   // and the journal replay that combines them. All state is guarded by a
   // single semaphore owned by the Overlay module.
-  const overlay = yield* EngineOverlay.make({
+  const overlay: Overlay = yield* EngineOverlay.make({
     store,
     mutators: options.mutators,
     checkReplayable: options.checkReplayable !== "never",
@@ -1673,11 +1677,12 @@ export const make: (
     settleOwnApplied: () => settleOwnApplied,
     isCoveredBy,
   });
-  const overlayCache = overlay.state.cache;
-  const overlayLock = overlay.state.lock;
-  const unpulled = overlay.state.unpulled;
-  const unpulledStale = overlay.state.unpulledStale;
-  const formsInFlight = overlay.state.formsInFlight;
+  const overlayState: OverlayState = overlay.state;
+  const overlayCache = overlayState.cache;
+  const overlayLock = overlayState.lock;
+  const unpulled = overlayState.unpulled;
+  const unpulledStale = overlayState.unpulledStale;
+  const formsInFlight = overlayState.formsInFlight;
   const invalidateOverlay = overlay.invalidate;
   const writesOf = overlay.writesOf;
   const tailLocked = overlay.tailLocked;
@@ -2240,7 +2245,7 @@ export const make: (
     Semaphore.withPermit(
       overlayLock,
       Effect.gen(function* () {
-        const tail = yield* tailLocked();
+        const tail = yield* tailLocked;
         const room = unpulledLimit - tail.length - (yield* Ref.get(reservedRoom));
         const size = Math.max(0, Math.min(pullAheadAt, room, remaining));
         yield* Ref.update(reservedRoom, (n) => n + size);
@@ -2407,7 +2412,7 @@ export const make: (
     const section = yield* Semaphore.withPermit(
       overlayLock,
       Effect.gen(function* () {
-        const before = yield* overlayJournalLocked();
+        const before = yield* overlayJournalLocked;
         // The rows the overlay before this pull wrote, when it is materialized:
         // with the pull's rows and the next overlay's, every row the rebase can move.
         const beforeWrites = Option.map(
@@ -3081,9 +3086,6 @@ export const make: (
       )
     );
 
-  const sameResult = (a: ReadonlyArray<LocalRow>, b: ReadonlyArray<LocalRow>): boolean =>
-    a.length === b.length && a.every((row, i) => row.id === b[i]?.id && row.value === b[i]?.value);
-
   // One sequenced step's page transition for a query's LiveView: `before`/
   // `after` are the window slices pre/post this step, `reset` marks a
   // Rebuild-touching-this-collection or a gap collapse — the overlay could
@@ -3488,7 +3490,7 @@ export const make: (
         // until `applyMutationToOverlayLocked` writes it.
         const cachedBefore = yield* Ref.get(overlayCache);
         const base: OverlayBase = Option.isNone(cachedBefore)
-          ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked() }
+          ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked }
           : { _tag: "Warm", view: cachedBefore.value };
         const clientId = yield* currentClientId;
         const journaledAt = yield* Clock.currentTimeMillis;
@@ -3577,7 +3579,7 @@ export const make: (
       Effect.gen(function* () {
         const cachedBefore = yield* Ref.get(overlayCache);
         const base: OverlayBase = Option.isNone(cachedBefore)
-          ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked() }
+          ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked }
           : { _tag: "Warm", view: cachedBefore.value };
         yield* Ref.update(formsInFlight, (forms) => [...forms, entry]);
         return yield* applyMutationToOverlayLocked(mutator, args.encoded, args.decoded, base);
@@ -3597,7 +3599,7 @@ export const make: (
         Effect.gen(function* () {
           yield* Ref.update(formsInFlight, (forms) => forms.filter((m) => m !== entry));
           if (park && reserved > 0) {
-            const held = yield* tailLocked();
+            const held = yield* tailLocked;
             yield* store.parkUnpulled([entry]);
             yield* Ref.set(unpulled, [...held, entry]);
           }

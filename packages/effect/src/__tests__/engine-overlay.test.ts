@@ -4,10 +4,12 @@
  * application, and push acknowledgement — each over an in-memory `ClientStore`.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as ClientStoreModule from "../ClientStore.js";
 import * as EngineOverlay from "../internal/engine/Overlay.js";
 import * as Mutator from "../Mutator.js";
@@ -31,7 +33,7 @@ const mutators = Mutator.registry([
 const mutation = (
   mutationId: number,
   mutator = "todo/put",
-  args: unknown = { id: "a", value: 1 }
+  args: Schema.Json = { id: "a", value: 1 }
 ): Mutation => ({
   clientId: "c1",
   mutationId: MutationId.make(mutationId),
@@ -52,17 +54,21 @@ const makeOverlay = (
 ) =>
   Effect.gen(function* () {
     const store = yield* ClientStoreModule.makeMemory;
-    for (const row of seedRows) {
-      yield* store.putRow(row.collection, {
-        id: RowId.make(row.id),
-        version: 1,
-        value: row.value,
-      });
-    }
-    for (const m of pending) {
-      yield* store.appendMutation(m);
-    }
-    if (unpulled.length > 0) {
+    yield* Effect.forEach(
+      seedRows,
+      (row) =>
+        store.putRow(row.collection, {
+          id: RowId.make(row.id),
+          version: 1,
+          value: row.value,
+        }),
+      { concurrency: 1, discard: true }
+    );
+    yield* Effect.forEach(pending, (m) => store.appendMutation(m), {
+      concurrency: 1,
+      discard: true,
+    });
+    if (Arr.isReadonlyArrayNonEmpty(unpulled)) {
       yield* store.parkUnpulled(unpulled);
     }
     const subscriptions = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
@@ -147,14 +153,18 @@ describe("Overlay", () => {
     })
   );
 
-  it.effect("applyMutation patches the warm cache incrementally", () =>
+  it.effect("applyMutationLocked patches the warm cache incrementally", () =>
     Effect.gen(function* () {
       const { overlay } = yield* makeOverlay([{ collection: "todos", id: "a", value: 0 }]);
       const before = yield* overlay.materialize;
-      const change = yield* overlay.applyMutation(
-        "todo/put",
-        { id: "b", value: 5 },
-        { id: "b", value: 5 }
+      const change = yield* Semaphore.withPermit(
+        overlay.state.lock,
+        overlay.applyMutationLocked(
+          "todo/put",
+          { id: "b", value: 5 },
+          { id: "b", value: 5 },
+          { _tag: "Warm", view: before }
+        )
       );
       expect(change._tag).toBe("Patch");
       const after = yield* overlay.materialize;
@@ -164,14 +174,24 @@ describe("Overlay", () => {
     })
   );
 
-  it.effect("applyMutation on a cold cache falls back to replay", () =>
+  it.effect("applyMutationLocked on a cold cache falls back to replay", () =>
     Effect.gen(function* () {
       const { overlay } = yield* makeOverlay([], [mutation(1, "todo/put", { id: "a", value: 1 })]);
-      // Cache is cold; applyMutation replays the journal then applies the new mutation.
-      const change = yield* overlay.applyMutation(
-        "todo/put",
-        { id: "b", value: 2 },
-        { id: "b", value: 2 }
+      // Cache is cold; the caller replays the journal before applying the new mutation.
+      const change = yield* Semaphore.withPermit(
+        overlay.state.lock,
+        Effect.gen(function* () {
+          const base: EngineOverlay.OverlayBase = {
+            _tag: "Cold",
+            journalBefore: yield* overlay.journalLocked,
+          };
+          return yield* overlay.applyMutationLocked(
+            "todo/put",
+            { id: "b", value: 2 },
+            { id: "b", value: 2 },
+            base
+          );
+        })
       );
       expect(change._tag).toBe("Patch");
       const view = yield* overlay.materialize;
@@ -180,11 +200,14 @@ describe("Overlay", () => {
     })
   );
 
-  it.effect("applyMutation with an unknown mutator drops the cache and rebuilds", () =>
+  it.effect("applyMutationLocked with an unknown mutator drops the cache and rebuilds", () =>
     Effect.gen(function* () {
       const { overlay } = yield* makeOverlay([{ collection: "todos", id: "a", value: 0 }]);
-      yield* overlay.materialize; // warm the cache
-      const change = yield* overlay.applyMutation("unknown/mutator", {}, {});
+      const view = yield* overlay.materialize; // warm the cache
+      const change = yield* Semaphore.withPermit(
+        overlay.state.lock,
+        overlay.applyMutationLocked("unknown/mutator", {}, {}, { _tag: "Warm", view })
+      );
       expect(change).toEqual(EngineOverlay.REBUILD);
       expect(yield* Ref.get(overlay.state.cache)).toEqual(Option.none());
     })
@@ -248,7 +271,7 @@ describe("Overlay", () => {
         mutation(2, "todo/del", { id: "b" }),
       ]);
       expect(Option.isSome(touched)).toBe(true);
-      expect([...(touched as Option.Some<ReadonlySet<string>>).value]).toEqual(["todos"]);
+      expect([...Option.getOrThrow(touched)]).toEqual(["todos"]);
     })
   );
 
@@ -262,13 +285,14 @@ describe("Overlay", () => {
     })
   );
 
-  it.effect("withLock provides the locked context and holds the permit", () =>
+  it.effect("locked variants read the journal and tail under the permit", () =>
     Effect.gen(function* () {
       const { overlay } = yield* makeOverlay([], [mutation(1)]);
-      const result = yield* overlay.withLock((locked) =>
+      const result = yield* Semaphore.withPermit(
+        overlay.state.lock,
         Effect.gen(function* () {
-          const journal = yield* locked.journalLocked;
-          const tail = yield* locked.tailLocked;
+          const journal = yield* overlay.journalLocked;
+          const tail = yield* overlay.tailLocked;
           return {
             journalIds: journal.map((m) => m.mutationId),
             tailIds: tail.map((m) => m.mutationId),
