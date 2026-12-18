@@ -3683,14 +3683,12 @@ export const make: (
               ...Defined.fields({ reason: poke.reason }),
             }).pipe(
               Effect.tap(() => Metric.update(Telemetry.pokesReceivedTotal, 1)),
-              Effect.flatMap((cause) =>
-                Effect.map(Clock.currentTimeMillis, (receivedAt) => ({
-                  receivedAt,
-                  trigger: Telemetry.triggerOfPoke(poke),
-                  cause,
-                  streamed: poke.streamed,
-                }))
-              )
+              Effect.zipWith(Clock.currentTimeMillis, (cause, receivedAt) => ({
+                receivedAt,
+                trigger: Telemetry.triggerOfPoke(poke),
+                cause,
+                streamed: poke.streamed,
+              }))
             )
           ),
           // While a pull is in flight the consumer below does not take the next poke, so pokes
