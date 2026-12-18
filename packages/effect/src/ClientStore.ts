@@ -2094,8 +2094,8 @@ export const makeKeyValue: (
       },
       { concurrency: 1 }
     );
-    const kept = Arr.filter(index, (_, i) => present[i]);
-    const orphaned = Arr.filter(index, (_, i) => !present[i]);
+    const kept = Arr.filter(index, (_, i) => present[i] === true);
+    const orphaned = Arr.filter(index, (_, i) => present[i] !== true);
     if (Arr.isReadonlyArrayEmpty(orphaned)) return;
     yield* raiseCounters(orphaned);
     yield* writeJson("journalIndex", kept);
