@@ -13,9 +13,7 @@
   let authorId = $state<string | undefined>(undefined);
   const read = () =>
     authorId === undefined ? undefined : { collection: "todos", where: { authorId } };
-  // svelte-ignore state_referenced_locally
   const count = useAggregate(read, Aggregate.count);
-  // svelte-ignore state_referenced_locally
   const grouped = useAggregateGrouped(read, Aggregate.count, "authorId");
 </script>
 

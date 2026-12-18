@@ -40,7 +40,7 @@ export const SYNC_ORIGIN =
 /** The identity header, when acting as a user. */
 const asUser = (userId: string | undefined) =>
   userId === undefined
-    ? <A, E, R>(client: HttpClient.HttpClient.With<E, R>) => client
+    ? <E, R>(client: HttpClient.HttpClient.With<E, R>) => client
     : HttpClient.mapRequest(HttpClientRequest.setHeader("x-commerce-user", userId));
 
 // ─── Reads: canonical URLs ───────────────────────────────────────────────────

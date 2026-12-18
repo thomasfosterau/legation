@@ -22,8 +22,10 @@ catalog:
   # version. `vp run ci:floor` (scripts/effect-floor.mjs) rewrites these
   # entries to a published floor.
   effect: 4.2.0
-  # Loaded by oxlint as a JS plugin: only its script-level rules run there.
+  "@typescript-eslint/parser": 8.76.0
+  eslint: 10.16.0
   eslint-plugin-svelte: 3.24.1
+  svelte-eslint-parser: 1.13.0
   "@effect/platform-browser": 4.2.0
   "@effect/platform-node": 4.2.0
   "@effect/sql-pg": 4.2.0

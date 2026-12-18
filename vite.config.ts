@@ -1,7 +1,8 @@
 /**
  * Root workspace config. Owns the repo-wide format/lint/staged passes (read
  * statically by `vp fmt` / `vp lint` / `vp staged`), the root tasks (`build`,
- * `check`, `check:examples`, `pack:check`, `test`, `test:coverage`, `bench`)
+ * `check`, `check:svelte`, `check:examples`, `lint:svelte`, `pack:check`, `test`,
+ * `test:coverage`, `bench`)
  * and the one Vitest run that covers every package and the example apps.
  * Each package's own `build` (`vp pack`) is defined once in `vite.package.ts`
  * and instantiated by its `packages/<name>/vite.config.ts`; a new package adds
@@ -12,7 +13,6 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { recommended } from "@effect/tsgo/oxlint-presets";
 import effect from "@enfect/oxlint";
 import { defineConfig } from "vite-plus";
-import eslintPluginSvelte from "eslint-plugin-svelte";
 
 /** The published packages, by directory; each has a `build` task. */
 const packages = [
@@ -185,15 +185,6 @@ const alias = {
  */
 const cacheInputs = [{ auto: true }, "!node_modules/**", "!coverage/**", "pnpm-lock.yaml"];
 
-// eslint-plugin-svelte's `recommended` rules. oxlint lints only the `<script>`
-// blocks, so its template rules never fire.
-const svelteRecommended = Object.assign(
-  {},
-  ...eslintPluginSvelte.configs.recommended.flatMap((c) =>
-    c.name === "svelte:recommended:rules" ? [c.rules] : []
-  )
-);
-
 export default defineConfig({
   // Format with fixes, lint without, so a type-aware autofix never lands
   // unverified. Oxfmt can't format `.svelte`.
@@ -202,7 +193,10 @@ export default defineConfig({
       "vp check --fix --no-lint",
       "vp check --no-fmt --no-error-on-unmatched-pattern",
     ],
-    "*.svelte": "vp lint --no-error-on-unmatched-pattern",
+    "*.svelte": [
+      "vp lint --no-error-on-unmatched-pattern",
+      "eslint --no-error-on-unmatched-pattern",
+    ],
   },
   fmt: {
     printWidth: 100,
@@ -224,8 +218,8 @@ export default defineConfig({
       "**/node_modules/**",
       ".changeset/**",
       // The example apps are demo code type-checked by their own
-      // svelte-check (`vp run check:examples`); the library lint does not
-      // apply to them, except for their Effect imports (`lint:examples`).
+      // svelte-check (`vp run check:examples`); the library's stricter Effect
+      // preset does not apply to them (`lint:examples`).
       "examples/**",
     ],
     extends: [recommended, effect.configs.recommended],
@@ -238,7 +232,6 @@ export default defineConfig({
       "eslint/no-underscore-dangle": ["warn", { allow: ["_tag"] }],
       "typescript/no-explicit-any": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
-      ...svelteRecommended,
       // Every `postMessage` here is a `BroadcastChannel` / `MessagePort` /
       // worker post, none of which takes a `targetOrigin` (that argument
       // exists only on `Window.postMessage`, which nothing here calls).
@@ -597,10 +590,7 @@ export default defineConfig({
       typeAware: true,
       typeCheck: true,
     },
-    jsPlugins: [
-      { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
-      { name: "svelte", specifier: "eslint-plugin-svelte" },
-    ],
+    jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
   },
   run: {
     tasks: {
@@ -634,21 +624,30 @@ export default defineConfig({
         command: "tsc -p tsconfig.check.json",
         cache: { input: cacheInputs, output: [] },
       },
+      "check:svelte": {
+        command:
+          "svelte-check --workspace packages/svelte --config ./svelte.config.js --tsconfig ./tsconfig.fixtures.json --fail-on-warnings",
+        cache: false,
+      },
       // Each example app's own `tsc` / `svelte-check`. The apps resolve the
-      // packages through `dist/`, as they do at runtime. The examples'
-      // import lint runs first.
+      // packages through `dist/`, as they do at runtime. The examples' lint
+      // runs first.
       "check:examples": {
         command: "node scripts/typecheck-examples.mjs",
         dependsOn: ["build", "lint:examples"],
         cache: false,
       },
       // The example apps are outside the library lint (`lint.ignorePatterns`),
-      // but they are what consumers copy, so their Effect imports follow the
-      // library's convention: `effect/prefer-namespace-imports` alone, from
-      // examples/oxlint.namespace-imports.json. Oxlint's `overrides` cannot
-      // turn categories off per directory, so this is a run of its own.
+      // but they are what consumers copy, so they get baseline correctness
+      // lint and the library's Effect namespace convention without its
+      // stricter Effect preset. Oxlint's `overrides` cannot turn categories
+      // off per directory, so this is a run of its own.
       "lint:examples": {
         command: "oxlint -c examples/oxlint.namespace-imports.json examples",
+        cache: false,
+      },
+      "lint:svelte": {
+        command: 'eslint "**/*.svelte"',
         cache: false,
       },
       // Packs every publishable package the way `vp pm publish` does and
@@ -710,9 +709,11 @@ export default defineConfig({
       ci: {
         command: [
           "vp check",
+          "vp run lint:svelte",
           "vp run build",
           "vp run pack:check",
           "vp run check",
+          "vp run check:svelte",
           "vp run check:examples",
           "vp run ci:chromium",
           "vp run test:coverage",

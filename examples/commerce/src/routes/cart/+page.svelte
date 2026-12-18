@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from "$app/paths";
   import { useMutation, useQuery } from "@thomasfosterau/legation-svelte";
   import { myCartItems, type CartItem } from "../../lib/domain.js";
   import { cartItemRows, variantRows } from "../../lib/rows.js";
@@ -64,12 +65,12 @@
 <h1>Cart</h1>
 
 {#if userId === undefined}
-  <p><a href="/account">Sign in</a> to use the cart.</p>
+  <p><a href={resolve("/account")}>Sign in</a> to use the cart.</p>
 {:else}
   <svelte:boundary>
     {@const rows = await cart.promise}
     {#if rows.length === 0}
-      <p>Cart is empty — <a href="/">browse the catalog</a>.</p>
+      <p>Cart is empty — <a href={resolve("/")}>browse the catalog</a>.</p>
     {:else}
       <ul>
         {#each rows as row (row.id)}

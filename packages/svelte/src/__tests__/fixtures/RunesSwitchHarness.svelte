@@ -19,7 +19,7 @@
   });
 
   const rows = $derived(AsyncResult.getOrElse(todos.current, () => []));
-  const state = $derived(
+  const queryState = $derived(
     AsyncResult.isInitial(todos.current)
       ? "initial"
       : AsyncResult.isSuccess(todos.current)
@@ -36,4 +36,4 @@
 <p>
   titles:[{#each rows as row, index (row.id)}{index > 0 ? "," : ""}{(row.value as { title: string }).title}{/each}]
 </p>
-<p>state:{state}</p>
+<p>state:{queryState}</p>

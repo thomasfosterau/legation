@@ -15,7 +15,6 @@
   // engine-level retarget path reuses an already-open observation
   // instead and never touches that ledger.
   let authorId = $state<string | undefined>(undefined);
-  // svelte-ignore state_referenced_locally
   const conn = useConnection(() =>
     authorId === undefined
       ? undefined

@@ -1,6 +1,6 @@
 {
   "plugins": [],
-  "categories": { "correctness": "off", "suspicious": "off", "pedantic": "off", "perf": "off", "style": "off", "restriction": "off", "nursery": "off" },
+  "categories": { "correctness": "error", "suspicious": "warn", "pedantic": "off", "perf": "off", "style": "off", "restriction": "off", "nursery": "off" },
   "jsPlugins": [{ "name": "effect", "specifier": "@enfect/oxlint" }],
   "rules": { "effect/prefer-namespace-imports": "error" },
   "ignorePatterns": ["**/dist/**", "**/node_modules/**", "**/.svelte-kit/**", "**/build/**"]

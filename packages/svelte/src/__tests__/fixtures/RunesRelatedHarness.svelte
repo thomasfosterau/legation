@@ -19,7 +19,6 @@
   // svelte-ignore state_referenced_locally
   setClientRuntime(runtime);
 
-  // svelte-ignore state_referenced_locally
   const rows = useQuery(() => read);
 
   const joined = $derived(

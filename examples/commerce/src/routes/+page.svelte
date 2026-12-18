@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page as kitPage } from "$app/state";
+  import { resolve } from "$app/paths";
   import { useAggregateGrouped, useQuery } from "@thomasfosterau/legation-svelte";
   import { AsyncResult } from "effect/reactivity";
   import { Aggregate, type Client, Hydration, type Query } from "@thomasfosterau/legation";
@@ -22,13 +23,12 @@
   const cursor = $derived(kitPage.url.searchParams.get("after") ?? undefined);
   let search = $state("");
 
-  /** The catalog URL of a page: the current category, at `after`. */
-  const pageHref = (after?: string) => {
+  /** The catalog query of a page: the current category, at `after`. */
+  const pageQuery = (after?: string) => {
     const params = new URLSearchParams();
     if (categoryId !== undefined) params.set("category", categoryId);
     if (after !== undefined) params.set("after", after);
-    const query = params.toString();
-    return query === "" ? "/" : `/?${query}`;
+    return params.toString();
   };
   const PAGE = CATALOG_PAGE_SIZE;
 
@@ -84,10 +84,10 @@
 
 <svelte:boundary>
   <p>
-    <a href="/">All</a>
+    <a href={resolve("/")}>All</a>
     {#each await categoriesQuery.promise as row (row.id)}
       {@const category = row.value}
-      <a href={`/?category=${category.id}`}>{category.name}</a>
+      <a href={resolve(`/?category=${category.id}`)}>{category.name}</a>
     {/each}
     <input placeholder="Search…" bind:value={search} />
   </p>
@@ -95,7 +95,7 @@
   <ul data-seed={seededFrom}>
     {#each await products as product (product.id)}
       <li>
-        <a href={`/product/${product.id}`}>{product.name}</a>
+        <a href={resolve("/product/[id]", { id: product.id })}>{product.name}</a>
         — ${(product.priceCents / 100).toFixed(2)}
         {#if (stockOf[product.id] ?? 1) <= 0}<em> (out of stock)</em>{/if}
       </li>
@@ -104,7 +104,13 @@
 
   <!-- Plain links: the no-JS visitor pages the same read, one window on. -->
   <p>
-    {#if cursor !== undefined}<a href={pageHref()}>First page</a>{/if}
-    {#if data.nextCursor !== undefined}<a href={pageHref(data.nextCursor)}>Next page</a>{/if}
+    {#if cursor !== undefined}
+      {@const query = pageQuery()}
+      <a href={resolve(query === "" ? "/" : `/?${query}`)}>First page</a>
+    {/if}
+    {#if data.nextCursor !== undefined}
+      {@const query = pageQuery(data.nextCursor)}
+      <a href={resolve(`/?${query}`)}>Next page</a>
+    {/if}
   </p>
 </svelte:boundary>
