@@ -1,0 +1,56 @@
+name: Swift client
+
+# The native Swift client (clients/swift): build and test on macOS, whose
+# runner ships the Swift toolchain. Also runs when the TypeScript wire it
+# mirrors changes, so a protocol edit fails the port until it catches up.
+
+on:
+  pull_request:
+    paths:
+      - "clients/swift/**"
+      - "packages/effect/src/Protocol.ts"
+      - "packages/effect/src/Subset.ts"
+      - "packages/effect/src/Predicate.ts"
+      - "packages/effect/src/RpcTransport.ts"
+      - "packages/effect/src/Transport.ts"
+      - "packages/effect/src/SyncServer.ts"
+      - "packages/effect/src/Errors.ts"
+      - "examples/native-server/**"
+      - ".github/workflows/swift.yml"
+  push:
+    branches: [trunk]
+    paths:
+      - "clients/swift/**"
+      - "packages/effect/src/Protocol.ts"
+      - "packages/effect/src/Subset.ts"
+      - "packages/effect/src/Predicate.ts"
+      - "packages/effect/src/RpcTransport.ts"
+      - "packages/effect/src/Transport.ts"
+      - "packages/effect/src/SyncServer.ts"
+      - "packages/effect/src/Errors.ts"
+      - "examples/native-server/**"
+      - ".github/workflows/swift.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: swift-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+defaults:
+  run:
+    working-directory: clients/swift
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift build
+      - run: swift test

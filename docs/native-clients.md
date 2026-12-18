@@ -51,6 +51,26 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 
 `cause` is a list; a `Fail` carries a `SyncRpcError` (carrier trouble: retry), a `SyncRejectedError` (the server refused the request: retry only when its `reason` is `Unavailable`; `Unauthorized`, `Forbidden`, `Invalid` and `Internal` fail the same way again) or a `VersionNotSupportedError` (this build's `schemaVersion` is refused: tell the user to update). A refusal's `message` is a fixed one per `reason` unless the server exposes its own (`RpcTransport.layerHandlersWith({ exposeErrorMessages: true })`). A `Die` entry is a server defect, answered generically.
 
+### The room carrier's HTTP error answers
+
+The Alchemy room (`packages/alchemy-cloudflare/src/RoomProtocol.ts`) answers a failed push, pull or read with a non-2xx HTTP status and a typed JSON body (`ErrorBody`) instead of an `Exit` line. Decode the body to tell a refusal from carrier trouble:
+
+| Status | Body `_tag`                                       | Meaning                                                          |
+| ------ | ------------------------------------------------- | ---------------------------------------------------------------- |
+| 401    | `SyncRejectedError` with `reason: "Unauthorized"` | The identity resolver refused the credentials                    |
+| 403    | `SyncRejectedError` with `reason: "Forbidden"`    | An auth filter or middleware denied the request                  |
+| 400    | `SyncRejectedError` with `reason: "Invalid"`      | An unknown or malformed query                                    |
+| 503    | `SyncRejectedError` with `reason: "Unavailable"`  | The backend failed; a retry may get past it                      |
+| 500    | `SyncRejectedError` with `reason: "Internal"`     | The server is misconfigured                                      |
+| 409    | `VersionNotSupportedError` with `schemaVersion?`  | This build's `schemaVersion` is refused; tell the user to update |
+
+```json
+HTTP 403 {"_tag":"SyncRejectedError","reason":"Forbidden","error":"the sync server denied the request"}
+HTTP 409 {"_tag":"VersionNotSupportedError","error":"update","schemaVersion":"v1"}
+```
+
+The body's `error` field is the message (the room sends the fixed message per `reason`). A non-2xx answer whose body has no `_tag` (or no body at all) is carrier trouble: retry it. The same retry rule applies as over the RPC carrier: only `Unavailable` is retried; `Unauthorized`, `Forbidden`, `Invalid` and `Internal` are permanent for the request as sent, and a 409 goes to the client's update-needed path.
+
 **Pokes** are a streamed RPC, on the WebSocket:
 
 ```
@@ -114,6 +134,6 @@ Evaluating locally has to match `Predicate.evaluate` and `Subset.comparator`:
 
 ## Gaps in the prototypes
 
-- No `schemaVersion` handling beyond passing it through, no auth headers in the example, no edges or `include`.
+- No auth headers in the example, no edges or `include`.
 - Storage is one JSON file per client; a real port wants SQLite with the journal and rows apart.
 - The engine recomputes the whole view on each change; the browser engine maintains views incrementally (`LiveView`).

@@ -39,7 +39,37 @@ interface SyncTransport {
 }
 
 /** A carrier failure (network, a `SyncRpcError`, an undecodable answer): retried by the engine. */
-class TransportException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class TransportException(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    /** Carrier trouble may clear on retry. */
+    open val isRetryable: Boolean = true
+}
+
+/** Why the sync server refused a push, pull or read (packages/effect/src/Errors.ts). */
+enum class SyncRejectedReason(val wire: String) {
+    Unauthorized("Unauthorized"),
+    Forbidden("Forbidden"),
+    Invalid("Invalid"),
+    Unavailable("Unavailable"),
+    Internal("Internal");
+
+    companion object {
+        fun fromWire(value: String?): SyncRejectedReason =
+            entries.find { it.wire == value } ?: Internal
+    }
+}
+
+/**
+ * The server refused the request (`SyncRejectedError`): retry only when the
+ * reason is [SyncRejectedReason.Unavailable]; the others fail the same way again.
+ */
+class SyncRejectedException(val reason: SyncRejectedReason, message: String) : TransportException(message) {
+    override val isRetryable: Boolean get() = reason == SyncRejectedReason.Unavailable
+}
+
+/** The server refused this build's `schemaVersion`: the app must update. Not retryable. */
+class VersionNotSupportedException(message: String, val schemaVersion: String? = null) : TransportException(message) {
+    override val isRetryable: Boolean = false
+}
 
 /**
  * The default carrier, speaking `effect/rpc`'s NDJSON framing as the stock
@@ -81,8 +111,12 @@ class RpcTransport(
                 contentType(ContentType("application", "ndjson"))
                 setBody(envelope(tag, LegationJson.encodeToJsonElement(input, payload), id))
             }
-            if (!response.status.isSuccess()) throw TransportException("$tag: HTTP ${response.status}")
-            response.bodyAsText()
+            val body = response.bodyAsText()
+            if (!response.status.isSuccess()) {
+                // The room carrier answers a refusal with a typed body (RoomProtocol.ErrorBody).
+                throw decodeErrorBody(tag, body, response.status.value)
+            }
+            body
         } catch (e: CancellationException) {
             throw e
         } catch (e: TransportException) {
@@ -134,15 +168,36 @@ class RpcTransport(
                 val failure = exit["cause"]?.jsonArray?.firstOrNull()?.jsonObject
                 val error = failure?.get("error") as? JsonObject
                 val message = error?.get("message")?.jsonPrimitive?.content ?: failure.toString()
-                val errorTag = error?.get("_tag")?.jsonPrimitive?.content
-                if (errorTag == "VersionNotSupportedError") throw VersionNotSupportedException(message)
-                throw TransportException("$tag: $message")
+                when (error?.get("_tag")?.jsonPrimitive?.content) {
+                    "VersionNotSupportedError" ->
+                        throw VersionNotSupportedException(message, error["schemaVersion"]?.jsonPrimitive?.content)
+                    "SyncRejectedError" ->
+                        throw SyncRejectedException(SyncRejectedReason.fromWire(error["reason"]?.jsonPrimitive?.content), message)
+                    else -> throw TransportException("$tag: $message")
+                }
             }
         }
-}
 
-/** The server refused this build's `schemaVersion`: the app must update. */
-class VersionNotSupportedException(message: String) : Exception(message)
+    /**
+     * Decode a non-2xx HTTP body from the room carrier
+     * (packages/alchemy-cloudflare/src/RoomProtocol.ts `ErrorBody`): a typed
+     * `SyncRejectedError` or `VersionNotSupportedError` body as itself, anything
+     * else as carrier trouble.
+     */
+    private fun decodeErrorBody(tag: String, body: String, statusCode: Int): TransportException {
+        val json = try { LegationJson.parseToJsonElement(body).jsonObject } catch (_: Exception) { null }
+        val message = json?.get("error")?.jsonPrimitive?.content
+            ?: json?.get("message")?.jsonPrimitive?.content
+            ?: "$tag: HTTP $statusCode"
+        return when (json?.get("_tag")?.jsonPrimitive?.content) {
+            "SyncRejectedError" ->
+                SyncRejectedException(SyncRejectedReason.fromWire(json["reason"]?.jsonPrimitive?.content), message)
+            "VersionNotSupportedError" ->
+                VersionNotSupportedException(message, json["schemaVersion"]?.jsonPrimitive?.content)
+            else -> TransportException(message)
+        }
+    }
+}
 
 /** Wraps a transport with a switch that makes every call fail, as the demo's offline toggle. */
 class SwitchableTransport(private val inner: SyncTransport) : SyncTransport {

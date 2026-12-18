@@ -39,8 +39,58 @@ public sealed class RpcCodecTests
         var failed = Assert.Throws<SyncTransportException>(() => RpcCodec.ExitValue(Line(
             """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRpcError","message":"backend down"}}]}}""")));
         Assert.Equal("backend down", failed.Message);
+        Assert.True(failed.IsRetryable);
         Assert.Throws<SyncTransportException>(() => RpcCodec.ExitValue(Line(
             """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Die","defect":"x"}]}}""")));
+    }
+
+    [Fact]
+    public void A_sync_rejected_error_crosses_with_its_reason()
+    {
+        var unavailable = Assert.Throws<SyncRejectedException>(() => RpcCodec.ExitValue(Line(
+            """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Unavailable","message":"backend down"}}]}}""")));
+        Assert.Equal(SyncRejectedReason.Unavailable, unavailable.Reason);
+        Assert.True(unavailable.IsRetryable);
+
+        var forbidden = Assert.Throws<SyncRejectedException>(() => RpcCodec.ExitValue(Line(
+            """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Forbidden","message":"denied"}}]}}""")));
+        Assert.Equal(SyncRejectedReason.Forbidden, forbidden.Reason);
+        Assert.False(forbidden.IsRetryable);
+
+        Assert.False(Assert.Throws<SyncRejectedException>(() => RpcCodec.ExitValue(Line(
+            """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Unauthorized","message":"no"}}]}}"""))).IsRetryable);
+        Assert.False(Assert.Throws<SyncRejectedException>(() => RpcCodec.ExitValue(Line(
+            """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Invalid","message":"bad"}}]}}"""))).IsRetryable);
+        Assert.False(Assert.Throws<SyncRejectedException>(() => RpcCodec.ExitValue(Line(
+            """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Internal","message":"oops"}}]}}"""))).IsRetryable);
+    }
+
+    [Fact]
+    public void A_room_error_body_maps_to_its_typed_exception()
+    {
+        var refusal = RpcCodec.ErrorBodyException(
+            """{"_tag":"SyncRejectedError","reason":"Forbidden","error":"the sync server denied the request"}""", 403);
+        var rejected = Assert.IsType<SyncRejectedException>(refusal);
+        Assert.Equal(SyncRejectedReason.Forbidden, rejected.Reason);
+        Assert.False(rejected.IsRetryable);
+
+        var version = RpcCodec.ErrorBodyException(
+            """{"_tag":"VersionNotSupportedError","error":"update","schemaVersion":"v1"}""", 409);
+        var versionEx = Assert.IsType<VersionNotSupportedException>(version);
+        Assert.Equal("v1", versionEx.SchemaVersion);
+        Assert.False(versionEx.IsRetryable);
+
+        var plain = RpcCodec.ErrorBodyException("""{"error":"something broke"}""", 500);
+        Assert.IsType<SyncTransportException>(plain);
+        Assert.True(plain.IsRetryable);
+    }
+
+    [Fact]
+    public void A_version_verdict_is_not_retryable()
+    {
+        var error = Assert.Throws<VersionNotSupportedException>(() => RpcCodec.ExitValue(Line(
+            """{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"VersionNotSupportedError","schemaVersion":"v1","message":"update"}}]}}""")));
+        Assert.False(error.IsRetryable);
     }
 
     [Fact]

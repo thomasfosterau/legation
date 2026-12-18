@@ -12,16 +12,44 @@ import Foundation
 //                    {"_tag":"Chunk","requestId":"…","values":[…]}   a stream's elements (pokes)
 //                    {"_tag":"Pong"} | {"_tag":"Defect","defect":…}
 
+/// Why the sync server refused a push, pull or read (packages/effect/src/Errors.ts:
+/// `SyncRejectedReason`). Only `Unavailable` is retried; the others are permanent
+/// for the request as sent.
+public enum SyncRejectedReason: String, Sendable, Equatable {
+  case unauthorized = "Unauthorized"
+  case forbidden = "Forbidden"
+  case invalid = "Invalid"
+  case unavailable = "Unavailable"
+  case `internal` = "Internal"
+}
+
 /// What a sync call can fail with.
 public enum SyncError: Error, Sendable, Equatable {
   /// The carrier failed: no connection, a timeout, an HTTP error status.
   case transport(String)
   /// The server answered the call with a `SyncRpcError` (a refused push, a backend failure).
   case server(String)
+  /// The server refused the request (`SyncRejectedError`): retry only when the
+  /// reason is `Unavailable`; the others fail the same way again.
+  case syncRejected(reason: SyncRejectedReason, message: String)
   /// The server refuses this build's `schemaVersion`: the app must update.
   case versionNotSupported(schemaVersion: String?, message: String)
   /// The server's answer did not decode, or the server reported a defect.
   case protocolViolation(String)
+
+  /// Whether retrying this failure can succeed: carrier trouble and an
+  /// `Unavailable` refusal may clear; a permanent refusal or a version verdict
+  /// will not.
+  public var isRetryable: Bool {
+    switch self {
+    case .transport, .server:
+      return true
+    case .syncRejected(let reason, _):
+      return reason == .unavailable
+    case .versionNotSupported, .protocolViolation:
+      return false
+    }
+  }
 }
 
 /// The sync RPCs' names.
@@ -121,13 +149,38 @@ enum Rpc {
     for cause in causes where cause["_tag"]?.stringValue == "Fail" {
       let error = cause["error"] ?? .null
       let text = error["message"]?.stringValue ?? describe(error)
-      if error["_tag"]?.stringValue == "VersionNotSupportedError" {
+      switch error["_tag"]?.stringValue {
+      case "VersionNotSupportedError":
         return .failure(.versionNotSupported(schemaVersion: error["schemaVersion"]?.stringValue, message: text))
+      case "SyncRejectedError":
+        let reason = error["reason"]?.stringValue.flatMap(SyncRejectedReason.init(rawValue:)) ?? .internal
+        return .failure(.syncRejected(reason: reason, message: text))
+      default:
+        return .failure(.server(text))
       }
-      return .failure(.server(text))
     }
     let first = causes.first
     return .failure(.protocolViolation("\(first?["_tag"]?.stringValue ?? "Failure"): \(describe(first?["defect"]))"))
+  }
+
+  /// Decode a non-2xx HTTP body from the room carrier
+  /// (packages/alchemy-cloudflare/src/RoomProtocol.ts `ErrorBody`): a typed
+  /// `SyncRejectedError` or `VersionNotSupportedError` body as itself, anything
+  /// else as carrier trouble.
+  static func decodeErrorBody(_ data: Data, statusCode: Int) -> SyncError {
+    guard let body = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+      return .transport("HTTP \(statusCode)")
+    }
+    let message = body["error"]?.stringValue ?? body["message"]?.stringValue ?? "HTTP \(statusCode)"
+    switch body["_tag"]?.stringValue {
+    case "SyncRejectedError":
+      let reason = body["reason"]?.stringValue.flatMap(SyncRejectedReason.init(rawValue:)) ?? .internal
+      return .syncRejected(reason: reason, message: message)
+    case "VersionNotSupportedError":
+      return .versionNotSupported(schemaVersion: body["schemaVersion"]?.stringValue, message: message)
+    default:
+      return .transport(message)
+    }
   }
 
   private static func describe(_ value: JSONValue?) -> String {

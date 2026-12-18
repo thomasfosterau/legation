@@ -45,7 +45,7 @@ class MutatorDef<A>(
     internal fun run(tx: WriteTransaction, args: JsonElement) = tx.body(LegationJson.decodeFromJsonElement(this.args, args))
 }
 
-enum class ConnectionStatus { Connecting, Connected, Disconnected }
+enum class ConnectionStatus { Connecting, Connected, Disconnected, UpdateNeeded }
 
 /**
  * A native Legation client: a persisted replica of the server's rows for the
@@ -80,6 +80,10 @@ class LegationClient(
 
     private val _status = MutableStateFlow(ConnectionStatus.Connecting)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
+
+    private val _lastError = MutableStateFlow<Exception?>(null)
+    /** The last sync failure, or null after a success. Typed: a [SyncRejectedException] keeps its reason. */
+    val lastError: StateFlow<Exception?> = _lastError.asStateFlow()
 
     private val _rejections = MutableSharedFlow<RejectedMutation>(extraBufferCapacity = 64)
     /** Mutations the server permanently rejected; their optimistic effects are already gone. */
@@ -146,12 +150,31 @@ class LegationClient(
             try {
                 syncOnce()
                 _status.value = ConnectionStatus.Connected
+                _lastError.value = null
                 backoff = 500L
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VersionNotSupportedException) {
+                // The server refused this build's schema version: no retry can succeed.
+                _status.value = ConnectionStatus.UpdateNeeded
+                return
+            } catch (e: TransportException) {
+                if (!e.isRetryable) {
+                    // A permanent refusal (Unauthorized, Forbidden, Invalid, Internal):
+                    // surface it as a typed failure and stop retrying.
+                    _status.value = ConnectionStatus.Disconnected
+                    _lastError.value = e
+                    return
+                }
+                _status.value = ConnectionStatus.Disconnected
+                _lastError.value = e
+                // Retry with backoff; a mutation or poke meanwhile wakes us sooner.
+                withTimeoutOrNull(backoff) { wake.receive() }
+                wake.trySend(Unit)
+                backoff = (backoff * 2).coerceAtMost(15_000L)
             } catch (e: Exception) {
                 _status.value = ConnectionStatus.Disconnected
-                // Retry with backoff; a mutation or poke meanwhile wakes us sooner.
+                _lastError.value = e
                 withTimeoutOrNull(backoff) { wake.receive() }
                 wake.trySend(Unit)
                 backoff = (backoff * 2).coerceAtMost(15_000L)

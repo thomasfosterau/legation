@@ -85,6 +85,57 @@ import Testing
     #expect(defect.contains("orderBy"))
   }
 
+  @Test func decodesSyncRejectedErrorWithTypedReasons() throws {
+    let unavailable = try Rpc.decodeMessage(
+      Data(
+        #"{"_tag":"Exit","requestId":"10","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Unavailable","message":"the sync server could not reach its backend"}}]}}"#
+          .utf8))
+    guard case .exit("10", .failure(.syncRejected(.unavailable, let message))) = unavailable else {
+      Issue.record("expected an Unavailable rejection, got \(unavailable)")
+      return
+    }
+    #expect(message.contains("backend"))
+    #expect(SyncError.syncRejected(reason: .unavailable, message: "x").isRetryable)
+
+    let unauthorized = try Rpc.decodeMessage(
+      Data(
+        #"{"_tag":"Exit","requestId":"11","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"SyncRejectedError","reason":"Unauthorized","message":"the sync server did not accept the request's credentials"}}]}}"#
+          .utf8))
+    guard case .exit("11", .failure(.syncRejected(.unauthorized, _))) = unauthorized else {
+      Issue.record("expected an Unauthorized rejection, got \(unauthorized)")
+      return
+    }
+    #expect(!SyncError.syncRejected(reason: .unauthorized, message: "x").isRetryable)
+    #expect(!SyncError.syncRejected(reason: .forbidden, message: "x").isRetryable)
+    #expect(!SyncError.syncRejected(reason: .invalid, message: "x").isRetryable)
+    #expect(!SyncError.syncRejected(reason: .internal, message: "x").isRetryable)
+  }
+
+  @Test func decodesRoomErrorBodies() throws {
+    let refusal = Rpc.decodeErrorBody(
+      Data(#"{"_tag":"SyncRejectedError","reason":"Forbidden","error":"the sync server denied the request"}"#.utf8),
+      statusCode: 403)
+    guard case .syncRejected(.forbidden, let message) = refusal else {
+      Issue.record("expected a Forbidden rejection, got \(refusal)")
+      return
+    }
+    #expect(message.contains("denied"))
+
+    let version = Rpc.decodeErrorBody(
+      Data(#"{"_tag":"VersionNotSupportedError","error":"update","schemaVersion":"v1"}"#.utf8),
+      statusCode: 409)
+    guard case .versionNotSupported("v1", _) = version else {
+      Issue.record("expected a version verdict, got \(version)")
+      return
+    }
+
+    let plain = Rpc.decodeErrorBody(Data(#"{"error":"something broke"}"#.utf8), statusCode: 500)
+    guard case .transport = plain else {
+      Issue.record("expected a transport error, got \(plain)")
+      return
+    }
+  }
+
   @Test func decodesPokeChunksAndPongs() throws {
     let messages = try Rpc.decodeLines(
       Data("{\"_tag\":\"Pong\"}\n{\"_tag\":\"Chunk\",\"requestId\":\"1\",\"values\":[{\"reason\":null}]}\n".utf8))

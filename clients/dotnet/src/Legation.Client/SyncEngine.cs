@@ -260,6 +260,13 @@ public sealed class SyncEngine : IAsyncDisposable
             catch (SyncTransportException error)
             {
                 LastError = error;
+                if (!error.IsRetryable)
+                {
+                    // A permanent refusal (Unauthorized, Forbidden, Invalid, Internal):
+                    // surface it as a typed failure and stop retrying.
+                    SetStatus(SyncStatus.Offline);
+                    return;
+                }
                 backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, _options.MaxBackoff.Ticks));
                 SetStatus(SyncStatus.Offline);
             }

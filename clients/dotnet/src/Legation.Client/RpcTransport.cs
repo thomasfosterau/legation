@@ -62,7 +62,10 @@ public sealed class RpcTransport : ISyncTransport, IDisposable
             using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
             body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                throw new SyncTransportException($"{tag}: HTTP {(int)response.StatusCode}");
+            {
+                // The room carrier answers a refusal with a typed body (RoomProtocol.ErrorBody).
+                throw RpcCodec.ErrorBodyException(body, (int)response.StatusCode);
+            }
         }
         catch (HttpRequestException error)
         {
