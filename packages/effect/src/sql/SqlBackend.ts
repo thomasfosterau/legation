@@ -570,6 +570,22 @@ export interface SqlBackendConfig {
 const MANY_ROW_ALIAS = "__legation_row";
 
 /**
+ * The alias a windowed page's statement gives its `COUNT(*) OVER ()` total:
+ * folded into the page statement so the total and the rows are one read. Must
+ * not be a column of any mapping.
+ */
+const WINDOW_TOTAL_ALIAS = "__legation_total";
+
+/**
+ * A page row without the `COUNT(*) OVER ()` total column folded in beside its
+ * own columns, so the row hashes and decodes exactly as a plain read.
+ */
+const stripWindowTotal = (row: SqlRow): SqlRow => {
+  const { [WINDOW_TOTAL_ALIAS]: _total, ...rest } = row;
+  return rest;
+};
+
+/**
  * A subset's `where` with its `Exists` nodes resolved: `sql` for its
  * statement, `memory` for windowing the rows the statement selected.
  */
@@ -1043,10 +1059,15 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     return pushable ? Option.some({ orderBy: subset.orderBy, id, limit }) : Option.none();
   };
 
-  // A windowed subset in its own statements: the cursor row (when there is a
-  // cursor), the window's rows ordered and limited in the statement, and the
-  // total by `COUNT(*)`. `None` when the cursor row's order values cannot be
-  // bound, for the caller to read every matching row instead.
+  // A windowed subset in its own statements. Without a cursor the total folds
+  // into the page statement as `COUNT(*) OVER ()` (taken before the `LIMIT`,
+  // so every row carries it; a limit ≥ 1 returning no row means a total of 0),
+  // and only a limit < 1 still counts separately, its page returning no row to
+  // carry the total on. With a cursor the cursor row is read first (a read the
+  // keyset cursor of #967 removes), then the page and the count, which are
+  // independent and run concurrently when the executor is not transactional
+  // (D1: each statement commits on its own). `None` when the cursor row's
+  // order values cannot be bound, for the caller to read every matching row.
   const evaluateWindowed = Effect.fnUntraced(function* (
     subset: Subset.Subset,
     mapping: TableMapping,
@@ -1058,46 +1079,69 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       onNone: () => "*",
       onSome: (columns) => columns.map(q).join(", "),
     });
-    // `None` when the cursor names no live matching row: its window is empty,
-    // as `Subset.seekWindow`'s is.
-    let keyset: Option.Option<Predicate.Predicate> = Option.some(Predicate.always);
-    if (subset.cursor !== undefined) {
-      const at = liveWhere(
-        mapping,
-        Predicate.and(where.sql, Predicate.eq(window.id, subset.cursor))
-      );
-      const [cursorRow] = yield* executor.query({
-        text: `SELECT ${selected} FROM ${relation} WHERE ${at.text}`,
-        params: at.params,
-      });
-      if (cursorRow === undefined) {
-        keyset = Option.none();
-      } else {
-        const after = keysetAfter(
-          mapping.kinds ?? {},
-          window,
-          decodeRow(subset.collection, cursorRow)
-        );
-        if (Option.isNone(after)) return Option.none();
-        keyset = after;
-      }
-    }
     const order = Sql.compileOrderBy(window, dialect, mapping.kinds);
-    const rows = yield* Option.match(keyset, {
-      onNone: () => Effect.succeed(Arr.empty<SqlRow>()),
-      onSome: (after) => {
-        const page = liveWhere(mapping, Predicate.and(where.sql, after));
-        return executor.query({
-          text: `SELECT ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}`,
-          params: page.params,
-        });
-      },
-    });
     const counted = liveWhere(mapping, where.sql);
-    const [count] = yield* executor.query({
+    const countStatement = {
       text: `SELECT COUNT(*) AS ${q("count")} FROM ${relation} WHERE ${counted.text}`,
       params: counted.params,
+    };
+    const concurrency = transactional ? 1 : 2;
+
+    // No cursor: the total folds into the page statement.
+    if (subset.cursor === undefined) {
+      const page = liveWhere(mapping, where.sql);
+      if (window.limit >= 1) {
+        const rows = yield* executor.query({
+          text: `SELECT * FROM (SELECT COUNT(*) OVER () AS ${q(WINDOW_TOTAL_ALIAS)}, ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${q(MANY_ROW_ALIAS)}`,
+          params: page.params,
+        });
+        const total = Option.match(Arr.head(rows), {
+          onNone: () => 0,
+          onSome: (row) => Number(row[WINDOW_TOTAL_ALIAS] ?? 0),
+        });
+        const stripped = rows.map(stripWindowTotal);
+        return Option.some(windowedOf(subset, where.memory, stripped, total));
+      }
+      // A limit < 1 returns no row to carry the total, so the count stays a
+      // separate statement, run alongside the page when it can be.
+      const [rows, [count]] = yield* Effect.all(
+        [
+          executor.query({
+            text: `SELECT ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}`,
+            params: page.params,
+          }),
+          executor.query(countStatement),
+        ],
+        { concurrency }
+      );
+      return Option.some(windowedOf(subset, where.memory, rows, Number(count?.["count"] ?? 0)));
+    }
+
+    // With a cursor: read the cursor row first, then the page and the count.
+    // `None` when the cursor names no live matching row: its window is empty,
+    // as `Subset.seekWindow`'s is.
+    const at = liveWhere(mapping, Predicate.and(where.sql, Predicate.eq(window.id, subset.cursor)));
+    const [cursorRow] = yield* executor.query({
+      text: `SELECT ${selected} FROM ${relation} WHERE ${at.text}`,
+      params: at.params,
     });
+    if (cursorRow === undefined) {
+      const [count] = yield* executor.query(countStatement);
+      return Option.some(windowedOf(subset, where.memory, [], Number(count?.["count"] ?? 0)));
+    }
+    const after = keysetAfter(mapping.kinds ?? {}, window, decodeRow(subset.collection, cursorRow));
+    if (Option.isNone(after)) return Option.none();
+    const page = liveWhere(mapping, Predicate.and(where.sql, after.value));
+    const [rows, [count]] = yield* Effect.all(
+      [
+        executor.query({
+          text: `SELECT ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}`,
+          params: page.params,
+        }),
+        executor.query(countStatement),
+      ],
+      { concurrency }
+    );
     return Option.some(windowedOf(subset, where.memory, rows, Number(count?.["count"] ?? 0)));
   });
 
