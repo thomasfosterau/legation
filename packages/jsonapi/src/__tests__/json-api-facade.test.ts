@@ -609,20 +609,23 @@ describe("JsonApiFacade", () => {
             "/jsonapi/products?filter[category.name]=Audio",
             "/jsonapi/products?page[size]=2",
           ];
+          const results: Array<{ url: string; serverStatus: number; facadeStatus?: number }> = [];
           for (const url of urls) {
             const served = yield* rest.list(resource)({
               request: HttpServerRequest.fromWeb(new Request(`http://shop.test${url}`)),
             });
             // A document is a 200; an HttpServerResponse carries its own status.
-            const serverStatus = P.hasProperty(served, "status") ? (served.status as number) : 200;
+            const serverStatus = P.hasProperty(served, "status") ? served.status : 200;
             const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
-            const facadeStatus = facadeResponse?.status;
-            // The parity rule: the façade never answers 400 where the server
-            // answers 200 — it serves the read from the replica or forwards.
-            if (serverStatus === 200) {
-              expect(facadeStatus, `façade status for ${url}`).not.toBe(400);
-            }
+            results.push({ url, serverStatus, facadeStatus: facadeResponse?.status });
           }
+          // The parity rule, asserted across all URLs at once: no URL where
+          // the server answered 200 gets a 400 from the façade — it serves
+          // the read from the replica or forwards.
+          const violations = results.filter(
+            (r) => r.serverStatus === 200 && r.facadeStatus === 400
+          );
+          expect(violations).toEqual([]);
         })
       )
   );
