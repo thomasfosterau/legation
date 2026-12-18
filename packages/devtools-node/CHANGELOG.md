@@ -1,5 +1,30 @@
 # @thomasfosterau/legation-devtools-node
 
+## 0.13.0
+
+### Minor Changes
+
+- 06d6d2e: Options that hold a time now take a `Duration.Input`, like the rest of the public options, and the devtools server checks its counts.
+
+  - **Breaking:** `RoomTransport`'s `maxReconnectDelayMillis: number` is now `maxReconnectDelay?: Duration.Input` (default 10 seconds). Replace `maxReconnectDelayMillis: 1500` with `maxReconnectDelay: "1500 millis"`.
+  - `DevtoolsServer`'s `timeout` takes a `Duration.Input` (default 10 seconds). A bare number still reads as milliseconds, and the timeout message formats the duration.
+  - `DevtoolsServer.make` dies with an `InvalidOption` defect for a `size` that is not a positive integer or a `keep` that is not a non-negative integer, instead of clamping `0` to `1` and passing `NaN` through.
+  - The devtools server advertises its package's own version to MCP clients, not `0.1.0`.
+
+### Patch Changes
+
+- Updated dependencies [693b36b]
+- Updated dependencies [71c1398]
+- Updated dependencies [a39673c]
+- Updated dependencies [7dc196c]
+- Updated dependencies [a3dd51c]
+- Updated dependencies [18e4ab0]
+- Updated dependencies [4932ae1]
+- Updated dependencies [05a79a0]
+- Updated dependencies [92d3838]
+  - @thomasfosterau/legation@0.13.0
+  - @thomasfosterau/legation-devtools@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes

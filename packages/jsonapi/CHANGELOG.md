@@ -1,5 +1,26 @@
 # @thomasfosterau/legation-jsonapi
 
+## 0.13.0
+
+### Minor Changes
+
+- b36bddf: Peer `@thomasfosterau/effect-jsonapi` raised to `^0.29.1` (was `^0.22.0`). `JsonApiQuery.fromFilterAst` fails with a typed `QueryError` for effect-jsonapi's new `Text` and `Custom` filter nodes, which the engine's grammar cannot express. The façade no longer answers 400, or a wrongly paged 200, for a URL in vocabulary the engine lacks (a text or custom filter operator, a relationship path in `filter` or `sort`): it treats the read as uncovered, so the server rules on it. `JsonApiQuery.foreignParameter` names such a parameter. The codec now knows the Cursor Pagination profile's `page[size]` (mapped to the read's `first`, alongside `page[limit]`; a request names one or the other) and `page[after]`, so a covered read using them is answered from the replica; `page[before]` stays uncovered until the engine has backwards windows. A sparse fieldset now drops relationships it does not name, as effect-jsonapi 0.29 writes documents.
+
+### Patch Changes
+
+- 693b36b: `Backend` gains an optional `ledger` method: a client group's `lastMutationIds` and `rejections` from one read. A pull's tail now reads both at once, so on `SqlBackend` it is one statement instead of two. `Backend.ledgerOf` falls back to the two methods for a backend without it, and `BackendContract` rule 13 checks that `ledger` agrees with them. A wrapper that overrides `lastMutationIds` or `rejections` should also override or drop `ledger`.
+- 18e4ab0: A push for an unknown mutator, or with args that fail their mutator's schema, is now refused as `Invalid` instead of `Unavailable`, so the client fails it at once rather than retrying. Backends mark args that fail with `InvalidArgs.make` (on `./internal`, beside `UnknownMutator.make`); the memory, SQL and JSON:API backends do. `BackendContract` adds rule 17, which checks both failures are typed and bump nothing: a third-party backend must raise them with `UnknownMutator.make` and `InvalidArgs.make`.
+- Updated dependencies [693b36b]
+- Updated dependencies [71c1398]
+- Updated dependencies [a39673c]
+- Updated dependencies [7dc196c]
+- Updated dependencies [a3dd51c]
+- Updated dependencies [18e4ab0]
+- Updated dependencies [4932ae1]
+- Updated dependencies [05a79a0]
+- Updated dependencies [92d3838]
+  - @thomasfosterau/legation@0.13.0
+
 ## 0.12.0
 
 ### Patch Changes
