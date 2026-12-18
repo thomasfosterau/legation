@@ -230,6 +230,12 @@ catalogs:
     '@thomasfosterau/effect-auth':
       specifier: 0.8.0
       version: 0.8.0
+    '@thomasfosterau/effect-domain':
+      specifier: ^0.1.0
+      version: 0.1.0
+    '@thomasfosterau/effect-ext':
+      specifier: ^0.6.0
+      version: 0.6.0
     '@thomasfosterau/effect-jsonapi':
       specifier: ^0.29.1
       version: 0.29.1
@@ -736,6 +742,31 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      effect:
+        specifier: 4.2.0
+        version: 4.2.0
+      vitest:
+        specifier: 5.1.1
+        version: 5.1.1(@types/node@26.6.11)(@vitest/browser-preview@5.1.1)(@vitest/coverage-v8@5.1.1)(@vitest/ui@5.1.1)(@voidzero-dev/vite-plus-core@8.3.8001(@arethetypeswrong/core@0.18.5)(@types/node@26.6.11)(@typescript/typescript6@6.0.2)(esbuild@0.28.2)(publint@0.3.25)(tsx@4.23.15)(yaml@2.9.1))(jsdom@31.0.1(@noble/hashes@2.4.0))
+
+  packages/domain:
+    dependencies:
+      '@thomasfosterau/legation':
+        specifier: workspace:^
+        version: link:../effect
+    devDependencies:
+      '@effect/docgen':
+        specifier: 'catalog:'
+        version: 4.1.5(@typescript/typescript6@6.0.2)(redis@6.3.0)(tsx@4.23.15)
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+      '@thomasfosterau/effect-domain':
+        specifier: 'catalog:'
+        version: 0.1.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       effect:
         specifier: 4.2.0
         version: 4.2.0
@@ -2341,6 +2372,12 @@ packages:
     peerDependencies:
       effect: 4.2.0
 
+  '@thomasfosterau/effect-domain@0.1.0':
+    resolution: {integrity: sha512-aXFecpXU9/7nls8uCiGDfb4Y29upsga63Fk+N7DphrSnmRIJDC9Z4MlPYk8173VPa1svPZvKfZEHCjkFI96OIA==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      effect: 4.2.0
+
   '@thomasfosterau/effect-ext@0.3.1':
     resolution: {integrity: sha512-r9co+0cnkrrUjPoyyiFXC82AIjYDCqhboXlDitsc1hL231WwSlxIGjqqQIdWMgufCAcphLCJkGHKsd+1P+uvPw==}
     engines: {node: '>=22'}
@@ -2353,6 +2390,20 @@ packages:
     peerDependenciesMeta:
       '@effect/platform-browser':
         optional: true
+      '@effect/platform-node':
+        optional: true
+      '@thomasfosterau/effect-parse':
+        optional: true
+
+  '@thomasfosterau/effect-ext@0.6.0':
+    resolution: {integrity: sha512-TE3gH/cK+e8osjKEqG4LYcfc77W3RUBbUwEz49s++mD+Fug77CCaK27dtqEguOqm5+6Aa9OByGEtXAPmmj5tNw==}
+    engines: {node: '>=22'}
+    hasBin: true
+    peerDependencies:
+      '@effect/platform-node': ^4.0.0
+      '@thomasfosterau/effect-parse': ^0.4.1 || ^0.5.0 || ^0.6.0
+      effect: 4.2.0
+    peerDependenciesMeta:
       '@effect/platform-node':
         optional: true
       '@thomasfosterau/effect-parse':
@@ -5619,6 +5670,14 @@ snapshots:
     dependencies:
       effect: 4.2.0
 
+  '@thomasfosterau/effect-domain@0.1.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)':
+    dependencies:
+      '@thomasfosterau/effect-ext': 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
+      effect: 4.2.0
+    transitivePeerDependencies:
+      - '@effect/platform-node'
+      - '@thomasfosterau/effect-parse'
+
   '@thomasfosterau/effect-ext@0.3.1(@effect/platform-browser@4.2.0(effect@4.2.0))(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)':
     dependencies:
       effect: 4.2.0
@@ -5626,6 +5685,12 @@ snapshots:
       '@effect/platform-browser': 4.2.0(effect@4.2.0)
       '@effect/platform-node': 4.2.0(effect@4.2.0)(redis@6.3.0)
     optional: true
+
+  '@thomasfosterau/effect-ext@0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)':
+    dependencies:
+      effect: 4.2.0
+    optionalDependencies:
+      '@effect/platform-node': 4.2.0(effect@4.2.0)(redis@6.3.0)
 
   '@thomasfosterau/effect-ext@0.8.1(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)':
     dependencies:

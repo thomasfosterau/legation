@@ -33,6 +33,7 @@ A complete in-process example (server, client and loopback transport) is in [doc
 | [`@thomasfosterau/legation-jsonapi`](packages/jsonapi)                       | JSON:API loaders, derived sync and REST handlers, the replica-served façade                                                  |
 | [`@thomasfosterau/legation-alchemy-cloudflare`](packages/alchemy-cloudflare) | Cloudflare deployment on Alchemy: Durable Object rooms, fan-out, D1                                                          |
 | [`@thomasfosterau/legation-auth`](packages/auth) (unpublished)               | effect-auth identities and read scopes for the sync tier                                                                     |
+| [`@thomasfosterau/legation-domain`](packages/domain) (unpublished)           | effect-domain types, reads and commands as collections, subsets and mutations                                                |
 | [`@thomasfosterau/legation-svelte`](packages/svelte)                         | Svelte 5 hooks and the SvelteKit surface (`./kit`)                                                                           |
 | [`@thomasfosterau/legation-devtools`](packages/devtools)                     | Headless devtools core and an Effect UI overlay                                                                              |
 | [`@thomasfosterau/legation-devtools-node`](packages/devtools-node)           | The devtools MCP server for coding agents, and its Vite plugin                                                               |
