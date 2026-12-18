@@ -1050,6 +1050,13 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     return pushable ? Option.some({ orderBy: subset.orderBy, id, limit }) : Option.none();
   };
 
+  // A page row without the `COUNT(*) OVER ()` total column folded in beside
+  // its own columns, so the row hashes and decodes exactly as a plain read.
+  const stripWindowTotal = (row: SqlRow): SqlRow => {
+    const { [WINDOW_TOTAL_ALIAS]: _total, ...rest } = row;
+    return rest;
+  };
+
   // A windowed subset in its own statements. Without a cursor the total folds
   // into the page statement as `COUNT(*) OVER ()` (taken before the `LIMIT`,
   // so every row carries it; a limit ≥ 1 returning no row means a total of 0),
@@ -1086,12 +1093,11 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           text: `SELECT * FROM (SELECT COUNT(*) OVER () AS ${q(WINDOW_TOTAL_ALIAS)}, ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${q(MANY_ROW_ALIAS)}`,
           params: page.params,
         });
-        const total = rows.length === 0 ? 0 : Number(rows[0]?.[WINDOW_TOTAL_ALIAS] ?? 0);
-        const stripped = rows.map((row) => {
-          const rest = { ...row };
-          delete rest[WINDOW_TOTAL_ALIAS];
-          return rest;
+        const total = Option.match(Arr.head(rows), {
+          onNone: () => 0,
+          onSome: (row) => Number(row[WINDOW_TOTAL_ALIAS] ?? 0),
         });
+        const stripped = rows.map(stripWindowTotal);
         return Option.some(windowedOf(subset, where.memory, stripped, total));
       }
       // A limit < 1 returns no row to carry the total, so the count stays a
