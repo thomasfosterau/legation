@@ -17,7 +17,6 @@
  * backlog) and `legation_rebase_duration_ms`.
  */
 
-import * as Exit from "effect/Exit";
 import { constTrue } from "effect/Function";
 import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
@@ -26,12 +25,9 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
-import * as Eq from "effect/Equal";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
-import * as MutableHashMap from "effect/MutableHashMap";
-import * as MutableHashSet from "effect/MutableHashSet";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
@@ -49,8 +45,9 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ActivityLog from "./ActivityLog.js";
 import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
-import * as Ids from "./internal/Ids.js";
-import * as Json from "./internal/Json.js";
+import * as EngineOverlay from "./internal/engine/Overlay.js";
+import type { OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
+import { REBUILD, rebuildFor, isClear } from "./internal/engine/Overlay.js";
 import {
   hydrate as hydrateStore,
   type HydrateOptions,
@@ -72,7 +69,7 @@ import {
   VersionNotSupportedError,
 } from "./Errors.js";
 import * as LiveView from "./LiveView.js";
-import type { LocalWriter, MutatorRegistry } from "./Mutator.js";
+import type { MutatorRegistry } from "./Mutator.js";
 import * as MutationState from "./MutationState.js";
 import * as Problems from "./Problems.js";
 import * as PredicateModule from "./Predicate.js";
@@ -433,34 +430,6 @@ const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined =>
 };
 
 /**
- * A row-level delta produced by a mutator's local handler: unlike a
- * `PatchOp`, it carries no server version — the row is optimistic, not yet
- * confirmed. Structurally interchangeable with `PatchOp`'s `Put`/`Del` for
- * `LiveView` folding, which never reads `version`.
- */
-type OverlayOp =
-  | {
-      readonly _tag: "Put";
-      readonly collection: string;
-      readonly id: RowId;
-      readonly value: unknown;
-    }
-  | { readonly _tag: "Del"; readonly collection: string; readonly id: RowId };
-
-/** Narrows an op to the patch's `Clear`, the one variant that names no row. */
-/** A row of a collection. */
-interface RowRef {
-  readonly collection: string;
-  readonly id: RowId;
-}
-
-// One key for a row of a collection, for maps over rows of several collections.
-const rowKey = (collection: string, id: RowId): string => JSON.stringify([collection, id]);
-
-const isClear = (op: PatchOp | OverlayOp): op is Extract<PatchOp, { readonly _tag: "Clear" }> =>
-  P.isTagged(op, "Clear");
-
-/**
  * A local-view change. `Patch` carries per-row deltas that drive incremental
  * `LiveView` maintenance: confirmed-row ops from a pull (when the journal was
  * empty, so they equal the materialized-view deltas), the effective values of
@@ -473,58 +442,11 @@ const isClear = (op: PatchOp | OverlayOp): op is Extract<PatchOp, { readonly _ta
  * `undefined` means "any collection" — the global fallback for changes we
  * cannot scope precisely (a `Clear`, an unknown mutator, a handler that threw).
  */
-type ViewChange =
+export type ViewChange =
   | { readonly _tag: "Patch"; readonly ops: ReadonlyArray<PatchOp | OverlayOp> }
   | { readonly _tag: "Rebuild"; readonly collections?: ReadonlySet<string> };
 
 const ViewChange = Data.taggedEnum<ViewChange>();
-
-/** The global rebuild: `collections` undefined, so every observer re-materializes. */
-const REBUILD: ViewChange = { _tag: "Rebuild" };
-
-// What a journaled mutation's local effects are applied onto: the warm
-// overlay cache, or the overlay journal from before the append to replay into
-// a cold one. Read under `overlayLock`, so the journal is only read when the
-// cache is cold.
-type OverlayBase =
-  | { readonly _tag: "Warm"; readonly view: Map<string, Map<RowId, LocalRow>> }
-  | { readonly _tag: "Cold"; readonly journalBefore: ReadonlyArray<Mutation> };
-
-/** A rebuild scoped to `collections`, or the global {@link REBUILD} when none. */
-const rebuildFor = (collections: Option.Option<ReadonlySet<string>>): ViewChange =>
-  Option.match(collections, {
-    onNone: () => REBUILD,
-    onSome: (scoped): ViewChange => ({ _tag: "Rebuild", collections: scoped }),
-  });
-
-/**
- * One row a mutator's local handler wrote: the value it held before the
- * handler ran (none when it was absent) and the last value the handler put
- * (none when the handler's last write deleted it).
- */
-interface TrackedWrite {
-  readonly collection: string;
-  readonly id: RowId;
-  readonly prior: Option.Option<unknown>;
-  readonly written: Option.Option<unknown>;
-}
-
-/**
- * Whether some subscription on the write's collection admits its row as it
- * was or as written. A window counts by its predicate alone: a row past its
- * `limit` is still covered.
- */
-const isWriteCovered = (subsets: ReadonlyArray<Subset.Subset>, write: TrackedWrite): boolean =>
-  subsets.some(
-    (subset) =>
-      subset.collection === write.collection &&
-      (Option.exists(write.written, (row) => PredicateModule.test(subset.where, row)) ||
-        Option.exists(write.prior, (row) => PredicateModule.test(subset.where, row)))
-  );
-
-/** A row's value in a view's collection map before a write, none when absent. */
-const priorValue = (rows: ReadonlyMap<RowId, LocalRow>, id: RowId): Option.Option<unknown> =>
-  Option.map(Option.fromUndefinedOr(rows.get(id)), (row) => row.value);
 
 /**
  * Most acknowledged-but-unpulled mutations the engine keeps in the overlay.
@@ -1276,18 +1198,6 @@ export interface ClientEngine {
  */
 export const ClientEngine = Context.Service<ClientEngine>("@thomasfosterau/legation/ClientEngine");
 
-// Time an effect and record its wall-clock duration (ms) as the rebase
-// histogram — wraps the actual overlay replay (cache misses only).
-const timedRebase = Effect.fnUntraced(function* <A, E>(
-  effect: Effect.Effect<A, E>
-): Effect.fn.Return<A, E> {
-  const start = yield* Clock.currentTimeMillis;
-  const result = yield* effect;
-  const elapsed = (yield* Clock.currentTimeMillis) - start;
-  yield* Metric.update(Telemetry.rebaseDurationMs, elapsed);
-  return result;
-});
-
 // The fields a subset's `where` could narrow via an index: the top-level
 // (or top-level-`And`) `Compare`/`In` conjuncts' fields. Used only to
 // decide what `autoIndex` should index — never changes evaluation.
@@ -1749,197 +1659,38 @@ export const make: (
     )
   );
 
-  // Shared materialized overlay: `materialize` replays the whole journal, so
-  // without a cache K observers of one change cost K full replays. Cache the
-  // overlay and invalidate it whenever the journal or confirmed rows shift
-  // (append/trim/pull), so one change costs one replay. The semaphore makes
-  // the fill single-flight: concurrent observers waiting on the same change
-  // recompute once, not once each.
-  const overlayCache = yield* Ref.make(Option.none<Map<string, Map<RowId, LocalRow>>>());
-  const overlayLock = yield* Semaphore.make(1);
-  // Invalidation must serialize with the tracked-write path below:
-  // that path holds the permit for its whole read-modify-write of the
-  // cache, so an invalidation racing it outside the lock could be clobbered
-  // by a stale `Ref.set` once the tracked write finishes. Going through the
-  // same semaphore makes "invalidate" and "read cache, mutate, write cache
-  // back" mutually exclusive, so whichever runs first is fully visible to
-  // the other. Callers inside a block that already holds the permit (the
-  // tracked-write path's own failure fallback) must use `Ref.set` directly
-  // to avoid deadlocking on the non-reentrant semaphore.
-  const invalidateOverlay = Semaphore.withPermit(overlayLock, Ref.set(overlayCache, Option.none()));
-  // The rows each materialized overlay's replay wrote (`rowKey`s), keyed by the
-  // overlay's map: every row whose effective value can differ from its
-  // confirmed one. A pull with pending mutations patches exactly these rows of
-  // the overlay before it and the one after it, plus its own patch's rows.
-  const overlayWrites = new WeakMap<Map<string, Map<RowId, LocalRow>>, Map<string, RowRef>>();
-  const writesOf = (view: Map<string, Map<RowId, LocalRow>>): Map<string, RowRef> => {
-    const existing = overlayWrites.get(view);
-    if (existing !== undefined) return existing;
-    const created = new Map<string, RowRef>();
-    overlayWrites.set(view, created);
-    return created;
-  };
-
-  // The acknowledged-but-unpulled tail (ADR-0008). A push trims the
-  // entries the backend applied from the journal, so they are never sent
-  // again, but parks them here, oldest first, so the overlay keeps showing
-  // their effects until a pull's `lastMutationIds` covers them. That pull's
-  // patch carries the effects, and the rebase reveals them in one change.
-  // The store holds the tail too, so a restart before the pull that
-  // reports it still shows its effects. This is the in-memory copy: seeded
-  // from the store at boot, written through under the same lock as every
-  // change, and reloaded after hydration. Written only
-  // under `overlayLock`, so the tail and the journal read together form one
-  // snapshot.
-  const bootTail = yield* store.unpulled.pipe(
-    Effect.map((entries) => ({ entries, stale: false })),
-    Effect.catch((error) =>
-      Effect.logWarning(
-        "ClientEngine: could not read the unpulled tail at boot; the copy is re-read from the store before its next use",
-        { error }
-      ).pipe(
-        Effect.as<{ readonly entries: ReadonlyArray<Mutation>; readonly stale: boolean }>({
-          entries: [],
-          stale: true,
-        })
-      )
-    )
-  );
-  const unpulled = yield* Ref.make<ReadonlyArray<Mutation>>(bootTail.entries);
-  // Enhanced form submissions awaiting their action's receipt (ADR-0030
-  // §4): overlaid, never journaled. Written only under `overlayLock`.
-  const formsInFlight = yield* Ref.make<ReadonlyArray<Mutation>>([]);
-  // Set while the copy may differ from the store: its boot read failed, or a reload did. The
-  // next reader under `overlayLock` re-reads the store first, so a failed read cannot leave the
-  // copy empty for good.
-  const unpulledStale = yield* Ref.make(bootTail.stale);
-  // The tail as the store holds it, for a caller that holds `overlayLock`.
-  const tailLocked = Effect.fnUntraced(function* (): Effect.fn.Return<
-    ReadonlyArray<Mutation>,
-    StoreError
-  > {
-    if (yield* Ref.get(unpulledStale)) {
-      yield* Ref.set(unpulled, yield* store.unpulled);
-      yield* Ref.set(unpulledStale, false);
-      yield* Ref.set(overlayCache, Option.none());
-    }
-    return yield* Ref.get(unpulled);
+  // The overlay subsystem: the materialized view cache, the unpulled tail,
+  // and the journal replay that combines them. All state is guarded by a
+  // single semaphore owned by the Overlay module.
+  const overlay = yield* EngineOverlay.make({
+    store,
+    mutators: options.mutators,
+    checkReplayable: options.checkReplayable !== "never",
+    subscriptions,
+    namedSubs,
+    resolveNamedSubset: () => resolveNamedSubset,
+    sampleJournalDepth,
+    settleOwnApplied: () => settleOwnApplied,
+    isCoveredBy,
   });
-  // The journal the overlay replays: the unpulled tail, the enhanced form
-  // submissions awaiting their receipt, then the pending
-  // journal. The caller holds `overlayLock`.
-  const overlayJournalLocked = Effect.fnUntraced(function* (): Effect.fn.Return<
-    ReadonlyArray<Mutation>,
-    StoreError
-  > {
-    const tail = yield* tailLocked();
-    const forms = yield* Ref.get(formsInFlight);
-    return [...tail, ...forms, ...(yield* store.pendingMutations)];
-  });
-  // The same snapshot, for a caller that does not already hold the lock.
-  const overlayJournal = Semaphore.withPermit(overlayLock, overlayJournalLocked());
-
-  // Ensure `view` holds a live, mutable map for `collection`, seeding it
-  // lazily from confirmed rows the first time it's touched. Shared by
-  // `computeOverlay` (fresh materialization, replayed sequentially so no
-  // collection is seeded twice) and the tracked-write path (incremental
-  // mutation onto the persisted cache) — both agree on what "the
-  // collection's rows" means, and once a collection is seeded into a
-  // cache-backed `view` it stays seeded across calls.
-  const ensureCollectionMap = Effect.fnUntraced(function* (
-    view: Map<string, Map<RowId, LocalRow>>,
-    collection: string
-  ): Effect.fn.Return<Map<RowId, LocalRow>, StoreError> {
-    const existing = view.get(collection);
-    if (existing !== undefined) return existing;
-    const created = new Map<RowId, LocalRow>(
-      Arr.map(
-        yield* store.listRows(collection),
-        (row) => [row.id, { id: row.id, value: row.value }] as const
-      )
-    );
-    view.set(collection, created);
-    return created;
-  });
-
-  // A `LocalWriter` over `view`'s per-collection maps: `put`/`del` mutate
-  // in place (through `ensureCollectionMap`'s lazy seeding) and, when
-  // given, report each write via `onPut`/`onDel` — the one seam
-  // `replayMutations`' plain replay and `trackedWriter`'s op-recording
-  // variant both build on, rather than duplicating the put/del/get
-  // wiring.
-  const viewWriter = (
-    view: Map<string, Map<RowId, LocalRow>>,
-    onPut?: (collection: string, id: RowId, value: unknown, prior: Option.Option<unknown>) => void,
-    onDel?: (collection: string, id: RowId, prior: Option.Option<unknown>) => void
-  ): LocalWriter => ({
-    put: (collection, raw, value) =>
-      ensureCollectionMap(view, collection).pipe(
-        Effect.map((rows) => {
-          const id = Ids.rowId(raw);
-          const prior = priorValue(rows, id);
-          rows.set(id, { id, value });
-          writesOf(view).set(rowKey(collection, id), { collection, id });
-          onPut?.(collection, id, value, prior);
-        })
-      ),
-    del: (collection, raw) =>
-      ensureCollectionMap(view, collection).pipe(
-        Effect.map((rows) => {
-          const id = Ids.rowId(raw);
-          const prior = priorValue(rows, id);
-          rows.delete(id);
-          writesOf(view).set(rowKey(collection, id), { collection, id });
-          onDel?.(collection, id, prior);
-        })
-      ),
-    get: (collection, raw) =>
-      ensureCollectionMap(view, collection).pipe(
-        Effect.map((rows) => rows.get(Ids.rowId(raw))?.value)
-      ),
-  });
-
-  // Replay `mutations` (in journal order) onto `view`, mutating its
-  // per-collection maps in place. Journal args are encoded (they survive
-  // persistence and the wire), so decode before replay. Shared by
-  // `computeOverlay` (replays every currently-pending mutation) and the
-  // tracked-write cold-cache path (replays every *other* pending mutation
-  // before applying the new one on top via `trackedWriter` — passing the
-  // pre-append snapshot avoids replaying the new mutation twice, since by
-  // the time that path runs it has already been appended to the store).
-  const replayMutations = Effect.fnUntraced(function* (
-    view: Map<string, Map<RowId, LocalRow>>,
-    mutations: ReadonlyArray<Mutation>
-  ): Effect.fn.Return<void, StoreError | MutatorError> {
-    const writer = viewWriter(view);
-    yield* Effect.forEach(
-      mutations,
-      (mutation) =>
-        Effect.gen(function* () {
-          const definition = options.mutators.mutators.get(mutation.mutator);
-          const handler = options.mutators.handlers.get(mutation.mutator);
-          if (definition === undefined || handler === undefined) {
-            return yield* new MutatorError({
-              message: `Unknown mutator: ${mutation.mutator}`,
-              mutator: mutation.mutator,
-            });
-          }
-          const args = yield* Schema.decodeUnknownEffect(definition.args)(mutation.args).pipe(
-            Effect.mapError(
-              (cause) =>
-                new MutatorError({
-                  message: `Invalid journaled args for mutator "${mutation.mutator}"`,
-                  mutator: mutation.mutator,
-                  cause,
-                })
-            )
-          );
-          return yield* handler(args, writer);
-        }),
-      { concurrency: 1, discard: true }
-    );
-    return undefined;
-  });
+  const overlayCache = overlay.state.cache;
+  const overlayLock = overlay.state.lock;
+  const unpulled = overlay.state.unpulled;
+  const unpulledStale = overlay.state.unpulledStale;
+  const formsInFlight = overlay.state.formsInFlight;
+  const invalidateOverlay = overlay.invalidate;
+  const writesOf = overlay.writesOf;
+  const tailLocked = overlay.tailLocked;
+  const overlayJournalLocked = overlay.journalLocked;
+  const overlayJournal = overlay.journal;
+  const collectionRows = overlay.collectionRows;
+  const collectionRowsArray = overlay.collectionRowsArray;
+  const collectionsTouchedByMutations = overlay.collectionsTouchedByMutations;
+  const rebasedPatch = overlay.rebasedPatch;
+  const applyMutationToOverlayLocked = overlay.applyMutationLocked;
+  const acknowledgeLocked = overlay.acknowledgeLocked;
+  const acknowledgePushed = overlay.acknowledgePushed;
+  const rollForwardPullLocked = overlay.rollForwardLocked;
 
   // Secondary field-value indexes over confirmed rows.
   // `indexFields` is the declared-plus-auto-discovered field set per
@@ -2126,333 +1877,6 @@ export const make: (
     store.clearRows
   ).pipe(Effect.andThen(invalidateAllIndexes));
 
-  /** Confirmed rows + the overlay journal (unpulled tail, then pending) replayed on top. */
-  const computeOverlay = Effect.fnUntraced(function* (): Effect.fn.Return<
-    Map<string, Map<RowId, LocalRow>>,
-    StoreError | MutatorError
-  > {
-    const view = new Map<string, Map<RowId, LocalRow>>();
-    yield* replayMutations(view, yield* overlayJournalLocked());
-    return view;
-  });
-
-  // Cached overlay getter: reuse the last materialization until it is
-  // invalidated, computing under the lock so a burst of observers triggers a
-  // single replay. Equivalent to `computeOverlay` by construction — the cache
-  // is only ever reused inside a window where neither the journal nor the
-  // confirmed rows changed (every append/trim/pull invalidates it first).
-  const materialize: Effect.Effect<
-    Map<string, Map<RowId, LocalRow>>,
-    StoreError | MutatorError
-  > = Semaphore.withPermit(
-    overlayLock,
-    Ref.get(overlayCache).pipe(
-      Effect.flatMap(
-        Option.match({
-          onSome: Effect.succeed,
-          onNone: () =>
-            timedRebase(computeOverlay()).pipe(
-              Effect.tap((view) => Ref.set(overlayCache, Option.some(view)))
-            ),
-        })
-      )
-    )
-  );
-
-  // Which collections a mutation touches: run its local handler through a
-  // writer that only records the collections its put/del name (get returns
-  // undefined, nothing is mutated), so a scoped Rebuild can name exactly the
-  // collections the mutation shifts. Returns undefined — the caller's cue to
-  // fall back to a global rebuild — when the handler is unknown or errors.
-  const collectionsTouchedBy = Effect.fnUntraced(
-    function* (mutator: string, decodedArgs: unknown) {
-      const handler = options.mutators.handlers.get(mutator);
-      if (handler === undefined) return Option.none();
-      const touched = new Set<string>();
-      const record = (collection: string) =>
-        Effect.sync(() => {
-          touched.add(collection);
-        });
-      const writer: LocalWriter = {
-        put: (collection) => record(collection),
-        del: (collection) => record(collection),
-        get: () => Effect.undefined,
-      };
-      yield* handler(decodedArgs, writer);
-      return Option.some<ReadonlySet<string>>(touched);
-    },
-    Effect.catchTag(["MutatorError", "StoreError"], () => Effect.succeedNone)
-  );
-
-  // The union of collections a batch of journaled mutations touches (their
-  // args are encoded, so decode before tracking). Any unknown/undecodable
-  // mutation collapses to undefined → a global rebuild.
-  const collectionsTouchedByMutations = Effect.fnUntraced(function* (
-    mutations: ReadonlyArray<Mutation>
-  ): Effect.fn.Return<Option.Option<ReadonlySet<string>>> {
-    const union = new Set<string>();
-    for (const mutation of mutations) {
-      const definition = options.mutators.mutators.get(mutation.mutator);
-      if (definition === undefined) return Option.none();
-      const decoded = yield* Schema.decodeUnknownEffect(definition.args)(mutation.args).pipe(
-        Effect.catchTag("SchemaError", () => Effect.undefined)
-      );
-      const touched = yield* collectionsTouchedBy(mutation.mutator, decoded);
-      if (Option.isNone(touched)) return Option.none();
-      for (const collection of touched.value) union.add(collection);
-    }
-    return Option.some<ReadonlySet<string>>(union);
-  });
-
-  // Run a mutator's local handler directly onto `view` (mutating its
-  // per-collection maps in place) while recording the `put`/`del` it
-  // performs as `OverlayOp`s — the delta an observer folds via the same
-  // `LiveView.put`/`del` machinery a confirmed-row `Patch` already uses.
-  //`get` reads through the same lazily-seeded collection maps as
-  // `computeOverlay`'s writer, so a read-modify-write handler sees exactly
-  // what a fresh replay would show it. `writes` gathers each touched row's
-  // value from before the handler and its last write, for the coverage check.
-  const trackedWriter = (
-    view: Map<string, Map<RowId, LocalRow>>,
-    ops: Array<PatchOp | OverlayOp>,
-    writes: MutableHashMap.MutableHashMap<string, TrackedWrite>
-  ): LocalWriter => {
-    // The first write of a row keeps its prior value; later ones replace only `written`.
-    const track = (
-      collection: string,
-      id: RowId,
-      prior: Option.Option<unknown>,
-      written: Option.Option<unknown>
-    ) => {
-      const key = rowKey(collection, id);
-      const first = Option.getOrElse(MutableHashMap.get(writes, key), () => ({
-        collection,
-        id,
-        prior,
-        written,
-      }));
-      MutableHashMap.set(writes, key, { ...first, written });
-    };
-    return viewWriter(
-      view,
-      (collection, id, value, prior) => {
-        ops.push({ _tag: "Put", collection, id, value });
-        track(collection, id, prior, Option.some(value));
-      },
-      (collection, id, prior) => {
-        ops.push({ _tag: "Del", collection, id });
-        track(collection, id, prior, Option.none());
-      }
-    );
-  };
-
-  // The mutator/collection pairs already reported as `UncoveredWrite`.
-  const uncoveredReported = MutableHashSet.empty<string>();
-
-  // Report each row `mutator`'s handler put that no active subscription admits,
-  // as it was or as written: the confirmed patch will not carry it, so its
-  // optimistic effect vanishes once the mutation is released. Deletes never
-  // report. A named subscription with no local subset can't be judged, so
-  // its presence skips the check rather than guess.
-  const reportUncoveredWrites = Effect.fnUntraced(function* (
-    mutator: string,
-    writes: MutableHashMap.MutableHashMap<string, TrackedWrite>
-  ) {
-    const pairKey = (write: TrackedWrite) => Json.stringify([mutator, write.collection]);
-    const candidates = Arr.filter(
-      Arr.fromIterable(MutableHashMap.values(writes)),
-      (write) =>
-        Option.isSome(write.written) && !MutableHashSet.has(uncoveredReported, pairKey(write))
-    );
-    if (Arr.isReadonlyArrayEmpty(candidates)) return;
-    const raw = yield* Ref.get(subscriptions);
-    const named = yield* Effect.forEach(yield* Ref.get(namedSubs), resolveNamedSubset, {
-      concurrency: 1,
-    });
-    if (named.some(Option.isNone)) return;
-    const subsets = [...raw, ...Arr.getSomes(named)];
-    // The first uncovered row of each collection stands for it.
-    const uncovered = Arr.dedupeWith(
-      Arr.filter(candidates, (write) => !isWriteCovered(subsets, write)),
-      (a: TrackedWrite, b: TrackedWrite) => a.collection === b.collection
-    );
-    yield* Effect.forEach(
-      uncovered,
-      (write) => {
-        MutableHashSet.add(uncoveredReported, pairKey(write));
-        return Problems.report(
-          new Problems.UncoveredWrite({ mutator, collection: write.collection, id: write.id })
-        );
-      },
-      { concurrency: 1, discard: true }
-    );
-  });
-
-  // A `LocalWriter` that reads through `view` and records its writes in
-  // `ops` without applying them to `view`: its own writes shadow `view` for
-  // its later reads, so a read-modify-write handler sees what it wrote.
-  const recordingWriter = (
-    view: Map<string, Map<RowId, LocalRow>>,
-    ops: Array<OverlayOp>
-  ): LocalWriter => {
-    // Each row this run wrote, keyed by collection and id: its value, or none once deleted.
-    const written = MutableHashMap.empty<string, Option.Option<unknown>>();
-    const record = (collection: string, id: RowId, value: Option.Option<unknown>) =>
-      void MutableHashMap.set(written, rowKey(collection, id), value);
-    return {
-      put: (collection, raw, value) =>
-        Effect.sync(() => {
-          const id = Ids.rowId(raw);
-          record(collection, id, Option.some(value));
-          ops.push({ _tag: "Put", collection, id, value });
-        }),
-      del: (collection, raw) =>
-        Effect.sync(() => {
-          const id = Ids.rowId(raw);
-          record(collection, id, Option.none());
-          ops.push({ _tag: "Del", collection, id });
-        }),
-      get: (collection, raw) => {
-        const id = Ids.rowId(raw);
-        return Option.match(MutableHashMap.get(written, rowKey(collection, id)), {
-          onSome: (shadow) => Effect.succeed(Option.getOrUndefined(shadow)),
-          onNone: () =>
-            ensureCollectionMap(view, collection).pipe(Effect.map((rows) => rows.get(id)?.value)),
-        });
-      },
-    };
-  };
-
-  const checksReplayable = options.checkReplayable !== "never";
-
-  // Mutators already reported as not replayable, by mutator and kind, so a
-  // handler that differs on every mutate reports once.
-  const notReplayable = MutableHashSet.empty<string>();
-  const reportNotReplayable = (mutator: string, kind: Problems.HandlerNotReplayable["kind"]) =>
-    Effect.suspend(() => {
-      const key = `${kind}:${mutator}`;
-      if (MutableHashSet.has(notReplayable, key)) return Effect.void;
-      MutableHashSet.add(notReplayable, key);
-      return Problems.report(new Problems.HandlerNotReplayable({ mutator, kind }));
-    });
-
-  // Compare a handler's two optimistic runs: its args, re-encoded after both
-  // runs, against the journal's encoding, and the writes of the two runs when
-  // both succeeded. A handler that fails is left to the fallback below.
-  const checkReplayable = Effect.fnUntraced(function* (
-    mutator: string,
-    encodedArgs: unknown,
-    decodedArgs: unknown,
-    rehearsed: Exit.Exit<void, unknown>,
-    recorded: ReadonlyArray<OverlayOp>,
-    ran: Exit.Exit<void, unknown>,
-    ops: ReadonlyArray<PatchOp | OverlayOp>
-  ) {
-    const definition = options.mutators.mutators.get(mutator);
-    if (definition !== undefined) {
-      const after = yield* Effect.exit(Schema.encodeUnknownEffect(definition.args)(decodedArgs));
-      if (Exit.isFailure(after) || !Eq.equals(after.value, encodedArgs)) {
-        yield* reportNotReplayable(mutator, "MutatedArgs");
-      }
-    }
-    if (Exit.isSuccess(rehearsed) && Exit.isSuccess(ran) && !Eq.equals(recorded, ops)) {
-      yield* reportNotReplayable(mutator, "DifferentWrites");
-    }
-  });
-
-  // Apply a journaled mutation's local effects onto the cached overlay in
-  // place instead of invalidating it: the
-  // mutate path then costs one `trackedWriter` run over the rows it
-  // touches, not a full journal replay. Must run under `overlayLock` — the
-  // caller (`journal`) holds the permit for its whole body, so this
-  // reads/mutates/writes the cache without racing `materialize`'s fill or
-  // another mutation's tracked write. `journalBefore` is the overlay journal
-  // snapshot from *before* this mutation was appended to the store — the
-  // cold-cache fallback replays exactly that (not a fresh overlay journal,
-  // which would already include this mutation by
-  // the time this runs), so `trackedWriter` below applies this mutation's
-  // effect exactly once rather than once from the replay and once more from
-  // the tracked write. Falls back to a Rebuild scoped to the mutator's
-  // touched collections (or the unscoped `REBUILD` when that can't be
-  // determined either) when the handler is unknown, when materializing a
-  // cold cache fails, or when the handler itself fails partway through —
-  // every fallback drops the cache via a direct `Ref.set` (not
-  // `invalidateOverlay`, which would deadlock re-acquiring this same
-  // permit), so the next `materialize` recomputes from scratch, which
-  // already includes this mutation since it is appended before this call.
-  //
-  // `base` is what the caller found under the lock it holds throughout:
-  //the warm cache itself, or, only when the cache was cold, the
-  // journal snapshot to rebuild it from. Every write of the cache holds
-  // `overlayLock`, so the cache the caller saw is the cache this runs on,
-  // and a warm cache costs no journal read at all.
-  const applyMutationToOverlayLocked = Effect.fnUntraced(function* (
-    mutator: string,
-    encodedArgs: unknown,
-    decodedArgs: unknown,
-    base: OverlayBase
-  ): Effect.fn.Return<ViewChange> {
-    const handler = options.mutators.handlers.get(mutator);
-    if (handler === undefined) {
-      yield* Ref.set(overlayCache, Option.none());
-      return REBUILD;
-    }
-    let view: Map<string, Map<RowId, LocalRow>>;
-    if (P.isTagged(base, "Warm")) {
-      view = base.view;
-    } else {
-      const journalBefore = base.journalBefore;
-      const filled = yield* Effect.exit(
-        timedRebase(
-          Effect.gen(function* () {
-            const fresh = new Map<string, Map<RowId, LocalRow>>();
-            yield* replayMutations(fresh, journalBefore);
-            return fresh;
-          })
-        )
-      );
-      if (Exit.isFailure(filled)) {
-        yield* Ref.set(overlayCache, Option.none());
-        return REBUILD;
-      }
-      view = filled.value;
-    }
-    // The replay check's first run records over `view` without touching it,
-    // so the real run below sees the same rows.
-    const recorded: Array<OverlayOp> = [];
-    const rehearsed = checksReplayable
-      ? yield* Effect.exit(handler(decodedArgs, recordingWriter(view, recorded)))
-      : Exit.void;
-    const ops: Array<PatchOp | OverlayOp> = [];
-    const writes = MutableHashMap.empty<string, TrackedWrite>();
-    const ran = yield* Effect.exit(handler(decodedArgs, trackedWriter(view, ops, writes)));
-    if (checksReplayable) {
-      yield* checkReplayable(mutator, encodedArgs, decodedArgs, rehearsed, recorded, ran, ops);
-    }
-    if (Exit.isFailure(ran)) {
-      yield* Ref.set(overlayCache, Option.none());
-      const touched = yield* collectionsTouchedBy(mutator, decodedArgs);
-      return rebuildFor(touched);
-    }
-    yield* Ref.set(overlayCache, Option.some(view));
-    yield* reportUncoveredWrites(mutator, writes);
-    return { _tag: "Patch", ops };
-  });
-
-  // All local rows of a collection (confirmed + overlay) as an id-keyed
-  // map, loading confirmed rows the overlay didn't already touch. Returning
-  // the map (not a spread array) lets indexed evaluation look candidates up
-  // directly — no extra O(n) copy on top of the O(n) this already pays to
-  // seed the map from the store; aggregate consumers below spread it into
-  // an array themselves.
-  const collectionRows = (collection: string) =>
-    materialize.pipe(Effect.flatMap((view) => ensureCollectionMap(view, collection)));
-
-  // The aggregate reducers below fold over a plain array (unindexed —
-  // aggregate initialization isn't wired to the secondary-index planner).
-  const collectionRowsArray = (collection: string) =>
-    collectionRows(collection).pipe(Effect.map((rows) => [...rows.values()]));
-
   const query = Effect.fnUntraced(function* (subset: Subset.Subset) {
     yield* noteAutoIndexFields(subset);
     const rowsById = yield* collectionRows(subset.collection);
@@ -2579,91 +2003,6 @@ export const make: (
     const lastId = lastMutationIds[yield* currentClientId];
     if (lastId !== undefined) yield* settleApplied(lastId);
   });
-
-  // Pull ack (ADR-0008). The pull's patch already carries the effects of
-  // everything its `lastMutationIds` covers, so the acknowledged tail those
-  // entries occupy is released here, under the same invalidation as the
-  // journal trim. The caller holds `overlayLock` for the whole of
-  // `applyPull`, the patch write included: a read in between would see the
-  // new rows with the tail still parked, and replay the tail over them.
-  // Takes no lock itself (the lock is not reentrant).
-  // The store is written first and the copy second, so a store failure leaves
-  // the copy as it was. The store's release also ends the pull's durable
-  // marker (`beginRelease`).
-  const acknowledgeLocked = Effect.fnUntraced(function* (
-    lastMutationIds: Readonly<Record<string, number>>
-  ) {
-    yield* Effect.forEach(
-      R.toEntries(lastMutationIds),
-      ([clientId, upTo]) => store.acknowledge(clientId, upTo),
-      { concurrency: 1, discard: true }
-    );
-    yield* settleOwnApplied(lastMutationIds);
-    yield* store.releaseUnpulled(lastMutationIds);
-    yield* Ref.update(unpulled, (tail) => tail.filter((m) => !isCoveredBy(lastMutationIds, m)));
-    yield* Ref.set(overlayCache, Option.none());
-    yield* sampleJournalDepth; // the trim changed journal depth
-  });
-
-  // What a store write that failed part-way leaves behind: the store may hold more or less of
-  // the tail than the copy, so the copy re-reads it before its next use and the cached overlay is
-  // dropped. The store then finishes the release it may have recorded. It seals itself only when that
-  // finish fails after reading the record. Holds `overlayLock`.
-  const settleFailedTail: Effect.Effect<void> = Ref.set(unpulledStale, true).pipe(
-    Effect.andThen(Ref.set(overlayCache, Option.none())),
-    Effect.andThen(store.finishRelease.pipe(Effect.ignore))
-  );
-
-  // Push ack (ADR-0008). The backend applied every journal entry the
-  // response covers, so trim them from the journal, where they must never be
-  // sent again, and park the applied ones at the end of the unpulled tail:
-  // their effects stay overlaid until a pull reports them, so the view does
-  // not revert in between. A permanently rejected entry was not applied, so
-  // it leaves the overlay now. Returns those rejected entries for the caller
-  // to reveal. Holds `overlayLock`, so the store and the copy move together.
-  // The store parks the applied entries before it trims the journal, so a
-  // crash between the two leaves each entry in both places, which the next
-  // open resolves to the tail alone. It never leaves one in neither.
-  const acknowledgePushed = (
-    response: PushResponse
-  ): Effect.Effect<ReadonlyArray<Mutation>, StoreError> =>
-    Semaphore.withPermit(
-      overlayLock,
-      Effect.gen(function* () {
-        const rejectedKeys = new Set(
-          (response.rejected ?? []).map((entry) => `${entry.clientId}\u0000${entry.mutationId}`)
-        );
-        const isRejected = (m: Mutation) => rejectedKeys.has(`${m.clientId}\u0000${m.mutationId}`);
-        const covered = (yield* store.pendingMutations).filter((m) =>
-          isCoveredBy(response.lastMutationIds, m)
-        );
-        const applied = covered.filter((m) => !isRejected(m));
-        // Read before the park, so a reload of a stale copy cannot already hold the
-        // entries about to be added.
-        const held = yield* tailLocked();
-        if (store.commitAcknowledgement !== undefined) {
-          // The park and the trim are one atomic batch: a failure leaves neither written.
-          yield* store
-            .commitAcknowledgement(applied, response.lastMutationIds)
-            .pipe(Effect.onError(() => settleFailedTail));
-        } else {
-          yield* store.parkUnpulled(applied);
-          // A trim that fails part-way leaves a parked entry in the journal as well. The store settles
-          // that in process, as an open does, and the copy re-reads the tail on its next use.
-          yield* Effect.forEach(
-            R.toEntries(response.lastMutationIds),
-            ([clientId, upTo]) => store.acknowledge(clientId, upTo),
-            { concurrency: 1, discard: true }
-          ).pipe(Effect.onError(() => settleFailedTail));
-        }
-        // The store now holds the full tail, and the copy takes it. Nothing is released here: the
-        // tail leaves only through a pull, and a push never takes it past the bound, so the
-        // copy is never over it.
-        yield* Ref.set(unpulled, [...held, ...applied]);
-        yield* Ref.set(overlayCache, Option.none());
-        return covered.filter(isRejected);
-      })
-    );
 
   // Compact superseded, still-pending journal entries for
   // pacing strategies, then renumber the survivors so the ids the backend
@@ -3032,74 +2371,6 @@ export const make: (
     }
     return { collections: [...collections], rows };
   });
-
-  // The in-process roll-forward of a pull whose section failed after its release record.
-  // The store finishes the record, as an open would; the copy is re-read before its next use,
-  // since the store has released the tail. A failed roll-forward is logged and the pull reports its
-  // own error. The store finishes the record on its next write or pull, and seals itself only when
-  // the failure came after its read of the record. Holds `overlayLock`.
-  const rollForwardPullLocked = (
-    lastMutationIds: Readonly<Record<string, number>>
-  ): Effect.Effect<void> =>
-    // The store may have released part of the tail before it failed, so the copy and the cached
-    // overlay are dropped whatever the outcome: a failed roll-forward must not leave a view that
-    // still shows what the store no longer holds.
-    Ref.set(unpulledStale, true).pipe(
-      Effect.andThen(Ref.set(overlayCache, Option.none())),
-      Effect.andThen(store.finishRelease),
-      Effect.andThen(settleOwnApplied(lastMutationIds)),
-      Effect.andThen(publishChange(REBUILD)),
-      Effect.catch((error) =>
-        Effect.logError(
-          "ClientEngine: a pull release could not be finished; the store finishes it on its next write or pull, and seals itself only after a failure past its record read",
-          {
-            error,
-          }
-        )
-      )
-    );
-
-  // The rebase of a pull that landed under pending mutations, as a patch: each
-  // row whose effective value (confirmed, then the overlay) can have moved,
-  // with its value now. Those are the pull's rows and the rows the overlay
-  // wrote before the pull and writes after it; the overlay is a replay over
-  // confirmed rows, so it leaves every other row as confirmed, which the pull
-  // did not touch. `None`, for a rebuild instead, when the overlay cannot be
-  // materialized (an unknown mutator, a handler that failed, a store error).
-  const rebasedPatch = Effect.fnUntraced(
-    function* (
-      patch: ReadonlyArray<PatchOp>,
-      before: ReadonlyMap<string, RowRef>
-    ): Effect.fn.Return<Option.Option<ViewChange>, StoreError | MutatorError> {
-      const view = yield* materialize;
-      const rows = new Map(before);
-      Arr.forEach(patch, (op) => {
-        if (!isClear(op)) rows.set(rowKey(op.collection, op.id), op);
-      });
-      for (const [key, row] of writesOf(view)) rows.set(key, row);
-      const ops = yield* Effect.forEach(
-        rows.values(),
-        ({ collection, id }) =>
-          Effect.gen(function* () {
-            const overlaid = view.get(collection);
-            const value =
-              overlaid === undefined
-                ? Option.map(
-                    Option.fromUndefinedOr(yield* store.getRow(collection, id)),
-                    (row) => row.value
-                  )
-                : Option.map(Option.fromUndefinedOr(overlaid.get(id)), (row) => row.value);
-            return Option.match(value, {
-              onNone: (): OverlayOp => ({ _tag: "Del", collection, id }),
-              onSome: (current): OverlayOp => ({ _tag: "Put", collection, id, value: current }),
-            });
-          }),
-        { concurrency: 1 }
-      );
-      return Option.some<ViewChange>({ _tag: "Patch", ops });
-    },
-    Effect.catchTag(["MutatorError", "StoreError"], () => Effect.succeedNone)
-  );
 
   // `windows` are the hashes of the subscriptions the pull sent, stored beside its cookie.
   const applyPull = Effect.fn("legation/ClientEngine.applyPull")(function* (
