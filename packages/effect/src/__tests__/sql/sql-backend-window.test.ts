@@ -256,6 +256,42 @@ describe("windows pushed down", () => {
     )
   );
 
+  it.effect("a window without a cursor folds its count into the page statement", () =>
+    withBackends(({ pushed, log }) =>
+      Effect.gen(function* () {
+        yield* Ref.set(log, []);
+        const entries = yield* pushed.evaluate(
+          context,
+          Subset.make({
+            collection: "users",
+            orderBy: [{ field: "rank", direction: "desc" }],
+            limit: 2,
+          })
+        );
+        expect(entries.map((entry) => entry.id)).toEqual(["u2", "u5"]);
+        const statements = yield* Ref.get(log);
+        // One statement: the page and the total together, not two.
+        expect(statements).toHaveLength(1);
+        expect(statements[0]).toContain(`COUNT(*) OVER ()`);
+        expect(statements[0]).toContain(`__legation_total`);
+        expect(statements[0]).toContain(`LIMIT 2`);
+
+        // A window over no matching rows reads one statement returning none.
+        yield* Ref.set(log, []);
+        const empty = yield* pushed.evaluate(
+          context,
+          Subset.make({
+            collection: "users",
+            where: Predicate.eq("name", "nobody"),
+            limit: 2,
+          })
+        );
+        expect(empty).toEqual([]);
+        expect(yield* Ref.get(log)).toHaveLength(1);
+      })
+    )
+  );
+
   it.effect("a window over a column with no declared kind is read whole", () =>
     withBackends(({ pushed, log }) =>
       Effect.gen(function* () {
