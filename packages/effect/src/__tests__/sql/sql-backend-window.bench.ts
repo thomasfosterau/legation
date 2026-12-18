@@ -39,10 +39,7 @@ const Items = Collection.make({
   },
 });
 
-const countedExecutor = (
-  sql: SqlClient,
-  statements: Ref.Ref<number>
-): SqlBackend.SqlExecutor => ({
+const countedExecutor = (sql: SqlClient, statements: Ref.Ref<number>): SqlBackend.SqlExecutor => ({
   query: (fragment) =>
     Ref.update(statements, (n) => n + 1).pipe(
       Effect.andThen(sql.unsafe<SqlBackend.SqlRow>(fragment.text, fragment.params)),
@@ -67,22 +64,16 @@ const withBackend = <A, E>(
     Effect.gen(function* () {
       const built = yield* Layer.build(SqliteClient.layer({ filename: ":memory:" }));
       const sql = Context.get(built, SqlClient);
-      yield* sql.unsafe(
-        `CREATE TABLE items (id TEXT PRIMARY KEY, rank INTEGER, bucket TEXT)`
-      ).unprepared;
+      yield* sql.unsafe(`CREATE TABLE items (id TEXT PRIMARY KEY, rank INTEGER, bucket TEXT)`)
+        .unprepared;
       // Seed in batches of 500 with a single multi-row INSERT each.
       const batchSize = 500;
       for (let start = 0; start < ROWS; start += batchSize) {
-        const values = Array.from(
-          { length: Math.min(batchSize, ROWS - start) },
-          (_, i) => {
-            const n = start + i;
-            return `('item-${n}', ${n % 100}, 'bucket-${n % 10}')`;
-          }
-        ).join(", ");
-        yield* sql.unsafe(
-          `INSERT INTO items (id, rank, bucket) VALUES ${values}`
-        ).unprepared;
+        const values = Array.from({ length: Math.min(batchSize, ROWS - start) }, (_, i) => {
+          const n = start + i;
+          return `('item-${n}', ${n % 100}, 'bucket-${n % 10}')`;
+        }).join(", ");
+        yield* sql.unsafe(`INSERT INTO items (id, rank, bucket) VALUES ${values}`).unprepared;
       }
       const statements = yield* Ref.make(0);
       const mapping = SqlBackend.fromCollection(Items, { table: "items" });
