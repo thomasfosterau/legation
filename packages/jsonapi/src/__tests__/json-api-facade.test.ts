@@ -609,7 +609,11 @@ describe("JsonApiFacade", () => {
             "/jsonapi/products?filter[category.name]=Audio",
             "/jsonapi/products?page[size]=2",
           ];
-          const results: Array<{ url: string; serverStatus: number; facadeStatus?: number }> = [];
+          const results: Array<{
+            url: string;
+            serverStatus: number;
+            facadeStatus: number | undefined;
+          }> = [];
           for (const url of urls) {
             const served = yield* rest.list(resource)({
               request: HttpServerRequest.fromWeb(new Request(`http://shop.test${url}`)),
