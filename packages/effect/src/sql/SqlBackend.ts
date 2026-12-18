@@ -577,6 +577,15 @@ const MANY_ROW_ALIAS = "__legation_row";
 const WINDOW_TOTAL_ALIAS = "__legation_total";
 
 /**
+ * A page row without the `COUNT(*) OVER ()` total column folded in beside its
+ * own columns, so the row hashes and decodes exactly as a plain read.
+ */
+const stripWindowTotal = (row: SqlRow): SqlRow => {
+  const { [WINDOW_TOTAL_ALIAS]: _total, ...rest } = row;
+  return rest;
+};
+
+/**
  * A subset's `where` with its `Exists` nodes resolved: `sql` for its
  * statement, `memory` for windowing the rows the statement selected.
  */
@@ -1048,13 +1057,6 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       kinds[id] === "text" &&
       subset.orderBy.every((term) => orderedInSql[kinds[term.field] ?? "instant"]);
     return pushable ? Option.some({ orderBy: subset.orderBy, id, limit }) : Option.none();
-  };
-
-  // A page row without the `COUNT(*) OVER ()` total column folded in beside
-  // its own columns, so the row hashes and decodes exactly as a plain read.
-  const stripWindowTotal = (row: SqlRow): SqlRow => {
-    const { [WINDOW_TOTAL_ALIAS]: _total, ...rest } = row;
-    return rest;
   };
 
   // A windowed subset in its own statements. Without a cursor the total folds
