@@ -270,8 +270,9 @@ describe("Overlay", () => {
         mutation(1, "todo/put", { id: "a", value: 1 }),
         mutation(2, "todo/del", { id: "b" }),
       ]);
-      expect(Option.isSome(touched)).toBe(true);
-      expect([...Option.getOrThrow(touched)]).toEqual(["todos"]);
+      expect(Option.map(touched, (collections) => [...collections])).toEqual(
+        Option.some(["todos"])
+      );
     })
   );
 
