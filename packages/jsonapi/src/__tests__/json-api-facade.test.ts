@@ -614,9 +614,7 @@ describe("JsonApiFacade", () => {
               request: HttpServerRequest.fromWeb(new Request(`http://shop.test${url}`)),
             });
             // A document is a 200; an HttpServerResponse carries its own status.
-            const serverStatus = P.hasProperty(served, "status")
-              ? (served.status as number)
-              : 200;
+            const serverStatus = P.hasProperty(served, "status") ? (served.status as number) : 200;
             const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
             const facadeStatus = facadeResponse?.status;
             // The parity rule: the façade never answers 400 where the server
