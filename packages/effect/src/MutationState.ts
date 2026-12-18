@@ -90,9 +90,9 @@ export const hasUntracked = (map: MutationStateMap, pending: ReadonlyArray<Mutat
   pending.some((mutation) => !HashMap.has(map, mutation.mutationId));
 
 /**
- * Track the journal entries the map does not know yet as `"pending"`: the entries a direct
- * store write (`Hydration.hydrate`) appended under a running engine, which never went through
- * `journaled`. An entry the map already tracks keeps its phase, whatever the journal says, so a
+ * Track the journal entries the map does not know yet as `"pending"`: entries hydration
+ * appended before the engine reloaded its journal, which never went through `journaled`. An
+ * entry the map already tracks keeps its phase, whatever the journal says, so a
  * settled entry is never reset to pending. Returns the entries it adopted, in journal order, so
  * the caller can announce each one exactly once.
  */

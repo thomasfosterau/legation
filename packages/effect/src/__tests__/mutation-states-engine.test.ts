@@ -24,7 +24,6 @@ import * as ClientEngineModule from "../ClientEngine.js";
 import * as ClientStoreModule from "../ClientStore.js";
 import { ClientStore } from "../ClientStore.js";
 import * as Cvr from "../Cvr.js";
-import * as Hydration from "../Hydration.js";
 import { MutationRejected, StoreError } from "../Errors.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
@@ -388,7 +387,7 @@ describe("hydrated journal entries in a running engine", () => {
         yield* engine.subscribe(allTodos);
         const events = yield* openEvents(engine);
 
-        yield* Hydration.hydrate(store, {
+        yield* engine.hydrate({
           rows: [],
           journal: [hydratedEntry(1, "todo/set", todo)],
         });
@@ -401,7 +400,7 @@ describe("hydrated journal entries in a running engine", () => {
         });
 
         // A second hydrate of the same entry re-adopts nothing: the id is already tracked.
-        yield* Hydration.hydrate(store, {
+        yield* engine.hydrate({
           rows: [],
           journal: [hydratedEntry(1, "todo/set", todo)],
         });
@@ -431,7 +430,7 @@ describe("hydrated journal entries in a running engine", () => {
         yield* engine.push;
         expect(get(yield* snapshot(engine), 1)?.phase).toBe("acknowledged");
 
-        yield* Hydration.hydrate(store, {
+        yield* engine.hydrate({
           rows: [],
           journal: [hydratedEntry(2, "todo/forbidden", todo)],
         });
@@ -469,7 +468,7 @@ describe("hydrated journal entries in a running engine", () => {
 
       // The journal now holds a copy of the already-acknowledged id 1 (a
       // duplicate a snapshot carried) next to a genuinely new entry 2.
-      yield* Hydration.hydrate(store, {
+      yield* engine.hydrate({
         rows: [],
         journal: [hydratedEntry(1, "todo/set", todo), hydratedEntry(2, "todo/set", todo)],
       });
@@ -526,91 +525,75 @@ describe("hydrated journal entries in a running engine", () => {
       })
   );
 
-  it.effect(
-    "a pull that trims a hydrated entry while its adoption read is in flight does not re-track it",
-    () =>
-      Effect.gen(function* () {
-        const handler = yield* makeServer();
-        const memory = yield* ClientStoreModule.makeMemory;
-        // The first journal read after `armed` is cleared takes its snapshot, then parks until the
-        // test releases it. Only `resyncAttachedEngines` runs in that window, so the parked read is
-        // the adoption read, and the snapshot still holds id 5 when the pull below trims it.
-        const armed = yield* Ref.make(false);
-        const readStarted = yield* Deferred.make<void>();
-        const releaseRead = yield* Deferred.make<void>();
-        const trimmed = yield* Ref.make(false);
-        const gated = ClientStore.of({
-          ...memory,
-          pendingMutations: Ref.getAndSet(armed, false).pipe(
-            Effect.flatMap((gate) =>
-              gate
-                ? memory.pendingMutations.pipe(
-                    Effect.tap(() =>
-                      Deferred.succeed(readStarted, undefined).pipe(
-                        Effect.andThen(Deferred.await(releaseRead))
-                      )
-                    )
-                  )
-                : memory.pendingMutations
-            )
-          ),
-          acknowledge: (clientId, upTo) =>
-            memory.acknowledge(clientId, upTo).pipe(Effect.tap(() => Ref.set(trimmed, true))),
-        });
+  it.effect("a pull waits for a hydrated entry's adoption read and does not re-track it", () =>
+    Effect.gen(function* () {
+      const handler = yield* makeServer();
+      const memory = yield* ClientStoreModule.makeMemory;
+      const armed = yield* Ref.make(false);
+      const reads = yield* Ref.make(0);
+      const readStarted = yield* Deferred.make<void>();
+      const releaseRead = yield* Deferred.make<void>();
+      const trimmed = yield* Ref.make(false);
+      const gated = ClientStore.of({
+        ...memory,
+        pendingMutations: Effect.gen(function* () {
+          if (!(yield* Ref.get(armed))) return yield* memory.pendingMutations;
+          const read = yield* Ref.updateAndGet(reads, (n) => n + 1);
+          const pending = yield* memory.pendingMutations;
+          if (read === 2) {
+            yield* Deferred.succeed(readStarted, undefined);
+            yield* Deferred.await(releaseRead);
+          }
+          return pending;
+        }),
+        acknowledge: (clientId, upTo) =>
+          memory.acknowledge(clientId, upTo).pipe(Effect.tap(() => Ref.set(trimmed, true))),
+      });
 
-        // A peer under the same client id applies mutations 1..5, so the server reports
-        // lastMutationIds["client-a"] = 5 and a pull of `engine` trims every journal entry up to 5.
-        const peer = yield* makeEngine(handler, yield* ClientStoreModule.makeMemory);
-        yield* Effect.forEach(
-          Arr.range(1, 5),
-          (id) => peer.mutate("todo/set", { id: String(id), title: "peer", done: false }),
-          { concurrency: 1, discard: true }
-        );
-        yield* peer.push;
+      // A peer under the same client id applies mutations 1..5, so the server reports
+      // lastMutationIds["client-a"] = 5 and a pull of `engine` trims every journal entry up to 5.
+      const peer = yield* makeEngine(handler, yield* ClientStoreModule.makeMemory);
+      yield* Effect.forEach(
+        Arr.range(1, 5),
+        (id) => peer.mutate("todo/set", { id: String(id), title: "peer", done: false }),
+        { concurrency: 1, discard: true }
+      );
+      yield* peer.push;
 
-        const engine = yield* makeEngine(handler, gated);
-        yield* engine.subscribe(allTodos);
-        const events = yield* openEvents(engine);
-        yield* Ref.set(trimmed, false); // only the pull below is the trim under test
+      const engine = yield* makeEngine(handler, gated);
+      yield* engine.subscribe(allTodos);
+      const events = yield* openEvents(engine);
+      yield* Ref.set(trimmed, false);
+      yield* Ref.set(armed, true);
 
-        // Written directly, as `Hydration.hydrate` does, with no engine tracking it yet.
-        yield* memory.appendMutation(hydratedEntry(5, "todo/set", todo));
-        yield* Ref.set(armed, true);
-        const resync = yield* Effect.forkChild(ClientEngineModule.resyncAttachedEngines(gated));
-        yield* Deferred.await(readStarted);
+      const hydrating = yield* Effect.forkChild(
+        engine.hydrate({ rows: [], journal: [hydratedEntry(5, "todo/set", todo)] })
+      );
+      // The first journal read freezes the hydrated entries; the second adopts them on reload.
+      yield* Deferred.await(readStarted);
 
-        const pull = yield* Effect.forkChild(engine.pull);
-        // Without the lock the pull trims id 5 now, while the read still holds its snapshot; with
-        // it, the pull waits behind the read. Either way it gets a bounded number of scheduler
-        // turns (no timers), then the read is released.
-        let turn = 0;
-        let trimmedSeen = false;
-        yield* Effect.whileLoop({
-          while: () => turn < 10_000 && !trimmedSeen,
-          body: () =>
-            Effect.gen(function* () {
-              trimmedSeen = yield* Ref.get(trimmed);
-              if (!trimmedSeen) yield* Effect.yieldNow;
-            }),
-          step: () => {
-            turn += 1;
-          },
-        });
-        yield* Deferred.succeed(releaseRead, undefined);
-        yield* Fiber.join(resync);
-        yield* Fiber.join(pull);
+      const pull = yield* Effect.forkChild(engine.pull);
+      yield* Effect.forEach(Arr.range(1, 300), () => Effect.yieldNow, {
+        concurrency: 1,
+        discard: true,
+      });
+      expect(yield* Ref.get(trimmed)).toBe(false);
 
-        // The journal row is gone, and id 5 is settled by the pull. Never a pending state without
-        // a journal row behind it.
-        expect(yield* memory.pendingMutations).toEqual([]);
-        const states = yield* snapshot(engine);
-        expect(get(states, 5)?.phase).toBe("acknowledged");
-        expect([...HashMap.values(states)].filter((s) => s.phase === "pending")).toEqual([]);
-        expect(eventsFor(yield* events.read, 5)).toEqual([
-          "MutationJournaled",
-          "MutationAcknowledged",
-        ]);
-      })
+      yield* Deferred.succeed(releaseRead, undefined);
+      yield* Fiber.join(hydrating);
+      yield* Fiber.join(pull);
+
+      // The journal row is gone, and id 5 is settled by the pull. Never a pending state without
+      // a journal row behind it.
+      expect(yield* memory.pendingMutations).toEqual([]);
+      const states = yield* snapshot(engine);
+      expect(get(states, 5)?.phase).toBe("acknowledged");
+      expect([...HashMap.values(states)].filter((s) => s.phase === "pending")).toEqual([]);
+      expect(eventsFor(yield* events.read, 5)).toEqual([
+        "MutationJournaled",
+        "MutationAcknowledged",
+      ]);
+    })
   );
 
   it.effect(

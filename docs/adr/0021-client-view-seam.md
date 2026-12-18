@@ -170,9 +170,8 @@ nothing crossing the mirror, are not taken. The mirror-aware boot unit is
    - **The tab.** Once the reply arrives, the tab renders from the host as
      usual; a `false` reply needs no action. Until then it renders from the
      snapshot locally, which is what makes first paint flash-free.
-   - After a hydration, the engine re-syncs attached views as
-     `Hydration.hydrate` already does, and the first pull continues from the
-     snapshot's cookie (ADR-0020).
+   - After a hydration, `ClientEngine.hydrate` re-syncs attached views and
+     indexes, and the first pull continues from the snapshot's cookie (ADR-0020).
 7. **Introspection (#136)** is these kinds, each typed by the
    `EngineIntrospection` member it serves:
    - single-reply: `introspect/subscriptions`, `introspect/journal`,
