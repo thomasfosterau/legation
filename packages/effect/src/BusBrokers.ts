@@ -88,7 +88,7 @@ const payloadOf = (fields: ReadonlyArray<string>): Option.Option<string> => {
     fields,
     (field, i) => i % 2 === 0 && i + 1 < fields.length && field === PAYLOAD_FIELD
   );
-  return Option.map(at, (i) => fields[i + 1]);
+  return Option.flatMap(at, (i) => Arr.get(fields, i + 1));
 };
 
 /**
