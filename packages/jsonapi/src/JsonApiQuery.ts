@@ -435,14 +435,21 @@ export const resourcesOf = (nodes: Node.NodeRegistry): ReadonlyMap<string, Resou
  * The root window's page parameters: `page[limit]` is the read's `first`
  * (a positive integer), `page[after]` its `after` cursor (a row id,
  * opaque on the wire), `page[offset]` its `offset` (a non-negative
- * integer — every audited app's pagination idiom). `page[offset]`
- * and `page[after]` are different pagination idioms; {@link parseParams}
- * rejects a request naming both, and {@link decodedOf} emits `limit` then
- * whichever of `after` / `offset` the read carries — the order the
- * canonical string keeps.
+ * integer — every audited app's pagination idiom). `page[size]` is the
+ * Cursor Pagination profile's spelling of `page[limit]` (the same idiom,
+ * mapped to the same `first`); a request names one or the other, never
+ * both. `page[offset]` and `page[after]` are different pagination idioms;
+ * {@link parseParams} rejects a request naming both, and {@link decodedOf}
+ * emits `limit` then whichever of `after` / `offset` the read carries —
+ * the order the canonical string keeps. The profile's `page[before]` has
+ * no engine form (no backwards windows yet) and stays foreign
+ * ({@link foreignParameter}).
  */
 export const PageWindow = {
   limit: Schema.optionalKey(
+    Schema.FiniteFromString.pipe(Schema.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)))
+  ),
+  size: Schema.optionalKey(
     Schema.FiniteFromString.pipe(Schema.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)))
   ),
   after: Schema.optionalKey(Schema.String),
@@ -453,9 +460,12 @@ export const PageWindow = {
 
 /** The page size a collection read is answered with (`RestHandlers`' `list`, the façade). */
 export interface PageSize {
-  /** The `page[limit]` a request that names none is answered with. */
+  /** The `page[limit]` (or `page[size]`) a request that names none is answered with. */
   readonly default: number;
-  /** The largest `page[limit]` a request may name; a larger one is a 400 naming `page[limit]`. */
+  /**
+   * The largest `page[limit]` / `page[size]` a request may name; a larger
+   * one is a 400 naming `page[limit]`, the canonical spelling.
+   */
   readonly max: number;
 }
 
@@ -465,7 +475,10 @@ export const defaultPageSize: PageSize = { default: 50, max: 500 };
 /**
  * A collection read with a page size applied: the default `first` when the
  * request names none, or a `QueryError` on `page[limit]` when it names more
- * than the maximum. `"unbounded"` leaves the read as it is.
+ * than the maximum (whether the request spelled it `page[limit]` or the
+ * Cursor Pagination profile's `page[size]` — the read carries only `first`,
+ * and `page[limit]` is the canonical name the error names). `"unbounded"`
+ * leaves the read as it is.
  */
 export const pageRead = (
   read: Query.Read,
@@ -488,7 +501,12 @@ export interface DecodedQuery {
   readonly include?: ReadonlyArray<string>;
   readonly fields?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly sort?: ReadonlyArray<SortTerm>;
-  readonly page?: { readonly limit?: number; readonly after?: string; readonly offset?: number };
+  readonly page?: {
+    readonly limit?: number;
+    readonly size?: number;
+    readonly after?: string;
+    readonly offset?: number;
+  };
   readonly filter?: Filter.Node;
 }
 
@@ -693,15 +711,16 @@ const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean 
 
 /**
  * The first query parameter naming vocabulary the engine's grammar cannot
- * express, or `None`: a `page[…]` member other than `limit`, `after` and
- * `offset` (the Cursor Pagination profile's `page[size]` / `page[before]`),
- * a filter or sort through a relationship path (`filter[author.name]`), or a
- * filter operator outside the core (a text operator such as `contains`, or
- * an app's custom one). A server whose resources declare that vocabulary may
- * accept the URL, so a reader of the replica treats it as a read it cannot
- * answer rather than one the server rejects. A rejection in vocabulary the
- * engine has (an undeclared field, a core operator a field does not declare,
- * a malformed literal) is not foreign.
+ * express, or `None`: a `page[…]` member other than `limit`, `size`, `after`
+ * and `offset` (the Cursor Pagination profile's `page[before]`, which the
+ * engine cannot answer until it has backwards windows), a filter or sort
+ * through a relationship path (`filter[author.name]`), or a filter operator
+ * outside the core (a text operator such as `contains`, or an app's custom
+ * one). A server whose resources declare that vocabulary may accept the URL,
+ * so a reader of the replica treats it as a read it cannot answer rather
+ * than one the server rejects. A rejection in vocabulary the engine has (an
+ * undeclared field, a core operator a field does not declare, a malformed
+ * literal) is not foreign.
  */
 export const foreignParameter = (
   params: URLSearchParams | Readonly<Record<string, string | ReadonlyArray<string>>>
@@ -829,16 +848,27 @@ const checkFields = (
   });
 
 /**
- * `page[offset]` and `page[after]` are different pagination idioms — one
- * request names one. The schema alone cannot reject the
- * combination (each key decodes fine on its own), so this runs before
- * decoding, the way {@link checkInclude} rejects a nested path.
+ * Page-parameter combinations one request cannot name: `page[offset]` with
+ * `page[after]` (different pagination idioms), and `page[size]` with
+ * `page[limit]` (one idiom, two spellings — which wins would be ambiguous).
+ * The schema alone cannot reject a combination (each key decodes fine on
+ * its own), so this runs before decoding, the way {@link checkInclude}
+ * rejects a nested path.
  */
 const checkPage = (
   node: Node.AnyNode,
   record: Readonly<Record<string, string | ReadonlyArray<string>>>
-): Effect.Effect<void, QueryError> =>
-  record["page[after]"] !== undefined && record["page[offset]"] !== undefined
+): Effect.Effect<void, QueryError> => {
+  if (record["page[size]"] !== undefined && record["page[limit]"] !== undefined) {
+    return Effect.fail(
+      invalid(
+        node.type,
+        "page[size]",
+        `"page[size]" and "page[limit]" are one pagination idiom; a request names one`
+      )
+    );
+  }
+  return record["page[after]"] !== undefined && record["page[offset]"] !== undefined
     ? Effect.fail(
         invalid(
           node.type,
@@ -847,6 +877,7 @@ const checkPage = (
         )
       )
     : Effect.void;
+};
 
 /** The query-string parameter an issue path names: the flat key itself, or `family[member]` for the nested families. */
 const parameterOf = (path: Option.Option<ReadonlyArray<PathSegment>>): Option.Option<string> => {
@@ -902,7 +933,7 @@ const readOf = (
         decoded.sort === undefined || Arr.isReadonlyArrayEmpty(decoded.sort)
           ? undefined
           : orderOf(decoded.sort),
-      first: decoded.page?.limit,
+      first: decoded.page?.size ?? decoded.page?.limit,
       after: decoded.page?.after,
       offset: decoded.page?.offset,
     }),

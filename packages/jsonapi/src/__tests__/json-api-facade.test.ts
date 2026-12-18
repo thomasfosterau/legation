@@ -583,6 +583,58 @@ describe("JsonApiFacade", () => {
   );
 
   it.effect(
+    "never answers 400 where the derived REST handler answers 200 (façade-vs-server parity)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { handler, backend } = yield* makeFacade([
+            "/jsonapi/products",
+            "/jsonapi/variants",
+            "/jsonapi/categories",
+          ]);
+          const rest = RestHandlers.make({
+            nodes,
+            backend,
+            policy: allowEverything,
+            context: () => Effect.succeed({ clientGroupId: Protocol.ClientGroupId.make("http") }),
+            prefix: "/jsonapi",
+            pageSize: "unbounded",
+          });
+          const resource = defined(JsonApiQuery.resourcesOf(nodes).get("products"));
+          // Each URL uses vocabulary effect-jsonapi 0.29 added since the
+          // façade's codec was written: a text operator, a relationship path,
+          // the Cursor Pagination profile's page[size].
+          const urls = [
+            "/jsonapi/products?filter[name][contains]=Des",
+            "/jsonapi/products?filter[category.name]=Audio",
+            "/jsonapi/products?page[size]=2",
+          ];
+          const results: Array<{
+            url: string;
+            serverStatus: number;
+            facadeStatus: number | undefined;
+          }> = [];
+          for (const url of urls) {
+            const served = yield* rest.list(resource)({
+              request: HttpServerRequest.fromWeb(new Request(`http://shop.test${url}`)),
+            });
+            // A document is a 200; an HttpServerResponse carries its own status.
+            const serverStatus = P.hasProperty(served, "status") ? served.status : 200;
+            const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
+            results.push({ url, serverStatus, facadeStatus: facadeResponse?.status });
+          }
+          // The parity rule, asserted across all URLs at once: no URL where
+          // the server answered 200 gets a 400 from the façade — it serves
+          // the read from the replica or forwards.
+          const violations = results.filter(
+            (r) => r.serverStatus === 200 && r.facadeStatus === 400
+          );
+          expect(violations).toEqual([]);
+        })
+      )
+  );
+
+  it.effect(
     "without a pulled total, a read only a windowed subscription covers is not served",
     () =>
       Effect.scoped(
@@ -762,7 +814,6 @@ describe("JsonApiFacade", () => {
             "/jsonapi/products?filter[priceCents][like]=1",
             "/jsonapi/products?filter[category.name]=Audio",
             "/jsonapi/products?sort=-category.name",
-            "/jsonapi/products?page[size]=2",
             "/jsonapi/products?page[before]=p-3",
           ];
           for (const url of foreign) {
@@ -774,6 +825,17 @@ describe("JsonApiFacade", () => {
             expect(defined(response).status).toBe(503);
           }
           online.current = true;
+          // The Cursor Pagination profile's page[size] is known vocabulary
+          // (the read's first): a covered read is answered from the replica.
+          const sized = Option.getOrUndefined(
+            yield* handler.handle(jsonApi("/jsonapi/products?page[size]=2"))
+          );
+          expect(defined(sized).status).toBe(200);
+          // page[size] with page[limit] is one idiom, two spellings: a 400.
+          const both = Option.getOrUndefined(
+            yield* handler.handle(jsonApi("/jsonapi/products?page[size]=2&page[limit]=2"))
+          );
+          expect(defined(both).status).toBe(400);
           // Vocabulary the engine has stays the codec's 400.
           for (const url of [
             "/jsonapi/products?filter[nope]=1",
