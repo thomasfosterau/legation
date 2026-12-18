@@ -141,14 +141,14 @@ const ledgerOf = (sql: SqlClient) =>
       [CLIENT_GROUP, CLIENT]
     )
     .pipe(
-      Effect.map((rows) => Number(rows[0]?.last_mutation_id ?? 0)),
+      Effect.map((rows) => rows[0]?.last_mutation_id ?? 0),
       Effect.orDie
     );
 
 /** How many times the handler for mutation `id` wrote its effect row. */
 const applicationsOf = (sql: SqlClient, id: string) =>
   sql.unsafe<{ n: number }>(`SELECT COUNT(*)::int AS n FROM effects WHERE id = $1`, [id]).pipe(
-    Effect.map((rows) => Number(rows[0]?.n ?? 0)),
+    Effect.map((rows) => rows[0]?.n ?? 0),
     Effect.orDie
   );
 

@@ -190,7 +190,7 @@ const makeMock = (options: { readonly transactional?: boolean } = {}): Mock => {
             return [...ledger]
               .filter(([key]) => key.startsWith(`${group}:`))
               .map(([key, last]) => ({
-                client_id: key.slice(String(group).length + 1),
+                client_id: key.slice(group.length + 1),
                 last_mutation_id: last,
                 rejections: Option.getOrElse(MutableHashMap.get(rejections, key), () => null),
               }));

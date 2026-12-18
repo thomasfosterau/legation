@@ -257,13 +257,15 @@ export default defineConfig({
 
       // ---- Effect preset: ported-code allowances ---------------------------
       // At `warn` with the count left when the preset was adopted: a new site
-      // is a defect. Delete a line once its count reaches zero.
-      "effect/avoid-native-object-helpers": "warn", // 343 sites: per-row and per-change maps, public ReadonlyMap/ReadonlySet types, insertion-order and reference-identity collections, benches
-      "effect/imperative-loops": "warn", // 110 sites, per-row and per-change paths in src
-      "effect/yield-in-for-loop": "warn", // 39 sites: per-row writes in src, the op-count-sensitive journal race tests
-      "effect/avoid-direct-tag-checks": "warn", // 6 sites, the measured switches in internal/RowDispatch.ts
-      "effect/avoid-direct-json": "warn", // 4 sites: Hash.ts (measured hot), a JSON.parse bench, a Svelte panel
-      "effect/no-known-value-widening": "warn", // 3 sites, exported return types (public API)
+      // is a defect. The enforced per-rule counts live in lint-baseline.json,
+      // checked by scripts/lint-baseline-check.mjs in the `ci` task; delete a
+      // line here and lower its baseline entry once the count reaches zero.
+      "effect/avoid-native-object-helpers": "warn", // per-row and per-change maps, public ReadonlyMap/ReadonlySet types, insertion-order and reference-identity collections, benches
+      "effect/imperative-loops": "warn", // per-row and per-change paths in src
+      "effect/yield-in-for-loop": "warn", // per-row writes in src, the op-count-sensitive journal race tests
+      "effect/avoid-direct-tag-checks": "warn", // the measured switches in internal/RowDispatch.ts and the devtools/activity-log dispatches
+      "effect/avoid-direct-json": "warn", // Hash.ts (measured hot), a JSON.parse bench, a Svelte panel, ClientEngine.ts
+      "effect/no-known-value-widening": "warn", // exported return types (public API)
 
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
@@ -271,11 +273,10 @@ export default defineConfig({
       // `unknown` in an error channel: left only where a public option takes
       // an app-supplied effect whose failure is opaque and caught (PushPoke's
       // `send` / `targetsFor`, the façade's `decodeWrite` body and `pull`).
-      // 4 sites, all in src.
       "effecttsgo/any-unknown-in-error-context": "warn",
       // `String(value)` on an untyped row value (a foreign key, a SQL
       // detector's COUNT/MAX column, the comparator's last-resort text form)
-      // is the intended string form at that boundary. 5 sites, all in src.
+      // is the intended string form at that boundary.
       "typescript/no-base-to-string": "warn",
       // The public API spells `unknown | undefined` / `unknown | null` on
       // purpose: TypeScript collapses the union, but the reader learns the
@@ -283,6 +284,12 @@ export default defineConfig({
       "typescript/no-redundant-type-constituents": "off",
 
       // ---- At `error` while their category is still at `warn` -------------
+      // Promoted from `warn` once their last sites were fixed (#993).
+      "typescript/no-unnecessary-type-conversion": "error",
+      "effecttsgo/flat-map-map-to-zip-with": "error",
+      "typescript/no-extraneous-class": "error",
+      "typescript/no-generated-empty-object-type": "error",
+      "unicorn/require-module-specifiers": "error",
       "typescript/no-misused-spread": "error",
       "unicorn/no-array-reverse": "error",
       "oxc/no-map-spread": "error",
@@ -325,6 +332,40 @@ export default defineConfig({
       // No inline disables: each site lives in a small private module whose
       // header gives the reason, and the rule is off for that module alone.
       //
+      // `queryClass`'s returned class is the service descriptor users extend
+      // (`class OpenTodos extends Query.Service<OpenTodos>()(...) {}`), and
+      // the infinite variant extends it further (`class extends Base`): the
+      // class *is* the API surface, so static-only members are the point.
+      {
+        files: ["packages/effect/src/Query.ts"],
+        rules: {
+          "typescript/no-extraneous-class": "off",
+        },
+      },
+      // A type-only side-effect import: it loads `effect/ui/html`'s types into
+      // the program without binding a name, so the lint's per-package program
+      // types the Commands below the same way the devtools overlay does. The
+      // rule's suggested fix (`import type "mod"`) is not valid TypeScript.
+      {
+        files: ["packages/effect/src/__tests__/effect-ui.test.ts"],
+        rules: {
+          "unicorn/require-module-specifiers": "off",
+        },
+      },
+      // `SeedRow.related` is the empty edges record: `Record<never, never>` is
+      // the spelling whose `keyof` is `never` (`Record<string, never>` makes
+      // it `string`). It resolves to `{}`, which `effect/avoid-object-type`
+      // (at `error`) fires on, so this spelling is the one that keeps both
+      // rules quiet — the rule fires on the resolution, not the intent.
+      {
+        files: [
+          "packages/effect/src/Hydration.ts",
+          "packages/effect/src/__tests__/typed-reads.test.ts",
+        ],
+        rules: {
+          "typescript/no-generated-empty-object-type": "off",
+        },
+      },
       // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call.
       {
         files: ["packages/effect/src/internal/RowDispatch.ts"],
@@ -704,12 +745,15 @@ export default defineConfig({
       },
       // What CI runs (.github/workflows/ci.yml). The PostgreSQL overlap test
       // reads `DATABASE_URL` (the workflow's service sets it; it skips when
-      // unset), and `fallow audit` reads the coverage map `test:coverage`
-      // writes, against `origin/trunk` (fetch it first).
+      // unset), `lint-baseline-check.mjs` fails when any rule's warning count
+      // exceeds its lint-baseline.json entry (#993), and `fallow audit` reads
+      // the coverage map `test:coverage` writes, against `origin/trunk`
+      // (fetch it first).
       ci: {
         command: [
           "vp check",
           "vp run lint:svelte",
+          "node scripts/lint-baseline-check.mjs",
           "vp run build",
           "vp run pack:check",
           "vp run check",

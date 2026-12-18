@@ -86,9 +86,9 @@ const PAYLOAD_FIELD = "p";
 const payloadOf = (fields: ReadonlyArray<string>): Option.Option<string> => {
   const at = Arr.findFirstIndex(
     fields,
-    (field, i) => i % 2 === 0 && i + 1 < fields.length && String(field) === PAYLOAD_FIELD
+    (field, i) => i % 2 === 0 && i + 1 < fields.length && field === PAYLOAD_FIELD
   );
-  return Option.map(at, (i) => String(fields[i + 1]));
+  return Option.flatMap(at, (i) => Arr.get(fields, i + 1));
 };
 
 /**
