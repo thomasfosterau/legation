@@ -39,7 +39,7 @@ interface SyncTransport {
 }
 
 /** A carrier failure (network, a `SyncRpcError`, an undecodable answer): retried by the engine. */
-class TransportException(message: String, cause: Throwable? = null) : Exception(message, cause) {
+open class TransportException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     /** Carrier trouble may clear on retry. */
     open val isRetryable: Boolean = true
 }

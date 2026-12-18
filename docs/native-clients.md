@@ -55,14 +55,14 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 
 The Alchemy room (`packages/alchemy-cloudflare/src/RoomProtocol.ts`) answers a failed push, pull or read with a non-2xx HTTP status and a typed JSON body (`ErrorBody`) instead of an `Exit` line. Decode the body to tell a refusal from carrier trouble:
 
-| Status | Body `_tag` | Meaning |
-| --- | --- | --- |
-| 401 | `SyncRejectedError` with `reason: "Unauthorized"` | The identity resolver refused the credentials |
-| 403 | `SyncRejectedError` with `reason: "Forbidden"` | An auth filter or middleware denied the request |
-| 400 | `SyncRejectedError` with `reason: "Invalid"` | An unknown or malformed query |
-| 503 | `SyncRejectedError` with `reason: "Unavailable"` | The backend failed; a retry may get past it |
-| 500 | `SyncRejectedError` with `reason: "Internal"` | The server is misconfigured |
-| 409 | `VersionNotSupportedError` with `schemaVersion?` | This build's `schemaVersion` is refused; tell the user to update |
+| Status | Body `_tag`                                       | Meaning                                                          |
+| ------ | ------------------------------------------------- | ---------------------------------------------------------------- |
+| 401    | `SyncRejectedError` with `reason: "Unauthorized"` | The identity resolver refused the credentials                    |
+| 403    | `SyncRejectedError` with `reason: "Forbidden"`    | An auth filter or middleware denied the request                  |
+| 400    | `SyncRejectedError` with `reason: "Invalid"`      | An unknown or malformed query                                    |
+| 503    | `SyncRejectedError` with `reason: "Unavailable"`  | The backend failed; a retry may get past it                      |
+| 500    | `SyncRejectedError` with `reason: "Internal"`     | The server is misconfigured                                      |
+| 409    | `VersionNotSupportedError` with `schemaVersion?`  | This build's `schemaVersion` is refused; tell the user to update |
 
 ```json
 HTTP 403 {"_tag":"SyncRejectedError","reason":"Forbidden","error":"the sync server denied the request"}
