@@ -270,7 +270,7 @@ describe("Indexes", () => {
           indexes: { todos: ["done"] },
           autoIndex: false,
           journal: Effect.succeed([]),
-          collectionsTouchedByMutations: () => Effect.succeed(Option.none()),
+          collectionsTouchedByMutations: () => Effect.succeedNone,
         });
         yield* Ref.set(slot, Option.some(indexes));
         // Every build attempt loses its race to the write, so after the retry
