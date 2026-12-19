@@ -326,6 +326,7 @@ export default defineConfig({
       "typescript/consistent-return": "error",
       "unicorn/consistent-function-scoping": "error",
       "eslint/no-await-in-loop": "error",
+      "effecttsgo/schema-struct-with-tag": "error",
     },
     overrides: [
       // ---- Genuine can't-applies ------------------------------------------

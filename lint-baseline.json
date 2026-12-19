@@ -12,6 +12,5 @@
   "effecttsgo/any-unknown-in-error-context": 12,
   "effect/no-known-value-widening": 6,
   "effect/avoid-direct-json": 6,
-  "typescript/no-base-to-string": 5,
-  "effecttsgo/schema-struct-with-tag": 1
+  "typescript/no-base-to-string": 5
 }
