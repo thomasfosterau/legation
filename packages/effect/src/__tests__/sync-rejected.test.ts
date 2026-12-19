@@ -77,7 +77,7 @@ const makeRpcEngine = Effect.fn("makeRpcEngine")(function* () {
 });
 
 const refusalOf = Schema.decodeUnknownSync(
-  Schema.Struct({ _tag: Schema.Literal("SyncRejectedError"), reason: Schema.String })
+  Schema.TaggedStruct("SyncRejectedError", { reason: Schema.String })
 );
 
 describe("SyncServer's refusals", () => {
