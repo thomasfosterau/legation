@@ -1148,6 +1148,22 @@ const isTransient = (error: unknown): boolean =>
   P.isTagged(error, "TransportError") ||
   (error instanceof SyncRejectedError && error.reason === "Unavailable");
 
+// Each leg's policy, limited to the failures it retries and counting the
+// retries it schedules (`legation_client_sync_retries_total`). `Schedule.tap`
+// runs only on a decision to recur, after the `while`, so neither a
+// non-transient failure nor the attempt that exhausts the policy counts.
+const counted = (
+  policy: Schedule.Schedule<unknown>,
+  operation: SyncFailure["operation"],
+  retries: P.Predicate<unknown>
+): Schedule.Schedule<unknown> => {
+  const series = Telemetry.syncRetries(operation);
+  return policy.pipe(
+    Schedule.while(({ input }) => retries(input)),
+    Schedule.tap(() => Metric.update(series, 1))
+  );
+};
+
 const namedKey = (name: string, argsEncoded: unknown) =>
   `${name}:${Hash.canonicalJson(argsEncoded)}`;
 
@@ -2439,21 +2455,6 @@ export const make: (
     yield* dedupedPull(subset);
   });
 
-  // Each leg's policy, limited to the failures it retries and counting the
-  // retries it schedules (`legation_client_sync_retries_total`). `Schedule.tap`
-  // runs only on a decision to recur, after the `while`, so neither a
-  // non-transient failure nor the attempt that exhausts the policy counts.
-  const counted = (
-    policy: Schedule.Schedule<unknown>,
-    operation: SyncFailure["operation"],
-    retries: P.Predicate<unknown>
-  ): Schedule.Schedule<unknown> => {
-    const series = Telemetry.syncRetries(operation);
-    return policy.pipe(
-      Schedule.while(({ input }) => retries(input)),
-      Schedule.tap(() => Metric.update(series, 1))
-    );
-  };
   const pushPolicy = counted(options.retry?.push ?? defaultRetryPolicy, "push", isTransient);
   const pullPolicy = counted(options.retry?.pull ?? defaultRetryPolicy, "pull", isTransient);
   const pokePolicy = counted(options.retry?.pokes ?? defaultRetryPolicy, "pokes", constTrue);
