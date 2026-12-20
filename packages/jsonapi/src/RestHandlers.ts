@@ -63,7 +63,6 @@ import * as HashMap from "effect/HashMap";
 import type * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
-import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -424,12 +423,6 @@ type ReadHandlers<Group extends HttpApiGroup.Constraint> = {
   >;
 };
 
-type ReadHandlerMap = Readonly<Record<string, object | undefined>>;
-
-const isReadHandlers = <Group extends HttpApiGroup.Constraint>(
-  value: ReadHandlerMap | ReadHandlers<Group>
-): value is ReadHandlers<Group> => Arr.every(R.values(value), P.isFunction);
-
 interface ErasedPage extends ResourceService.Page<DocumentWriter.ResourceValue> {
   readonly served: DocumentWriter.Input;
 }
@@ -493,6 +486,15 @@ const isLayerFactory = <
   value: Value | LayerFactory<ApiId, Groups, Id, E, Targets, NE, Return, Handler>
 ): value is Value & LayerFactory<ApiId, Groups, Id, E, Targets, NE, Return, Handler> =>
   P.isFunction(value);
+
+type HandlerEffect<Return> = Effect.Effect<
+  Effect.Success<Return>,
+  Effect.Error<Return>,
+  Effect.Services<Return>
+>;
+
+const isHandlerEffect = <Return>(value: Return): value is Return & HandlerEffect<Return> =>
+  Effect.isEffect(value);
 
 // ─── The shared read path ────────────────────────────────────────────────────
 
@@ -801,15 +803,12 @@ export const layer = <
     builder: HttpApiBuilder.Handlers.FromGroup<HttpApiGroup.WithIdentifier<Groups, Id>>
   ) => {
     const addReads = () => {
-      if (!isReadHandlers<HttpApiGroup.WithIdentifier<Groups, Id>>(readHandlers)) {
-        throw new MissingNotFound({ message: "RestHandlers: a reflected read is not a handler" });
-      }
-      // SAFETY: the function-shape guard and reflection fix the keys; endpoint encoders check documents.
+      // SAFETY: reflection fixes the keys; endpoint encoders check the documents.
       return builder.handleAll(readHandlers as never);
     };
     const customized = options.handlers?.(builder);
-    return customized !== undefined && Effect.isEffect(customized)
-      ? Effect.map(customized, addReads)
+    return customized !== undefined && isHandlerEffect(customized)
+      ? customized.pipe(Effect.map(addReads))
       : addReads();
   };
   const layerFactory: object = ResourceService.layer;
