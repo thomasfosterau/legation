@@ -222,6 +222,7 @@ describe("ReplicaDocuments over the replica", () => {
             "/products?include=variants,category&filter[priceCents][gt]=150&sort=-priceCents",
             "/products?sort=name&page[limit]=2",
             "/products?sort=name&page[limit]=2&page[after]=p-1",
+            `/products?sort=name&page[limit]=2&page[after]=${encodeURIComponent(Subset.encodeAfter({ id: "p-1", values: ["Desk"] }))}`,
             // Offset pagination: the same "same URL, same result"
             // obligation, for the idiom every audited app actually pages by.
             "/products?sort=name&page[offset]=0&page[limit]=2",

@@ -45,6 +45,7 @@ import { defined } from "./defined.js";
 
 const JsonText = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeSync(JsonText);
+const encodedAfter = (after: Subset.After): string => encodeURIComponent(Subset.encodeAfter(after));
 
 // ─── A commerce-shaped node graph, plus the harness's corpus table ──────────
 
@@ -562,6 +563,44 @@ describe("server-side narrowing", () => {
       );
     });
   }
+
+  {
+    const server = makeServer([
+      { type: "todos", id: "1", attributes: { status: "first" } },
+      { type: "todos", id: "2", attributes: { status: "cursor" } },
+      { type: "todos", id: "3", attributes: { status: "last" } },
+    ]);
+    const before = Subset.make({
+      collection: "todos",
+      where: Predicate.eq("status", "first"),
+    });
+    const keyed = Subset.make({
+      collection: "todos",
+      after: { id: "2", values: [] },
+      limit: 1,
+    });
+
+    layer(
+      JsonApiSync.layer(api, {
+        baseUrl: "http://api.test",
+        clientId: "c2",
+        clientGroupId: Protocol.ClientGroupId.make("g2"),
+      }).pipe(Layer.provide(server.layer))
+    )((scoped) => {
+      scoped.effect("continues a keyset window when the replica does not hold its cursor row", () =>
+        Effect.gen(function* () {
+          const engine = yield* ClientEngine.ClientEngine;
+          yield* engine.subscribe(before);
+          yield* engine.subscribe(keyed);
+          yield* engine.pull;
+
+          expect((yield* engine.query(before)).map((row) => row.id)).toEqual(["1"]);
+          expect((yield* engine.query(keyed)).map((row) => row.id)).toEqual(["3"]);
+          expect(server.requests).toEqual(["/todos?filter[status]=first", "/todos"]);
+        })
+      );
+    });
+  }
 });
 
 // ─── URL → Query.Read ────────────────────────────────────────────────────────
@@ -589,6 +628,27 @@ describe("JsonApiQuery.parseRead", () => {
       });
       // The read compiles: the plan is what the engine runs.
       expect(Query.plan(nodes, parsed.read).root.limit).toBe(12);
+    })
+  );
+
+  it.effect("round-trips keyed page cursors and rejects malformed keys by parameter", () =>
+    Effect.gen(function* () {
+      const after = { id: "p-9", values: ["Desk", 100] };
+      const url = `/products?sort=name%2C-priceCents&page[after]=${encodedAfter(after)}`;
+      const parsed = yield* parse(url);
+      expect(parsed.read.after).toEqual(after);
+      expect(JsonApiQuery.canonical(nodes, parsed.read)).toBe(url);
+      expect((yield* parse("/products?sort=name&page[after]=p-9")).read.after).toBe("p-9");
+
+      for (const cursor of [
+        "~legation:after:v1:not-json",
+        Subset.encodeAfter({ id: "p-9", values: ["Desk"] }),
+      ]) {
+        const failure = yield* parseFailure(
+          `/products?sort=name,-priceCents&page[after]=${encodeURIComponent(cursor)}`
+        );
+        expect(failure).toMatchObject({ parameter: "page[after]" });
+      }
     })
   );
 
@@ -1016,13 +1076,18 @@ describe("JsonApiQuery.canonical", () => {
       Arr.forEach(generated.predicates.entries(), ([index, where]) => {
         const read: Query.Read = { collection: "corpus", where };
         const first = generated.firsts[index];
+        const orderBy = defined(generated.orderBys[index]);
+        const keyed = index % 8 === 0 && index % 3 !== 0;
+        const after = keyed
+          ? { id: `row-${index}`, values: orderBy.map(() => null) }
+          : index % 4 === 0
+            ? `row-${index}`
+            : undefined;
         reads.push({
           ...read,
-          ...Defined.fields({
-            order: index % 3 === 0 ? undefined : orderTokens(defined(generated.orderBys[index])),
-          }),
+          ...Defined.fields({ order: index % 3 === 0 ? undefined : orderTokens(orderBy) }),
           ...Defined.fields({ first: first === 0 ? undefined : first }),
-          ...Defined.fields({ after: index % 4 === 0 ? `row-${index}` : undefined }),
+          ...Defined.fields({ after }),
         });
       });
       reads.push(

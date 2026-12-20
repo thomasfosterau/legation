@@ -76,7 +76,7 @@
  * encodes to `None` and the backend skips the request.
  */
 
-import { Defined } from "@thomasfosterau/legation/internal";
+import { Defined, Subset } from "@thomasfosterau/legation/internal";
 import { Filter, Query as UrlQuery, Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
 import * as Arr from "effect/Array";
 import { identity } from "effect/Function";
@@ -99,7 +99,6 @@ import {
   Query,
   QueryError,
 } from "@thomasfosterau/legation";
-import type { Subset } from "@thomasfosterau/legation/internal";
 import type { JsonApiRequestOptions, SortTerm } from "./types.js";
 
 // ─── Filter AST ⇄ Predicate ──────────────────────────────────────────────────
@@ -913,32 +912,55 @@ const orderOf = (sort: ReadonlyArray<SortTerm>): ReadonlyArray<string> =>
  * rather than thrown so {@link parseParams}'s `Effect.Effect<_, QueryError>`
  * contract holds even if that precondition is ever violated.
  */
-const readOf = (
-  collection: string,
-  decoded: DecodedQuery
-): Result.Result<Query.Read, QueryError> => {
-  const whereResult =
-    decoded.filter === undefined
-      ? Result.succeed(Option.none<Predicate.Predicate>())
-      : Result.map(fromFilterAst(decoded.filter), Option.some);
-  return Result.map(whereResult, (where) => ({
-    collection,
-    ...Option.match(where, { onNone: () => ({}), onSome: (predicate) => ({ where: predicate }) }),
-    ...Defined.fields({
-      include:
-        decoded.include === undefined || Arr.isReadonlyArrayEmpty(decoded.include)
-          ? undefined
-          : R.fromEntries(decoded.include.map((edge) => [edge, true as const])),
-      order:
-        decoded.sort === undefined || Arr.isReadonlyArrayEmpty(decoded.sort)
-          ? undefined
-          : orderOf(decoded.sort),
-      first: decoded.page?.size ?? decoded.page?.limit,
-      after: decoded.page?.after,
-      offset: decoded.page?.offset,
-    }),
-  }));
-};
+const readOf = (collection: string, decoded: DecodedQuery): Result.Result<Query.Read, QueryError> =>
+  Result.gen(function* () {
+    const whereResult =
+      decoded.filter === undefined
+        ? Result.succeed(Option.none<Predicate.Predicate>())
+        : Result.map(fromFilterAst(decoded.filter), Option.some);
+    const where = yield* whereResult;
+    const afterResult =
+      decoded.page?.after === undefined
+        ? Result.succeed(undefined)
+        : Subset.decodeAfter(decoded.page.after).pipe(
+            Result.mapError(
+              (cause) =>
+                new QueryError({
+                  message: `Invalid page[after] cursor: ${cause.message}`,
+                  query: collection,
+                  parameter: "page[after]",
+                })
+            )
+          );
+    const after = yield* afterResult;
+    const order =
+      decoded.sort === undefined || Arr.isReadonlyArrayEmpty(decoded.sort)
+        ? undefined
+        : orderOf(decoded.sort);
+    if (!P.isString(after) && after !== undefined && after.values.length !== (order?.length ?? 0)) {
+      return yield* Result.fail(
+        new QueryError({
+          message: `page[after] must carry one value per sort term (${order?.length ?? 0})`,
+          query: collection,
+          parameter: "page[after]",
+        })
+      );
+    }
+    return {
+      collection,
+      ...Option.match(where, { onNone: () => ({}), onSome: (predicate) => ({ where: predicate }) }),
+      ...Defined.fields({
+        include:
+          decoded.include === undefined || Arr.isReadonlyArrayEmpty(decoded.include)
+            ? undefined
+            : R.fromEntries(decoded.include.map((edge) => [edge, true as const])),
+        order,
+        first: decoded.page?.size ?? decoded.page?.limit,
+        after,
+        offset: decoded.page?.offset,
+      }),
+    };
+  });
 
 /**
  * Parse a collection's query parameters into a read. `include`, `fields`,
@@ -1161,7 +1183,10 @@ const decodedOf = (
   const page =
     read.offset === undefined
       ? {
-          ...Defined.fields({ limit: root.limit, after: root.cursor }),
+          ...Defined.fields({
+            limit: root.limit,
+            after: root.after === undefined ? root.cursor : Subset.encodeAfter(root.after),
+          }),
         }
       : { ...Defined.fields({ limit: read.first }), offset: read.offset };
   return Result.succeed({

@@ -253,7 +253,7 @@ export const sameConjuncts = (
  * for `{ after }` alone, and `Subset.window` applies it regardless.
  */
 export const isWindowed = (subset: Subset.Subset): boolean =>
-  subset.limit !== undefined || subset.cursor !== undefined;
+  subset.limit !== undefined || subset.cursor !== undefined || subset.after !== undefined;
 
 const sameOrder = (
   subscribed: ReadonlyArray<Subset.OrderBy>,
@@ -283,6 +283,7 @@ const limitPrefix = (
 export const coversWindow = (subscribed: Subset.Subset, requested: Subset.Subset): boolean =>
   !isWindowed(subscribed) ||
   (requested.cursor === subscribed.cursor &&
+    Subset.sameAfter(requested.after, subscribed.after) &&
     sameOrder(subscribed.orderBy, requested.orderBy) &&
     limitPrefix(Option.fromUndefinedOr(subscribed.limit), Option.fromUndefinedOr(requested.limit)));
 
@@ -400,6 +401,7 @@ export const windowKey = (window: Subset.Subset): string =>
     window.orderBy.map((term) => [term.field, term.direction]),
     window.limit ?? null,
     window.cursor ?? null,
+    window.after ?? null,
   ]);
 
 /** The field and the values an unwindowed window pins: `field IN (...)` or `field = value`. */

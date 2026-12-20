@@ -138,7 +138,7 @@
     ],
     "links": {
       "self": "/jsonapi/products?sort=id&page[limit]=4",
-      "next": "/jsonapi/products?sort=id&page[limit]=4&page[after]=p-04"
+      "next": "/jsonapi/products?sort=id&page[limit]=4&page[after]=~legation%3Aafter%3Av1%3A%7B%22id%22%3A%22p-04%22%2C%22values%22%3A%5B%22p-04%22%5D%7D"
     },
     "meta": {
       "total": 6

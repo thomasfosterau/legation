@@ -142,10 +142,7 @@ export interface ObserveChangesOptions {
  * observation (mirrors `LiveView.retarget`) — an omitted field leaves that
  * side of the window where it is.
  */
-export interface WindowRetarget {
-  readonly limit?: number;
-  readonly cursor?: string;
-}
+export type WindowRetarget = Subset.WindowRetarget;
 
 /**
  * A reactively-retargetable live window: `rows` is the same live page
@@ -454,7 +451,7 @@ const isCoveredBy = (
 // (the common case: aggregate over everything synced) folds `Patch` ops in
 // place instead.
 const isWindowed = (subset: Subset.Subset): boolean =>
-  subset.limit !== undefined || subset.cursor !== undefined;
+  subset.limit !== undefined || subset.cursor !== undefined || subset.after !== undefined;
 
 /**
  * Sync-loop scheduling knobs. `push`/`pull` stay the primitives; these grow
@@ -2898,13 +2895,8 @@ export const make: (
 
     const retarget: WindowObservation["retarget"] = Effect.fnUntraced(function* (window) {
       const previous = yield* Ref.get(subsetRef);
-      const limit = window.limit !== undefined ? window.limit : previous.limit;
-      const cursor = window.cursor !== undefined ? window.cursor : previous.cursor;
-      if (limit === previous.limit && cursor === previous.cursor) return;
-      const nextSubset: Subset.Subset = {
-        ...previous,
-        ...Defined.fields({ limit, cursor }),
-      };
+      const nextSubset = Subset.retarget(previous, window);
+      if (Subset.sameWindow(nextSubset, previous)) return;
       yield* Ref.set(subsetRef, nextSubset);
       yield* Ref.update(viewRef, (view) => LiveView.retarget(view, window));
       // Widen this observation's tracked subscription entry in place —

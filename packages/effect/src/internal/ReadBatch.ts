@@ -9,6 +9,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HashSet from "effect/HashSet";
+import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import * as Request from "effect/Request";
 import * as RequestResolver from "effect/RequestResolver";
@@ -32,8 +33,13 @@ type Entry<E> = Request.Entry<Read<E>>;
  * `Exists` (the client can't decide it from one row) and no cursor (whether the server
  * found the cursor row is not in its answer).
  */
-const reEvaluable = (subset: Subset.Subset): boolean =>
-  subset.cursor === undefined && !Predicate.hasExists(subset.where);
+const reEvaluable = (subset: Subset.Subset): boolean => {
+  const keyed = Option.isSome(Subset.afterKey(subset));
+  return (
+    ((subset.cursor === undefined && subset.after === undefined) || keyed) &&
+    !Predicate.hasExists(subset.where)
+  );
+};
 
 const collectionsOf = (subsets: ReadonlyArray<Subset.Subset>): ReadonlyArray<string> =>
   Arr.dedupe(subsets.map((subset) => subset.collection));

@@ -21,6 +21,7 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Coverage from "../Coverage.js";
 import * as FilterCorpus from "../FilterCorpus.js";
@@ -48,6 +49,7 @@ interface Window {
   readonly orderBy: ReadonlyArray<Subset.OrderBy>;
   readonly limit?: number;
   readonly cursor?: string;
+  readonly after?: Subset.After;
 }
 
 const ids = (rows: ReadonlyArray<Subset.Row>): ReadonlyArray<string> => rows.map((row) => row.id);
@@ -82,10 +84,13 @@ const generateWindow = (rows: ReadonlyArray<FilterCorpus.CorpusRow>): Effect.Eff
     const orderBy = yield* FilterCorpus.generateOrderBy();
     const limit = (yield* chance(0.75)) ? 1 + (yield* int(24)) : undefined;
     const withCursor = yield* chance(0.3);
-    const cursor = withCursor ? (yield* Random.choice(rows).pipe(Effect.orDie)).id : undefined;
+    const row = withCursor ? yield* Random.choice(rows).pipe(Effect.orDie) : undefined;
+    const captured = row === undefined ? Option.none() : Subset.afterOf(row, orderBy);
+    const keyed = Option.isSome(captured) && (yield* chance(0.5));
+    const after = keyed && Option.isSome(captured) ? captured.value : undefined;
     return {
       orderBy,
-      ...Defined.fields({ limit, cursor }),
+      ...Defined.fields({ limit, cursor: row?.id, after }),
     };
   });
 
@@ -223,6 +228,24 @@ layer(GeneratedPairs.layer)(
             )
           ).toEqual([]);
         })
+    );
+
+    it.effect("keyed and legacy cursors have distinct coverage identities", () =>
+      Effect.gen(function* () {
+        const { pairs } = yield* GeneratedPairs;
+        const keyed = pairs.filter((pair) => pair.subscribed.after !== undefined);
+        const legacy = pairs.filter(
+          (pair) => pair.subscribed.cursor !== undefined && pair.subscribed.after === undefined
+        );
+        expect(keyed.length).toBeGreaterThan(0);
+        expect(legacy.length).toBeGreaterThan(0);
+        Arr.forEach(keyed, ({ subscribed }) => {
+          const asLegacy: Subset.Subset = { ...subscribed, after: undefined };
+          expect(Coverage.coversWindow(subscribed, subscribed)).toBe(true);
+          expect(Coverage.coversWindow(subscribed, asLegacy)).toBe(false);
+          expect(Coverage.windowKey(subscribed)).not.toBe(Coverage.windowKey(asLegacy));
+        });
+      })
     );
 
     it.effect("the verdict is invariant under conjunct order", () =>

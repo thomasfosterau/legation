@@ -553,7 +553,11 @@ What the derivation guarantees:
   userId` lives in a handler.
 - **Sorting and paging are `Subset.apply`'s** (ADR-0026 / ADR-0028): code-point
   text order, NULLs last, the id tie-break, `page[after]` as the cursor.
-  `links.next` continues after the last row when the window is full.
+  `links.next` continues after the last row when the window is full with a
+  versioned keyed token carrying its id and sort values, so deleting or
+  releasing that row does not restart the page. Legacy bare-id cursors remain
+  accepted with their original behavior; malformed keyed tokens are a 400
+  naming `page[after]`.
 - **A `list` document carries `meta: { total }`**: how many rows the
   read's filter matches under the request's auth filter, whatever the page,
   counted through the same path as its rows (`SyncServer.readTotal`). The

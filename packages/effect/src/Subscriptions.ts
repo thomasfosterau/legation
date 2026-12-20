@@ -14,7 +14,6 @@
  * acquires without ever releasing.
  */
 
-import * as Defined from "./Defined.js";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -158,14 +157,11 @@ export const make = (
     const currentRef = yield* Ref.make(subset);
     const observation = yield* engine.observeWindow(subset);
     const retarget: WindowHandle["retarget"] = (window) =>
-      observation.retarget(window).pipe(
-        Effect.andThen(
-          Ref.update(currentRef, (current): Subset.Subset => ({
-            ...current,
-            ...Defined.fields({ limit: window.limit, cursor: window.cursor }),
-          }))
-        )
-      );
+      observation
+        .retarget(window)
+        .pipe(
+          Effect.andThen(Ref.update(currentRef, (current) => Subset.retarget(current, window)))
+        );
     let released = false;
     const release = Effect.suspend(() => {
       if (released) return Effect.void;

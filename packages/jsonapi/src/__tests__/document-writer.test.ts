@@ -16,7 +16,7 @@ import type { Related } from "@thomasfosterau/legation/internal";
 import * as DocumentWriter from "../DocumentWriter.js";
 import * as JsonApiQuery from "../JsonApiQuery.js";
 import { defined } from "./defined.js";
-import { Protocol } from "@thomasfosterau/legation/internal";
+import { Protocol, Subset } from "@thomasfosterau/legation/internal";
 
 /** A link that must be a plain URL string, not a link object. */
 const decodeLink = Schema.decodeUnknownSync(Schema.String);
@@ -26,6 +26,7 @@ const decodeManyLinkage = Schema.decodeUnknownSync(
 
 const JsonText = Schema.fromJsonString(Schema.Unknown);
 const encodeJson = Schema.encodeSync(JsonText);
+const encodedAfter = (after: Subset.After): string => encodeURIComponent(Subset.encodeAfter(after));
 
 // ─── A commerce-shaped graph ─────────────────────────────────────────────────
 
@@ -279,7 +280,7 @@ describe("DocumentWriter.collection", () => {
     ).toThrow(/full linkage violation/);
   });
 
-  it("links next at the last row's id when the window is full, and not when the page is short", () => {
+  it("links next at the last row's key when the window is full, and not when the page is short", () => {
     const full = DocumentWriter.collection({
       nodes,
       read: { collection: "products", order: ["name"], first: 2 },
@@ -287,7 +288,7 @@ describe("DocumentWriter.collection", () => {
     });
     expect(full.links).toEqual({
       self: "/products?sort=name&page[limit]=2",
-      next: "/products?sort=name&page[limit]=2&page[after]=p-2",
+      next: `/products?sort=name&page[limit]=2&page[after]=${encodedAfter({ id: "p-2", values: ["Lamp"] })}`,
     });
     const short = DocumentWriter.collection({
       nodes,
@@ -387,7 +388,11 @@ describe("DocumentWriter.collection", () => {
         // The same read, `after` at the last row — as `Subset.apply` continues it —
         // with the projection still beside it; nothing else moved.
         expect(next).toEqual({
-          read: { ...read, where: Predicate.eq("categoryId", "c-audio"), after: "p-2" },
+          read: {
+            ...read,
+            where: Predicate.eq("categoryId", "c-audio"),
+            after: { id: "p-2", values: ["Lamp"] },
+          },
           fields: Option.some(fields),
           id: Option.none(),
         });
@@ -405,7 +410,7 @@ describe("DocumentWriter.collection", () => {
           }),
         });
         expect(second.links).toEqual({
-          self: "/products?include=variants&fields[products]=name&filter[categoryId]=c-audio&sort=name&page[limit]=2&page[after]=p-2",
+          self: `/products?include=variants&fields[products]=name&filter[categoryId]=c-audio&sort=name&page[limit]=2&page[after]=${encodedAfter({ id: "p-2", values: ["Lamp"] })}`,
         });
       })
   );
@@ -419,7 +424,7 @@ describe("DocumentWriter.collection", () => {
     });
     expect(document.links).toEqual({
       self: "/jsonapi/products?page[limit]=1",
-      next: "/jsonapi/products?page[limit]=1&page[after]=p-1",
+      next: `/jsonapi/products?page[limit]=1&page[after]=${encodedAfter({ id: "p-1", values: [] })}`,
     });
     expect(defined(defined(document.data[0]).relationships)["reviews"]).toEqual({
       links: {

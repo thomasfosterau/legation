@@ -92,6 +92,17 @@ describe("LiveView", () => {
     expect(ids(LiveView.result(view))).toEqual(["b", "c"]);
   });
 
+  it("windows by keyset when the cursor row is not held", () => {
+    const afterB = Subset.make({
+      collection: "items",
+      orderBy: [{ field: "rank", direction: "asc" }],
+      after: { id: "b", values: [2] },
+      limit: 2,
+    });
+    const view = LiveView.make(afterB, [row("a", 1), row("c", 3), row("d", 4)]);
+    expect(ids(LiveView.result(view))).toEqual(["c", "d"]);
+  });
+
   describe("no orderBy", () => {
     const unordered = Subset.make({ collection: "items" });
 
@@ -177,6 +188,28 @@ describe("LiveView", () => {
       const next = LiveView.retarget(view, { cursor: "b" });
       expect(ids(LiveView.result(next))).toEqual(["c", "d"]);
       expect(next.order).toBe(view.order);
+    });
+
+    it("advances via keyset and can return to a legacy cursor", () => {
+      const view = LiveView.make(
+        Subset.make({
+          collection: "items",
+          orderBy: [{ field: "rank", direction: "asc" }],
+          after: { id: "a", values: [1] },
+          limit: 2,
+        }),
+        [row("a", 1), row("b", 2), row("c", 3), row("d", 4)]
+      );
+      expect(ids(LiveView.result(view))).toEqual(["b", "c"]);
+      const next = LiveView.retarget(view, { after: { id: "b", values: [2] } });
+      expect(next.subset.cursor).toBe("b");
+      expect(next.subset.after).toEqual({ id: "b", values: [2] });
+      expect(ids(LiveView.result(next))).toEqual(["c", "d"]);
+      expect(next.order).toBe(view.order);
+
+      const legacy = LiveView.retarget(next, { cursor: "c" });
+      expect(legacy.subset.after).toBeUndefined();
+      expect(ids(LiveView.result(legacy))).toEqual(["d"]);
     });
 
     it("is a same-reference no-op when neither limit nor cursor changes", () => {

@@ -363,7 +363,12 @@ describe("the replica-side writer against the derived REST handler (ADR-0029 §6
         ]);
         // The next link continues the window through the parser, on both sides.
         const first = (yield* docs.fromUrl(view, "/jsonapi/products?sort=id&page[limit]=4")) as Json;
-        expect(first.links.next).toBe("/jsonapi/products?sort=id&page[limit]=4&page[after]=p-04");
+        expect(first.links.next).toBe(
+          `/jsonapi${JsonApiQuery.canonical(nodes, {
+            ...productPage({}),
+            after: { id: "p-04", values: ["p-04"] },
+          })}`
+        );
         const second = (yield* docs.fromUrl(
           view,
           first.links.next,

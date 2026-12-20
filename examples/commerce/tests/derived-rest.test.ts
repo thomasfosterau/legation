@@ -258,15 +258,17 @@ describe("the derived reads over the commerce server", () => {
     )
   );
 
-  it.effect("pages by Subset.apply's cursor window: links.next continues after the last id", () =>
+  it.effect("pages by Subset.apply's cursor window: links.next continues after the last row's key", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const world = yield* makeWorld;
         const first = yield* world.get(`/jsonapi${JsonApiQuery.canonical(nodes, productPage({}))}`);
         expect(first.body.data.map((p: Json) => p.id)).toEqual(["p-01", "p-02", "p-03", "p-04"]);
-        expect(first.body.links.next).toBe("/jsonapi/products?sort=id&page[limit]=4&page[after]=p-04");
         expect(first.body.links.next).toBe(
-          `/jsonapi${JsonApiQuery.canonical(nodes, productPage({ cursor: "p-04" }))}`
+          `/jsonapi${JsonApiQuery.canonical(nodes, {
+            ...productPage({}),
+            after: { id: "p-04", values: ["p-04"] },
+          })}`
         );
         const second = yield* world.get(first.body.links.next);
         expect(second.body.data.map((p: Json) => p.id)).toEqual(["p-05", "p-06"]);

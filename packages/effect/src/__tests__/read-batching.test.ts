@@ -226,6 +226,38 @@ describe("batched fallthrough reads", () => {
     )
   );
 
+  it.effect("a keyed cursor read splits exactly from a shared batch", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* makeServer();
+        yield* seed(server.handler);
+        const { engine, reads: count } = yield* makeEngine(server.handler, "group-keyed-cursor");
+        const readThrough = defined(engine.readThrough);
+        const byName = [{ field: "name", direction: "asc" as const }];
+        const requests = [
+          [
+            Subset.make({
+              collection: "products",
+              orderBy: byName,
+              after: { id: "p-3", values: ["Chair"] },
+              limit: 1,
+            }),
+          ],
+          [Subset.make({ collection: "products", orderBy: byName, limit: 3 })],
+          [Subset.make({ collection: "reviews", limit: 2 })],
+        ];
+
+        const alone = yield* Effect.forEach(requests, readThrough, { concurrency: 1 });
+        yield* Ref.set(count, 0);
+        const together = yield* Effect.forEach(requests, readThrough, {
+          concurrency: "unbounded",
+        });
+        expect(together).toEqual(alone);
+        expect(yield* Ref.get(count)).toBe(1);
+      })
+    )
+  );
+
   it.effect("a cursor read over a collection another caller reads goes alone", () =>
     Effect.scoped(
       Effect.gen(function* () {

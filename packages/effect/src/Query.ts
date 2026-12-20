@@ -95,6 +95,10 @@ export interface IncludeOptions {
   readonly first?: number;
 }
 
+export const After = Subset.After;
+
+export type After = Subset.After;
+
 /**
  * A declarative read: what to read, shaped like the data. `where` is an
  * equality map over row fields (a full `Predicate` is the escape hatch);
@@ -128,7 +132,7 @@ export interface Read {
   readonly include?: { readonly [edge: string]: true | IncludeOptions };
   readonly order?: ReadonlyArray<string>;
   readonly first?: number;
-  readonly after?: string;
+  readonly after?: string | After;
   /**
    * Offset pagination: skip this many rows of the window before
    * `first`. The root window's compiled `limit` absorbs it
@@ -239,6 +243,9 @@ export function make(
 /** Parse `order` tokens ("name", "-createdAt") into sort terms. */
 const orderBy = Subset.parseOrder;
 
+export const afterOf = (read: Pick<Read, "order">, row: LocalRow): Option.Option<After> =>
+  Subset.afterOf(row, orderBy(read.order));
+
 /**
  * A plan's edge selections for the relational read: paginated edges carry
  * their window (`first`), so each parent registers its own windowed subset
@@ -305,67 +312,93 @@ export interface Plan {
  * non-negative integer. {@link plan} and {@link tryPlan} are this one
  * check, thrown and failed.
  */
-export const planResult = (
-  nodes: Node.NodeRegistry,
-  read: Read
-): Result.Result<Plan, QueryError> => {
-  const counts = [
-    ["first", read.first],
-    ["offset", read.offset],
-    ...R.toEntries(read.include ?? {}).map(
-      ([name, options]) =>
-        [`include.${name}.first`, options === true ? undefined : options.first] as const
-    ),
-  ] as const;
-  const invalid = counts.find(([, value]) => value !== undefined && !isCount(value));
-  if (invalid !== undefined) {
-    return Result.fail(
+export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<Plan, QueryError> =>
+  Result.gen(function* () {
+    const counts = [
+      ["first", read.first],
+      ["offset", read.offset],
+      ...R.toEntries(read.include ?? {}).map(
+        ([name, options]) =>
+          [`include.${name}.first`, options === true ? undefined : options.first] as const
+      ),
+    ] as const;
+    const invalid = counts.find(([, value]) => value !== undefined && !isCount(value));
+    if (invalid !== undefined) {
+      return yield* Result.fail(
+        new QueryError({
+          message: `${invalid[0]} must be a non-negative integer, got ${String(invalid[1])}`,
+          query: read.collection,
+        })
+      );
+    }
+    const afterError = (cause: Schema.SchemaError) =>
       new QueryError({
-        message: `${invalid[0]} must be a non-negative integer, got ${String(invalid[1])}`,
+        message: `Invalid after cursor: ${cause.message}`,
         query: read.collection,
-      })
-    );
-  }
-  const limit = Option.getOrUndefined(rootLimit(read));
-  const root = Subset.make({
-    collection: read.collection,
-    where: compileWhere(read.where),
-    orderBy: orderBy(read.order),
-    ...Defined.fields({ limit, cursor: read.after }),
-  });
-  const includes = R.toEntries(read.include ?? {});
-  if (Arr.isReadonlyArrayEmpty(includes)) return Result.succeed({ root, edges: [] });
-  const node = nodes.nodes.get(read.collection);
-  if (node === undefined) {
-    return Result.fail(
-      new QueryError({
-        message: `Unknown collection for include: ${read.collection}`,
-        query: read.collection,
-      })
-    );
-  }
-  return Result.all(
-    Arr.map(includes, ([name, options]): Result.Result<EdgePlan, QueryError> => {
-      const edge = node.edges[name];
-      if (edge === undefined) {
-        return Result.fail(
-          new QueryError({
-            message: `Unknown edge "${name}" on ${read.collection}`,
-            query: read.collection,
-          })
-        );
-      }
-      const window = options === true ? {} : options;
-      return Result.succeed({
-        edge: name,
-        kind: edge._tag,
-        target: edge.target,
-        ...Defined.fields({ first: window.first }),
-        order: P.isTagged(edge, "paginated") ? orderBy(edge.order) : [],
+        parameter: "after",
       });
-    })
-  ).pipe(Result.map((edges) => ({ root, edges })));
-};
+    const decodedAfter =
+      read.after === undefined
+        ? Result.succeed(undefined)
+        : P.isString(read.after)
+          ? Subset.decodeAfter(read.after).pipe(Result.mapError(afterError))
+          : Schema.decodeResult(Subset.After)(read.after).pipe(Result.mapError(afterError));
+    const after = yield* decodedAfter;
+    const order = orderBy(read.order);
+    if (!P.isString(after) && after !== undefined && after.values.length !== order.length) {
+      return yield* Result.fail(
+        new QueryError({
+          message: `after must carry one value per order term (${order.length})`,
+          query: read.collection,
+          parameter: "after",
+        })
+      );
+    }
+    const limit = Option.getOrUndefined(rootLimit(read));
+    const root = Subset.make({
+      collection: read.collection,
+      where: compileWhere(read.where),
+      orderBy: order,
+      ...Defined.fields({
+        limit,
+        cursor: P.isString(after) ? after : after?.id,
+        after: P.isString(after) ? undefined : after,
+      }),
+    });
+    const includes = R.toEntries(read.include ?? {});
+    if (Arr.isReadonlyArrayEmpty(includes)) return { root, edges: [] };
+    const node = nodes.nodes.get(read.collection);
+    if (node === undefined) {
+      return yield* Result.fail(
+        new QueryError({
+          message: `Unknown collection for include: ${read.collection}`,
+          query: read.collection,
+        })
+      );
+    }
+    const edges = yield* Result.all(
+      Arr.map(includes, ([name, options]): Result.Result<EdgePlan, QueryError> => {
+        const edge = node.edges[name];
+        if (edge === undefined) {
+          return Result.fail(
+            new QueryError({
+              message: `Unknown edge "${name}" on ${read.collection}`,
+              query: read.collection,
+            })
+          );
+        }
+        const window = options === true ? {} : options;
+        return Result.succeed({
+          edge: name,
+          kind: edge._tag,
+          target: edge.target,
+          ...Defined.fields({ first: window.first }),
+          order: P.isTagged(edge, "paginated") ? orderBy(edge.order) : [],
+        });
+      })
+    );
+    return { root, edges };
+  });
 
 /**
  * Compile a read against the node graph: the root window as a `Subset`,

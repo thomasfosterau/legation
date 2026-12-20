@@ -155,9 +155,39 @@ const windows: ReadonlyArray<Subset.Subset> = [
   }),
   Subset.make({
     collection: "users",
+    orderBy: [
+      { field: "rank", direction: "desc" },
+      { field: "name", direction: "asc" },
+    ],
+    limit: 2,
+    after: { id: "u4", values: [3, "di"] },
+  }),
+  Subset.make({
+    collection: "users",
     orderBy: [{ field: "rank", direction: "asc" }],
     limit: 2,
     cursor: "u7",
+  }),
+  Subset.make({
+    collection: "users",
+    orderBy: [{ field: "rank", direction: "asc" }],
+    limit: 2,
+    after: { id: "u7", values: [2] },
+  }),
+  Subset.make({
+    collection: "users",
+    orderBy: [{ field: "rank", direction: "asc" }],
+    limit: 2,
+    after: { id: "u6", values: [2] },
+  }),
+  Subset.make({
+    collection: "users",
+    orderBy: [
+      { field: "rank", direction: "asc" },
+      { field: "rank", direction: "desc" },
+    ],
+    limit: 10,
+    after: { id: "u6", values: [2, 3] },
   }),
   // The cursor is a NULL rank: ascending, only other NULLs (by id) follow it.
   Subset.make({
@@ -166,12 +196,24 @@ const windows: ReadonlyArray<Subset.Subset> = [
     limit: 5,
     cursor: "u2",
   }),
+  Subset.make({
+    collection: "users",
+    orderBy: [{ field: "rank", direction: "asc" }],
+    limit: 5,
+    after: { id: "u2", values: [null] },
+  }),
   // Descending, NULLs come first, so every ranked row follows a NULL cursor.
   Subset.make({
     collection: "users",
     orderBy: [{ field: "rank", direction: "desc" }],
     limit: 3,
     cursor: "u5",
+  }),
+  Subset.make({
+    collection: "users",
+    orderBy: [{ field: "rank", direction: "desc" }],
+    limit: 3,
+    after: { id: "u5", values: [null] },
   }),
   // A cursor naming no live row (u6 is tombstoned) gives an empty window.
   Subset.make({ collection: "users", limit: 2, cursor: "u6" }),
@@ -218,6 +260,59 @@ describe("windows pushed down", () => {
             { entries: [], total: 7 },
             { entries: [], total: 7 },
           ]);
+        }
+      })
+    )
+  );
+
+  it.effect("a keyset window needs no cursor-row read and uses page plus count statements", () =>
+    withBackends(({ pushed, log }) =>
+      Effect.gen(function* () {
+        const [counted] = yield* defined(pushed.evaluateCounted)(context, [
+          Subset.make({
+            collection: "users",
+            orderBy: [{ field: "rank", direction: "asc" }],
+            limit: 2,
+            after: { id: "u6", values: [2] },
+          }),
+        ]);
+        expect(counted?.entries.map((entry) => entry.id)).toEqual(["u7", "u1"]);
+        expect(counted?.total).toBe(7);
+        const statements = (yield* Ref.get(log)).filter(
+          (statement) => !statement.startsWith("SELECT name FROM pragma_table_info")
+        );
+        expect(statements).toHaveLength(2);
+        expect(
+          statements.filter((statement) => statement.startsWith("SELECT COUNT(*)"))
+        ).toHaveLength(1);
+        const page = statements.find((statement) => statement.includes(" ORDER BY "));
+        expect(page).toContain(`\"rank\" = ?`);
+        expect(page).toContain(`\"id\" COLLATE BINARY > ?`);
+        expect(
+          statements.every((statement) => !statement.includes(`\"id\" COLLATE BINARY = ?`))
+        ).toBe(true);
+      })
+    )
+  );
+
+  it.effect("an inconsistent keyset fails closed on both SQL evaluation paths", () =>
+    withBackends(({ pushed, reference }) =>
+      Effect.gen(function* () {
+        const invalid = Subset.make({
+          collection: "users",
+          orderBy: [{ field: "rank", direction: "asc" }],
+          after: { id: "u6", values: [2] },
+          limit: 2,
+        });
+        for (const subset of [
+          { ...invalid, cursor: "u7" },
+          { ...invalid, after: { id: "u6", values: [] } },
+        ]) {
+          for (const backend of [pushed, reference]) {
+            expect(yield* defined(backend.evaluateCounted)(context, [subset])).toEqual([
+              { entries: [], total: 7 },
+            ]);
+          }
         }
       })
     )
