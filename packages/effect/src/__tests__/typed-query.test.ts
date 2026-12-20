@@ -239,7 +239,7 @@ describe("typed subset builder + reads", () => {
 describe("observe select projection", () => {
   const allTodos = Subset.for(todos).make({ orderBy: [{ field: "id", direction: "asc" }] });
 
-  it.live("re-emits only when the projected value changes", () =>
+  it.effect("re-emits only when the projected value changes", () =>
     Effect.gen(function* () {
       const { engine } = yield* makeEngine();
       yield* engine.subscribe(allTodos);

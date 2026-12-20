@@ -87,7 +87,7 @@ const ranked = Subset.make({
 const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id);
 
 describe("ClientEngine.observeWindow", () => {
-  it.live(
+  it.effect(
     "retarget widens the page without an extra rebuild, over rows already synced",
     () =>
       Effect.gen(function* () {
@@ -157,7 +157,7 @@ describe("ClientEngine.observeWindow", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "advancing legacy and keyed cursors slides the window forward, reusing the maintained order",
     () =>
       Effect.gen(function* () {
@@ -208,7 +208,7 @@ describe("ClientEngine.observeWindow", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "a genuine engine change after a retarget is folded over the retargeted window",
     () =>
       Effect.gen(function* () {
@@ -262,7 +262,7 @@ describe("ClientEngine.observeWindow", () => {
 });
 
 describe("Subscriptions.acquireWindow", () => {
-  it.live(
+  it.effect(
     "retarget keeps the engine's tracked subscription in step, and release drops the current one",
     () =>
       Effect.gen(function* () {

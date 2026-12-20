@@ -307,7 +307,7 @@ const titleOf = (
 };
 
 describe("a push acknowledgement keeps the overlay until a pull reports it", () => {
-  it.live("an observer never sees an acknowledged mutation revert before its pull", () =>
+  it.effect("an observer never sees an acknowledged mutation revert before its pull", () =>
     Effect.gen(function* () {
       const handler = yield* makeServer();
       const { engine, store } = yield* makeClient(handler, "a");

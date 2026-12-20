@@ -161,7 +161,7 @@ const allTodos = Subset.make({ collection: "todos" });
 const activeTodos = Subset.make({ collection: "todos", where: Predicate.eq("done", false) });
 
 describe("observeAggregate over a synced collection", () => {
-  it.live("re-emits on a relevant write and stays silent on a no-op write", () =>
+  it.effect("re-emits on a relevant write and stays silent on a no-op write", () =>
     Effect.gen(function* () {
       const handler = yield* makeServer();
       const writer = yield* makeClient(handler, "writer");
@@ -205,7 +205,7 @@ describe("observeAggregate over a synced collection", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.live("observeAggregateGrouped produces per-group values", () =>
+  it.effect("observeAggregateGrouped produces per-group values", () =>
     Effect.gen(function* () {
       const handler = yield* makeServer();
       const writer = yield* makeClient(handler, "gwriter");
@@ -232,7 +232,7 @@ describe("observeAggregate over a synced collection", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.live(
+  it.effect(
     "observeAggregateGrouped folds later writes in incrementally, including a group move",
     () =>
       Effect.gen(function* () {
