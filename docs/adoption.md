@@ -259,8 +259,9 @@ const Article = Resource.make("articles", {
   },
   relationships: {
     // A to-one relationship declares its filter on the relationship. The
-    // bridge moves it onto the edge's key field (author → authorId).
-    author: Relationship.one(() => Person, { filter: ["eq", "in"] }),
+    // bridge moves it onto the edge's key field (author → authorId). Since
+    // effect-jsonapi 0.30, clients may set it only when `writable` is true.
+    author: Relationship.one(() => Person, { filter: ["eq", "in"], writable: true }),
   },
 });
 ```

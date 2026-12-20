@@ -29,14 +29,14 @@ resource-agnostic loaders on top (ADR-0016).
 npm install @thomasfosterau/legation-jsonapi @thomasfosterau/legation @thomasfosterau/effect-jsonapi effect
 ```
 
-`effect`, `@thomasfosterau/effect-jsonapi` (`^0.29.1`) and
+`effect`, `@thomasfosterau/effect-jsonapi` (`^0.32.0`) and
 `@thomasfosterau/legation` are required alongside this package.
 effect-jsonapi is a peer: the resources, documents and errors your app builds
 with it are passed into this package, so there must be one copy of it.
 
 ## Effect version
 
-Peers `effect ^4.2.0`, the core's floor and `@thomasfosterau/effect-jsonapi` 0.29's. Tested against `4.2.0`, both the version CI pins and the floor; install one copy of `effect` in your app (ADR-0003).
+Peers `effect ^4.2.0`, the core's floor and `@thomasfosterau/effect-jsonapi` 0.32's. Tested against `4.2.0`, both the version CI pins and the floor; install one copy of `effect` in your app (ADR-0003).
 
 ## The happy path: sync an existing JSON:API
 
@@ -494,12 +494,11 @@ the same deny-by-default auth filters and the same `Backend.evaluate` +
 
 ```ts
 import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
 import { RestHandlers } from "@thomasfosterau/legation-jsonapi";
 import { api, NotFound, Product } from "./my-json-api";
 import { backend, identity, nodes, policy } from "./my-server";
 
-const rest = RestHandlers.make({
+const productsLive = RestHandlers.layer(api, "products", Product, {
   nodes,
   backend,
   policy,
@@ -507,21 +506,16 @@ const rest = RestHandlers.make({
   // headers as its credentials, under the client group "http".
   identity,
   prefix: "/api",
+  notFound: () => new NotFound(),
 });
-
-const productsLive = HttpApiBuilder.group(api, "products", (handlers) =>
-  handlers
-    .handle("list", rest.list(Product))
-    .handle("get", rest.get(Product, { notFound: () => new NotFound() }))
-);
 ```
 
 **Paging.** A `list` is always paged: a request naming no `page[limit]` gets
 `JsonApiQuery.defaultPageSize` (50 rows, with `links.next` when the page is
 full), and one naming more than its maximum (500) is a 400 on `page[limit]`.
-`pageSize` on `RestHandlers.make`, or `rest.list(Product, { pageSize })` for one
-endpoint, changes it; `"unbounded"` turns it off. A façade serving the same
-lists takes the same `pageSize`.
+`pageSize` in the layer's options, or `list: { pageSize }` for one group,
+changes it; `"unbounded"` turns it off. A façade serving the same lists takes
+the same `pageSize`.
 
 **Identity.** With `identity`, a request's headers become its
 `Authorization.RequestCredentials` and the resolver is called with them and
@@ -533,7 +527,7 @@ identity is one the resolver cannot see (a header a trusted proxy sets), pass
 two are mutually exclusive.
 
 ```ts
-const rest = RestHandlers.make({
+const options = {
   nodes,
   backend,
   policy,
@@ -542,8 +536,17 @@ const rest = RestHandlers.make({
       clientGroupId: Backend.ClientGroupId.make("http"),
       identity: request.headers["x-user"],
     }),
-});
+  notFound: () => new NotFound(),
+} satisfies RestHandlers.ServiceOptions<NotFound>;
 ```
+
+`RestHandlers.layer` leaves the group's other endpoints to its `handlers`
+option, so derived reads can sit beside hand-written writes. For composition
+outside a group, `RestHandlers.service(Product, options)` exposes the same
+node-backed read path as a `ResourceService.Service`, including composition
+with `ResourceService.authorize`; its reads run in the current HTTP request.
+`RestHandlers.make` remains as a deprecated direct-handler wrapper for one
+minor release.
 
 What the derivation guarantees:
 
@@ -577,8 +580,8 @@ What the derivation guarantees:
   attributes `Resource.attribute(schema, { resource: "optional" })`, or the
   endpoint's success encoder refuses the sparse object.
 
-Derivation is opt-in per endpoint, beside hand-written handlers on the same
-api. The rows-to-document step is its own module, `DocumentWriter`: a pure
+Derivation is opt-in per group, beside hand-written handlers on the same api.
+The rows-to-document step is its own module, `DocumentWriter`: a pure
 function of the node graph, the read, the resolved rows and the projection,
 so the service-worker façade serving the same URL from the replica produces
 the same document content (ADR-0029 §6).

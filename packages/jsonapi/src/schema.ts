@@ -112,31 +112,50 @@ export const JsonApiError = Document.ErrorObject;
 /** A JSON:API error object. */
 export type JsonApiError = typeof JsonApiError.Type;
 
+const Absent = Schema.optionalKey(Schema.Never);
+
+const TopLevelMembers = {
+  meta: Schema.optional(MetaSchema),
+  links: Schema.optional(Links),
+  jsonapi: Schema.optional(Document.JsonApiObject),
+};
+
 /**
- * Schema for a top-level JSON:API document.
- *
- * The `data` member may be a single resource, a collection of resources, a
- * resource identifier (or collection thereof), or `null`. The other
- * top-level members (`errors`, `meta`, `included`, `links`, `jsonapi`) are
- * all optional. The `jsonapi` member reuses the library's `JsonApiObject`.
+ * Schema for a top-level JSON:API document: one of primary `data`, `errors`,
+ * or `meta`. As effect-jsonapi 0.31 requires, `data` and `errors` never mix,
+ * and `included` appears only beside primary data. Primary data may be a
+ * single resource, a collection, a resource identifier (or collection), or
+ * `null`; the generic composites keep the loader's open links and meta.
  */
-export const JsonApiDocument = Schema.Struct({
-  data: Schema.optional(
-    Schema.NullOr(
+export const JsonApiDocument = Schema.Union([
+  Schema.Struct({
+    data: Schema.NullOr(
       Schema.Union([
         ResourceObject,
         Schema.Array(ResourceObject),
         ResourceIdentifier,
         Schema.Array(ResourceIdentifier),
       ])
-    )
-  ),
-  errors: Schema.optional(Schema.Array(JsonApiError)),
-  meta: Schema.optional(MetaSchema),
-  included: Schema.optional(Schema.Array(ResourceObject)),
-  links: Schema.optional(Links),
-  jsonapi: Schema.optional(Document.JsonApiObject),
-});
+    ),
+    errors: Absent,
+    included: Schema.optional(Schema.Array(ResourceObject)),
+    ...TopLevelMembers,
+  }),
+  Schema.Struct({
+    data: Absent,
+    errors: Schema.Array(JsonApiError).check(Schema.isMinLength(1)),
+    included: Absent,
+    ...TopLevelMembers,
+  }),
+  Schema.Struct({
+    data: Absent,
+    errors: Absent,
+    included: Absent,
+    meta: MetaSchema,
+    links: Schema.optional(Links),
+    jsonapi: Schema.optional(Document.JsonApiObject),
+  }),
+]);
 
 /**
  * A top-level JSON:API document. Derived from {@link JsonApiDocument}

@@ -153,13 +153,9 @@ export interface AudienceServer {
   ) => Effect.Effect<Server.Receipt>;
 }
 
-/** The derived `list` / `get` handlers for the api's one group. */
-const postsLive = (rest: RestHandlers.RestHandlers) =>
-  HttpApiBuilder.group(api, "posts", (handlers) =>
-    handlers
-      .handle("list", rest.list(Post))
-      .handle("get", rest.get(Post, { notFound: () => new NotFound() }))
-  );
+/** The derived `list` / `get` service layer for the api's one group. */
+const postsLive = (options: RestHandlers.ServiceOptions<NotFound>) =>
+  RestHandlers.layer(api, "posts", Post, options);
 
 /** Build the server over fresh state holding `users`; scoped. */
 export const makeServer = (users: ReadonlyArray<User>) =>
@@ -174,16 +170,17 @@ export const makeServer = (users: ReadonlyArray<User>) =>
     const policy = authPolicy(backend);
     const server = yield* Server.make({ backend, auth: { policy, identity } });
 
-    const rest = RestHandlers.make({
+    const options = {
       nodes,
       backend,
       policy,
       // The resolver the sync server runs, over the request's own cookie.
       identity,
       prefix: "/jsonapi",
-    });
+      notFound: () => new NotFound(),
+    } satisfies RestHandlers.ServiceOptions<NotFound>;
     const app = HttpApiBuilder.layer(api).pipe(
-      Layer.provide(postsLive(rest).pipe(Layer.provide(Middleware.layer))),
+      Layer.provide(postsLive(options).pipe(Layer.provide(Middleware.layer))),
       Layer.provide(Middleware.layer),
       Layer.provide(HttpServer.layerServices)
     );

@@ -13,6 +13,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as R from "effect/Record";
 import { awaitPromise } from "./await-promise.js";
 import * as Option from "effect/Option";
@@ -21,10 +22,23 @@ import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
+import {
+  ApiError,
+  CursorPagination,
+  Endpoint,
+  Group,
+  Middleware,
+  Relationship,
+  Resource,
+  ResourceService,
+} from "@thomasfosterau/effect-jsonapi";
 import {
   Authorization,
   type Backend,
@@ -118,6 +132,48 @@ const api = HttpApi.make("shop")
       )
   )
   .prefix("/jsonapi");
+
+// A real effect-jsonapi server whose resource declares vocabulary the node graph lacks.
+const ParityCategory = Resource.make("categories", {
+  attributes: { name: Resource.attribute(Schema.String, { filter: ["eq"], sort: true }) },
+});
+const ParityProduct = Resource.make("products", {
+  attributes: {
+    name: Resource.attribute(Schema.String, { filter: ["eq", "contains"], sort: true }),
+  },
+  relationships: { category: Relationship.one(() => ParityCategory, { traverse: true }) },
+});
+const parityApi = HttpApi.make("parity")
+  .add(
+    Group.make(
+      ParityProduct,
+      Endpoint.list(ParityProduct, {
+        filter: true,
+        sort: true,
+        page: CursorPagination.page(),
+      })
+    )
+  )
+  .prefix("/jsonapi");
+const parityService: ResourceService.Service<typeof ParityProduct> = {
+  find: () => Effect.die(new ApiError.NotFound()),
+  list: () =>
+    Effect.succeed({
+      items: [
+        {
+          type: "products",
+          id: ParityProduct.Id.make("p-1"),
+          attributes: { name: "Desk" },
+          relationships: {
+            category: {
+              data: { type: "categories", id: ParityCategory.Id.make("c-desk") },
+            },
+          },
+        },
+      ],
+      total: 1,
+    }),
+};
 
 // ─── The replica ─────────────────────────────────────────────────────────────
 
@@ -583,53 +639,44 @@ describe("JsonApiFacade", () => {
   );
 
   it.effect(
-    "never answers 400 where the derived REST handler answers 200 (façade-vs-server parity)",
+    "never answers 400 where the effect-jsonapi server answers 200 (façade-vs-server parity)",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const { handler, backend } = yield* makeFacade([
+          const { handler } = yield* makeFacade([
             "/jsonapi/products",
             "/jsonapi/variants",
             "/jsonapi/categories",
           ]);
-          const rest = RestHandlers.make({
-            nodes,
-            backend,
-            policy: allowEverything,
-            context: () => Effect.succeed({ clientGroupId: Protocol.ClientGroupId.make("http") }),
-            prefix: "/jsonapi",
-            pageSize: "unbounded",
-          });
-          const resource = defined(JsonApiQuery.resourcesOf(nodes).get("products"));
-          // Each URL uses vocabulary effect-jsonapi 0.29 added since the
-          // façade's codec was written: a text operator, a relationship path,
-          // the Cursor Pagination profile's page[size].
-          const urls = [
-            "/jsonapi/products?filter[name][contains]=Des",
-            "/jsonapi/products?filter[category.name]=Audio",
-            "/jsonapi/products?page[size]=2",
-          ];
-          const results: Array<{
-            url: string;
-            serverStatus: number;
-            facadeStatus: number | undefined;
-          }> = [];
-          for (const url of urls) {
-            const served = yield* rest.list(resource)({
-              request: HttpServerRequest.fromWeb(new Request(`http://shop.test${url}`)),
-            });
-            // A document is a 200; an HttpServerResponse carries its own status.
-            const serverStatus = P.hasProperty(served, "status") ? served.status : 200;
-            const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
-            results.push({ url, serverStatus, facadeStatus: facadeResponse?.status });
-          }
-          // The parity rule, asserted across all URLs at once: no URL where
-          // the server answered 200 gets a 400 from the façade — it serves
-          // the read from the replica or forwards.
-          const violations = results.filter(
-            (r) => r.serverStatus === 200 && r.facadeStatus === 400
+          const app = HttpApiBuilder.layer(parityApi).pipe(
+            Layer.provide(
+              ResourceService.layer(parityApi, "products", ParityProduct, parityService).pipe(
+                Layer.provide(Middleware.layer)
+              )
+            ),
+            Layer.provide(Middleware.layer),
+            Layer.provide(HttpServer.layerServices)
           );
-          expect(violations).toEqual([]);
+          const { handler: server } = yield* Effect.acquireRelease(
+            Effect.sync(() => HttpRouter.toWebHandler(app, { disableLogger: true })),
+            ({ dispose }) => awaitPromise(dispose).pipe(Effect.orDie)
+          );
+          const urls = [
+            { url: "/jsonapi/products?filter[name][contains]=Des", status: undefined },
+            { url: "/jsonapi/products?filter[category.name]=Audio", status: undefined },
+            { url: "/jsonapi/products?page[size]=2", status: 200 },
+          ] as const;
+          yield* Effect.forEach(
+            urls,
+            ({ url, status }) =>
+              Effect.gen(function* () {
+                const serverResponse = yield* awaitPromise(() => server(jsonApi(url)));
+                expect(serverResponse.status, url).toBe(200);
+                const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
+                expect(facadeResponse?.status, url).toBe(status);
+              }),
+            { concurrency: 1, discard: true }
+          );
         })
       )
   );
@@ -815,6 +862,7 @@ describe("JsonApiFacade", () => {
             "/jsonapi/products?filter[category.name]=Audio",
             "/jsonapi/products?sort=-category.name",
             "/jsonapi/products?page[before]=p-3",
+            "/jsonapi/products?includeDeleted=true",
           ];
           for (const url of foreign) {
             expect(yield* handler.handle(jsonApi(url))).toEqual(Option.none());

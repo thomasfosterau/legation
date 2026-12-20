@@ -193,21 +193,19 @@ const restContext = (
  * `productPage({ categoryId: "c-audio" })` are one read (ADR-0029 §6).
  * A service, built once and shared by every group.
  */
-const Rest = Context.Service<RestHandlers.RestHandlers>("commerce/RestHandlers");
+const Rest = Context.Service<RestHandlers.ServiceOptions<NotFound>>("commerce/RestHandlers");
 
-const restLive: Layer.Layer<RestHandlers.RestHandlers, never, CommerceSync> = Layer.effect(Rest)(
-  Effect.map(CommerceSync, ({ backend }) =>
-    RestHandlers.make({
+const restLive: Layer.Layer<RestHandlers.ServiceOptions<NotFound>, never, CommerceSync> =
+  Layer.effect(Rest)(
+    Effect.map(CommerceSync, ({ backend }) => ({
       nodes,
       backend,
       policy: authPolicy,
       context: restContext,
       prefix: "/jsonapi",
-    })
-  )
-);
-
-const notFound = { notFound: () => new NotFound() };
+      notFound: (_id: string) => new NotFound(),
+    }))
+  );
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
@@ -225,18 +223,16 @@ export const productId = Product.Id.make;
 export const cartItemId = CartItem.Id.make;
 export const variantId = Variant.Id.make;
 
-const categoriesLive = HttpApiBuilder.group(api, "categories", (handlers) =>
-  Effect.map(Rest, (rest) => handlers.handle("list", rest.list(Category)))
+const categoriesLive = Layer.unwrap(
+  Effect.map(Rest, (options) => RestHandlers.layer(api, "categories", Category, options))
 );
 
-const productsLive = HttpApiBuilder.group(api, "products", (handlers) =>
-  Effect.map(Rest, (rest) =>
-    handlers.handle("list", rest.list(Product)).handle("get", rest.get(Product, notFound))
-  )
+const productsLive = Layer.unwrap(
+  Effect.map(Rest, (options) => RestHandlers.layer(api, "products", Product, options))
 );
 
-const variantsLive = HttpApiBuilder.group(api, "variants", (handlers) =>
-  Effect.map(Rest, (rest) => handlers.handle("list", rest.list(Variant)))
+const variantsLive = Layer.unwrap(
+  Effect.map(Rest, (options) => RestHandlers.layer(api, "variants", Variant, options))
 );
 
 /**
@@ -280,98 +276,106 @@ const deleteRefused = (_rejected: RuleRejected): NotFound => new NotFound();
 const announce = (touched: Touched) =>
   Effect.forEach(touched, ({ collection, ids }) => broadcast(collection, ids), { discard: true });
 
-const reviewsLive = HttpApiBuilder.group(api, "reviews", (handlers) =>
-  Effect.map(Rest, (rest) =>
-    handlers.handle("list", rest.list(Review)).handle("create", ({ payload }) =>
-      Effect.gen(function* () {
-        const userId = yield* requireUser;
-        const sql = yield* SqlClient;
-        const id = yield* clientIdOf("r");
-        const { row, touched } = yield* restRule(
-          sql.withTransaction(
-            writeReview({
-              userId,
-              id,
-              productId: payload.data.relationships.product.data.id,
-              ...payload.data.attributes,
+const reviewsLive = Layer.unwrap(
+  Effect.map(Rest, (options) =>
+    RestHandlers.layer(api, "reviews", Review, {
+      ...options,
+      handlers: (handlers) =>
+        handlers.handle("create", ({ payload }) =>
+          Effect.gen(function* () {
+            const userId = yield* requireUser;
+            const sql = yield* SqlClient;
+            const id = yield* clientIdOf("r");
+            const { row, touched } = yield* restRule(
+              sql.withTransaction(
+                writeReview({
+                  userId,
+                  id,
+                  productId: payload.data.relationships.product.data.id,
+                  ...payload.data.attributes,
+                })
+              ),
+              createRefused
+            );
+            yield* announce(touched);
+            return Handlers.data(reviewResource(row));
+          })
+        ),
+    })
+  )
+);
+
+const cartItemsLive = Layer.unwrap(
+  Effect.map(Rest, (options) =>
+    RestHandlers.layer(api, "cartItems", CartItem, {
+      ...options,
+      handlers: (handlers) =>
+        handlers
+          .handle("create", ({ payload }) =>
+            Effect.gen(function* () {
+              const userId = yield* requireUser;
+              const sql = yield* SqlClient;
+              const id = yield* clientIdOf("ci");
+              const { row, touched } = yield* restRule(
+                sql.withTransaction(
+                  addCartItem({
+                    userId,
+                    id,
+                    variantId: payload.data.relationships.variant.data.id,
+                    qty: payload.data.attributes.qty,
+                  })
+                ),
+                createRefused
+              );
+              yield* announce(touched);
+              return Handlers.data(cartItemResource(row));
+            })
+          )
+          .handle("delete", ({ params }) =>
+            Effect.gen(function* () {
+              const userId = yield* requireUser;
+              const sql = yield* SqlClient;
+              yield* announce(
+                yield* restRule(
+                  sql.withTransaction(removeCartItem({ userId, id: params.id })),
+                  deleteRefused
+                )
+              );
             })
           ),
-          createRefused
-        );
-        yield* announce(touched);
-        return Handlers.data(reviewResource(row));
-      })
-    )
+    })
   )
 );
 
-const cartItemsLive = HttpApiBuilder.group(api, "cartItems", (handlers) =>
-  Effect.map(Rest, (rest) =>
-    handlers
-      .handle("list", rest.list(CartItem))
-      .handle("get", rest.get(CartItem, notFound))
-      .handle("create", ({ payload }) =>
-        Effect.gen(function* () {
-          const userId = yield* requireUser;
-          const sql = yield* SqlClient;
-          const id = yield* clientIdOf("ci");
-          const { row, touched } = yield* restRule(
-            sql.withTransaction(
-              addCartItem({
-                userId,
-                id,
-                variantId: payload.data.relationships.variant.data.id,
-                qty: payload.data.attributes.qty,
-              })
-            ),
-            createRefused
-          );
-          yield* announce(touched);
-          return Handlers.data(cartItemResource(row));
-        })
-      )
-      .handle("delete", ({ params }) =>
-        Effect.gen(function* () {
-          const userId = yield* requireUser;
-          const sql = yield* SqlClient;
-          yield* announce(
-            yield* restRule(
-              sql.withTransaction(removeCartItem({ userId, id: params.id })),
-              deleteRefused
-            )
-          );
-        })
-      )
+const ordersLive = Layer.unwrap(
+  Effect.map(Rest, (options) =>
+    RestHandlers.layer(api, "orders", Order, {
+      ...options,
+      handlers: (handlers) =>
+        // Order placement: recomputed from the authoritative cart (`rules.ts`'s
+        // `placeOrder`) — the client's payload only carries the metadata
+        // (createdAt); items/total/stock all derive server-side.
+        handlers.handle("create", ({ payload }) =>
+          Effect.gen(function* () {
+            const userId = yield* requireUser;
+            const sql = yield* SqlClient;
+            const id = yield* clientIdOf("o");
+            const { row, touched } = yield* restRule(
+              sql.withTransaction(
+                placeOrder({ userId, id, createdAt: payload.data.attributes.createdAt })
+              ),
+              createRefused
+            );
+            yield* announce(touched);
+            return Handlers.data(orderResource(row));
+          })
+        ),
+    })
   )
 );
 
-const ordersLive = HttpApiBuilder.group(api, "orders", (handlers) =>
-  Effect.map(Rest, (rest) =>
-    handlers
-      .handle("list", rest.list(Order))
-      // Order placement: recomputed from the authoritative cart (`rules.ts`'s
-      // `placeOrder`) — the client's payload only carries the metadata
-      // (createdAt); items/total/stock all derive server-side.
-      .handle("create", ({ payload }) =>
-        Effect.gen(function* () {
-          const userId = yield* requireUser;
-          const sql = yield* SqlClient;
-          const id = yield* clientIdOf("o");
-          const { row, touched } = yield* restRule(
-            sql.withTransaction(
-              placeOrder({ userId, id, createdAt: payload.data.attributes.createdAt })
-            ),
-            createRefused
-          );
-          yield* announce(touched);
-          return Handlers.data(orderResource(row));
-        })
-      )
-  )
-);
-
-const orderItemsLive = HttpApiBuilder.group(api, "orderItems", (handlers) =>
-  Effect.map(Rest, (rest) => handlers.handle("list", rest.list(OrderItem)))
+const orderItemsLive = Layer.unwrap(
+  Effect.map(Rest, (options) => RestHandlers.layer(api, "orderItems", OrderItem, options))
 );
 
 // ─── Atomic operations ───────────────────────────────────────────────────────
@@ -397,10 +401,8 @@ interface Batch {
   readonly userId: string | undefined;
   /** Client-generated ids on `add`, by operation index (see `clientIdsOf`). */
   readonly clientIds: ReadonlyArray<string | undefined>;
-  /** Server ids of lid-created resources, for later operations in the batch. */
+  /** Server ids of lid-created resources by `(type, lid)`, for later operations in the batch. */
   readonly lids: Lid.LidMap;
-  /** The resource type each lid's `add` created, so a ref cannot cross types. */
-  readonly lidTypes: Map<string, string>;
   /** collection → ids: one deduplicated broadcast per collection on commit. */
   readonly touched: Map<string, Set<string>>;
 }
@@ -442,8 +444,7 @@ const fail = (
 /** Register an `add`'s lid with the type it created, for later refs in the batch. */
 const assignLid = (batch: Batch, lid: string | undefined, type: string, id: string): void => {
   if (lid === undefined) return;
-  batch.lids.assign(lid, id);
-  batch.lidTypes.set(lid, type);
+  batch.lids.assign(type, lid, id);
 };
 
 const identityAt = (batch: Batch, index: number): Effect.Effect<string, OperationFailed> =>
@@ -460,25 +461,15 @@ type Ref = { readonly type: string } & ({ readonly id: string } | { readonly lid
  */
 const refId = (batch: Batch, index: number, ref: Ref): Effect.Effect<string, OperationFailed> => {
   if ("id" in ref) return Effect.succeed(ref.id);
-  return Option.match(batch.lids.id(ref.lid), {
+  return Option.match(batch.lids.id(ref.type, ref.lid), {
     onNone: () =>
       fail(
         422,
         index,
         "Unknown lid",
-        `no earlier operation in this request created lid "${ref.lid}"`
+        `no earlier operation in this request created ${ref.type} lid "${ref.lid}"`
       ),
-    onSome: (id) => {
-      const created = batch.lidTypes.get(ref.lid);
-      return created === ref.type
-        ? Effect.succeed(id)
-        : fail(
-            422,
-            index,
-            "Wrong lid type",
-            `lid "${ref.lid}" names a ${created}, not a ${ref.type}`
-          );
-    },
+    onSome: Effect.succeed,
   });
 };
 
@@ -696,7 +687,6 @@ const operationsLive = HttpApiBuilder.group(api, "operations", (handlers) =>
         userId: yield* currentUser,
         clientIds: clientIds.length === operations.length ? clientIds : [],
         lids: Lid.make(),
-        lidTypes: new Map(),
         touched: new Map(),
       };
       const entries = yield* sql

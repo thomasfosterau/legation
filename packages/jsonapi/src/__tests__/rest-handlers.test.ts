@@ -12,7 +12,7 @@
  * collection the resource does not declare.
  */
 import { Defined, Protocol, Subset } from "@thomasfosterau/legation/internal";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -24,6 +24,7 @@ import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import {
@@ -33,6 +34,7 @@ import {
   Middleware,
   Relationship,
   Resource,
+  ResourceService,
 } from "@thomasfosterau/effect-jsonapi";
 import {
   Authorization,
@@ -324,29 +326,21 @@ const makeWorld = (
         return memory.getRows(context, collection, ids);
       },
     };
-    const rest = RestHandlers.make({
+    const options = {
       nodes,
       backend,
       policy,
       ...seam,
       prefix: "/api",
       pageSize,
-    });
+      notFound: (_id: string) => new NotFound(),
+    } satisfies RestHandlers.ServiceOptions<NotFound>;
+    const rest = RestHandlers.make(options);
     const groups = Layer.mergeAll(
-      HttpApiBuilder.group(api, "products", (handlers) =>
-        handlers
-          .handle("list", rest.list(Product))
-          .handle("get", rest.get(Product, { notFound: () => new NotFound() }))
-      ),
-      HttpApiBuilder.group(api, "paged", (handlers) =>
-        handlers
-          .handle("list", rest.list(PagedProduct))
-          .handle("get", rest.get(PagedProduct, { notFound: () => new NotFound() }))
-      ),
-      HttpApiBuilder.group(api, "cartItems", (handlers) =>
-        handlers.handle("list", rest.list(CartItem))
-      ),
-      HttpApiBuilder.group(api, "sellers", (handlers) => handlers.handle("list", rest.list(Seller)))
+      RestHandlers.layer(api, "products", Product, options),
+      RestHandlers.layer(api, "paged", PagedProduct, options),
+      RestHandlers.layer(api, "cartItems", CartItem, options),
+      RestHandlers.layer(api, "sellers", Seller, options)
     );
     const app = HttpApiBuilder.layer(api).pipe(
       Layer.provide(groups.pipe(Layer.provide(Middleware.layer))),
@@ -376,7 +370,7 @@ const makeWorld = (
           Effect.map(decodeDocument(json), (body) => ({ status, body }))
         )
       );
-    return { rest, getDocument, memory, calls: () => calls };
+    return { rest, options, getDocument, memory, calls: () => calls };
   });
 
 const ids = (resources: ReadonlyArray<{ readonly id: string }>) =>
@@ -794,6 +788,39 @@ describe("RestHandlers over the read path", () => {
           expect(calls()).toBe(before);
         })
       )
+  );
+
+  it.effect("composes the node service with ResourceService.authorize over every read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { options } = yield* makeWorld();
+        const authorized = ResourceService.authorize(
+          Product,
+          RestHandlers.service(Product, options),
+          {
+            read: {
+              visible: (value) =>
+                Effect.succeed(value.id === "p-2" ? Option.none() : Option.some(value)),
+              hidden: (_id) => new NotFound(),
+            },
+          }
+        );
+        const list = authorized.list;
+        const findMany = authorized.findMany;
+        assert(list !== undefined && findMany !== undefined);
+        const request = HttpServerRequest.fromWeb(new Request("http://shop.test/api/products"));
+        const inRequest = Effect.provideService(HttpServerRequest.HttpServerRequest, request);
+        const page = yield* list({}).pipe(inRequest);
+        expect(page.items.map((value) => value.id)).toEqual(["p-1", "p-3"]);
+        expect(page.total).toBe(3);
+        const loaded = yield* findMany(["p-1", "p-2"]).pipe(inRequest);
+        expect(loaded.map((value) => value.id)).toEqual(["p-1"]);
+        const hidden = yield* Effect.flip(
+          authorized.find(Product.Id.make("p-2"), {}).pipe(inRequest)
+        );
+        expect(hidden).toBeInstanceOf(NotFound);
+      })
+    )
   );
 
   it.effect("refuses a resource the node graph cannot serve when the handler is built", () =>

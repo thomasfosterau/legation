@@ -92,15 +92,15 @@ export const Variant = Resource.make("variants", {
     stock: attribute(Schema.Number),
   },
   relationships: {
-    product: Relationship.one(() => ProductRef, { filter: ["eq", "in"] }),
+    product: Relationship.one(() => ProductRef, { filter: ["eq", "in"], writable: true }),
   },
 });
 
 export const Product = Resource.make("products", {
   attributes: productAttributes,
   relationships: {
-    category: Relationship.one(() => Category, { filter: ["eq", "in"] }),
-    seller: Relationship.one(() => Seller),
+    category: Relationship.one(() => Category, { filter: ["eq", "in"], writable: true }),
+    seller: Relationship.one(() => Seller, { writable: true }),
     variants: Relationship.many(() => Variant),
   },
 });
@@ -116,7 +116,7 @@ export const Review = Resource.make("reviews", {
     createdAt: Resource.attribute(Schema.String, { resource: "optional", sort: true }),
   },
   relationships: {
-    product: Relationship.one(() => ProductRef, { filter: ["eq", "in"] }),
+    product: Relationship.one(() => ProductRef, { filter: ["eq", "in"], writable: true }),
   },
 });
 
@@ -126,7 +126,7 @@ export const CartItem = Resource.make("cartItems", {
     qty: attribute(Schema.Number),
   },
   relationships: {
-    variant: Relationship.one(() => Variant),
+    variant: Relationship.one(() => Variant, { writable: true }),
   },
 });
 
@@ -146,8 +146,8 @@ export const OrderItem = Resource.make("orderItems", {
     priceCents: attribute(Schema.Number),
   },
   relationships: {
-    order: Relationship.one(() => Order),
-    variant: Relationship.one(() => Variant),
+    order: Relationship.one(() => Order, { writable: true }),
+    variant: Relationship.one(() => Variant, { writable: true }),
   },
 });
 
