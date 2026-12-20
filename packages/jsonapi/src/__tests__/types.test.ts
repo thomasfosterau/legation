@@ -118,7 +118,7 @@ describe("JSON:API document validation", () => {
           Effect.map(Effect.flip(decodeDocument(document)), (failure) => {
             expect(failure._tag).toBe("ParseError");
           }),
-        { discard: true }
+        { concurrency: 1, discard: true }
       );
       expect(yield* decodeDocument({ data: null })).toEqual({ data: null });
       expect(yield* decodeDocument({ errors: [error] })).toEqual({ errors: [error] });

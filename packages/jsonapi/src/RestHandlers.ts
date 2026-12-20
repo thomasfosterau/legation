@@ -211,6 +211,14 @@ export type DataDocumentOf<R extends Resource.Any> = Document.DataDocument<
   Resource.DefaultIncluded<R["relationships"]>
 >["Type"];
 
+const isDocument = <R extends Resource.Any>(
+  value: DocumentWriter.DataDocument | DataDocumentOf<R>
+): value is DataDocumentOf<R> =>
+  P.hasProperty(value, "data") &&
+  value.data !== null &&
+  P.hasProperty(value.data, "type") &&
+  P.hasProperty(value.data, "id");
+
 /** Options of a derived `get`: the endpoint's own 404. */
 export interface GetOptions<E> {
   /** The error to fail with when no row matches — the `ApiError` class the endpoint declares. */
@@ -418,6 +426,10 @@ type ReadHandlers<Group extends HttpApiGroup.Constraint> = {
 
 type ReadHandlerMap = Readonly<Record<string, object | undefined>>;
 
+const isReadHandlers = <Group extends HttpApiGroup.Constraint>(
+  value: ReadHandlerMap | ReadHandlers<Group>
+): value is ReadHandlers<Group> => Arr.every(R.values(value), P.isFunction);
+
 interface ErasedPage extends ResourceService.Page<DocumentWriter.ResourceValue> {
   readonly served: DocumentWriter.Input;
 }
@@ -447,6 +459,40 @@ interface ErasedService<E> {
     query: ResourceService.ReadQuery
   ) => Effect.Effect<ErasedFound, ServiceError<E>, HttpServerRequest>;
 }
+
+type LayerFactory<
+  ApiId extends string,
+  Groups extends HttpApiGroup.Constraint,
+  Id extends HttpApiGroup.Identifier<Groups>,
+  E,
+  Targets extends Handlers.IncludeTargets,
+  NE,
+  Return,
+  Handler,
+> = (
+  api: HttpApi.HttpApi<ApiId, Groups>,
+  group: Id,
+  resource: ResourceService.Definition,
+  service: ErasedService<E>,
+  options: Omit<UpstreamOptions<Groups, Id, Targets, NE, Return>, "handlers"> & {
+    readonly handlers: Handler;
+  }
+) => LayerResult<ApiId, Groups, Id, Targets, Return>;
+
+const isLayerFactory = <
+  Value,
+  ApiId extends string,
+  Groups extends HttpApiGroup.Constraint,
+  Id extends HttpApiGroup.Identifier<Groups>,
+  E,
+  Targets extends Handlers.IncludeTargets,
+  NE,
+  Return,
+  Handler,
+>(
+  value: Value | LayerFactory<ApiId, Groups, Id, E, Targets, NE, Return, Handler>
+): value is Value & LayerFactory<ApiId, Groups, Id, E, Targets, NE, Return, Handler> =>
+  P.isFunction(value);
 
 // ─── The shared read path ────────────────────────────────────────────────────
 
@@ -650,18 +696,13 @@ const makeRuntime = (options: Options) => {
 
   const get = <R extends Resource.Any, E>(resource: R, { notFound }: GetOptions<E>) => {
     const bound = service(resource, notFound);
-    const isDocument = (value: object): value is DataDocumentOf<R> =>
-      P.hasProperty(value, "data") &&
-      value.data !== null &&
-      P.hasProperty(value.data, "type") &&
-      P.hasProperty(value.data, "id");
     return ({ params, request }: GetInput) =>
       respondToFailures<DataDocumentOf<R>, E>(
         bound.findDocument(params.id, {}).pipe(
           Effect.provideService(CurrentRequest, request),
           Effect.flatMap(({ input: writerInput }) => {
             const document = DocumentWriter.data(writerInput);
-            return Effect.filterOrElse(Effect.succeed<object>(document), isDocument, () =>
+            return Effect.filterOrElse(Effect.succeed(document), isDocument<R>, () =>
               Effect.die(
                 new MissingNotFound({
                   message: `RestHandlers: no primary resource for "${resource.type}" id "${params.id}"`,
@@ -684,7 +725,7 @@ export const service = <R extends ResourceService.Definition, E>(
   const runtime = makeRuntime(options);
   const erased = runtime.service(resource, options.notFound);
   const decode = (value: DocumentWriter.ResourceValue) =>
-    Schema.decodeUnknownEffect(resource)(value).pipe(Effect.orDie);
+    Schema.decodeEffect(resource)(value).pipe(Effect.orDie);
   const decodeAll = (values: ReadonlyArray<DocumentWriter.ResourceValue>) =>
     Effect.forEach(values, decode, { concurrency: "unbounded" });
   return {
@@ -756,15 +797,11 @@ export const layer = <
     },
   });
 
-  const isReadHandlers = (
-    value: ReadHandlerMap
-  ): value is ReadHandlers<HttpApiGroup.WithIdentifier<Groups, Id>> =>
-    Arr.every(R.values(value), (entry) => typeof entry === "function");
   const handlers = (
     builder: HttpApiBuilder.Handlers.FromGroup<HttpApiGroup.WithIdentifier<Groups, Id>>
   ) => {
     const addReads = () => {
-      if (!isReadHandlers(readHandlers)) {
+      if (!isReadHandlers<HttpApiGroup.WithIdentifier<Groups, Id>>(readHandlers)) {
         throw new MissingNotFound({ message: "RestHandlers: a reflected read is not a handler" });
       }
       // SAFETY: the function-shape guard and reflection fix the keys; endpoint encoders check documents.
@@ -776,18 +813,11 @@ export const layer = <
       : addReads();
   };
   const layerFactory: object = ResourceService.layer;
-  const isLayerFactory = (
-    value: object
-  ): value is (
-    api: HttpApi.HttpApi<ApiId, Groups>,
-    group: Id,
-    resource: ResourceService.Definition,
-    service: ErasedService<E>,
-    options: Omit<UpstreamOptions<Groups, Id, Targets, NE, Return>, "handlers"> & {
-      readonly handlers: typeof handlers;
-    }
-  ) => LayerResult<ApiId, Groups, Id, Targets, Return> => typeof value === "function";
-  if (!isLayerFactory(layerFactory)) {
+  if (
+    !isLayerFactory<object, ApiId, Groups, Id, E, Targets, NE, Return, typeof handlers>(
+      layerFactory
+    )
+  ) {
     throw new MissingNotFound({ message: "RestHandlers: ResourceService.layer is unavailable" });
   }
   return layerFactory(api, group, resource, bound, {

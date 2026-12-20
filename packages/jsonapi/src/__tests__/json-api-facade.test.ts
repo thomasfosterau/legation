@@ -675,7 +675,7 @@ describe("JsonApiFacade", () => {
                 const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
                 expect(facadeResponse?.status, url).toBe(status);
               }),
-            { discard: true }
+            { concurrency: 1, discard: true }
           );
         })
       )
