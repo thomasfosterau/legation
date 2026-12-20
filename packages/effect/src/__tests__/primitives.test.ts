@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Cvr from "../Cvr.js";
 import * as Hash from "../Hash.js";
@@ -8,6 +10,7 @@ import * as Protocol from "../Protocol.js";
 import * as Subset from "../Subset.js";
 import * as Json from "../internal/Json.js";
 import { RowId } from "../Protocol.js";
+import { defined } from "./defined.js";
 
 describe("Predicate", () => {
   const row = { id: "1", status: "open", priority: 3 };
@@ -90,6 +93,52 @@ describe("Subset.apply", () => {
       "c",
     ]);
   });
+
+  it("seeks past a keyset after its cursor row was deleted or released", () => {
+    const orderBy = [{ field: "rank", direction: "asc" as const }];
+    const after = { id: "a", values: [2] };
+    const subset = Subset.make({ collection: "items", orderBy, after, limit: 1 });
+    expect(Subset.afterOf(defined(rows[0]), orderBy)).toEqual(Option.some(after));
+    expect(Subset.apply(rows, subset).map((row) => row.id)).toEqual(["c"]);
+    expect(Subset.apply([defined(rows[1]), defined(rows[2])], subset).map((row) => row.id)).toEqual(
+      ["c"]
+    );
+    expect(Subset.seekCounted(rows, subset)).toEqual({ rows: [defined(rows[2])], total: 3 });
+  });
+
+  it("fails closed on an inconsistent keyset instead of using its bare id", () => {
+    const subset = Subset.make({
+      collection: "items",
+      orderBy: [{ field: "rank", direction: "asc" }],
+      after: { id: "a", values: [2] },
+      limit: 1,
+    });
+    expect(Subset.apply(rows, { ...subset, cursor: "b" })).toEqual([]);
+    expect(Subset.apply(rows, { ...subset, after: { id: "a", values: [] } })).toEqual([]);
+  });
+
+  it("round-trips keyset tokens and leaves legacy ids unchanged", () => {
+    const after = { id: "b", values: [1, null, true] };
+    const token = Subset.encodeAfter(after);
+    expect(Subset.decodeAfter(token)).toEqual(Result.succeed(after));
+    expect(Subset.decodeAfter("b")).toEqual(Result.succeed("b"));
+    expect(Result.isFailure(Subset.decodeAfter("~legation:after:v1:not-json"))).toBe(true);
+  });
+
+  it.effect("decodes a persisted legacy cursor without a keyset", () =>
+    Effect.gen(function* () {
+      const decoded = yield* Schema.decodeEffect(Subset.Subset)({
+        collection: "items",
+        where: { _tag: "True" },
+        orderBy: [],
+        cursor: "b",
+        limit: 2,
+      });
+      expect(decoded.cursor).toBe("b");
+      expect(decoded.after).toBeUndefined();
+      expect(Subset.apply(rows, decoded).map((row) => row.id)).toEqual(["c"]);
+    })
+  );
 });
 
 describe("Cvr.diff", () => {

@@ -6,8 +6,10 @@
  * form working.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -64,6 +66,34 @@ describe("Query.plan", () => {
     expect(compiled.root.orderBy).toEqual([{ field: "name", direction: "desc" }]);
     expect(compiled.root.limit).toBe(4);
     expect(compiled.root.cursor).toBe("cursor-1");
+  });
+
+  it("compiles keyed cursors from values or opaque tokens and rejects malformed keys", () => {
+    const read = { collection: "products", order: ["name", "-categoryId"] } as const;
+    const after = { id: "p-1", values: ["Desk", "c-1"] };
+    expect(
+      Query.afterOf(read, {
+        id: RowId.make("p-1"),
+        value: { name: "Desk", categoryId: "c-1" },
+      })
+    ).toEqual(Option.some(after));
+    Arr.forEach([after, Subset.encodeAfter(after)], (cursor) => {
+      const compiled = Query.plan(nodes, { ...read, after: cursor });
+      expect(compiled.root.cursor).toBe("p-1");
+      expect(compiled.root.after).toEqual(after);
+    });
+    expect(() => Query.plan(nodes, { ...read, after: { id: "p-1", values: ["Desk"] } })).toThrow(
+      /one value per order term/
+    );
+    expect(() => Query.plan(nodes, { ...read, after: "~legation:after:v1:not-json" })).toThrow(
+      /Invalid after cursor/
+    );
+    expect(() =>
+      Query.plan(nodes, {
+        ...read,
+        after: { id: "p-1", values: ["Desk", Number.NaN] },
+      })
+    ).toThrow(/Invalid after cursor/);
   });
 
   it("resolves includes through the node graph, edge order included", () => {

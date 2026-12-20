@@ -55,6 +55,15 @@ describe("OrderedTree", () => {
     expect(OrderedTree.rankOf(tree, 25, numberCompare)).toBe(-1);
   });
 
+  it("upperBound finds the first rank strictly after a key, present or absent", () => {
+    const tree = OrderedTree.fromSorted([10, 20, 20, 30, 40]);
+    expect(OrderedTree.upperBound(tree, 5, numberCompare)).toBe(0);
+    expect(OrderedTree.upperBound(tree, 20, numberCompare)).toBe(3);
+    expect(OrderedTree.upperBound(tree, 25, numberCompare)).toBe(3);
+    expect(OrderedTree.upperBound(tree, 40, numberCompare)).toBe(5);
+    expect(OrderedTree.upperBound(tree, 50, numberCompare)).toBe(5);
+  });
+
   it("at returns the value at a 0-based rank, or undefined out of bounds", () => {
     const tree = OrderedTree.fromSorted([10, 20, 30]);
     expect(OrderedTree.at(tree, 0)).toBe(10);

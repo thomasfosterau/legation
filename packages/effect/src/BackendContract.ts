@@ -819,6 +819,36 @@ const rule6ReferenceSemantics: Rule = Effect.fn("legation/BackendContract.rule6R
         `cursor page: expected ${Json.show(expected)}, got ${Json.show(evaluated)}`
     );
 
+    const keyed = Subset.make({
+      collection: h.evalRows,
+      where: Predicate.eq("tag", "keep"),
+      orderBy: [{ field: "rank", direction: "desc" }],
+      limit: 2,
+      after: { id: "e2", values: [40] },
+    });
+    yield* expectEvaluation(
+      h,
+      rule,
+      reference,
+      keyed,
+      (expected, evaluated) =>
+        `keyset page: expected ${Json.show(expected)}, got ${Json.show(evaluated)}`
+    );
+
+    const stale: Subset.Subset = {
+      ...keyed,
+      cursor: "deleted",
+      after: { id: "deleted", values: [40] },
+    };
+    yield* expectEvaluation(
+      h,
+      rule,
+      reference,
+      stale,
+      (expected, evaluated) =>
+        `keyset page without its cursor row: expected ${Json.show(expected)}, got ${Json.show(evaluated)}`
+    );
+
     yield* generatedCorpus(h, rule, reference, h.start + 4 + evalSeed.length);
   }
 );
@@ -1234,6 +1264,13 @@ const batchSubsets = (h: Harness): Effect.Effect<ReadonlyArray<Subset.Subset>> =
       Subset.make({ collection: h.rows }),
       Subset.make({ collection: h.evalRows, where: keep, orderBy: byRank, limit: 2 }),
       Subset.make({ collection: h.evalRows, where: keep, orderBy: byRank, limit: 2, cursor: "e5" }),
+      Subset.make({
+        collection: h.evalRows,
+        where: keep,
+        orderBy: byRank,
+        limit: 2,
+        after: { id: "e2", values: [40] },
+      }),
       ...corpusSubsets(h, corpus),
     ];
   });

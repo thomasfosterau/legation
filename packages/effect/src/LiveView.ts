@@ -39,8 +39,8 @@
  */
 
 import { identity } from "effect/Function";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import * as Defined from "./Defined.js";
 import type { RowId } from "./Collection.js";
 import type * as Index from "./CollectionIndex.js";
 import * as FractionalIndex from "./FractionalIndex.js";
@@ -100,7 +100,11 @@ const windowSlice = <A>(
   subset: Subset.Subset
 ): ReadonlyArray<ValueRow<A>> => {
   let from = 0;
-  if (subset.cursor !== undefined) {
+  if (subset.after !== undefined) {
+    const after = Subset.afterKey(subset);
+    if (Option.isNone(after)) return [];
+    from = OrderedTree.upperBound(order, after.value, Subset.comparatorAfter(subset.orderBy));
+  } else if (subset.cursor !== undefined) {
     const cursorRow = findById(byId, Ids.rowId(subset.cursor));
     if (cursorRow !== undefined) {
       const rank = OrderedTree.rankOf(order, cursorRow, compareOf(subset));
@@ -243,17 +247,9 @@ export const result = <A>(view: LiveView<A>): ReadonlyArray<PositionedRow<A>> =>
  * Same-reference-on-no-op: returns `view` unchanged if neither `limit` nor
  * `cursor` moved.
  */
-export const retarget = <A>(
-  view: LiveView<A>,
-  window: { readonly limit?: number; readonly cursor?: string }
-): LiveView<A> => {
-  const limit = window.limit !== undefined ? window.limit : view.subset.limit;
-  const cursor = window.cursor !== undefined ? window.cursor : view.subset.cursor;
-  if (limit === view.subset.limit && cursor === view.subset.cursor) return view;
-  const subset: Subset.Subset = {
-    ...view.subset,
-    ...Defined.fields({ limit, cursor }),
-  };
+export const retarget = <A>(view: LiveView<A>, window: Subset.WindowRetarget): LiveView<A> => {
+  const subset = Subset.retarget(view.subset, window);
+  if (Subset.sameWindow(subset, view.subset)) return view;
   const positions = positionsFor(windowSlice(view.order, view.byId, subset), view.positions);
   return { ...view, subset, positions };
 };

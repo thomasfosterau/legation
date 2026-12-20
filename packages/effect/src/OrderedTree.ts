@@ -202,6 +202,21 @@ export const rankOf = <T>(tree: Tree<T>, value: T, compare: (a: T, b: T) => numb
   return -1;
 };
 
+export const upperBound = <T, K>(
+  tree: Tree<T>,
+  key: K,
+  compare: (key: K, value: T) => number
+): number => {
+  const visit = (cursor: Tree<T>, rank: number): number => {
+    if (cursor === undefined) return rank;
+    const ordered = compare(key, cursor.value);
+    return ordered < 0
+      ? visit(cursor.left, rank)
+      : visit(cursor.right, rank + sizeOf(cursor.left) + 1);
+  };
+  return visit(tree, 0);
+};
+
 /** The value at 0-based rank `index`, or `undefined` if out of bounds. O(log n). */
 export const at = <T>(tree: Tree<T>, index: number): T | undefined => {
   let cursor = tree;

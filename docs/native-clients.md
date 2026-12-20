@@ -20,7 +20,7 @@ The browser client's engine reduced to its correctness path:
 5. **A sync loop**: push the whole journal (the server skips ids it has applied, so a resend is safe), then pull with the cookie and the subscriptions; apply the patch to the replica; drop the journal entries at or below `lastMutationIds[clientId]`; store the new cookie. Run it after a write, on a poke, on a timer and with backoff after a failure. **Pull alone is correct**; pokes only make it sooner.
 6. **Local query evaluation**: subsets are evaluated over the view with the engine's predicate semantics and order, so a filtered list agrees with what the server would send.
 
-Not needed for a first port: the mirror protocol (tabs sharing a host), the JSON:API façade, named subscriptions, `read`, undo, aggregates, edges and `include`, cursors.
+Not needed for a first port: the mirror protocol (tabs sharing a host), the JSON:API façade, named subscriptions, `read`, undo, aggregates, edges and `include`, keyed `after` cursors.
 
 ## Ids
 
@@ -130,10 +130,11 @@ The body's `error` field is the message (the room sends the fixed message per `r
 Evaluating locally has to match `Predicate.evaluate` and `Subset.comparator`:
 
 - **Three-valued**: a `Compare` on an absent or `null` field, against a `null` literal, or across types (`"1"` vs `1`) is unknown; `And` / `Or` / `Not` follow Kleene; a row matches only when the result is true. `In []` is false and `NotIn []` true, even for a null field. `IsNull` is never unknown.
-- **Order**: numbers numerically, text by Unicode **code point** (not UTF-16 unit, not locale), `false < true`; null and absent last ascending and first descending; ties broken by row id, by code point. Then `cursor` (rows after that id), then `limit`.
+- **Order**: numbers numerically, text by Unicode **code point** (not UTF-16 unit, not locale), `false < true`; null and absent last ascending and first descending; ties broken by row id, by code point. Then legacy `cursor` (rows after that id), then `limit`. The optional keyed `after` field is not implemented in these prototypes: they must keep sending legacy `cursor` only, and must not send `after` until their local evaluation implements the same key comparison. A server that understands `after` still honours `cursor`.
 
 ## Gaps in the prototypes
 
 - No auth headers in the example, no edges or `include`.
+- Native windows are legacy-cursor-only; keyed `after` pagination is not ported.
 - Storage is one JSON file per client; a real port wants SQLite with the journal and rows apart.
 - The engine recomputes the whole view on each change; the browser engine maintains views incrementally (`LiveView`).

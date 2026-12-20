@@ -339,10 +339,11 @@ without a database never loads it. It needs only `effect`; the driver is yours.
 Reads push the predicate to the database via `WHERE`. A windowed subset (one
 with a `limit`) whose order fields and id column all have a declared kind
 other than `instant` (the id `text`) is ordered, limited and counted in the
-statement, after its cursor by a keyset predicate; any other subset reads
-every matching row and is windowed locally with `Subset.apply`. Declare the
-kinds (`SqlBackend.fromCollection` derives them from the filterable set) so a
-page never loads a whole table.
+statement. A keyed `after` window seeks directly by its stored sort values; a
+legacy `cursor` window reads its cursor row first and then uses a keyset
+predicate. Any other subset reads every matching row and is windowed locally
+with `Subset.apply`. Declare the kinds (`SqlBackend.fromCollection` derives
+them from the filterable set) so a page never loads a whole table.
 
 **Only a mapping's `columns` leave the server.** `SqlBackend.fromCollection`
 derives them from the collection's row schema, and `getRows` selects and

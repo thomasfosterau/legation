@@ -363,23 +363,27 @@ const orderedInSql: Readonly<Record<Predicate.LiteralKind, boolean>> = {
   instant: false,
 };
 
-/** A decoded row's column as a literal of its declared kind: `None` for a value of another type. */
-const literalAt = (
-  kind: Predicate.LiteralKind,
-  row: SqlRow,
-  field: string
-): Option.Option<Predicate.Literal> => {
+const literalValue = (row: SqlRow, field: string): Option.Option<Predicate.Literal> => {
   const value = row[field];
   if (Predicate.isNullish(value)) return Option.some(null);
+  return P.isString(value) || P.isNumber(value) || P.isBoolean(value)
+    ? Option.some(value)
+    : Option.none();
+};
+
+/** A value as a literal of its declared kind: `None` for a value of another type. */
+const literalOfKind = (
+  kind: Predicate.LiteralKind,
+  value: Predicate.Literal
+): Option.Option<Predicate.Literal> => {
+  if (value === null) return Option.some(null);
   const typed = Match.value(kind).pipe(
     Match.when("boolean", () => P.isBoolean(value)),
     Match.whenOr("integer", "double", () => P.isNumber(value)),
     Match.whenOr("text", "instant", () => P.isString(value)),
     Match.exhaustive
   );
-  return typed && (P.isString(value) || P.isNumber(value) || P.isBoolean(value))
-    ? Option.some(value)
-    : Option.none();
+  return typed ? Option.some(value) : Option.none();
 };
 
 /** One order term of a keyset, with the cursor row's value. */
@@ -406,17 +410,19 @@ const keysetAfterTerm = (term: KeysetTerm): Predicate.Predicate => {
  * `Subset.comparator`'s NULLs (last ascending, first descending). `None` when
  * an order value is not a literal of its column's declared kind.
  */
-const keysetAfter = (
+const keysetAfterValues = (
   kinds: Sql.Kinds,
   window: Sql.Window,
-  row: SqlRow
+  values: ReadonlyArray<Predicate.Literal>
 ): Option.Option<Predicate.Predicate> => {
   const terms = Option.all(
-    [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term) =>
-      Option.map(literalAt(kinds[term.field] ?? "instant", row, term.field), (value) => ({
-        ...term,
-        value,
-      }))
+    [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term, index) =>
+      Option.flatMap(Option.fromUndefinedOr(values[index]), (value) =>
+        Option.map(literalOfKind(kinds[term.field] ?? "instant", value), (literal) => ({
+          ...term,
+          value: literal,
+        }))
+      )
     )
   );
   return Option.map(terms, (list) =>
@@ -427,6 +433,26 @@ const keysetAfter = (
     )
   );
 };
+
+const keysetAfter = (
+  kinds: Sql.Kinds,
+  window: Sql.Window,
+  row: SqlRow
+): Option.Option<Predicate.Predicate> => {
+  const values = Option.all(
+    [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term) =>
+      literalValue(row, term.field)
+    )
+  );
+  return Option.flatMap(values, (literals) => keysetAfterValues(kinds, window, literals));
+};
+
+const keysetAfterKey = (
+  kinds: Sql.Kinds,
+  window: Sql.Window,
+  after: Subset.After
+): Option.Option<Predicate.Predicate> =>
+  keysetAfterValues(kinds, window, [...after.values, after.id]);
 
 /**
  * What `getRows` selects for a mapping: its `columns` with the id, version
@@ -1007,7 +1033,12 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     total: number
   ): Backend.CountedEntries => {
     const values = liveRowsOf(subset.collection, rows);
-    const windowed = Subset.apply(values, { ...subset, where, cursor: undefined });
+    const windowed = Subset.apply(values, {
+      ...subset,
+      where,
+      cursor: undefined,
+      after: undefined,
+    });
     return { entries: entriesOf(subset.collection, windowed), total };
   };
 
@@ -1086,9 +1117,32 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       params: counted.params,
     };
     const concurrency = transactional ? 1 : 2;
+    const pageAndCount = (page: ReturnType<typeof liveWhere>) =>
+      Effect.gen(function* () {
+        const [rows, [count]] = yield* Effect.all(
+          [
+            executor.query({
+              text: `SELECT ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}`,
+              params: page.params,
+            }),
+            executor.query(countStatement),
+          ],
+          { concurrency }
+        );
+        return windowedOf(subset, where.memory, rows, Number(count?.["count"] ?? 0));
+      });
+    const evaluateKeyed = () =>
+      Effect.gen(function* () {
+        const key = Subset.afterKey(subset);
+        if (Option.isNone(key)) return Option.none();
+        const after = keysetAfterKey(mapping.kinds ?? {}, window, key.value);
+        if (Option.isNone(after)) return Option.none();
+        const page = liveWhere(mapping, Predicate.and(where.sql, after.value));
+        return Option.some(yield* pageAndCount(page));
+      });
 
     // No cursor: the total folds into the page statement.
-    if (subset.cursor === undefined) {
+    if (subset.cursor === undefined && subset.after === undefined) {
       const page = liveWhere(mapping, where.sql);
       if (window.limit >= 1) {
         const rows = yield* executor.query({
@@ -1104,22 +1158,15 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       }
       // A limit < 1 returns no row to carry the total, so the count stays a
       // separate statement, run alongside the page when it can be.
-      const [rows, [count]] = yield* Effect.all(
-        [
-          executor.query({
-            text: `SELECT ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}`,
-            params: page.params,
-          }),
-          executor.query(countStatement),
-        ],
-        { concurrency }
-      );
-      return Option.some(windowedOf(subset, where.memory, rows, Number(count?.["count"] ?? 0)));
+      return Option.some(yield* pageAndCount(page));
     }
+
+    if (subset.after !== undefined) return yield* evaluateKeyed();
 
     // With a cursor: read the cursor row first, then the page and the count.
     // `None` when the cursor names no live matching row: its window is empty,
     // as `Subset.seekWindow`'s is.
+    if (subset.cursor === undefined) return Option.none();
     const at = liveWhere(mapping, Predicate.and(where.sql, Predicate.eq(window.id, subset.cursor)));
     const [cursorRow] = yield* executor.query({
       text: `SELECT ${selected} FROM ${relation} WHERE ${at.text}`,
@@ -1132,17 +1179,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const after = keysetAfter(mapping.kinds ?? {}, window, decodeRow(subset.collection, cursorRow));
     if (Option.isNone(after)) return Option.none();
     const page = liveWhere(mapping, Predicate.and(where.sql, after.value));
-    const [rows, [count]] = yield* Effect.all(
-      [
-        executor.query({
-          text: `SELECT ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}`,
-          params: page.params,
-        }),
-        executor.query(countStatement),
-      ],
-      { concurrency }
-    );
-    return Option.some(windowedOf(subset, where.memory, rows, Number(count?.["count"] ?? 0)));
+    return Option.some(yield* pageAndCount(page));
   });
 
   // A subset's answer once its `Exists` nodes are resolved: its window pushed
@@ -1265,7 +1302,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // in the `UNION ALL`: a cursor needs the cursor row read first, and a zero
   // limit returns no row to carry the total on.
   const isSolo = (arm: ManyArm): boolean =>
-    Option.isSome(arm.window) && (arm.subset.cursor !== undefined || arm.window.value.limit < 1);
+    Option.isSome(arm.window) &&
+    (arm.subset.cursor !== undefined ||
+      arm.subset.after !== undefined ||
+      arm.window.value.limit < 1);
 
   // What an arm selects after its subset index: its row as JSON, or its own
   // columns by position (`c0`, `c1`, …) padded with NULL to `width`.

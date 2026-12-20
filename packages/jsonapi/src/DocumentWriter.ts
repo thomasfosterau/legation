@@ -64,7 +64,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Result from "effect/Result";
-import { type Node, Predicate, type Query } from "@thomasfosterau/legation";
+import { type Node, Predicate, Query } from "@thomasfosterau/legation";
 import type { Related } from "@thomasfosterau/legation/internal";
 import type * as JsonApiWire from "./internal/JsonApiWire.js";
 import * as JsonApiQuery from "./JsonApiQuery.js";
@@ -396,8 +396,8 @@ const nextLink = (input: Input, page: ReadonlyArray<Related.RelatedRow>): Option
   if (first === undefined || page.length < first) return Option.none();
   if (offset !== undefined)
     return Option.some(linkOf(input, { ...input.read, offset: offset + first }));
-  return Option.map(Option.fromUndefinedOr(page.at(-1)), (last) =>
-    linkOf(input, { ...input.read, after: last.id })
+  return Option.flatMap(Option.fromUndefinedOr(page.at(-1)), (last) =>
+    Option.map(Query.afterOf(input.read, last), (after) => linkOf(input, { ...input.read, after }))
   );
 };
 

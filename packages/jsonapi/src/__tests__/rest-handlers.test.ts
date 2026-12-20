@@ -11,7 +11,7 @@
  * for a paginated node edge under either declaration, and never for a
  * collection the resource does not declare.
  */
-import { Defined, Protocol } from "@thomasfosterau/legation/internal";
+import { Defined, Protocol, Subset } from "@thomasfosterau/legation/internal";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -218,6 +218,9 @@ const api = HttpApi.make("shop")
 const Seed = Schema.Struct({ collection: Schema.String, id: Schema.String, value: Schema.Unknown });
 type Seed = typeof Seed.Type;
 const decodeSeed = Schema.decodeUnknownSync(Seed);
+const decodeSeedDelete = Schema.decodeUnknownSync(
+  Schema.Struct({ collection: Schema.String, id: Schema.String })
+);
 
 const seeds: ReadonlyArray<Seed> = [
   { collection: "categories", id: "c-audio", value: { id: "c-audio", name: "Audio" } },
@@ -292,6 +295,10 @@ const makeWorld = (
       "seed/put": (args, writer) => {
         const seed = decodeSeed(args);
         return writer.put(seed.collection, Protocol.RowId.make(seed.id), seed.value);
+      },
+      "seed/del": (args, writer) => {
+        const seed = decodeSeedDelete(args);
+        return writer.del(seed.collection, Protocol.RowId.make(seed.id));
       },
     });
     yield* memory.applyMutations(
@@ -369,7 +376,7 @@ const makeWorld = (
           Effect.map(decodeDocument(json), (body) => ({ status, body }))
         )
       );
-    return { rest, getDocument, calls: () => calls };
+    return { rest, getDocument, memory, calls: () => calls };
   });
 
 const ids = (resources: ReadonlyArray<{ readonly id: string }>) =>
@@ -398,6 +405,7 @@ const firstError = (document: JsonApiDocument) => defined(document.errors?.[0]);
 
 /** The document's `links.next`, as a URL. */
 const nextLink = (document: JsonApiDocument): string => decodeLink(document.links?.["next"]);
+const encodedAfter = (after: Subset.After): string => encodeURIComponent(Subset.encodeAfter(after));
 
 /** A resource's relationship by name. */
 const relationship = (resource: ResourceObject, name: string) =>
@@ -581,21 +589,68 @@ describe("RestHandlers over the read path", () => {
   );
 
   it.effect(
-    "pages by cursor: links.next carries page[after] at the last id, a short page has none",
+    "pages by keyset cursor: links.next carries the last row's key, a short page has none",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const { getDocument } = yield* makeWorld();
           const first = yield* getDocument("/api/products?sort=name&page[limit]=2");
           expect(ids(many(first.body))).toEqual(["p-3", "p-1"]);
-          expect(nextLink(first.body)).toBe(
+          const next = `/api/products?sort=name&page[limit]=2&page[after]=${encodedAfter({ id: "p-1", values: ["Desk"] })}`;
+          expect(nextLink(first.body)).toBe(next);
+          const second = yield* getDocument(next);
+          expect(ids(many(second.body))).toEqual(["p-2"]);
+          expect(second.body.links).toEqual({ self: next });
+
+          const legacy = yield* getDocument(
             "/api/products?sort=name&page[limit]=2&page[after]=p-1"
           );
-          const second = yield* getDocument(nextLink(first.body));
-          expect(ids(many(second.body))).toEqual(["p-2"]);
-          expect(second.body.links).toEqual({
+          expect(ids(many(legacy.body))).toEqual(["p-2"]);
+          expect(legacy.body.links).toEqual({
             self: "/api/products?sort=name&page[limit]=2&page[after]=p-1",
           });
+        })
+      )
+  );
+
+  it.effect(
+    "a keyset next link survives deletion of its cursor row and malformed tokens are 400s",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { getDocument, memory } = yield* makeWorld();
+          const first = yield* getDocument("/api/products?sort=name&page[limit]=2");
+          const next = nextLink(first.body);
+          yield* memory.applyMutations({ clientGroupId: Protocol.ClientGroupId.make("seed") }, [
+            {
+              clientId: "seed",
+              mutationId: Protocol.MutationId.make(seeds.length + 1),
+              mutator: "seed/del",
+              args: { collection: "products", id: "p-1" },
+              createdAt: 0,
+            },
+          ]);
+          const second = yield* getDocument(next);
+          expect(second.status).toBe(200);
+          expect(ids(many(second.body))).toEqual(["p-2"]);
+
+          const legacy = yield* getDocument(
+            "/api/products?sort=name&page[limit]=2&page[after]=p-1"
+          );
+          expect(ids(many(legacy.body))).toEqual([]);
+
+          yield* Effect.forEach(
+            ["~legation:after:v1:not-json", Subset.encodeAfter({ id: "p-1", values: [] })],
+            (cursor) =>
+              Effect.map(
+                getDocument(`/api/products?sort=name&page[after]=${encodeURIComponent(cursor)}`),
+                (rejected) => {
+                  expect(rejected.status).toBe(400);
+                  expect(firstError(rejected.body).source).toEqual({ parameter: "page[after]" });
+                }
+              ),
+            { concurrency: 1, discard: true }
+          );
         })
       )
   );
@@ -635,7 +690,7 @@ describe("RestHandlers over the read path", () => {
         expect(ids(many(first.body))).toEqual(["p-3", "p-1"]);
         expect(first.body.links).toEqual({
           self: "/api/products?sort=name",
-          next: "/api/products?sort=name&page[limit]=2&page[after]=p-1",
+          next: `/api/products?sort=name&page[limit]=2&page[after]=${encodedAfter({ id: "p-1", values: ["Desk"] })}`,
         });
         expect(first.body.meta).toEqual({ total: 3 });
         const most = yield* getDocument("/api/products?sort=name&page[limit]=3");

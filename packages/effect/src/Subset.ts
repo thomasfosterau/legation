@@ -12,6 +12,10 @@
  */
 
 import * as Defined from "./Defined.js";
+import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { AnyCollection, RowId, RowOf } from "./Collection.js";
 import * as Index from "./CollectionIndex.js";
@@ -38,6 +42,24 @@ export const parseOrder = (tokens: ReadonlyArray<string> | undefined): ReadonlyA
       : { field: token, direction: "asc" as const }
   );
 
+export const After = Schema.Struct({
+  id: Schema.String,
+  values: Schema.Array(Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null])),
+});
+
+export type After = typeof After.Type;
+
+const AfterToken = Schema.fromJsonString(After);
+const AFTER_TOKEN_PREFIX = "~legation:after:v1:";
+
+export const encodeAfter = (after: After): string =>
+  AFTER_TOKEN_PREFIX + Schema.encodeSync(AfterToken)(after);
+
+export const decodeAfter = (value: string): Result.Result<string | After, Schema.SchemaError> =>
+  value.startsWith(AFTER_TOKEN_PREFIX)
+    ? Schema.decodeResult(AfterToken)(value.slice(AFTER_TOKEN_PREFIX.length))
+    : Result.succeed(value);
+
 /**
  * Wire codec for {@link Subset}. The schema is the source of truth: the
  * `Subset` type is derived from it (`typeof Subset.Type`) so the two
@@ -54,6 +76,7 @@ export const Subset = Schema.Struct({
   limit: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Opaque continuation: sync rows ordered after this cursor. */
   cursor: Schema.optional(Schema.String),
+  after: Schema.optional(After),
 });
 
 /**
@@ -70,12 +93,14 @@ export const make = (options: {
   readonly orderBy?: ReadonlyArray<OrderBy>;
   readonly limit?: number;
   readonly cursor?: string;
+  readonly after?: After;
 }): Subset => ({
   collection: options.collection,
   where: options.where ?? Predicate.always,
   orderBy: options.orderBy ?? [],
   limit: options.limit,
-  cursor: options.cursor,
+  cursor: options.cursor ?? options.after?.id,
+  after: options.after,
 });
 
 /** Stable identity for a subset (used as CVR / subscription map keys). */
@@ -134,6 +159,7 @@ export interface TypedSubsetOptions<A> {
   readonly orderBy?: ReadonlyArray<TypedOrderBy<A>>;
   readonly limit?: number;
   readonly cursor?: string;
+  readonly after?: After;
 }
 
 /** A subset builder bound to one collection's row type. */
@@ -185,6 +211,7 @@ export const forCollection = <C extends AnyCollection>(
         orderBy: options?.orderBy,
         limit: options?.limit,
         cursor: options?.cursor,
+        after: options?.after,
       }),
     });
   },
@@ -253,6 +280,75 @@ export const comparator =
     return Predicate.compareText(a.id, b.id);
   };
 
+const literalOf = (row: Row, term: OrderBy): Option.Option<Predicate.Literal> => {
+  const value = fieldOf(row.value, term.field);
+  if (Predicate.isNullish(value)) return Option.some(null);
+  return P.isString(value) || (P.isNumber(value) && Number.isFinite(value)) || P.isBoolean(value)
+    ? Option.some(value)
+    : Option.none();
+};
+
+export const afterOf = (row: Row, orderBy: ReadonlyArray<OrderBy>): Option.Option<After> =>
+  Option.map(Option.all(orderBy.map((term) => literalOf(row, term))), (values) => ({
+    id: row.id,
+    values,
+  }));
+
+export const afterKey = (subset: Subset): Option.Option<After> =>
+  subset.after !== undefined &&
+  subset.cursor === subset.after.id &&
+  subset.after.values.length === subset.orderBy.length
+    ? Option.some(subset.after)
+    : Option.none();
+
+export const sameAfter = (left: Option.Option<After>, right: Option.Option<After>): boolean =>
+  Option.match(left, {
+    onNone: () => Option.isNone(right),
+    onSome: (leftValue) =>
+      Option.match(right, {
+        onNone: () => false,
+        onSome: (rightValue) =>
+          leftValue.id === rightValue.id &&
+          leftValue.values.length === rightValue.values.length &&
+          leftValue.values.every((value, index) => value === rightValue.values[index]),
+      }),
+  });
+
+export const comparatorAfter =
+  (orderBy: ReadonlyArray<OrderBy>) =>
+  (after: After, row: Row): number => {
+    const decided = Arr.findFirst(orderBy, (term, index) => {
+      const ordered = compareValues(after.values[index], fieldOf(row.value, term.field));
+      return ordered === 0
+        ? Option.none()
+        : Option.some(term.direction === "asc" ? ordered : -ordered);
+    });
+    return Option.getOrElse(decided, () => Predicate.compareText(after.id, row.id));
+  };
+
+export interface WindowRetarget {
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly after?: After;
+}
+
+export const retarget = (subset: Subset, window: WindowRetarget): Subset => {
+  const after =
+    window.after !== undefined
+      ? window.after
+      : window.cursor !== undefined
+        ? undefined
+        : subset.after;
+  const cursor = window.after?.id ?? window.cursor ?? subset.cursor;
+  const limit = window.limit ?? subset.limit;
+  return { ...subset, limit, cursor, after };
+};
+
+export const sameWindow = (left: Subset, right: Subset): boolean =>
+  left.limit === right.limit &&
+  left.cursor === right.cursor &&
+  sameAfter(Option.fromUndefinedOr(left.after), Option.fromUndefinedOr(right.after));
+
 /** Filter rows by the subset's predicate and sort by its `orderBy` (no window). */
 export const sortFiltered = <R extends Row>(
   rows: ReadonlyArray<R>,
@@ -263,16 +359,24 @@ export const sortFiltered = <R extends Row>(
 };
 
 /**
- * Apply the subset's window to already-filtered, already-sorted rows: cursor
- * (rows strictly after the row whose id equals the cursor) then limit. A
- * cursor naming no row of `rows` is skipped, so the window starts at the
- * first row: rows a client or a remote backend holds for a cursor window are
- * the rows after the cursor, without the cursor row itself (`Coverage`). A
- * backend holding the whole relation uses {@link seekWindow} instead.
+ * Apply the subset's window to already-filtered, already-sorted rows: a keyed
+ * `after` seeks strictly past its stored sort values and id, while a legacy
+ * `cursor` seeks past the row with that id; then `limit` applies. A legacy
+ * cursor naming no row of `rows` is skipped, so the window starts at the first
+ * row: rows a client or a remote backend holds for a cursor window are the rows
+ * after the cursor, without the cursor row itself (`Coverage`). An inconsistent
+ * keyed cursor gives an empty window. A backend holding the whole relation uses
+ * {@link seekWindow} instead.
  */
 export const window = <R extends Row>(rows: ReadonlyArray<R>, subset: Subset): ReadonlyArray<R> => {
   let result = rows;
-  if (subset.cursor !== undefined) {
+  if (subset.after !== undefined) {
+    const after = afterKey(subset);
+    if (Option.isNone(after)) return [];
+    const compare = comparatorAfter(subset.orderBy);
+    const index = result.findIndex((row) => compare(after.value, row) < 0);
+    result = index >= 0 ? result.slice(index) : [];
+  } else if (subset.cursor !== undefined) {
     const index = result.findIndex((row) => row.id === subset.cursor);
     result = index >= 0 ? result.slice(index + 1) : result;
   }
@@ -282,15 +386,18 @@ export const window = <R extends Row>(rows: ReadonlyArray<R>, subset: Subset): R
 
 /**
  * {@link window} over **every** row the subset matches, as a backend holding
- * the whole relation reads them: a cursor naming none of them (deleted, no
- * longer matching, never existing) gives an empty window, since its position
- * is unknown and starting from the first row would repeat an earlier page.
+ * the whole relation reads them: a legacy cursor naming none of them (deleted,
+ * no longer matching, never existing) gives an empty window, since its position
+ * is unknown and starting from the first row would repeat an earlier page. A
+ * keyed cursor seeks by its stored key whether or not its row is present.
  */
 export const seekWindow = <R extends Row>(
   rows: ReadonlyArray<R>,
   subset: Subset
 ): ReadonlyArray<R> =>
-  subset.cursor !== undefined && !rows.some((row) => row.id === subset.cursor)
+  subset.after === undefined &&
+  subset.cursor !== undefined &&
+  !rows.some((row) => row.id === subset.cursor)
     ? []
     : window(rows, subset);
 
@@ -331,6 +438,7 @@ export const unwindowed = (subset: Subset): Subset => ({
   orderBy: subset.orderBy,
   limit: undefined,
   cursor: undefined,
+  after: undefined,
 });
 
 // ─── Indexed evaluation ─────────────────────────────────────────

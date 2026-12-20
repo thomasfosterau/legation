@@ -158,7 +158,7 @@ describe("ClientEngine.observeWindow", () => {
   );
 
   it.live(
-    "advancing the cursor slides the window forward, reusing the maintained order",
+    "advancing legacy and keyed cursors slides the window forward, reusing the maintained order",
     () =>
       Effect.gen(function* () {
         const handler = yield* makeServer();
@@ -196,6 +196,14 @@ describe("ClientEngine.observeWindow", () => {
         );
         const advanced = yield* Ref.get(pages);
         expect(ids(defined(advanced[advanced.length - 1]))).toEqual(["i3", "i4", "i5"]);
+
+        yield* observation.retarget({ after: { id: "i4", values: [4] } });
+        yield* eventually(
+          Ref.get(pages),
+          (seen) => ids(defined(seen[seen.length - 1])).join() === "i5"
+        );
+        const keyed = yield* Ref.get(pages);
+        expect(ids(defined(keyed[keyed.length - 1]))).toEqual(["i5"]);
       }),
     10000
   );
