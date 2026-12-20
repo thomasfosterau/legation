@@ -688,6 +688,7 @@ const isPath = (field: string): boolean => field.includes(".");
 
 /** Whether one query parameter names vocabulary the engine's grammar has no form for. */
 const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean => {
+  if (key === "include" || /^fields\[.*\]$/.test(key)) return false;
   const page = /^page\[([^\]]*)\]$/.exec(key);
   if (page !== null) return !pageMembers.has(page[1] ?? "");
   if (key === "sort") {
@@ -695,14 +696,16 @@ const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean 
       terms.split(",").some((term) => isPath(term.replace(/^-/, "")))
     );
   }
-  const condition = /^filter\[[^\]]*\]\[condition\]\[(path|operator)\]$/.exec(key);
+  if (!key.startsWith("filter[")) return true;
+  const condition = /^filter\[[^\]]*\]\[condition\]\[(path|operator|value)\]$/.exec(key);
   if (condition !== null) {
+    if (condition[1] === "value") return false;
     return valuesOf(value).some((member) =>
       condition[1] === "path" ? isPath(member) : !coreOperators.has(member)
     );
   }
   const bracket = /^filter\[([^\]]*)\](?:\[([^\]]*)\])?$/.exec(key);
-  if (bracket === null) return false;
+  if (bracket === null) return true;
   const [, field = "", operator] = bracket;
   if (operator === "condition" || operator === "group") return false;
   return isPath(field) || (operator !== undefined && !coreOperators.has(operator));
@@ -715,11 +718,12 @@ const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean 
  * engine cannot answer until it has backwards windows), a filter or sort
  * through a relationship path (`filter[author.name]`), or a filter operator
  * outside the core (a text operator such as `contains`, or an app's custom
- * one). A server whose resources declare that vocabulary may accept the URL,
- * so a reader of the replica treats it as a read it cannot answer rather
- * than one the server rejects. A rejection in vocabulary the engine has (an
- * undeclared field, a core operator a field does not declare, a malformed
- * literal) is not foreign.
+ * one), or a top-level parameter outside the node's `include` / `fields` /
+ * `sort` / `page` / `filter` families. A server whose resources declare that
+ * vocabulary may accept the URL, so a reader of the replica treats it as a
+ * read it cannot answer rather than one the server rejects. A rejection in
+ * vocabulary the engine has (an undeclared field, a core operator a field
+ * does not declare, a malformed literal) is not foreign.
  */
 export const foreignParameter = (
   params: URLSearchParams | Readonly<Record<string, string | ReadonlyArray<string>>>

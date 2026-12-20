@@ -27,8 +27,9 @@
  *    path the graph cannot place, likewise. A URL naming vocabulary the
  *    engine's grammar has no form for (`JsonApiQuery.foreignParameter`: a
  *    text or custom filter operator, a relationship path, a `page[…]` member
- *    such as the Cursor Pagination profile's `page[size]`) is never parsed:
- *    it is uncovered, so a server that declares that vocabulary rules on it.
+ *    such as the Cursor Pagination profile's `page[before]`, or a top-level
+ *    parameter outside the node's query families) is never parsed: it is
+ *    uncovered, so a server that declares that vocabulary rules on it.
  * 3. **Coverage.** Every read `ReplicaDocuments.toCover` names for the
  *    request — the read itself and the whole collections its declared
  *    linkage resolves from — is checked with {@link Options.coverageOf}, the

@@ -1,4 +1,6 @@
 import { describe, it, expect } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import { decodeDocument } from "../schema.js";
 import type { JsonApiDocument, ResourceObject, JsonApiError } from "../types.js";
 
 describe("JSON:API Types", () => {
@@ -98,4 +100,25 @@ describe("JSON:API Types", () => {
     expect(document.included).toHaveLength(1);
     expect(document.included?.[0]?.type).toBe("users");
   });
+});
+
+describe("JSON:API document validation", () => {
+  it.effect("rejects mixed shapes and accepts each top-level form on its own", () =>
+    Effect.gen(function* () {
+      const error = { status: "400", title: "Invalid Request" };
+      for (const document of [
+        { data: null, errors: [error] },
+        { included: [] },
+        { data: null, included: [], errors: [error] },
+        {},
+        { errors: [] },
+      ]) {
+        const failure = yield* Effect.flip(decodeDocument(document));
+        expect(failure._tag).toBe("ParseError");
+      }
+      expect(yield* decodeDocument({ data: null })).toEqual({ data: null });
+      expect(yield* decodeDocument({ errors: [error] })).toEqual({ errors: [error] });
+      expect(yield* decodeDocument({ meta: { total: 0 } })).toEqual({ meta: { total: 0 } });
+    })
+  );
 });

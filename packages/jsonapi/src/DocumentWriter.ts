@@ -281,6 +281,10 @@ const resourceOf = (env: Env, node: Node.AnyNode, row: Row): ResourceValue => {
   };
 };
 
+/** One resolved row as an unprojected resource value for a `ResourceService`. */
+export const value = (input: Input, row: Related.RelatedRow): ResourceValue =>
+  resourceOf(envOf(input), nodeOf(input.nodes, input.read), row);
+
 /** The edge rows of one included edge across the root rows, as resources of the target node. */
 const includedOf = (
   env: Env,
@@ -381,6 +385,10 @@ const pageOf = (input: Input): ReadonlyArray<Related.RelatedRow> => {
   if (offset === undefined) return input.rows;
   return input.rows.slice(offset, first === undefined ? undefined : offset + first);
 };
+
+/** The read's page as unprojected resource values for a `ResourceService`. */
+export const values = (input: Input): ReadonlyArray<ResourceValue> =>
+  pageOf(input).map((row) => value(input, row));
 
 /**
  * `links.next` for a full page: an offset read continues at `offset +
