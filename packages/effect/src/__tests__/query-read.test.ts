@@ -69,13 +69,13 @@ describe("Query.plan", () => {
 
   it("compiles keyed cursors from values or opaque tokens and rejects malformed keys", () => {
     const read = { collection: "products", order: ["name", "-categoryId"] } as const;
-    const after = Option.getOrThrow(
+    const after = { id: "p-1", values: ["Desk", "c-1"] };
+    expect(
       Query.afterOf(read, {
         id: RowId.make("p-1"),
         value: { name: "Desk", categoryId: "c-1" },
       })
-    );
-    expect(after).toEqual({ id: "p-1", values: ["Desk", "c-1"] });
+    ).toEqual(Option.some(after));
     for (const cursor of [after, Subset.encodeAfter(after)]) {
       const compiled = Query.plan(nodes, { ...read, after: cursor });
       expect(compiled.root.cursor).toBe("p-1");

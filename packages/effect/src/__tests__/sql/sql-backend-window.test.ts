@@ -286,10 +286,10 @@ describe("windows pushed down", () => {
           statements.filter((statement) => statement.startsWith("SELECT COUNT(*)"))
         ).toHaveLength(1);
         const page = statements.find((statement) => statement.includes(" ORDER BY "));
-        expect(page).toContain(`\"rank\" = ?`);
-        expect(page).toContain(`\"id\" COLLATE BINARY > ?`);
+        expect(page).toContain(`"rank" = ?`);
+        expect(page).toContain(`"id" COLLATE BINARY > ?`);
         expect(
-          statements.every((statement) => !statement.includes(`\"id\" COLLATE BINARY = ?`))
+          statements.every((statement) => !statement.includes(`"id" COLLATE BINARY = ?`))
         ).toBe(true);
       })
     )

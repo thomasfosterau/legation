@@ -127,7 +127,7 @@ describe("Subset.apply", () => {
 
   it.effect("decodes a persisted legacy cursor without a keyset", () =>
     Effect.gen(function* () {
-      const decoded = yield* Schema.decodeUnknownEffect(Subset.Subset)({
+      const decoded = yield* Schema.decodeEffect(Subset.Subset)({
         collection: "items",
         where: { _tag: "True" },
         orderBy: [],
