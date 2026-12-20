@@ -12,6 +12,7 @@
  */
 
 import * as Defined from "./Defined.js";
+import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Result from "effect/Result";
@@ -279,7 +280,8 @@ export const comparator =
     return Predicate.compareText(a.id, b.id);
   };
 
-const literalOf = (value: unknown): Option.Option<Predicate.Literal> => {
+const literalOf = (row: Row, term: OrderBy): Option.Option<Predicate.Literal> => {
+  const value = fieldOf(row.value, term.field);
   if (Predicate.isNullish(value)) return Option.some(null);
   return P.isString(value) || (P.isNumber(value) && Number.isFinite(value)) || P.isBoolean(value)
     ? Option.some(value)
@@ -287,10 +289,10 @@ const literalOf = (value: unknown): Option.Option<Predicate.Literal> => {
 };
 
 export const afterOf = (row: Row, orderBy: ReadonlyArray<OrderBy>): Option.Option<After> =>
-  Option.map(
-    Option.all(orderBy.map((term) => literalOf(fieldOf(row.value, term.field)))),
-    (values) => ({ id: row.id, values })
-  );
+  Option.map(Option.all(orderBy.map((term) => literalOf(row, term))), (values) => ({
+    id: row.id,
+    values,
+  }));
 
 export const afterKey = (subset: Subset): Option.Option<After> =>
   subset.after !== undefined &&
@@ -299,24 +301,29 @@ export const afterKey = (subset: Subset): Option.Option<After> =>
     ? Option.some(subset.after)
     : Option.none();
 
-export const sameAfter = (left: After | undefined, right: After | undefined): boolean =>
-  left === right ||
-  (left !== undefined &&
-    right !== undefined &&
-    left.id === right.id &&
-    left.values.length === right.values.length &&
-    left.values.every((value, index) => value === right.values[index]));
+export const sameAfter = (left: Option.Option<After>, right: Option.Option<After>): boolean =>
+  Option.match(left, {
+    onNone: () => Option.isNone(right),
+    onSome: (leftValue) =>
+      Option.match(right, {
+        onNone: () => false,
+        onSome: (rightValue) =>
+          leftValue.id === rightValue.id &&
+          leftValue.values.length === rightValue.values.length &&
+          leftValue.values.every((value, index) => value === rightValue.values[index]),
+      }),
+  });
 
 export const comparatorAfter =
   (orderBy: ReadonlyArray<OrderBy>) =>
   (after: After, row: Row): number => {
-    for (let index = 0; index < orderBy.length; index++) {
-      const term = orderBy[index];
-      if (term === undefined) break;
+    const decided = Arr.findFirst(orderBy, (term, index) => {
       const ordered = compareValues(after.values[index], fieldOf(row.value, term.field));
-      if (ordered !== 0) return term.direction === "asc" ? ordered : -ordered;
-    }
-    return Predicate.compareText(after.id, row.id);
+      return ordered === 0
+        ? Option.none()
+        : Option.some(term.direction === "asc" ? ordered : -ordered);
+    });
+    return Option.getOrElse(decided, () => Predicate.compareText(after.id, row.id));
   };
 
 export interface WindowRetarget {
@@ -338,7 +345,9 @@ export const retarget = (subset: Subset, window: WindowRetarget): Subset => {
 };
 
 export const sameWindow = (left: Subset, right: Subset): boolean =>
-  left.limit === right.limit && left.cursor === right.cursor && sameAfter(left.after, right.after);
+  left.limit === right.limit &&
+  left.cursor === right.cursor &&
+  sameAfter(Option.fromUndefinedOr(left.after), Option.fromUndefinedOr(right.after));
 
 /** Filter rows by the subset's predicate and sort by its `orderBy` (no window). */
 export const sortFiltered = <R extends Row>(

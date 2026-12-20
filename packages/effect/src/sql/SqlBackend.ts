@@ -363,21 +363,27 @@ const orderedInSql: Readonly<Record<Predicate.LiteralKind, boolean>> = {
   instant: false,
 };
 
+const literalValue = (row: SqlRow, field: string): Option.Option<Predicate.Literal> => {
+  const value = row[field];
+  if (Predicate.isNullish(value)) return Option.some(null);
+  return P.isString(value) || P.isNumber(value) || P.isBoolean(value)
+    ? Option.some(value)
+    : Option.none();
+};
+
 /** A value as a literal of its declared kind: `None` for a value of another type. */
 const literalOfKind = (
   kind: Predicate.LiteralKind,
-  value: unknown
+  value: Predicate.Literal
 ): Option.Option<Predicate.Literal> => {
-  if (Predicate.isNullish(value)) return Option.some(null);
+  if (value === null) return Option.some(null);
   const typed = Match.value(kind).pipe(
     Match.when("boolean", () => P.isBoolean(value)),
     Match.whenOr("integer", "double", () => P.isNumber(value)),
     Match.whenOr("text", "instant", () => P.isString(value)),
     Match.exhaustive
   );
-  return typed && (P.isString(value) || P.isNumber(value) || P.isBoolean(value))
-    ? Option.some(value)
-    : Option.none();
+  return typed ? Option.some(value) : Option.none();
 };
 
 /** One order term of a keyset, with the cursor row's value. */
@@ -407,14 +413,16 @@ const keysetAfterTerm = (term: KeysetTerm): Predicate.Predicate => {
 const keysetAfterValues = (
   kinds: Sql.Kinds,
   window: Sql.Window,
-  values: ReadonlyArray<unknown>
+  values: ReadonlyArray<Predicate.Literal>
 ): Option.Option<Predicate.Predicate> => {
   const terms = Option.all(
     [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term, index) =>
-      Option.map(literalOfKind(kinds[term.field] ?? "instant", values[index]), (value) => ({
-        ...term,
-        value,
-      }))
+      Option.flatMap(Option.fromUndefinedOr(values[index]), (value) =>
+        Option.map(literalOfKind(kinds[term.field] ?? "instant", value), (literal) => ({
+          ...term,
+          value: literal,
+        }))
+      )
     )
   );
   return Option.map(terms, (list) =>
@@ -430,11 +438,14 @@ const keysetAfter = (
   kinds: Sql.Kinds,
   window: Sql.Window,
   row: SqlRow
-): Option.Option<Predicate.Predicate> =>
-  keysetAfterValues(kinds, window, [
-    ...window.orderBy.map((term) => row[term.field]),
-    row[window.id],
-  ]);
+): Option.Option<Predicate.Predicate> => {
+  const values = Option.all(
+    [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term) =>
+      literalValue(row, term.field)
+    )
+  );
+  return Option.flatMap(values, (literals) => keysetAfterValues(kinds, window, literals));
+};
 
 const keysetAfterKey = (
   kinds: Sql.Kinds,

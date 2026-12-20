@@ -639,16 +639,18 @@ describe("RestHandlers over the read path", () => {
           );
           expect(ids(many(legacy.body))).toEqual([]);
 
-          for (const cursor of [
-            "~legation:after:v1:not-json",
-            Subset.encodeAfter({ id: "p-1", values: [] }),
-          ]) {
-            const rejected = yield* getDocument(
-              `/api/products?sort=name&page[after]=${encodeURIComponent(cursor)}`
-            );
-            expect(rejected.status).toBe(400);
-            expect(firstError(rejected.body).source).toEqual({ parameter: "page[after]" });
-          }
+          yield* Effect.forEach(
+            ["~legation:after:v1:not-json", Subset.encodeAfter({ id: "p-1", values: [] })],
+            (cursor) =>
+              Effect.map(
+                getDocument(`/api/products?sort=name&page[after]=${encodeURIComponent(cursor)}`),
+                (rejected) => {
+                  expect(rejected.status).toBe(400);
+                  expect(firstError(rejected.body).source).toEqual({ parameter: "page[after]" });
+                }
+              ),
+            { concurrency: 1, discard: true }
+          );
         })
       )
   );

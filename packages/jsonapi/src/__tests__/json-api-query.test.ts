@@ -640,15 +640,17 @@ describe("JsonApiQuery.parseRead", () => {
       expect(JsonApiQuery.canonical(nodes, parsed.read)).toBe(url);
       expect((yield* parse("/products?sort=name&page[after]=p-9")).read.after).toBe("p-9");
 
-      for (const cursor of [
-        "~legation:after:v1:not-json",
-        Subset.encodeAfter({ id: "p-9", values: ["Desk"] }),
-      ]) {
-        const failure = yield* parseFailure(
-          `/products?sort=name,-priceCents&page[after]=${encodeURIComponent(cursor)}`
-        );
-        expect(failure).toMatchObject({ parameter: "page[after]" });
-      }
+      yield* Effect.forEach(
+        ["~legation:after:v1:not-json", Subset.encodeAfter({ id: "p-9", values: ["Desk"] })],
+        (cursor) =>
+          Effect.map(
+            parseFailure(
+              `/products?sort=name,-priceCents&page[after]=${encodeURIComponent(cursor)}`
+            ),
+            (failure) => expect(failure).toMatchObject({ parameter: "page[after]" })
+          ),
+        { concurrency: 1, discard: true }
+      );
     })
   );
 

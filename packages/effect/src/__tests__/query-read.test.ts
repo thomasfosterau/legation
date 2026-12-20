@@ -6,6 +6,7 @@
  * form working.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -76,11 +77,11 @@ describe("Query.plan", () => {
         value: { name: "Desk", categoryId: "c-1" },
       })
     ).toEqual(Option.some(after));
-    for (const cursor of [after, Subset.encodeAfter(after)]) {
+    Arr.forEach([after, Subset.encodeAfter(after)], (cursor) => {
       const compiled = Query.plan(nodes, { ...read, after: cursor });
       expect(compiled.root.cursor).toBe("p-1");
       expect(compiled.root.after).toEqual(after);
-    }
+    });
     expect(() => Query.plan(nodes, { ...read, after: { id: "p-1", values: ["Desk"] } })).toThrow(
       /one value per order term/
     );

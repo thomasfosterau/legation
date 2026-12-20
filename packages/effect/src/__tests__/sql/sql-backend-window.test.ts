@@ -304,16 +304,22 @@ describe("windows pushed down", () => {
           after: { id: "u6", values: [2] },
           limit: 2,
         });
-        for (const subset of [
-          { ...invalid, cursor: "u7" },
-          { ...invalid, after: { id: "u6", values: [] } },
-        ]) {
-          for (const backend of [pushed, reference]) {
-            expect(yield* defined(backend.evaluateCounted)(context, [subset])).toEqual([
-              { entries: [], total: 7 },
-            ]);
-          }
-        }
+        yield* Effect.forEach(
+          [
+            { ...invalid, cursor: "u7" },
+            { ...invalid, after: { id: "u6", values: [] } },
+          ],
+          (subset) =>
+            Effect.forEach(
+              [pushed, reference],
+              (backend) =>
+                Effect.map(defined(backend.evaluateCounted)(context, [subset]), (counted) =>
+                  expect(counted).toEqual([{ entries: [], total: 7 }])
+                ),
+              { concurrency: 1, discard: true }
+            ),
+          { concurrency: 1, discard: true }
+        );
       })
     )
   );

@@ -207,18 +207,14 @@ export const upperBound = <T, K>(
   key: K,
   compare: (key: K, value: T) => number
 ): number => {
-  let cursor = tree;
-  let rank = 0;
-  while (cursor !== undefined) {
+  const visit = (cursor: Tree<T>, rank: number): number => {
+    if (cursor === undefined) return rank;
     const ordered = compare(key, cursor.value);
-    if (ordered < 0) {
-      cursor = cursor.left;
-    } else {
-      rank += sizeOf(cursor.left) + 1;
-      cursor = cursor.right;
-    }
-  }
-  return rank;
+    return ordered < 0
+      ? visit(cursor.left, rank)
+      : visit(cursor.right, rank + sizeOf(cursor.left) + 1);
+  };
+  return visit(tree, 0);
 };
 
 /** The value at 0-based rank `index`, or `undefined` if out of bounds. O(log n). */

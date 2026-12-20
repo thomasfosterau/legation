@@ -283,7 +283,10 @@ const limitPrefix = (
 export const coversWindow = (subscribed: Subset.Subset, requested: Subset.Subset): boolean =>
   !isWindowed(subscribed) ||
   (requested.cursor === subscribed.cursor &&
-    Subset.sameAfter(requested.after, subscribed.after) &&
+    Subset.sameAfter(
+      Option.fromUndefinedOr(requested.after),
+      Option.fromUndefinedOr(subscribed.after)
+    ) &&
     sameOrder(subscribed.orderBy, requested.orderBy) &&
     limitPrefix(Option.fromUndefinedOr(subscribed.limit), Option.fromUndefinedOr(requested.limit)));
 
