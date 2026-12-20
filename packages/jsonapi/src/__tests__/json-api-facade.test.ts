@@ -30,6 +30,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import {
+  ApiError,
   CursorPagination,
   Endpoint,
   Group,
@@ -155,7 +156,7 @@ const parityApi = HttpApi.make("parity")
   )
   .prefix("/jsonapi");
 const parityService: ResourceService.Service<typeof ParityProduct> = {
-  find: () => Effect.die(new Error("the parity fixture serves list only")),
+  find: () => Effect.die(new ApiError.NotFound()),
   list: () =>
     Effect.succeed({
       items: [
@@ -661,23 +662,21 @@ describe("JsonApiFacade", () => {
             ({ dispose }) => awaitPromise(dispose).pipe(Effect.orDie)
           );
           const urls = [
-            "/jsonapi/products?filter[name][contains]=Des",
-            "/jsonapi/products?filter[category.name]=Audio",
-            "/jsonapi/products?page[size]=2",
-          ];
-          for (const url of urls) {
-            const serverResponse = yield* awaitPromise(() => server(jsonApi(url)));
-            expect(serverResponse.status, url).toBe(200);
-            const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
-            expect(facadeResponse?.status, url).not.toBe(400);
-            if (url.includes("contains") || url.includes("category.name")) {
-              expect(facadeResponse, url).toBeUndefined();
-            }
-          }
-          const sized = Option.getOrUndefined(
-            yield* handler.handle(jsonApi("/jsonapi/products?page[size]=2"))
+            { url: "/jsonapi/products?filter[name][contains]=Des", status: undefined },
+            { url: "/jsonapi/products?filter[category.name]=Audio", status: undefined },
+            { url: "/jsonapi/products?page[size]=2", status: 200 },
+          ] as const;
+          yield* Effect.forEach(
+            urls,
+            ({ url, status }) =>
+              Effect.gen(function* () {
+                const serverResponse = yield* awaitPromise(() => server(jsonApi(url)));
+                expect(serverResponse.status, url).toBe(200);
+                const facadeResponse = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
+                expect(facadeResponse?.status, url).toBe(status);
+              }),
+            { discard: true }
           );
-          expect(sized?.status).toBe(200);
         })
       )
   );

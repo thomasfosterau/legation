@@ -59,14 +59,17 @@
 
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as HashMap from "effect/HashMap";
 import type * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
+import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as HttpApi from "effect/http-api/HttpApi";
 import type * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import type * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import type * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import {
   HttpServerRequest as CurrentRequest,
@@ -103,6 +106,11 @@ class UnknownNode extends Schema.TaggedError<UnknownNode, { readonly brand: uniq
   "UnknownNode",
   { message: Schema.String }
 ) {}
+
+class MissingNotFound extends Schema.TaggedError<
+  MissingNotFound,
+  { readonly brand: unique symbol }
+>()("MissingNotFound", { message: Schema.String }) {}
 
 // ─── Options ─────────────────────────────────────────────────────────────────
 
@@ -339,18 +347,22 @@ export interface FoundDocument<R extends ResourceService.Definition> {
 export interface Service<R extends ResourceService.Definition, E> extends ResourceService.Service<
   R,
   ServiceError<E>,
-  HttpServerRequest
+  HttpServerRequest | R["DecodingServices"]
 > {
   readonly findMany: (
     ids: ReadonlyArray<string>
-  ) => Effect.Effect<ReadonlyArray<ResourceService.ValueOf<R>>, ServiceError<E>, HttpServerRequest>;
+  ) => Effect.Effect<
+    ReadonlyArray<ResourceService.ValueOf<R>>,
+    ServiceError<E>,
+    HttpServerRequest | R["DecodingServices"]
+  >;
   readonly list: (
     query: ResourceService.ListQuery
-  ) => Effect.Effect<ServicePage<R>, ServiceError<E>, HttpServerRequest>;
+  ) => Effect.Effect<ServicePage<R>, ServiceError<E>, HttpServerRequest | R["DecodingServices"]>;
   readonly findDocument: (
     id: ResourceService.IdOf<R>,
     query: ResourceService.ReadQuery
-  ) => Effect.Effect<FoundDocument<R>, ServiceError<E>, HttpServerRequest>;
+  ) => Effect.Effect<FoundDocument<R>, ServiceError<E>, HttpServerRequest | R["DecodingServices"]>;
 }
 
 /** Options of {@link service}: the read path and the endpoint's own not-found error. */
@@ -373,6 +385,38 @@ export type LayerOptions<
     /** This group's list page size, overriding {@link BaseOptions.pageSize}. */
     readonly list?: ListOptions;
   };
+
+type LayerResult<
+  ApiId extends string,
+  Groups extends HttpApiGroup.Constraint,
+  Id extends HttpApiGroup.Identifier<Groups>,
+  Targets extends Handlers.IncludeTargets,
+  Return,
+> = Layer.Layer<
+  HttpApiGroup.Service<ApiId, Id>,
+  HttpApiBuilder.Handlers.Error<Return>,
+  | Handlers.IncludeTargetServices<Targets>
+  | Exclude<HttpApiBuilder.Handlers.Context<Return>, Scope.Scope>
+>;
+
+type UpstreamOptions<
+  Groups extends HttpApiGroup.Constraint,
+  Id extends HttpApiGroup.Identifier<Groups>,
+  Targets extends Handlers.IncludeTargets,
+  NE,
+  Return,
+> = ResourceService.LayerOptions<Targets, NE> &
+  ResourceService.HandlersOption<HttpApiGroup.WithIdentifier<Groups, Id>, Return>;
+
+type ReadHandlers<Group extends HttpApiGroup.Constraint> = {
+  readonly [Identifier in keyof Group["endpoints"]]?: HttpApiEndpoint.Handler<
+    Group["endpoints"][Identifier],
+    HttpApiEndpoint.MiddlewareError<Group["endpoints"][Identifier]>,
+    never
+  >;
+};
+
+type ReadHandlerMap = Readonly<Record<string, object | undefined>>;
 
 interface ErasedPage extends ResourceService.Page<DocumentWriter.ResourceValue> {
   readonly served: DocumentWriter.Input;
@@ -550,7 +594,9 @@ const makeRuntime = (options: Options) => {
       if (first === undefined) {
         if (notFound === undefined) {
           return yield* Effect.die(
-            new Error(`RestHandlers: no notFound error for "${node.type}" id "${id}"`)
+            new MissingNotFound({
+              message: `RestHandlers: no notFound error for "${node.type}" id "${id}"`,
+            })
           );
         }
         return yield* Effect.fail(notFound(id));
@@ -578,10 +624,8 @@ const makeRuntime = (options: Options) => {
       };
       const resolved = yield* run(context, node, plan, read);
       const values = DocumentWriter.values(input(read, resolved, Option.none()));
-      const byId = new Map(values.map((value) => [value.id, value]));
-      return Arr.filterMap(ids, (id) =>
-        Result.fromOption(Option.fromUndefinedOr(byId.get(id)), () => undefined)
-      );
+      const byId = HashMap.fromIterable(values.map((value) => [value.id, value] as const));
+      return Arr.getSomes(Arr.map(ids, (id) => HashMap.get(byId, id)));
     });
 
     return {
@@ -599,20 +643,32 @@ const makeRuntime = (options: Options) => {
       respondToFailures<CollectionDocumentOf<R>, never>(
         bound.list({}).pipe(
           Effect.provideService(CurrentRequest, request),
-          Effect.map((page) => DocumentWriter.collection(page.served) as CollectionDocumentOf<R>)
+          Effect.map((page) => DocumentWriter.collection(page.served))
         )
       );
   };
 
   const get = <R extends Resource.Any, E>(resource: R, { notFound }: GetOptions<E>) => {
     const bound = service(resource, notFound);
+    const isDocument = (value: object): value is DataDocumentOf<R> =>
+      P.hasProperty(value, "data") &&
+      value.data !== null &&
+      P.hasProperty(value.data, "type") &&
+      P.hasProperty(value.data, "id");
     return ({ params, request }: GetInput) =>
       respondToFailures<DataDocumentOf<R>, E>(
         bound.findDocument(params.id, {}).pipe(
           Effect.provideService(CurrentRequest, request),
-          Effect.map(
-            ({ input: writerInput }) => DocumentWriter.data(writerInput) as DataDocumentOf<R>
-          )
+          Effect.flatMap(({ input: writerInput }) => {
+            const document = DocumentWriter.data(writerInput);
+            return Effect.filterOrElse(Effect.succeed<object>(document), isDocument, () =>
+              Effect.die(
+                new MissingNotFound({
+                  message: `RestHandlers: no primary resource for "${resource.type}" id "${params.id}"`,
+                })
+              )
+            );
+          })
         )
       );
   };
@@ -626,9 +682,23 @@ export const service = <R extends ResourceService.Definition, E>(
   options: ServiceOptions<E>
 ): Service<R, E> => {
   const runtime = makeRuntime(options);
-  // SAFETY: the resource's endpoint encoders check every value against `R`; the
-  // erased service is the same read path with `DocumentWriter.ResourceValue`.
-  return runtime.service(resource, options.notFound) as unknown as Service<R, E>;
+  const erased = runtime.service(resource, options.notFound);
+  const decode = (value: DocumentWriter.ResourceValue) =>
+    Schema.decodeUnknownEffect(resource)(value).pipe(Effect.orDie);
+  const decodeAll = (values: ReadonlyArray<DocumentWriter.ResourceValue>) =>
+    Effect.forEach(values, decode, { concurrency: "unbounded" });
+  return {
+    find: (id, query) => Effect.flatMap(erased.find(id, query), decode),
+    findMany: (ids) => Effect.flatMap(erased.findMany(ids), decodeAll),
+    list: (query) =>
+      Effect.flatMap(erased.list(query), (page) =>
+        Effect.map(decodeAll(page.items), (items) => ({ ...page, items }))
+      ),
+    findDocument: (id, query) =>
+      Effect.flatMap(erased.findDocument(id, query), (found) =>
+        Effect.map(decode(found.value), (value) => ({ value, input: found.input }))
+      ),
+  };
 };
 
 /**
@@ -652,25 +722,19 @@ export const layer = <
   ApiId extends string,
   Groups extends HttpApiGroup.Constraint,
   const Id extends HttpApiGroup.Identifier<Groups>,
-  R extends ResourceService.Definition,
   E,
-  const Targets extends Handlers.IncludeTargets = Record<never, never>,
+  const Targets extends Handlers.IncludeTargets = Record<string, never>,
   NE extends ResourceService.GroupError<Groups, Id> = never,
   Return = never,
 >(
   api: HttpApi.HttpApi<ApiId, Groups>,
   group: Id,
-  resource: R,
+  resource: ResourceService.Definition,
   options: LayerOptions<Groups, Id, E, Targets, NE, Return>
-): Layer.Layer<
-  HttpApiGroup.Service<ApiId, Id>,
-  HttpApiBuilder.Handlers.Error<Return>,
-  | Handlers.IncludeTargetServices<Targets>
-  | Exclude<HttpApiBuilder.Handlers.Context<Return>, Scope.Scope>
-> => {
+): LayerResult<ApiId, Groups, Id, Targets, Return> => {
   const runtime = makeRuntime(options);
   const bound = runtime.service(resource, options.notFound);
-  const readHandlers: Record<string, unknown> = {};
+  const readHandlers: ReadHandlers<HttpApiGroup.WithIdentifier<Groups, Id>> = {};
   HttpApi.reflect(api, {
     onGroup: () => {},
     onEndpoint: ({ group: current, endpoint }) => {
@@ -678,32 +742,55 @@ export const layer = <
       const classified = Convention.classify(endpoint.method, endpoint.path);
       if (Option.isNone(classified) || classified.value.type !== resource.type) return;
       if (classified.value.operation === "list") {
-        readHandlers[endpoint.identifier] = runtime.list(resource, options.list);
+        Reflect.set(readHandlers, endpoint.identifier, runtime.list(resource, options.list));
       }
       if (classified.value.operation === "getOne") {
-        readHandlers[endpoint.identifier] = runtime.get(resource, {
-          notFound: options.notFound,
-        });
+        Reflect.set(
+          readHandlers,
+          endpoint.identifier,
+          runtime.get(resource, {
+            notFound: options.notFound,
+          })
+        );
       }
     },
   });
 
-  const handlers = (builder: HttpApiBuilder.Handlers.FromGroup<HttpApiGroup.Top>) => {
-    const withReads = builder.handleAll(readHandlers as never);
-    return options.handlers === undefined ? withReads : options.handlers(withReads as never);
+  const isReadHandlers = (
+    value: ReadHandlerMap
+  ): value is ReadHandlers<HttpApiGroup.WithIdentifier<Groups, Id>> =>
+    Arr.every(R.values(value), (entry) => typeof entry === "function");
+  const handlers = (
+    builder: HttpApiBuilder.Handlers.FromGroup<HttpApiGroup.WithIdentifier<Groups, Id>>
+  ) => {
+    const addReads = () => {
+      if (!isReadHandlers(readHandlers)) {
+        throw new MissingNotFound({ message: "RestHandlers: a reflected read is not a handler" });
+      }
+      // SAFETY: the function-shape guard and reflection fix the keys; endpoint encoders check documents.
+      return builder.handleAll(readHandlers as never);
+    };
+    const customized = options.handlers?.(builder);
+    return customized !== undefined && Effect.isEffect(customized)
+      ? Effect.map(customized, addReads)
+      : addReads();
   };
-  // SAFETY: the reflected reads are custom handlers, which answer QueryError /
-  // AuthorizationError and turn BackendError into a defect while retaining
-  // DocumentWriter's contract. The router supplies the request-scoped service
-  // requirement; upstream types it as a layer requirement.
-  const makeLayer = ResourceService.layer as unknown as (
-    api: unknown,
-    group: unknown,
-    resource: unknown,
-    service: unknown,
-    options: unknown
-  ) => unknown;
-  return makeLayer(api, group, resource, bound, {
+  const layerFactory: object = ResourceService.layer;
+  const isLayerFactory = (
+    value: object
+  ): value is (
+    api: HttpApi.HttpApi<ApiId, Groups>,
+    group: Id,
+    resource: ResourceService.Definition,
+    service: ErasedService<E>,
+    options: Omit<UpstreamOptions<Groups, Id, Targets, NE, Return>, "handlers"> & {
+      readonly handlers: typeof handlers;
+    }
+  ) => LayerResult<ApiId, Groups, Id, Targets, Return> => typeof value === "function";
+  if (!isLayerFactory(layerFactory)) {
+    throw new MissingNotFound({ message: "RestHandlers: ResourceService.layer is unavailable" });
+  }
+  return layerFactory(api, group, resource, bound, {
     ...Defined.fields({
       include: options.include,
       resolve: options.resolve,
@@ -711,10 +798,5 @@ export const layer = <
       jsonapi: options.jsonapi,
     }),
     handlers,
-  }) as Layer.Layer<
-    HttpApiGroup.Service<ApiId, Id>,
-    HttpApiBuilder.Handlers.Error<Return>,
-    | Handlers.IncludeTargetServices<Targets>
-    | Exclude<HttpApiBuilder.Handlers.Context<Return>, Scope.Scope>
-  >;
+  });
 };

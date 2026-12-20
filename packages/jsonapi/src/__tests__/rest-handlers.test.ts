@@ -12,7 +12,7 @@
  * collection the resource does not declare.
  */
 import { Defined, Protocol, Subset } from "@thomasfosterau/legation/internal";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -807,9 +807,7 @@ describe("RestHandlers over the read path", () => {
         );
         const list = authorized.list;
         const findMany = authorized.findMany;
-        if (list === undefined || findMany === undefined) {
-          return yield* Effect.die(new Error("authorize dropped a read"));
-        }
+        assert(list !== undefined && findMany !== undefined);
         const request = HttpServerRequest.fromWeb(new Request("http://shop.test/api/products"));
         const inRequest = Effect.provideService(HttpServerRequest.HttpServerRequest, request);
         const page = yield* list({}).pipe(inRequest);
