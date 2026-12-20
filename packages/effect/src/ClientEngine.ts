@@ -28,7 +28,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Layer from "effect/Layer";
-import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
@@ -46,6 +45,8 @@ import * as Background from "./internal/Background.js";
 import * as EngineOverlay from "./internal/engine/Overlay.js";
 import * as EngineIndexes from "./internal/engine/Indexes.js";
 import type { Indexes } from "./internal/engine/Indexes.js";
+import * as EngineEvents from "./internal/engine/Events.js";
+import type { Events, SeqChange } from "./internal/engine/Events.js";
 import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
 import { REBUILD, rebuildFor, isClear } from "./internal/engine/Overlay.js";
 import {
@@ -364,33 +365,6 @@ export const EngineEvent: Pick<Data.TaggedEnum.Constructor<EngineEvent>, "$is" |
   $match: Data.taggedEnum<EngineEvent>().$match,
 };
 
-/**
- * An engine event as an activity entry: a push or pull names its trigger, a
- * push the mutations it sends and their client, and a pull the pushed
- * mutations it confirmed.
- */
-const activityOf = (
-  event: EngineEvent,
-  trigger: Telemetry.Trigger,
-  mutationIds: ReadonlyArray<number>,
-  clientId?: string
-): ActivityLog.Input =>
-  Match.value(event).pipe(
-    Match.tag("PushStarted", (): ActivityLog.Input => ({
-      _tag: "PushStarted",
-      trigger,
-      mutationIds,
-      ...Defined.fields({ clientId }),
-    })),
-    Match.tag("PullStarted", (): ActivityLog.Input => ({ _tag: "PullStarted", trigger })),
-    Match.tag("PullCompleted", (completed): ActivityLog.Input =>
-      Arr.isReadonlyArrayNonEmpty(mutationIds)
-        ? { ...completed, confirmed: mutationIds }
-        : completed
-    ),
-    Match.orElse((other): ActivityLog.Input => other)
-  );
-
 // What a pull asked for, as a key: a streamed patch is the server's replay of
 // the client's last pull, so it is applied only while the client still asks
 // for the same subscriptions.
@@ -448,8 +422,6 @@ const sameResult = (a: ReadonlyArray<LocalRow>, b: ReadonlyArray<LocalRow>): boo
 export type ViewChange =
   | { readonly _tag: "Patch"; readonly ops: ReadonlyArray<PatchOp | OverlayOp> }
   | { readonly _tag: "Rebuild"; readonly collections?: ReadonlySet<string> };
-
-const ViewChange = Data.taggedEnum<ViewChange>();
 
 /**
  * Most acknowledged-but-unpulled mutations the engine keeps in the overlay.
@@ -667,16 +639,6 @@ export interface ClientEngineOptions {
  * to the old unbounded hub until an observer genuinely stalls.
  */
 const DEFAULT_CHANGE_HUB_CAPACITY = 1024;
-
-/**
- * A {@link ViewChange} tagged with a monotonic sequence number. The consumer
- * tracks the last seq it saw; a non-contiguous seq means the bounded hub
- * dropped one or more changes, which it collapses into a full `Rebuild`.
- */
-interface SeqChange {
-  readonly seq: number;
-  readonly change: ViewChange;
-}
 
 /** One row of a fallthrough read (ADR-0025). */
 export type ReadRow = ReadResponse["rows"][number];
@@ -1186,6 +1148,22 @@ const isTransient = (error: unknown): boolean =>
   P.isTagged(error, "TransportError") ||
   (error instanceof SyncRejectedError && error.reason === "Unavailable");
 
+// Each leg's policy, limited to the failures it retries and counting the
+// retries it schedules (`legation_client_sync_retries_total`). `Schedule.tap`
+// runs only on a decision to recur, after the `while`, so neither a
+// non-transient failure nor the attempt that exhausts the policy counts.
+const counted = (
+  policy: Schedule.Schedule<unknown>,
+  operation: SyncFailure["operation"],
+  retries: P.Predicate<unknown>
+): Schedule.Schedule<unknown> => {
+  const series = Telemetry.syncRetries(operation);
+  return policy.pipe(
+    Schedule.while(({ input }) => retries(input)),
+    Schedule.tap(() => Metric.update(series, 1))
+  );
+};
+
 const namedKey = (name: string, argsEncoded: unknown) =>
   `${name}:${Hash.canonicalJson(argsEncoded)}`;
 
@@ -1404,128 +1382,20 @@ export const make: (
   const namedSubs = yield* Ref.make<
     ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown; readonly key: string }>
   >([]);
-  // Bounded, dropping change hub. A stalled observer holds messages in
-  // the shared hub; at capacity the hub drops the newest `SeqChange`s rather
-  // than growing without limit. Each change carries a monotonic `seq`, so a
-  // consumer detects a drop as a seq gap and collapses it into a `Rebuild`
-  // that subsumes the dropped `Patch`es — lossless under pressure, identical
-  // to the old hub under none (contiguous seqs → same incremental path).
-  const changes = yield* Effect.acquireRelease(
-    PubSub.dropping<SeqChange>({
-      capacity: options.changeHubCapacity ?? DEFAULT_CHANGE_HUB_CAPACITY,
-    }),
-    (hub) => PubSub.shutdown(hub)
-  );
-  // Monotonic sequence stamped on every published change. The store mutation
-  // a change describes always completes before its seq is assigned here, so
-  // "seqRef == R" implies the store reflects every change with seq ≤ R — the
-  // invariant the consumer's gap-collapse relies on to skip stale buffered
-  // changes after a Rebuild.
-  const changeSeq = yield* Ref.make(0);
-  // The single unified event hub: every sync-lifecycle event flows
-  // through here, and `mutationEvents` is a filtered projection of it.
-  // Unbounded: lifecycle events are low-volume, consumer-driven, and lossless (they are
-  // observability, not reconstructable via pull).
-  const engineEventsHub = yield* Effect.acquireRelease(PubSub.unbounded<EngineEvent>(), (hub) =>
-    PubSub.shutdown(hub)
-  );
-  // Each event is also an activity entry, recorded before it is published so
-  // its `seq` is known to what it causes. A push names the mutations it sends.
-  const emitEngineEventSeq = (
-    event: EngineEvent,
-    mutationIds: ReadonlyArray<number> = [],
-    clientId?: string
-  ): Effect.Effect<Option.Option<number>> =>
-    (activity.enabled
-      ? Effect.flatMap(Effect.service(Telemetry.CurrentTrigger), (trigger) =>
-          ActivityLog.recordTo(activity, () => activityOf(event, trigger, mutationIds, clientId))
-        )
-      : Effect.succeedNone
-    ).pipe(Effect.tap(() => PubSub.publish(engineEventsHub, event)));
-  const emitEngineEvent = (event: EngineEvent): Effect.Effect<void> =>
-    Effect.asVoid(emitEngineEventSeq(event));
-  // A Rebuild change is a view rebuild; carry its scoped collections.
-  const viewRebuiltEvent: (change: ViewChange) => Effect.Effect<void> = ViewChange.$match({
-    Patch: () => Effect.void,
-    Rebuild: ({ collections }) =>
-      emitEngineEvent({
-        _tag: "ViewRebuilt",
-        ...Defined.fields({
-          collections: collections !== undefined ? [...collections] : undefined,
-        }),
-      }),
+  const events: Events = yield* EngineEvents.make({
+    activity,
+    changeHubCapacity: options.changeHubCapacity ?? DEFAULT_CHANGE_HUB_CAPACITY,
+    recentFailureLimit: RECENT_SYNC_FAILURES,
+    currentClientId,
   });
-  // Every revealed change, for `revealedChanges`. Unbounded so no subscriber
-  // misses a change; with none subscribed, a publish is dropped at once.
-  const revealedHub = yield* Effect.acquireRelease(PubSub.unbounded<RevealedChange>(), (hub) =>
-    PubSub.shutdown(hub)
-  );
-  // A change's rows and collections, computed and published in one
-  // synchronous step so the reveal it follows keeps its scheduling.
-  const revealedOf: (change: ViewChange) => RevealedChange = ViewChange.$match({
-    Patch: ({ ops }): RevealedChange => {
-      const rows = Arr.flatMap(ops, (op) =>
-        isClear(op) ? [] : [{ collection: op.collection, id: op.id }]
-      );
-      return { collections: Arr.dedupe(Arr.map(rows, (row) => row.collection)), rows };
-    },
-    Rebuild: ({ collections }): RevealedChange => ({
-      ...Defined.fields({ collections: collections === undefined ? undefined : [...collections] }),
-      rows: [],
-    }),
-  });
-  const publishRevealed = (change: ViewChange): Effect.Effect<void> =>
-    Effect.suspend(() => {
-      const revealed = revealedOf(change);
-      if (revealed.collections === undefined || Arr.isReadonlyArrayNonEmpty(revealed.collections)) {
-        PubSub.publishUnsafe(revealedHub, revealed);
-        return Effect.asVoid(
-          ActivityLog.recordTo(activity, () => ({ _tag: "RowsRevealed", ...revealed }))
-        );
-      }
-      return Effect.void;
-    });
-  const publishChange = (change: ViewChange): Effect.Effect<void> =>
-    Ref.updateAndGet(changeSeq, (n) => n + 1).pipe(
-      Effect.flatMap((seq) => PubSub.publish(changes, { seq, change })),
-      Effect.andThen(viewRebuiltEvent(change)),
-      Effect.andThen(publishRevealed(change)),
-      Effect.asVoid
-    );
-
-  // Fires whenever a mutation is journaled; the sync loop turns it into an
-  // auto-push (per tick, or debounced by `syncLoop.pushDebounce`).
-  const pushTrigger = yield* Effect.acquireRelease(PubSub.unbounded<void>(), (hub) =>
-    PubSub.shutdown(hub)
-  );
-  const signalPush = Effect.asVoid(PubSub.publish(pushTrigger, undefined));
-
-  // Terminal sync failures (retry exhausted) surfaced to bindings + metrics.
-  const failures = yield* Effect.acquireRelease(PubSub.unbounded<SyncFailure>(), (hub) =>
-    PubSub.shutdown(hub)
-  );
-  // The last few, for a point-in-time read (`recentSyncFailures`).
-  const recentFailures = yield* Ref.make<ReadonlyArray<SyncFailure>>([]);
-  const surfaceFailure = (
-    operation: SyncFailure["operation"],
-    error: SyncFailure["error"]
-  ): Effect.Effect<void> =>
-    Metric.update(Telemetry.syncFailuresTotal, 1).pipe(
-      Effect.andThen(
-        Ref.update(recentFailures, (recent) =>
-          [...recent, { operation, error }].slice(-RECENT_SYNC_FAILURES)
-        )
-      ),
-      Effect.andThen(PubSub.publish(failures, { operation, error })),
-      Effect.andThen(
-        ActivityLog.recordTo(activity, () => ({
-          _tag: "SyncFailed",
-          operation,
-          error: { _tag: error._tag, message: error.message },
-        }))
-      ),
-      Effect.asVoid
-    );
+  const changes = events.state.changes;
+  const changeSeq = events.state.changeSeq;
+  const emitEngineEventSeq = events.emitEngineEventSeq;
+  const emitEngineEvent = events.emitEngineEvent;
+  const publishChange = events.publishChange;
+  const pushTrigger = events.state.pushTrigger;
+  const signalPush = events.signalPush;
+  const surfaceFailure = events.surfaceFailure;
 
   // Per-mutation outcome deferreds registered by `mutateWithAck`, keyed by
   // mutation id. `mutate`/`mutateEncoded` never register one, so their path
@@ -1540,60 +1410,8 @@ export const make: (
   // `pendingMutations` fresh each attempt, so a drop between attempts is
   // always safe; a counter (not a flag) covers overlapping pushes.
   const pushInFlight = yield* Ref.make(0);
-  // Emit a mutation-lifecycle event onto the unified hub as its tagged
-  // variant; `mutationEvents` projects these four tags back to `phase`s.
-  const emitEvent = (
-    mutationId: number,
-    phase: MutationEvent["phase"],
-    reason?: string
-  ): Effect.Effect<Option.Option<number>> =>
-    currentClientId.pipe(
-      Effect.flatMap((clientId) =>
-        Match.value(phase).pipe(
-          Match.when("journaled", () =>
-            emitEngineEventSeq({ _tag: "MutationJournaled", clientId, mutationId })
-          ),
-          Match.when("acknowledged", () =>
-            emitEngineEventSeq({ _tag: "MutationAcknowledged", clientId, mutationId })
-          ),
-          Match.when("rejected", () =>
-            emitEngineEventSeq({
-              _tag: "MutationRejected",
-              clientId,
-              mutationId,
-              reason: reason ?? "",
-            })
-          ),
-          Match.when("dropped", () =>
-            emitEngineEventSeq({ _tag: "MutationDropped", clientId, mutationId })
-          ),
-          Match.exhaustive
-        )
-      )
-    );
-  // Project the four mutation variants back to the `MutationEvent` shape.
-  const toMutationEvent: (event: EngineEvent) => Option.Option<MutationEvent> =
-    Match.type<EngineEvent>().pipe(
-      Match.withReturnType<Option.Option<MutationEvent>>(),
-      Match.tag("MutationJournaled", (e) =>
-        Option.some({ clientId: e.clientId, mutationId: e.mutationId, phase: "journaled" })
-      ),
-      Match.tag("MutationAcknowledged", (e) =>
-        Option.some({ clientId: e.clientId, mutationId: e.mutationId, phase: "acknowledged" })
-      ),
-      Match.tag("MutationRejected", (e) =>
-        Option.some({
-          clientId: e.clientId,
-          mutationId: e.mutationId,
-          phase: "rejected",
-          reason: e.reason,
-        })
-      ),
-      Match.tag("MutationDropped", (e) =>
-        Option.some({ clientId: e.clientId, mutationId: e.mutationId, phase: "dropped" })
-      ),
-      Match.orElse(() => Option.none())
-    );
+  const emitEvent = events.emitEvent;
+
   // Sample the journal-depth gauge from the current pending count. Called on
   // every append (a new pending mutation), acknowledge (a trim) and paced
   // compaction, so it uses the store's count, which reads no pending bodies,
@@ -2637,21 +2455,6 @@ export const make: (
     yield* dedupedPull(subset);
   });
 
-  // Each leg's policy, limited to the failures it retries and counting the
-  // retries it schedules (`legation_client_sync_retries_total`). `Schedule.tap`
-  // runs only on a decision to recur, after the `while`, so neither a
-  // non-transient failure nor the attempt that exhausts the policy counts.
-  const counted = (
-    policy: Schedule.Schedule<unknown>,
-    operation: SyncFailure["operation"],
-    retries: P.Predicate<unknown>
-  ): Schedule.Schedule<unknown> => {
-    const series = Telemetry.syncRetries(operation);
-    return policy.pipe(
-      Schedule.while(({ input }) => retries(input)),
-      Schedule.tap(() => Metric.update(series, 1))
-    );
-  };
   const pushPolicy = counted(options.retry?.push ?? defaultRetryPolicy, "push", isTransient);
   const pullPolicy = counted(options.retry?.pull ?? defaultRetryPolicy, "pull", isTransient);
   const pokePolicy = counted(options.retry?.pokes ?? defaultRetryPolicy, "pokes", constTrue);
@@ -3528,17 +3331,12 @@ export const make: (
     discardQuarantine: store.discardQuarantine,
     ...Defined.fields({ readThrough }),
     runSync: runSync(),
-    syncFailures: Stream.fromPubSub(failures),
-    recentSyncFailures: Ref.get(recentFailures),
-    engineEvents: Stream.fromPubSub(engineEventsHub),
-    revealedChanges: Effect.map(PubSub.subscribe(revealedHub), Stream.fromSubscription),
+    syncFailures: events.syncFailures,
+    recentSyncFailures: events.recentSyncFailures,
+    engineEvents: events.engineEvents,
+    revealedChanges: events.revealedChanges,
     activeSubscriptions: activeSubscriptions(),
-    // mutation stream, now a filtered projection of the one hub.
-    mutationEvents: Stream.fromPubSub(engineEventsHub).pipe(
-      Stream.map(toMutationEvent),
-      Stream.filter(Option.isSome),
-      Stream.map((event) => event.value)
-    ),
+    mutationEvents: events.mutationEvents,
     // The keyed mutation-state map: current value now, then every change.
     mutationStates: SubscriptionRef.changes(mutationStates),
   });
