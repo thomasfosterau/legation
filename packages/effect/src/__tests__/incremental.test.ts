@@ -83,7 +83,7 @@ describe("selective live-query re-evaluation", () => {
   // Each observer's emissions are recorded as the ids it saw. An observer
   // handles changes in order, so once it reports a later change, any
   // emission an earlier change caused has already been recorded.
-  it.live(
+  it.effect(
     "re-evaluates a query only when its collection changes",
     () =>
       Effect.gen(function* () {
@@ -139,7 +139,7 @@ describe("selective live-query re-evaluation", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "maintains a paginated live query incrementally",
     () =>
       Effect.gen(function* () {

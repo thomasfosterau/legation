@@ -5,10 +5,9 @@
  * cache means one change costs one replay, not one per observer. Plus the
  * LiveView id index (O(1) absent-id no-op, binary-search locate).
  *
- * Observer fibers drain the changes PubSub asynchronously, so these use
- * `it.live` (real clock) and wait on what the observers report, as
- * `incremental.test.ts` does: a later change each observer must report is the
- * sentinel for an earlier one it must not.
+ * Observer fibers drain the changes PubSub asynchronously, so these yield
+ * until the observers report, as `incremental.test.ts` does: a later change
+ * each observer must report is the sentinel for an earlier one it must not.
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -110,7 +109,7 @@ const sawId = (id: string) => (seen: ReadonlyArray<ReadonlyArray<string>>) =>
   seen.some((ids) => ids.includes(id));
 
 describe("write-path selective re-evaluation", () => {
-  it.live("a mutate does not re-emit an observer of an untouched collection", () =>
+  it.effect("a mutate does not re-emit an observer of an untouched collection", () =>
     Effect.gen(function* () {
       const { engine } = yield* makeClient(yield* makeServer(), "w");
       const todosSeen = yield* emissions;
@@ -133,7 +132,7 @@ describe("write-path selective re-evaluation", () => {
     })
   );
 
-  it.live("a push acknowledgement does not rebuild an observer of an untouched collection", () =>
+  it.effect("a push acknowledgement does not rebuild an observer of an untouched collection", () =>
     Effect.gen(function* () {
       const { engine } = yield* makeClient(yield* makeServer(), "w");
       const todosSeen = yield* emissions;
@@ -153,7 +152,7 @@ describe("write-path selective re-evaluation", () => {
     })
   );
 
-  it.live("a mutate on a warm cache patches the overlay in place, with no replay", () =>
+  it.effect("a mutate on a warm cache patches the overlay in place, with no replay", () =>
     Effect.gen(function* () {
       const { engine, listRowsCount } = yield* makeClient(yield* makeServer(), "w");
       const seen = yield* emissions;
@@ -175,7 +174,7 @@ describe("write-path selective re-evaluation", () => {
     })
   );
 
-  it.live("a mutate on a cold cache replays once, then patches in place after", () =>
+  it.effect("a mutate on a cold cache replays once, then patches in place after", () =>
     Effect.gen(function* () {
       const { engine, listRowsCount } = yield* makeClient(yield* makeServer(), "w");
       // No observer has materialized yet, so the cache starts cold.

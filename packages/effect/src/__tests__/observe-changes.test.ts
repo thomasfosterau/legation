@@ -22,7 +22,7 @@
  *
  * Timing: a collector is forked with `startImmediately`, so it reaches its
  * `PubSub.subscribe` before the next write (the hub never replays). After
- * that, every wait polls with `eventually`, and every "nothing arrived"
+ * that, every wait yields with `eventually`, and every "nothing arrived"
  * check waits for a later sentinel change on the same observer instead of
  * for time.
  *
@@ -39,7 +39,6 @@ import * as Defined from "../Defined.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -195,7 +194,7 @@ const collect = <A, E>(stream: Stream.Stream<A, E>) =>
   });
 
 describe("ClientEngine.observeChanges", () => {
-  it.live(
+  it.effect(
     "Patch path: enter, then update, then exit",
     () =>
       Effect.gen(function* () {
@@ -240,7 +239,7 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "includeInitial emits the current window as enters, exactly once, for a late subscriber",
     () =>
       Effect.gen(function* () {
@@ -266,7 +265,7 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "a local mutation produces a precise Patch enter",
     () =>
       Effect.gen(function* () {
@@ -293,7 +292,7 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "a pull racing a pending mutation is a patch: the pulled row enters, nothing resets",
     () =>
       Effect.gen(function* () {
@@ -328,7 +327,7 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "an observer of an untouched collection sees nothing when a pull races a pending mutation",
     () =>
       Effect.gen(function* () {
@@ -368,7 +367,7 @@ describe("ClientEngine.observeChanges", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "a seq-gap collapse resets rather than losing the dropped deltas",
     () =>
       Effect.gen(function* () {
@@ -419,8 +418,7 @@ describe("ClientEngine.observeChanges", () => {
           Effect.suspend(() =>
             engine.mutate("todo/set", { id: "final", title: `final-${final++}` })
           ).pipe(Effect.andThen(Ref.get(batches))),
-          (seen) => seen.some((batch) => RowChange.$is("reset")(batch[0])),
-          { every: Duration.millis(20) }
+          (seen) => seen.some((batch) => RowChange.$is("reset")(batch[0]))
         );
 
         // A gap forces a reset; keep polling until the folded state matches
@@ -458,7 +456,7 @@ const makeEngine = (handler: ServerHandler) =>
   });
 
 describe("Mirror.observeChanges", () => {
-  it.live(
+  it.effect(
     "diffs consecutive whole-page mirror updates into enter/update/exit",
     () =>
       Effect.gen(function* () {
@@ -494,7 +492,7 @@ describe("Mirror.observeChanges", () => {
     10000
   );
 
-  it.live(
+  it.effect(
     "includeInitial emits current rows as enters for a late subscriber",
     () =>
       Effect.gen(function* () {
@@ -567,7 +565,7 @@ const sortedIdValue = (state: MutableHashMap.MutableHashMap<string, unknown>) =>
   [...state].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 describe("ClientEngine.observeChanges — randomized property through the real engine", () => {
-  it.live(
+  it.effect(
     "folding the real observeChanges stream matches engine.query at every step",
     () =>
       Effect.gen(function* () {
