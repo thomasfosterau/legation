@@ -1,5 +1,13 @@
 # @thomasfosterau/legation-devtools-node
 
+## 0.13.1
+
+### Patch Changes
+
+- Updated dependencies [371075b]
+  - @thomasfosterau/legation@0.13.1
+  - @thomasfosterau/legation-devtools@0.13.1
+
 ## 0.13.0
 
 ### Minor Changes
