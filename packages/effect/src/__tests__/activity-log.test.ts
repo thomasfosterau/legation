@@ -267,9 +267,7 @@ describe("ActivityLog", () => {
         );
         expect(decoded).toEqual(Arr.map(frames, Option.some));
         expect(
-          ActivityLog.decodeWire(
-            JSON.stringify({ _tag: "Hello", version: 1, session: "s", host: "test" })
-          )
+          ActivityLog.decodeWire('{"_tag":"Hello","version":1,"session":"s","host":"test"}')
         ).toEqual(Option.none());
       })
     )

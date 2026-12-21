@@ -264,7 +264,6 @@ export default defineConfig({
       "effect/imperative-loops": "warn", // per-row and per-change paths in src
       "effect/yield-in-for-loop": "warn", // per-row writes in src, the op-count-sensitive journal race tests
       "effect/avoid-direct-tag-checks": "warn", // the measured switches in internal/RowDispatch.ts and the devtools/activity-log dispatches
-      "effect/avoid-direct-json": "warn", // Hash.ts (measured hot), a JSON.parse bench, a Svelte panel, ClientEngine.ts
       "effect/no-known-value-widening": "warn", // exported return types (public API)
 
       // ---- Type-aware rules (tsrs) ------------------------------------------
@@ -523,6 +522,17 @@ export default defineConfig({
           "effect/avoid-native-fetch": "off",
           "effect/avoid-direct-json": "off",
           "effect/avoid-any": "off",
+        },
+      },
+      // Hash.ts is the canonical JSON every key and hash goes through, a
+      // measured hot path; the native-store bench times `JSON.parse` itself.
+      {
+        files: [
+          "packages/effect/src/Hash.ts",
+          "packages/browser/src/__tests__/native-store.bench.ts",
+        ],
+        rules: {
+          "effect/avoid-direct-json": "off",
         },
       },
       // A benchmark's console output is its product: it prints the numbers
