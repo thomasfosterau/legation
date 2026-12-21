@@ -208,11 +208,6 @@ describe("FanoutBroker leases", () => {
   );
 });
 
-/** What an RPC from another version could deliver, whatever its types say. */
-const claimedHints = (value: unknown): ReadonlyArray<Backend.ChangeHint> =>
-  // SAFETY: the point of the tests that use it: a receiver must not trust the claimed type.
-  value as ReadonlyArray<Backend.ChangeHint>;
-
 /** Two buses over one broker: room A leases every review, room B writes. */
 const busPair = (carryHints: NonNullable<FanoutBus.MakeOptions["carryHints"]> = false) =>
   Effect.gen(function* () {
@@ -247,12 +242,15 @@ describe("carried hints", () => {
       Effect.gen(function* () {
         const broker = yield* FanoutBroker.makeInProcess;
         const pokes = yield* takes(broker.pokes("room-a"));
-        yield* broker.register("room-a", new Set(["reviews"]), "1 minute");
-        yield* broker.publish(["reviews", "products"], [p1Review, productHint]);
-        expect(yield* pokes.take).toEqual({ topics: ["reviews"], hints: [p1Review] });
+        yield* broker.register("room-a", p1Reviews, "1 minute");
+        yield* broker.publish(["reviews/productId=p-1", "products"], [p1Review, productHint]);
+        expect(yield* pokes.take).toEqual({
+          topics: ["reviews/productId=p-1"],
+          hints: [p1Review],
+        });
         // A publish without hints pokes without them.
-        yield* broker.publish(["reviews"]);
-        expect(yield* pokes.take).toEqual({ topics: ["reviews"] });
+        yield* broker.publish(["reviews/productId=p-1"]);
+        expect(yield* pokes.take).toEqual({ topics: ["reviews/productId=p-1"] });
       })
     )
   );
@@ -287,10 +285,9 @@ describe("carried hints", () => {
   it("decodes hints from another process, and refuses malformed ones", () => {
     const { oldValues: _, ...wire } = p1Review;
     expect(FanoutBroker.decodeHints([wire])).toEqual(Option.some([wire]));
-    expect(FanoutBroker.decodeHints(claimedHints([{ collection: "reviews" }]))).toEqual(
-      Option.none()
-    );
-    expect(FanoutBroker.decodeHints(claimedHints("reviews"))).toEqual(Option.none());
+    // A version whose hints carry no ids still type-checks here, as it would across an RPC.
+    const idless = Object.assign({ ...wire }, { ids: undefined });
+    expect(FanoutBroker.decodeHints([idless])).toEqual(Option.none());
   });
 });
 

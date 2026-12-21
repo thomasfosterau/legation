@@ -147,7 +147,8 @@ describe("DurableFanoutBroker publish", () => {
       const { broker, notify } = yield* makeBroker(hungShards().shards);
       const pokes = yield* broker.pokes("room-a");
       yield* notify(["reviews"], [reviewHint]);
-      yield* notify(["reviews"], claimedHints([{ collection: "reviews", ids: [1] }]));
+      // Numeric ids still type-check here, as they would across an RPC from another version.
+      yield* notify(["reviews"], [Object.assign({ ...reviewHint }, { ids: [1] })]);
       expect(Array.from(yield* Stream.runCollect(Stream.take(pokes, 2)))).toEqual([
         { topics: ["reviews"], hints: [reviewHint] },
         { topics: ["reviews"] },
@@ -162,11 +163,6 @@ const reviewHint = {
   ids: [Protocol.RowId.make("r-1")],
   values: [{ id: Protocol.RowId.make("r-1"), value: { body: "b", productId: "p-1" } }],
 };
-
-/** What an RPC from another version could deliver, whatever the stub's types say. */
-const claimedHints = (value: unknown): ReadonlyArray<Backend.ChangeHint> =>
-  // SAFETY: the point of the test that uses it: notify must not trust the claimed type.
-  value as ReadonlyArray<Backend.ChangeHint>;
 
 const nodes = Node.registry([
   Node.make("products", { attributes: { name: Schema.String } }),
