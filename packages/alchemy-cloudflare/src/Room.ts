@@ -13,14 +13,16 @@
  * gets a contentless poke. A client's liveness `ping` is answered `pong` by
  * the object's WebSocket auto-response, never by room code.
  *
- * **A room instance does not hibernate.** The bus renews the room's shard
- * leases on a heartbeat, a timer that is always pending, and a Durable Object
- * with a pending timer cannot hibernate (Cloudflare's "Durable Object
- * lifecycle"). So a room stays in memory, billed for its duration, from its
- * first request until the platform evicts it; that is also what keeps its
- * leases alive, so publishes keep reaching its sockets. Its sockets are still
- * accepted under the hibernation API and hold no per-socket state, so an
- * eviction loses nothing a pull cannot recover.
+ * **A room can hibernate.** The bus's shard leases are renewed from the
+ * object's alarm, not from a timer, and the alarm re-arms only while the room
+ * has poke sockets; a room nobody listens to lets its leases lapse, since
+ * pokes are latency only (ADR-0009). The leased topic set is persisted in the
+ * object's storage whenever it changes, so an instance woken from hibernation
+ * (or rebuilt after an eviction) re-leases it at once, before any client group
+ * has pulled on it, and keeps leasing it until every socket's group has. The
+ * sockets are accepted under the hibernation API and hold no per-socket state,
+ * so hibernation and eviction lose nothing a pull cannot recover. A `hints`
+ * source that polls holds a timer and keeps its room resident.
  *
  * The app declares the class (the shard class beside it) and binds
  * {@link make} to it, resolving the bindings the room needs at init:
@@ -52,10 +54,10 @@
 
 import * as Workers from "@alchemy.run/cloudflare/Workers";
 import type { HttpEffect } from "alchemy/Http";
-import { RuntimeContext } from "alchemy/RuntimeContext";
+import { RuntimeContext, type BaseRuntimeContext } from "alchemy/RuntimeContext";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as HashMap from "effect/HashMap";
@@ -112,6 +114,13 @@ export interface RoomObject extends DurableFanoutBroker.PokeSurface {
    * group gets a contentless poke frame.
    */
   readonly poke: (topics: ReadonlyArray<string>) => Effect.Effect<void, never, RuntimeContext>;
+  /**
+   * The object's alarm: while the room has poke sockets it renews the room's shard leases and
+   * re-arms one heartbeat later; with none it does neither, and the room can hibernate.
+   */
+  readonly alarm: (
+    alarmInfo?: Workers.AlarmInvocationInfo
+  ) => Effect.Effect<void, never, RuntimeContext>;
   /**
    * The poke channel is one-way; inbound frames are ignored. A client's
    * liveness `ping` never reaches it: the runtime answers it (see {@link make}).
@@ -187,8 +196,8 @@ export interface RoomConfig<R = never> {
   /** The topic-shard namespace: the app's shard class (`LegationShard`), yielded at init. */
   readonly shards: Effect.Effect<Workers.DurableObject<FanoutShard.ShardObject>, never, R>;
   /**
-   * Shard lease heartbeat (default 30 seconds; TTL is 3×). Its pending timer keeps the room
-   * instance in memory: a room does not hibernate while it lives.
+   * Shard lease heartbeat: the interval the room's alarm renews its leases at while it has poke
+   * sockets (default 30 seconds; the TTL is 3×). Each beat is one short wake of the room.
    */
   readonly heartbeat?: Duration.Input | undefined;
   /**
@@ -288,6 +297,25 @@ const sendFrame = (socket: Workers.WebSocket, frame: string) =>
 
 const contentlessFrame = encodePokeFrame(pokeFrame);
 
+/** The storage key of the room's leased topic set. */
+const withRuntime = <A>(
+  runtime: BaseRuntimeContext,
+  call: Effect.Effect<A, never, RuntimeContext>
+) => Effect.provideService(call, RuntimeContext, runtime);
+
+const topicsKey = "legation:room:topics";
+
+/**
+ * Run a storage call for the room's lease bookkeeping. The provider reports a failed call as a
+ * defect; here it is logged and `fallback` stands in, since a lost lease only delays a poke.
+ */
+const bestEffort = <A>(what: string, call: Effect.Effect<A>, fallback: A): Effect.Effect<A> =>
+  call.pipe(
+    Effect.catchDefect((cause) =>
+      Effect.logWarning(`room: ${what} failed`, cause).pipe(Effect.as(fallback))
+    )
+  );
+
 /** The client group a socket was opened for, from its hibernation tags. */
 const groupOfSocket = (state: Workers.DurableObjectState["Service"], socket: Workers.WebSocket) =>
   Effect.map(state.getTags(socket.ws), groupOfTags);
@@ -350,19 +378,61 @@ export const make = <R>(
              */
             const deliver = (topics: ReadonlyArray<FanoutTopics.Topic>) =>
               Effect.andThen(durable.notify(topics), nudgeSockets());
+            // The topics leased before this instance was built (it woke from hibernation, or
+            // replaced an evicted one), leased again until the groups behind them pull here.
+            const restored = yield* Ref.make<ReadonlyArray<FanoutTopics.Topic>>(
+              yield* bestEffort(
+                "reading the leased topics",
+                withRuntime(
+                  runtime,
+                  Effect.map(
+                    state.storage.get<ReadonlyArray<FanoutTopics.Topic>>(topicsKey),
+                    (stored) => stored ?? []
+                  )
+                ),
+                []
+              )
+            );
             // Late binding: the bus leases the room's windows, which the
             // handler's introspection provides once built.
             const subsetsRef = yield* Ref.make<Effect.Effect<ReadonlyArray<Subset.Subset>>>(
               Effect.succeed([])
             );
-            const bus = yield* FanoutBus.make({
+            const extraRef = yield* Ref.make<Effect.Effect<ReadonlyArray<FanoutTopics.Topic>>>(
+              Ref.get(restored)
+            );
+            const heartbeat = config.heartbeat ?? "30 seconds";
+            const { bus, renew } = yield* FanoutBus.makeLeased({
               roomId,
               broker: durable.broker,
               nodes: config.nodes,
               subsets: Ref.get(subsetsRef).pipe(Effect.flatten),
-              heartbeat: config.heartbeat ?? "30 seconds",
+              extraTopics: Ref.get(extraRef).pipe(Effect.flatten),
+              onRegistered: (topics) =>
+                bestEffort(
+                  "persisting the leased topics",
+                  withRuntime(runtime, state.storage.put(topicsKey, [...topics].toSorted())),
+                  undefined
+                ),
+              heartbeat,
               timeout: config.publishTimeout,
             });
+            const beat = Duration.toMillis(Duration.fromInputUnsafe(heartbeat));
+            /** Arm the alarm one beat from now, unless one is already set. */
+            const armAlarm = bestEffort(
+              "arming the lease alarm",
+              withRuntime(
+                runtime,
+                Effect.gen(function* () {
+                  if ((yield* state.storage.getAlarm()) !== null) return;
+                  const now = yield* Clock.currentTimeMillis;
+                  yield* state.storage.setAlarm(now + beat);
+                })
+              ),
+              undefined
+            );
+            const hasSockets = Effect.map(state.getWebSockets(), Arr.isReadonlyArrayNonEmpty);
+            if (yield* hasSockets) yield* armAlarm;
             const cvrs = yield* DurableCvrStore.make(state.storage);
             let build = SyncServer.makeWithIntrospectionWith({
               streamPatches: config.streamPatches ?? true,
@@ -391,6 +461,37 @@ export const make = <R>(
               subsetsRef,
               introspection.groups.pipe(
                 Effect.map((groups) => groups.flatMap((group) => group.subsets))
+              )
+            );
+            // The restored topics stand in until every socket's group has pulled here; then the
+            // groups' own windows are the whole lease, and the restored set is dropped.
+            yield* Ref.set(
+              extraRef,
+              withRuntime(
+                runtime,
+                Effect.gen(function* () {
+                  const held = yield* Ref.get(restored);
+                  if (Arr.isReadonlyArrayEmpty(held)) return held;
+                  const known = HashSet.fromIterable(
+                    (yield* introspection.groups).map((group) => group.clientGroupId)
+                  );
+                  if (HashSet.size(known) === 0) return held;
+                  const sockets = yield* state.getWebSockets();
+                  const groups = yield* Effect.forEach(
+                    sockets,
+                    (socket) => groupOfSocket(state, socket),
+                    { concurrency: 1 }
+                  );
+                  const covered = groups.every((group) =>
+                    Option.match(group, {
+                      onNone: () => true,
+                      onSome: (id) => HashSet.has(known, id),
+                    })
+                  );
+                  if (!covered) return held;
+                  yield* Ref.set(restored, []);
+                  return [];
+                })
               )
             );
 
@@ -507,6 +608,7 @@ export const make = <R>(
                   if (Option.isSome(group)) {
                     yield* ensureForwarder(Protocol.ClientGroupId.make(group.value.id));
                   }
+                  yield* armAlarm;
                   return response;
                 }
                 if (route === routes.push) {
@@ -546,6 +648,17 @@ export const make = <R>(
                 onRoomClock(
                   Option.fromUndefinedOr(config.clock),
                   deliver(topics).pipe(Effect.provideService(RuntimeContext, runtime))
+                ),
+              alarm: () =>
+                onRoomClock(
+                  Option.fromUndefinedOr(config.clock),
+                  Effect.gen(function* () {
+                    // With no socket to poke, leases buy nothing: let them lapse and the
+                    // room hibernate. The next socket re-arms the alarm.
+                    if (!(yield* hasSockets)) return;
+                    yield* renew;
+                    yield* armAlarm;
+                  })
                 ),
               webSocketMessage: () => Effect.void,
               webSocketClose: (socket, code, reason) =>
