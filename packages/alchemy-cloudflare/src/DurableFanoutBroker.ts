@@ -6,9 +6,9 @@
  * shard **per topic** (`getByName(topic)` is the shard function), through the
  * shard's typed RPC stub (`FanoutShard.ShardObject`). A publish asks each topic's
  * shard for its leased rooms and pokes every room once, with all of its
- * matched topics, through {@link MakeOptions.poke}; the poke feed is fed by
- * {@link DurableBroker.notify} — the room hands an inbound poke's topics to
- * its bus.
+ * matched topics (and the publish's hints on their collections, when the bus
+ * carries them), through {@link MakeOptions.poke}; the poke feed is fed by
+ * {@link DurableBroker.notify} — the room hands an inbound poke to its bus.
  *
  * Registration sends one `register` per topic; a room's topic set is small
  * (one entry per active window), and leases make the calls idempotent. Both
@@ -30,12 +30,13 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as R from "effect/Record";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 import type { Backend, Node } from "@thomasfosterau/legation";
-import { type FanoutBroker, FanoutTopics } from "@thomasfosterau/legation/internal";
+import { FanoutBroker, FanoutTopics } from "@thomasfosterau/legation/internal";
 import type * as FanoutShard from "./FanoutShard.js";
 
 /** Options for {@link make}. */
@@ -43,13 +44,14 @@ export interface MakeOptions {
   /** The shard namespace (`yield* LegationShard` at the room's init). */
   readonly shards: Workers.DurableObject<FanoutShard.ShardObject>;
   /**
-   * Poke one room with the topics of a publish that matched its leases. The
-   * room passes its own namespace's `poke` RPC (and delivers its own pokes
-   * locally).
+   * Poke one room with the topics of a publish that matched its leases, and the publish's hints
+   * on their collections when it carried any. The room passes its own namespace's `poke` RPC
+   * (and delivers its own pokes locally).
    */
   readonly poke: (
     roomId: string,
-    topics: ReadonlyArray<FanoutTopics.Topic>
+    topics: ReadonlyArray<FanoutTopics.Topic>,
+    hints?: ReadonlyArray<Backend.ChangeHint>
   ) => Effect.Effect<void, never, RuntimeContext>;
   /**
    * Bound on one shard or room call. A call that exceeds it is logged and
@@ -61,17 +63,27 @@ export interface MakeOptions {
 
 /** A room's poke RPC: what a publish calls on each room whose lease matched. */
 export interface PokeSurface {
-  /** Deliver the topics of a publish that matched the room's leases. */
+  /**
+   * Deliver the topics of a publish that matched the room's leases, with the publish's hints on
+   * their collections when it carried any (`FanoutBroker.Hints`; a room decodes them).
+   */
   readonly poke: (
-    topics: ReadonlyArray<FanoutTopics.Topic>
+    topics: ReadonlyArray<FanoutTopics.Topic>,
+    hints?: ReadonlyArray<Backend.ChangeHint>
   ) => Effect.Effect<void, never, RuntimeContext>;
 }
 
 /** The broker plus the room's poke inlet (wire it to the room's `poke` RPC). */
 export interface DurableBroker {
   readonly broker: FanoutBroker.FanoutBroker;
-  /** Feed an inbound poke into the broker's subscribers. */
-  readonly notify: (topics: ReadonlyArray<FanoutTopics.Topic>) => Effect.Effect<void>;
+  /**
+   * Feed an inbound poke into the broker's subscribers. Its hints came over RPC, so they are
+   * decoded; malformed ones are dropped and the poke stays collection-level.
+   */
+  readonly notify: (
+    topics: ReadonlyArray<FanoutTopics.Topic>,
+    hints?: ReadonlyArray<Backend.ChangeHint>
+  ) => Effect.Effect<void>;
 }
 
 /** A shard's answer when its call failed or timed out: nobody to poke. */
@@ -92,7 +104,7 @@ export const make: (
 )(function* (options) {
   const runtime = yield* RuntimeContext;
   const hub = yield* Effect.acquireRelease(
-    PubSub.dropping<ReadonlyArray<FanoutTopics.Topic>>({ capacity: 256 }),
+    PubSub.dropping<FanoutBroker.Poke>({ capacity: 256 }),
     (pubsub) => PubSub.shutdown(pubsub)
   );
   const timeout = options.timeout ?? "5 seconds";
@@ -131,7 +143,7 @@ export const make: (
             ),
           { discard: true, concurrency: CONCURRENCY }
         ),
-      publish: Effect.fnUntraced(function* (topics) {
+      publish: Effect.fnUntraced(function* (topics, hints) {
         // Each topic's shard answers its leased rooms; a room leased on
         // several of the topics is poked once, with all of them.
         const answers = yield* Effect.forEach(
@@ -152,21 +164,32 @@ export const make: (
         );
         yield* Effect.forEach(
           R.toEntries(matched),
-          ([roomId, matches]) =>
-            call(
+          ([roomId, matches]) => {
+            const roomTopics = Arr.map(matches, ({ topic }) => topic);
+            return call(
               `poke of room "${roomId}"`,
-              options.poke(
-                roomId,
-                Arr.map(matches, ({ topic }) => topic)
-              ),
+              hints === undefined
+                ? options.poke(roomId, roomTopics)
+                : options.poke(roomId, roomTopics, FanoutBroker.hintsFor(roomTopics, hints)),
               undefined
-            ),
+            );
+          },
           { discard: true, concurrency: CONCURRENCY }
         );
       }),
       pokes: () => Effect.map(PubSub.subscribe(hub), Stream.fromSubscription),
     },
-    notify: (topics) => PubSub.publish(hub, topics).pipe(Effect.asVoid),
+    notify: (
+      topics: ReadonlyArray<FanoutTopics.Topic>,
+      hints?: ReadonlyArray<Backend.ChangeHint>
+    ) =>
+      PubSub.publish(
+        hub,
+        FanoutBroker.pokeOf(
+          topics,
+          Option.flatMap(Option.fromUndefinedOr(hints), FanoutBroker.decodeHints)
+        )
+      ).pipe(Effect.asVoid),
   };
 });
 
@@ -183,6 +206,13 @@ export interface OutOfBandOptions {
    * dropped. Default 5 seconds.
    */
   readonly timeout?: Duration.Input;
+  /**
+   * Carry the write's hints (ids and values, not old values) in the pokes, as the rooms' own
+   * buses do with `carryHints`, so each room matches them against its groups' predicates. A
+   * write with more than `FanoutBroker.MAX_CARRIED_ENTRIES` ids and values carries none. Off by
+   * default.
+   */
+  readonly carryHints?: boolean;
 }
 
 /**
@@ -218,10 +248,22 @@ export const publishOutOfBand = (
   return (hints) =>
     make({
       shards: options.shards,
-      poke: (roomId, topics) => options.rooms.getByName(roomId).poke(topics),
+      poke: (roomId, topics, carried) =>
+        carried === undefined
+          ? options.rooms.getByName(roomId).poke(topics)
+          : options.rooms.getByName(roomId).poke(topics, carried),
       timeout,
     }).pipe(
-      Effect.flatMap(({ broker }) => broker.publish(FanoutTopics.topicsForHints(hints, derivable))),
+      Effect.flatMap(({ broker }) => {
+        const topics = FanoutTopics.topicsForHints(hints, derivable);
+        return Option.match(
+          options.carryHints === true ? FanoutBroker.carried(hints) : Option.none(),
+          {
+            onNone: () => broker.publish(topics),
+            onSome: (carry) => broker.publish(topics, carry),
+          }
+        );
+      }),
       Effect.timeoutOrElse({
         duration: timeout,
         orElse: () =>

@@ -31,7 +31,9 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   shard function), with a typed RPC surface (`register`, `publish`). Rooms lease
   their topics on a heartbeat; a publish answers every live room, and the
   publishing room pokes them (one `poke` RPC per room, carrying every topic it
-  matched). Expired leases age out lazily, so a crashed room needs no
+  matched, and with `carryHints` the write's ids and row values on those
+  topics' collections, so the receiving room pokes only the groups the write can
+  affect). Expired leases age out lazily, so a crashed room needs no
   distributed cleanup.
 - **`Worker` (`routeSync`)** — the stateless entry, for an Alchemy Worker's
   `fetch`. It claims only the sync base path (default `/sync`), resolves the

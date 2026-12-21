@@ -10,7 +10,8 @@
  *
  * The in-process implementation is the single-process reference (and the
  * semantics a Durable Object or Redis shard must match). A poke here is a
- * batch of matched topics; a dropped poke only delays the next interval
+ * batch of matched topics, with the publish's change hints on those topics'
+ * collections when the publisher carried them; a dropped poke only delays the next interval
  * pull, never prevents convergence, and counts towards
  * `legation_fanout_pokes_dropped_total`.
  */
@@ -25,9 +26,12 @@ import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import type { Topic } from "./FanoutTopics.js";
+import type { ChangeHint } from "./Backend.js";
+import { RowId } from "./Protocol.js";
+import { collectionOf, type Topic } from "./FanoutTopics.js";
 import * as Telemetry from "./Telemetry.js";
 
 /**
@@ -45,16 +49,103 @@ export interface FanoutBroker {
     topics: ReadonlySet<Topic>,
     ttl: Duration.Input
   ) => Effect.Effect<void>;
-  /** Route derived topics to every room whose live lease intersects them. */
-  readonly publish: (topics: Iterable<Topic>) => Effect.Effect<void>;
+  /**
+   * Route derived topics to every room whose live lease intersects them. With `hints`, each
+   * room's poke carries those on the matched topics' collections ({@link hintsFor}).
+   */
+  readonly publish: (
+    topics: Iterable<Topic>,
+    hints?: ReadonlyArray<ChangeHint>
+  ) => Effect.Effect<void>;
   /**
    * A room's poke feed: each batch of matched topics, in order. Established once the effect
    * completes; the stream is single-use and ends when the scope closes.
    */
-  readonly pokes: (
-    roomId: string
-  ) => Effect.Effect<Stream.Stream<ReadonlyArray<Topic>>, never, Scope.Scope>;
+  readonly pokes: (roomId: string) => Effect.Effect<Stream.Stream<Poke>, never, Scope.Scope>;
 }
+
+/** One poke as a room receives it. */
+export interface Poke {
+  /** The topics of a publish that matched the room's lease. */
+  readonly topics: ReadonlyArray<Topic>;
+  /**
+   * Every change hint of that publish on the matched topics' collections, when the publisher
+   * carried them; absent, the room knows only that those collections changed.
+   */
+  readonly hints?: ReadonlyArray<ChangeHint>;
+}
+
+/**
+ * A poke's carried hints as they cross a process boundary (a Durable Object RPC, a queue): ids
+ * and values, never old values. A receiver checks them with {@link decodeHints}.
+ */
+export const Hints = Schema.Array(
+  Schema.Struct({
+    collection: Schema.String,
+    ids: Schema.Array(RowId),
+    values: Schema.optional(Schema.Array(Schema.Struct({ id: RowId, value: Schema.Unknown }))),
+  })
+);
+
+/** A poke's carried hints, decoded ({@link Hints}). */
+export type Hints = typeof Hints.Type;
+
+const decodeHintsOption = Schema.decodeUnknownOption(Hints);
+
+/**
+ * Check hints received from another process, whose types its RPC cannot vouch for: `None` for
+ * malformed ones. Correctness never depends on the bus (ADR-0009), so a receiver then falls back
+ * to the collection-level match.
+ */
+export const decodeHints = (
+  received: ReadonlyArray<ChangeHint>
+): Option.Option<ReadonlyArray<ChangeHint>> => decodeHintsOption(received);
+
+/** The default bound on the ids and values one publish carries ({@link carried}). */
+export const MAX_CARRIED_ENTRIES = 256;
+
+/**
+ * The hints a publish carries: each without its old values (topic derivation has used them), or
+ * none when they hold more than `maxEntries` ids and values together, so a bulk write's pokes stay
+ * small and its rooms fall back to the collection-level match.
+ */
+export const carried = (
+  hints: ReadonlyArray<ChangeHint>,
+  maxEntries: number = MAX_CARRIED_ENTRIES
+): Option.Option<ReadonlyArray<ChangeHint>> => {
+  const entries = Arr.reduce(
+    hints,
+    0,
+    (total, hint) => total + hint.ids.length + (hint.values?.length ?? 0)
+  );
+  return entries > maxEntries
+    ? Option.none()
+    : Option.some(
+        hints.map(({ collection, ids, values }) =>
+          values === undefined ? { collection, ids } : { collection, ids, values }
+        )
+      );
+};
+
+/**
+ * The hints a poke on `topics` carries: every one on a matched topic's collection, so a room
+ * matches them as it would its own write's.
+ */
+export const hintsFor = (
+  topics: ReadonlyArray<Topic>,
+  hints: ReadonlyArray<ChangeHint>
+): ReadonlyArray<ChangeHint> =>
+  hints.filter((hint) => topics.some((topic) => collectionOf(topic) === hint.collection));
+
+/** The poke a room receives for `topics`, with the hints on their collections when there are any. */
+export const pokeOf = (
+  topics: ReadonlyArray<Topic>,
+  hints: Option.Option<ReadonlyArray<ChangeHint>>
+): Poke =>
+  Option.match(hints, {
+    onNone: () => ({ topics }),
+    onSome: (all) => ({ topics, hints: hintsFor(topics, all) }),
+  });
 
 /**
  * The {@link FanoutBroker} service tag, for apps that provide a broker by layer;
@@ -73,13 +164,13 @@ const POKE_CAPACITY = 256;
 export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Effect.gen(
   function* () {
     const leases = yield* Ref.make(HashMap.empty<string, Lease>());
-    const hubs = yield* Ref.make(HashMap.empty<string, PubSub.PubSub<ReadonlyArray<Topic>>>());
+    const hubs = yield* Ref.make(HashMap.empty<string, PubSub.PubSub<Poke>>());
     const scope = yield* Effect.scope;
 
     const hubFor = Effect.fnUntraced(function* (roomId: string) {
       const existing = HashMap.get(yield* Ref.get(hubs), roomId);
       if (Option.isSome(existing)) return existing.value;
-      const hub = yield* PubSub.dropping<ReadonlyArray<Topic>>({ capacity: POKE_CAPACITY });
+      const hub = yield* PubSub.dropping<Poke>({ capacity: POKE_CAPACITY });
       yield* Scope.addFinalizer(scope, PubSub.shutdown(hub));
       yield* Ref.update(hubs, HashMap.set(roomId, hub));
       return hub;
@@ -93,7 +184,7 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
           HashMap.set(roomId, { topics, expiresAt: now + Duration.toMillis(ttl) })
         );
       }),
-      publish: Effect.fnUntraced(function* (topics) {
+      publish: Effect.fnUntraced(function* (topics, hints) {
         const wanted = Arr.dedupe(topics);
         const now = yield* Clock.currentTimeMillis;
         // Lazy lease sweep: expired rooms drop out as publishes pass by.
@@ -108,7 +199,10 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
               if (Arr.isReadonlyArrayEmpty(matched)) return;
               const hub = HashMap.get(hubMap, roomId);
               if (Option.isNone(hub)) return;
-              const published = yield* PubSub.publish(hub.value, matched);
+              const published = yield* PubSub.publish(
+                hub.value,
+                pokeOf(matched, Option.fromUndefinedOr(hints))
+              );
               if (!published) yield* Metric.update(Telemetry.fanoutPokesDroppedTotal, 1);
             }),
           { concurrency: 1, discard: true }
