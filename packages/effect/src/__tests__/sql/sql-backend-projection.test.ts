@@ -19,10 +19,11 @@ import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import { SqlClient } from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import * as Defined from "../../Defined.js";
 import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
-import { awaitPromise } from "../await-promise.js";
+import { awaitPromise, type PromiseRejected } from "../await-promise.js";
 import { defined } from "../defined.js";
 import { ClientGroupId } from "../../Protocol.js";
 
@@ -48,6 +49,9 @@ const createText = (dialect: Sql.Dialect, kind: "sqlite" | "postgres") =>
     .map((column) => `${dialect.quote(column.name)} ${types[kind][column.kind]}`)
     .join(", ")}, body TEXT, v INTEGER NOT NULL)`;
 
+/** How a test engine's driver can fail: SQLite's client, or a PGlite promise. */
+type EngineFailure = SqlError | PromiseRejected;
+
 interface Engine {
   readonly dialect: Sql.Dialect;
   readonly executor: SqlBackend.SqlExecutor;
@@ -59,7 +63,7 @@ const recorded = (
   query: (
     text: string,
     params: ReadonlyArray<unknown>
-  ) => Effect.Effect<ReadonlyArray<SqlBackend.SqlRow>, unknown>
+  ) => Effect.Effect<ReadonlyArray<SqlBackend.SqlRow>, EngineFailure>
 ): SqlBackend.SqlExecutor => ({
   query: (fragment) =>
     Ref.update(log, (all) => [...all, fragment.text]).pipe(
@@ -76,7 +80,7 @@ const recorded = (
 
 const sqliteEngine = Effect.fn("sqliteEngine")(function* (): Effect.fn.Return<
   Engine,
-  unknown,
+  EngineFailure,
   Scope.Scope
 > {
   const built = yield* Layer.build(SqliteClient.layer({ filename: ":memory:" }));
@@ -89,7 +93,7 @@ const sqliteEngine = Effect.fn("sqliteEngine")(function* (): Effect.fn.Return<
 
 const postgresEngine = Effect.fn("postgresEngine")(function* (): Effect.fn.Return<
   Engine,
-  unknown,
+  EngineFailure,
   Scope.Scope
 > {
   const db = yield* Effect.acquireRelease(
