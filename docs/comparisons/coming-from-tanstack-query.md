@@ -62,7 +62,7 @@ import {
 | Normalised entity cache (Apollo)                        | Collections _are_ the normalisation — one row per (collection, id), no `keyFields`.              |
 | `ModelActor` / boundary rules (SwiftData)               | The engine host is the serialised writer; encoded rows/mutations cross the mirror boundary.      |
 | Suspense (TanStack)                                     | `AsyncResult` states in the atoms; a suspense hook is deliberately not shipped.                  |
-| `placeholderData: keepPreviousData` (TanStack)          | `useQuery`/`useNamedQuery`'s `keepPrevious` option (react); automatic on resubscribe (svelte).   |
+| `placeholderData: keepPreviousData` (TanStack)          | Automatic on resubscribe (svelte; `dropPrevious` opts out); keep the last `Success` (atoms).     |
 | `createPacedMutations` (TanStack DB)                    | `Paced.debounce` / `throttle` / `coalesce` — pace rapid mutation intents over the journal.       |
 
 Beyond the direct translations, several capabilities that these libraries hand
@@ -279,25 +279,24 @@ const todos = atoms.liveQuery(Subset.make({ collection: "todos" })); // Atom<Asy
 queries](https://tanstack.com/query/latest/docs/framework/react/guides/paginated-queries).
 
 A changed subset (a paging cursor, a filter) selects a different atom whose
-`AsyncResult` starts at `Initial` — nothing carries the old rows across by
-default, so the UI flashes a loading state between pages. `@thomasfosterau/legation-svelte`'s
-`useQuery`/`useConnection` do this automatically: re-subscribing on an input
-change keeps the previous result on screen as a `waiting` `Success`
-(`useLiveStream`'s stale-while-revalidate). The bindings' atoms are
-cached per `Subset.hash` rather than held in one reactive slot per component,
-so the same behaviour is an explicit opt-in: `useQuery`/`useNamedQuery`'s
-`keepPrevious` option keeps the previous subset's rows as a `waiting`
-`Success` until the new subset's first emission replaces it. Either way, the
-consumer discriminates previous ("stale") from fresh data via
-`AsyncResult.isWaiting` — no separate `isPlaceholderData` flag.
+`AsyncResult` starts at `Initial`. `@thomasfosterau/legation-svelte`'s
+`useQuery`/`useConnection` carry the old rows across: re-subscribing on an
+input change keeps the previous result on screen as a `waiting` `Success`
+until the new subset's first emission replaces it, and `dropPrevious: true`
+opts out for reads whose old rows would mislead. The consumer tells previous
+("stale") from fresh data with `AsyncResult.isWaiting`; there is no separate
+`isPlaceholderData` flag.
+
+The `EngineAtoms` atoms that React, Vue and Solid read ([bindings](../bindings.md))
+are cached per `Subset.hash`, not held in one slot per component, so nothing
+carries rows between two subsets there: keep the last `Success` in component
+state and show it while the new atom is `Initial`.
 
 ```ts
-// From the bindings:
-const orders = useQuery(Subset.make({ collection: "orders", where, first, after }), {
-  keepPrevious: true,
-});
-// AsyncResult.isSuccess(orders) && orders.waiting ⇒ showing the previous
-// page's rows while the new page loads.
+// Svelte: the previous page's rows stay while the next page loads.
+const orders = useQuery(() => ({ collection: "orders", where, first, after }));
+// AsyncResult.isSuccess(orders.current) && orders.current.waiting
+//   ⇒ showing the previous page's rows.
 ```
 
 ## Effect UI's Query (`effect/ui`)

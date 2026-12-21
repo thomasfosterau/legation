@@ -31,6 +31,8 @@ catalog:
   "@effect/sql-pg": 4.2.0
   "@effect/sql-sqlite-node": 4.2.0
   "@effect/vitest": 4.2.0
+  # The React binding over `effect/reactivity` atoms, for examples/react-todo.
+  "@effect/atom-react": 4.2.0
   "@effect/language-service": ^0.87.3
   # `effect-tsgo patch` replaces the native `tsc` and vite-plus's oxlint /
   # tsrs with Effect-patched builds and fails `pnpm install` on versions it
@@ -62,6 +64,12 @@ catalog:
   fake-indexeddb: ^6.2.8
   fallow: 3.48.0
   jsdom: ^31.0.1
+  # examples/react-todo, and the peers `@effect/atom-react` needs.
+  react: ^19.3.1
+  react-dom: ^19.3.1
+  "@types/react": ^19.3.4
+  "@types/react-dom": ^19.3.0
+  scheduler: ^0.28.0
   # A local D1 engine (workerd) for the Alchemy adapter's D1 executor test.
   # The 5.x line: the 4.x release pins an undici and a sharp with high advisories.
   miniflare: 5.20261129.0-beta

@@ -120,8 +120,10 @@ that does nothing but UI.
 TanStack DB inherits the TanStack ecosystem: framework adapters everywhere,
 enormous community, incremental adoption from TanStack Query. legation is
 Effect-native — Effect Schema types every row, mutator, and protocol
-message; the engine is layers and streams; bindings exist for React and
-Svelte (the Svelte binding is async-first over `<svelte:boundary>`). If
+message; the engine is layers and streams. Svelte has its own binding
+(async-first over `<svelte:boundary>`); React, Vue and Solid read the
+engine's atoms through Effect's `@effect/atom-*` bindings
+([bindings](../bindings.md)). If
 your team isn't using Effect, TanStack DB is the shallower on-ramp by a
 wide margin. If it is, legation's server side mounts into the Effect HTTP
 stack you already run.
