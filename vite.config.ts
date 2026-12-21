@@ -269,10 +269,8 @@ export default defineConfig({
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
       "effecttsgo/unstable-api-usage": "off",
-      // `unknown` in an error channel: left only where a public option takes
-      // an app-supplied effect whose failure is opaque and caught (PushPoke's
-      // `send` / `targetsFor`, the façade's `decodeWrite` body and `pull`).
-      "effecttsgo/any-unknown-in-error-context": "warn",
+      // `unknown` in an error channel; the public options that need it are scoped off below.
+      "effecttsgo/any-unknown-in-error-context": "error",
       // `String(value)` on an untyped row value (a foreign key, a SQL
       // detector's COUNT/MAX column, the comparator's last-resort text form)
       // is the intended string form at that boundary.
@@ -522,6 +520,23 @@ export default defineConfig({
           "effect/avoid-native-fetch": "off",
           "effect/avoid-direct-json": "off",
           "effect/avoid-any": "off",
+        },
+      },
+      // `unknown` in an error channel: a public option that takes an
+      // app-supplied effect whose failure is opaque and caught (PushPoke's
+      // `send` / `targetsFor`, the façade's `decodeWrite` body and `pull`),
+      // and the type-erased bodies behind `Mutator.Service` / `registryFrom`
+      // and `Client`'s registry, whose public signatures carry the types.
+      {
+        files: [
+          "packages/effect/src/PushPoke.ts",
+          "packages/effect/src/Mutator.ts",
+          "packages/effect/src/Client.ts",
+          "packages/jsonapi/src/FacadeWrites.ts",
+          "packages/jsonapi/src/JsonApiFacade.ts",
+        ],
+        rules: {
+          "effecttsgo/any-unknown-in-error-context": "off",
         },
       },
       // Hash.ts is the canonical JSON every key and hash goes through, a
