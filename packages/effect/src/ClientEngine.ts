@@ -46,6 +46,8 @@ import * as EngineOverlay from "./internal/engine/Overlay.js";
 import * as EngineIndexes from "./internal/engine/Indexes.js";
 import type { Indexes } from "./internal/engine/Indexes.js";
 import * as EngineEvents from "./internal/engine/Events.js";
+import * as EnginePullLoop from "./internal/engine/PullLoop.js";
+import type { PullLoop, PullTouched } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
 import type { Events, SeqChange } from "./internal/engine/Events.js";
 import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
@@ -78,12 +80,10 @@ import type {
   ClientGroupId,
   Mutation,
   MutationId,
-  NamedSubscription,
   PatchOp,
   PullResponse,
   PushResponse,
   ReadResponse,
-  StreamedPatch,
 } from "./Protocol.js";
 import * as Query from "./Query.js";
 import * as RowChange from "./RowChange.js";
@@ -362,14 +362,6 @@ export const EngineEvent: Pick<Data.TaggedEnum.Constructor<EngineEvent>, "$is" |
   $is: Data.taggedEnum<EngineEvent>().$is,
   $match: Data.taggedEnum<EngineEvent>().$match,
 };
-
-// What a pull asked for, as a key: a streamed patch is the server's replay of
-// the client's last pull, so it is applied only while the client still asks
-// for the same subscriptions.
-const pulledWith = (
-  subsets: ReadonlyArray<Subset.Subset>,
-  named: ReadonlyArray<NamedSubscription>
-): string => Hash.canonicalJson({ subsets: subsets.map(Subset.hash), named });
 
 /**
  * The subsets a pull asks for: the raw subscriptions, then the foreign rows
@@ -1839,10 +1831,6 @@ export const make: (
   // no finite row list, so it contributes to `collections` only. Drives
   // collection- and row-scoped reactions (HTTP-cache tag invalidation)
   // via the `PullCompleted` event.
-  interface PullTouched {
-    readonly collections: ReadonlyArray<string>;
-    readonly rows: ReadonlyArray<{ readonly collection: string; readonly id: RowId }>;
-  }
   const pullTouchedCollections = Effect.fnUntraced(function* (
     patch: ReadonlyArray<PatchOp>
   ): Effect.fn.Return<PullTouched, StoreError> {
@@ -1983,30 +1971,6 @@ export const make: (
     return touched;
   });
 
-  // Pulls are serialised. Each pull runs in the fibre of the caller that holds `pullLock`,
-  // so at most one request is in flight and the caller's context and interruption behave as they
-  // always have. `pullsStarted` numbers each pull as it starts, and `pullsApplied` holds the number
-  // of the last pull that was applied. A caller reads `pullsStarted` on entry and may skip its own
-  // pull only when `pullsApplied > entry`: a pull that started after the caller's entry has been
-  // applied while the caller waited, so it fetched everything the caller asked for. A pull that was
-  // already in flight at entry may predate the caller's request, so it never counts. A failed pull
-  // records nothing, so a caller queued behind it pulls for itself.
-  const pullLock = yield* Semaphore.make(1);
-  const pullsStarted = yield* Ref.make(0);
-  const pullsApplied = yield* Ref.make(0);
-  // What the last applied pull asked for (`pulledWith`), which a streamed patch
-  // must match.
-  const lastPulledWith = yield* Ref.make(Option.none<string>());
-  // `pullsApplied` moves to this pull's number as soon as its rows are applied, before
-  // `PullCompleted` is published, so an observer of that event reads the new count.
-  const pullOnce = (number: number) =>
-    withVersionLatch(
-      Effect.gen(function* () {
-        const started = yield* emitEngineEventSeq({ _tag: "PullStarted" });
-        return yield* pullApplied(number).pipe(ActivityLog.causedBy(started));
-      })
-    );
-
   // The raw subscriptions plus the foreign windows their `exists` filters and
   // the named subscriptions' local subsets test (`withExistsWindows`).
   const subsetsToPull = (
@@ -2018,129 +1982,26 @@ export const make: (
       return withExistsWindows(raw, Arr.getSomes(resolved));
     });
 
-  // The body of `pullOnce`, after `PullStarted`: what it records is caused by that entry.
-  const pullApplied = (number: number) =>
-    Effect.gen(function* () {
-      const cookie = yield* store.getCookie;
-      const named = yield* Ref.get(namedSubs);
-      const subsets = yield* subsetsToPull(named);
-      const namedSubscriptions: ReadonlyArray<NamedSubscription> = named.map((entry) => ({
-        name: entry.name,
-        args: entry.argsEncoded,
-      }));
-      const response = yield* transport.pull({
-        clientGroupId: options.clientGroupId,
-        cookie,
-        subscriptions: subsets,
-        ...Defined.fields({
-          namedSubscriptions: Arr.isReadonlyArrayNonEmpty(namedSubscriptions)
-            ? namedSubscriptions
-            : undefined,
-        }),
-        ...Defined.fields({ schemaVersion: options.schemaVersion }),
-      });
-      yield* settlePull(response, subsets, Ref.set(pullsApplied, number));
-      yield* Ref.set(lastPulledWith, Option.some(pulledWith(subsets, namedSubscriptions)));
-    });
-
-  // Apply a pull's response: the rows, the totals, the metrics and
-  // `PullCompleted`. `applied` runs once the rows are in, before the event.
-  const settlePull = (
-    response: PullResponse,
-    subsets: ReadonlyArray<Subset.Subset>,
-    applied: Effect.Effect<void>
-  ) =>
-    Effect.gen(function* () {
-      // The pushed mutations parked until a pull reports them: the ones this
-      // pull covers are what it confirmed, for the activity log.
-      const parked = activity.enabled ? yield* Ref.get(unpulled) : [];
-      const touched = yield* applyPull(response, subsets.map(Subset.hash));
-      // The totals go in before the pull counts as applied, so a window the
-      // marks call pulled has its total. One per subscription sent,
-      // in order; anything else carries none.
-      const reported = response.totals;
-      yield* Ref.set(
-        totals,
-        reported !== undefined && reported.length === subsets.length
-          ? subsets.flatMap((subset, index) => {
-              const total = reported[index];
-              return total === undefined ? [] : [{ subset, total }];
-            })
-          : []
-      );
-      yield* applied;
-      yield* Metric.update(Telemetry.pullsTotal, 1);
-      yield* Metric.update(Telemetry.pullPatchOps, response.patch.length);
-      const mine = yield* currentClientId;
-      yield* emitEngineEventSeq(
-        {
-          _tag: "PullCompleted",
-          ops: response.patch.length,
-          collections: touched.collections,
-          rows: touched.rows,
-        },
-        Arr.flatMap(parked, (mutation) =>
-          mutation.clientId === mine && isCoveredBy(response.lastMutationIds, mutation)
-            ? [mutation.mutationId]
-            : []
-        )
-      );
-    });
-
-  const pull: ClientEngine["pull"] = Effect.gen(function* () {
-    const entry = yield* Ref.get(pullsStarted);
-    yield* Semaphore.withPermit(
-      pullLock,
-      Effect.gen(function* () {
-        if ((yield* Ref.get(pullsApplied)) > entry) return;
-        const number = yield* Ref.updateAndGet(pullsStarted, (started) => started + 1);
-        yield* pullOnce(number);
-      })
-    );
-  }).pipe(Telemetry.withTriggerSpan(Telemetry.span.clientPull));
-
-  // A streamed patch (`Poke.streamed`): the pull the server ran for this group.
-  // It is applied as the answer to a pull, under the pull lock, only when the
-  // replica's cookie is the one it was diffed from and the subscriptions are
-  // the ones the last pull sent; the lock orders it with pulls, so a pull that
-  // lands first moves the cookie and this one is dropped. It does not count as
-  // a pull a caller waited for (`pullsApplied`): it may predate the caller.
-  // Returns whether it was applied; a store failure returns false, and the
-  // caller pulls instead.
-  const applyStreamed = (streamed: StreamedPatch): Effect.Effect<boolean> =>
-    Semaphore.withPermit(
-      pullLock,
-      Effect.gen(function* () {
-        const cookie = yield* store.getCookie;
-        const named = yield* Ref.get(namedSubs);
-        const subsets = yield* subsetsToPull(named);
-        const asked = pulledWith(
-          subsets,
-          named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
-        );
-        if (
-          cookie !== streamed.baseCookie ||
-          !Option.contains(yield* Ref.get(lastPulledWith), asked)
-        ) {
-          return false;
-        }
-        const started = yield* emitEngineEventSeq({ _tag: "PullStarted" });
-        yield* settlePull(streamed.response, subsets, Effect.void).pipe(
-          ActivityLog.causedBy(started)
-        );
-        return true;
-      })
-    ).pipe(
-      Effect.catch((error) =>
-        Effect.logDebug(
-          "ClientEngine: a streamed patch failed to apply; pulling instead",
-          error
-        ).pipe(Effect.as(false))
-      ),
-      Effect.tap((applied) =>
-        Metric.update(Telemetry.streamedPatchesReceived(applied ? "applied" : "dropped"), 1)
-      )
-    );
+  // The pull loop: serialised pulls, their counters and streamed patches.
+  const pullLoop: PullLoop = yield* EnginePullLoop.make({
+    store,
+    transport,
+    clientGroupId: options.clientGroupId,
+    ...Defined.fields({ schemaVersion: options.schemaVersion }),
+    namedSubs: Ref.get(namedSubs),
+    subsetsToPull,
+    applyPull,
+    totals,
+    parkedMutations: activity.enabled ? Ref.get(unpulled) : Effect.succeed([]),
+    isCoveredBy,
+    currentClientId,
+    emitEngineEventSeq,
+    withVersionLatch,
+  });
+  const pull: ClientEngine["pull"] = pullLoop.pull.pipe(
+    Telemetry.withTriggerSpan(Telemetry.span.clientPull)
+  );
+  const applyStreamed = pullLoop.applyStreamed;
 
   const totalOf: ClientEngine["totalOf"] = (subset) =>
     Effect.map(
@@ -2155,8 +2016,8 @@ export const make: (
 
   const pullCounts: Effect.Effect<PullCounts> = Effect.all(
     {
-      started: Ref.get(pullsStarted),
-      applied: Ref.get(pullsApplied),
+      started: pullLoop.started,
+      applied: pullLoop.applied,
       stored: Ref.get(restoredWindows),
     },
     { concurrency: 1 }
@@ -2263,15 +2124,12 @@ export const make: (
 
   const hydrate: ClientEngine["hydrate"] = Effect.fn("legation/ClientEngine.hydrate")(
     function* (snapshot, hydrateOptions) {
-      yield* Semaphore.withPermit(pullLock, hydrateHeld(snapshot, hydrateOptions));
+      yield* pullLoop.withLock(hydrateHeld(snapshot, hydrateOptions));
     }
   );
 
   const withPullsHeld: ClientEngine["withPullsHeld"] = (body) =>
-    Semaphore.withPermit(
-      pullLock,
-      Effect.flatMap(pullCounts, (counts) => body(counts, hydrateHeld))
-    );
+    pullLoop.withLock(Effect.flatMap(pullCounts, (counts) => body(counts, hydrateHeld)));
 
   // Drop every confirmed row and reveal the empty view. A direct `store.clearRows` would
   // leave the view and the indexes showing the cleared rows.
