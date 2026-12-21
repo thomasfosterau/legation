@@ -1,0 +1,116 @@
+/**
+ * Reset
+ *
+ * The identity boundary at runtime. The transition rule itself lives in
+ * `Identity`, so this and the store's open-time check are the same decision
+ * applied at two moments: a sign-out mid-session and a reload under a new
+ * session must not disagree about whether the replica survives.
+ *
+ * On a `Reset` the order matters: quarantine the journal first (nothing is
+ * destroyed, and the entries leave the keyspace `push` reads), then drop rows,
+ * the cookie and the session's subscriptions. The stamp is written last, so an
+ * interrupted reset leaves the store stamped for the superseded identity and
+ * the next open re-runs the whole transition rather than trusting a
+ * half-applied one.
+ *
+ * This module is private.
+ */
+
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
+import type { ClientEngine, ViewChange } from "../../ClientEngine.js";
+import type { ClientStore } from "../../ClientStore.js";
+import * as Defined from "../../Defined.js";
+import type { StoreError } from "../../Errors.js";
+import * as Identity from "../../Identity.js";
+import type { Mutation } from "../../Protocol.js";
+import type { Overlay } from "./Overlay.js";
+import { REBUILD } from "./Overlay.js";
+
+interface ResetDeps {
+  readonly store: Pick<
+    ClientStore,
+    | "getIdentity"
+    | "setIdentity"
+    | "quarantinePending"
+    | "releaseQuarantine"
+    | "clearUnpulled"
+    | "clearCookie"
+    | "pendingMutations"
+  >;
+  readonly overlay: Pick<Overlay, "state" | "invalidate">;
+  /** Drops every confirmed row, under the overlay's lock. */
+  readonly clearConfirmedRows: Effect.Effect<void, StoreError>;
+  /**
+   * Forgets the superseded identity's session: its subscriptions, restored
+   * windows and totals, and its outstanding outcome deferreds.
+   */
+  readonly forgetSession: Effect.Effect<void>;
+  /** Moves the scoped client id to the new identity, so its mutations get their own id sequence. */
+  readonly switchClient: (identity: Identity.Fingerprint) => Effect.Effect<void>;
+  /** Reseeds the per-mutation state map from the journal as it now stands. */
+  readonly reseedStates: (pending: ReadonlyArray<Mutation>) => Effect.Effect<void>;
+  readonly sampleJournalDepth: Effect.Effect<void>;
+  readonly publishChange: (change: ViewChange) => Effect.Effect<void>;
+}
+
+/** Builds the engine's `reset`. */
+export const make = (deps: ResetDeps): ClientEngine["reset"] => {
+  const { store } = deps;
+  const { lock, unpulled, formsInFlight } = deps.overlay.state;
+  return Effect.fn("legation/ClientEngine.reset")(function* (next) {
+    const current = Option.getOrElse(
+      Option.fromUndefinedOr(yield* store.getIdentity),
+      () => Identity.unstamped
+    );
+    const transition = Identity.transitionOf(current, next);
+    const quarantined =
+      transition === "Reset"
+        ? yield* Effect.gen(function* () {
+            const count = yield* store.quarantinePending(current);
+            // The unpulled tail's effects belong to the superseded identity's rows,
+            // which are cleared just below, so the tail goes with them.
+            yield* Semaphore.withPermit(
+              lock,
+              store.clearUnpulled.pipe(
+                Effect.andThen(Ref.set(unpulled, [])),
+                Effect.andThen(Ref.set(formsInFlight, []))
+              )
+            );
+            yield* deps.clearConfirmedRows;
+            yield* store.clearCookie;
+            yield* deps.forgetSession;
+            return count;
+          })
+        : 0;
+    if (transition !== "Unchanged") {
+      yield* store.setIdentity(next);
+      // Journal entries already written keep the client id they were
+      // authored under, and push under it: each ledger stays contiguous.
+      yield* deps.switchClient(next);
+    }
+    // Every branch, `Unchanged` included: re-signing in is what makes an
+    // identity's own quarantined entries pushable again, and running it
+    // unconditionally also closes the window where a reset was
+    // interrupted between stamping and releasing.
+    const released = yield* store.releaseQuarantine(next);
+    if (transition === "Unchanged" && released === 0) {
+      return { transition, quarantined: 0, released: 0 };
+    }
+    // The journal and the confirmed rows both moved: reseed the keyed
+    // state map from what is actually pending now, drop the materialized
+    // overlay, and reveal the whole thing with one unscoped rebuild.
+    yield* deps.reseedStates(yield* store.pendingMutations);
+    yield* deps.overlay.invalidate;
+    yield* deps.sampleJournalDepth;
+    yield* deps.publishChange(REBUILD);
+    return {
+      transition,
+      ...Defined.fields({ quarantinedUnder: transition === "Reset" ? current : undefined }),
+      quarantined,
+      released,
+    };
+  });
+};

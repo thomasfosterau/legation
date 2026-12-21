@@ -51,6 +51,7 @@ import type { PullLoop, PullTouched } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
 import * as EngineNamedQueries from "./internal/engine/NamedQueries.js";
 import * as EngineForms from "./internal/engine/Forms.js";
+import * as EngineReset from "./internal/engine/Reset.js";
 import type { Forms } from "./internal/engine/Forms.js";
 import type { NamedEntry, NamedQueries } from "./internal/engine/NamedQueries.js";
 import type { Events, SeqChange } from "./internal/engine/Events.js";
@@ -1431,7 +1432,6 @@ export const make: (
   const overlayLock = overlayState.lock;
   const unpulled = overlayState.unpulled;
   const unpulledStale = overlayState.unpulledStale;
-  const formsInFlight = overlayState.formsInFlight;
   const invalidateOverlay = overlay.invalidate;
   const writesOf = overlay.writesOf;
   const overlayJournalLocked = overlay.journalLocked;
@@ -1686,35 +1686,12 @@ export const make: (
     );
   });
 
-  // The identity boundary at runtime. The transition rule itself
-  // lives in `Identity`, so this and the store's open-time check are the
-  // same decision applied at two moments — a sign-out mid-session and a
-  // reload under a new session must not disagree about whether the replica
-  // survives.
-  //
-  // On a `Reset` the order matters: quarantine the journal FIRST (nothing
-  // is destroyed, and the entries leave the keyspace `push` reads), then
-  // drop rows, the cookie and every registered subscription. The stamp is
-  // written last, so an interrupted reset leaves the store stamped for the
-  // superseded identity and the next open re-runs the whole transition
-  // rather than trusting a half-applied one.
-  const reset: ClientEngine["reset"] = Effect.fn("legation/ClientEngine.reset")(function* (next) {
-    const current = (yield* store.getIdentity) ?? Identity.unstamped;
-    const transition = Identity.transitionOf(current, next);
-    let quarantined = 0;
-    if (transition === "Reset") {
-      quarantined = yield* store.quarantinePending(current);
-      // The unpulled tail's effects belong to the superseded identity's rows,
-      // which are cleared just below, so the tail goes with them.
-      yield* Semaphore.withPermit(
-        overlayLock,
-        store.clearUnpulled.pipe(
-          Effect.andThen(Ref.set(unpulled, [])),
-          Effect.andThen(Ref.set(formsInFlight, []))
-        )
-      );
-      yield* clearConfirmedRows;
-      yield* store.clearCookie;
+  // The identity boundary at runtime: `internal/engine/Reset`.
+  const reset: ClientEngine["reset"] = EngineReset.make({
+    store,
+    overlay,
+    clearConfirmedRows,
+    forgetSession: Effect.gen(function* () {
       yield* Ref.set(restoredWindows, NOTHING_RESTORED);
       yield* Ref.set(subscriptions, []);
       yield* named.clear;
@@ -1723,42 +1700,13 @@ export const make: (
       // session; that session is over and the backend will never settle
       // them here. Interrupt them so no `mutateWithAck` caller hangs —
       // the same treatment scope close gives them.
-      yield* Ref.getAndSet(acks, new Map()).pipe(
-        Effect.flatMap((map) =>
-          Effect.forEach([...map.values()], Deferred.interrupt, { concurrency: 1 })
-        )
-      );
-    }
-    if (transition !== "Unchanged") {
-      yield* store.setIdentity(next);
-      // The scoped client identity moves with the stamp, so this
-      // principal's mutations get their own contiguous id sequence (see
-      // `clientIdFor`). Journal entries already written keep the client
-      // id they were authored under, and push under it — each ledger
-      // stays contiguous on its own.
-      yield* Ref.set(clientIdRef, clientIdFor(Option.fromUndefinedOr(next)));
-    }
-    // Every branch, `Unchanged` included: re-signing in is what makes an
-    // identity's own quarantined entries pushable again, and running it
-    // unconditionally also closes the window where a reset was
-    // interrupted between stamping and releasing.
-    const released = yield* store.releaseQuarantine(next);
-    if (transition === "Unchanged" && released === 0) {
-      return { transition, quarantined: 0, released: 0 };
-    }
-    // The journal and the confirmed rows both moved: reseed the keyed
-    // state map from what is actually pending now, drop the materialized
-    // overlay, and reveal the whole thing with one unscoped rebuild.
-    yield* SubscriptionRef.set(mutationStates, MutationState.seed(yield* store.pendingMutations));
-    yield* invalidateOverlay;
-    yield* sampleJournalDepth;
-    yield* publishChange(REBUILD);
-    return {
-      transition,
-      ...Defined.fields({ quarantinedUnder: transition === "Reset" ? current : undefined }),
-      quarantined,
-      released,
-    };
+      const pending = yield* Ref.getAndSet(acks, new Map());
+      yield* Effect.forEach([...pending.values()], Deferred.interrupt, { concurrency: 1 });
+    }),
+    switchClient: (next) => Ref.set(clientIdRef, clientIdFor(Option.fromUndefinedOr(next))),
+    reseedStates: (pending) => SubscriptionRef.set(mutationStates, MutationState.seed(pending)),
+    sampleJournalDepth,
+    publishChange,
   });
 
   // Latch so an ongoing schema-version rejection fires `onUpdateNeeded`
