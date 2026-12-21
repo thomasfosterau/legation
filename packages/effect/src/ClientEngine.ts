@@ -49,6 +49,8 @@ import * as EngineEvents from "./internal/engine/Events.js";
 import * as EnginePullLoop from "./internal/engine/PullLoop.js";
 import type { PullLoop, PullTouched } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
+import * as EngineNamedQueries from "./internal/engine/NamedQueries.js";
+import type { NamedEntry, NamedQueries } from "./internal/engine/NamedQueries.js";
 import type { Events, SeqChange } from "./internal/engine/Events.js";
 import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
 import { REBUILD, rebuildFor, isClear } from "./internal/engine/Overlay.js";
@@ -61,7 +63,6 @@ import * as ReadBatch from "./internal/ReadBatch.js";
 import * as Coverage from "./Coverage.js";
 import type { RowId, RowVersion } from "./Collection.js";
 import { ClientStore, NO_COMPACTION, freezePending, type CompactionResult } from "./ClientStore.js";
-import * as Hash from "./Hash.js";
 import * as Identity from "./Identity.js";
 import {
   MutatorError,
@@ -1148,9 +1149,6 @@ const counted = (
   );
 };
 
-const namedKey = (name: string, argsEncoded: unknown) =>
-  `${name}:${Hash.canonicalJson(argsEncoded)}`;
-
 // Apply a Patch's deltas for one collection to a LiveView — confirmed-row
 // ops from a pull, or optimistic `OverlayOp`s from a mutate; both
 // shapes carry the `_tag`/`collection`/`id`/`value` this only reads.
@@ -1363,9 +1361,7 @@ export const make: (
       >
     >()
   );
-  const namedSubs = yield* Ref.make<
-    ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown; readonly key: string }>
-  >([]);
+  const named: NamedQueries = yield* EngineNamedQueries.make(options.queries ?? Query.registry([]));
   const events: Events = yield* EngineEvents.make({
     activity,
     changeHubCapacity: options.changeHubCapacity ?? DEFAULT_CHANGE_HUB_CAPACITY,
@@ -1429,8 +1425,7 @@ export const make: (
     mutators: options.mutators,
     checkReplayable: options.checkReplayable !== "never",
     subscriptions,
-    namedSubs,
-    resolveNamedSubset: () => resolveNamedSubset,
+    namedSubsets: named.subsets,
     sampleJournalDepth,
     settleOwnApplied: () => settleOwnApplied,
     isCoveredBy,
@@ -1727,7 +1722,7 @@ export const make: (
       yield* store.clearCookie;
       yield* Ref.set(restoredWindows, NOTHING_RESTORED);
       yield* Ref.set(subscriptions, []);
-      yield* Ref.set(namedSubs, []);
+      yield* named.clear;
       yield* Ref.set(totals, []);
       // Outcome deferreds were issued to the superseded identity's
       // session; that session is over and the backend will never settle
@@ -1974,11 +1969,11 @@ export const make: (
   // The raw subscriptions plus the foreign windows their `exists` filters and
   // the named subscriptions' local subsets test (`withExistsWindows`).
   const subsetsToPull = (
-    named: ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown }>
+    entries: ReadonlyArray<NamedEntry>
   ): Effect.Effect<ReadonlyArray<Subset.Subset>> =>
     Effect.gen(function* () {
       const raw = yield* Ref.get(subscriptions);
-      const resolved = yield* Effect.forEach(named, resolveNamedSubset, { concurrency: 1 });
+      const resolved = yield* Effect.forEach(entries, named.resolve, { concurrency: 1 });
       return withExistsWindows(raw, Arr.getSomes(resolved));
     });
 
@@ -1988,7 +1983,7 @@ export const make: (
     transport,
     clientGroupId: options.clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
-    namedSubs: Ref.get(namedSubs),
+    namedSubs: named.entries,
     subsetsToPull,
     applyPull,
     totals,
@@ -2371,49 +2366,6 @@ export const make: (
       ? Effect.fail(new MutatorError({ message: `Unknown mutator: ${mutator}`, mutator }))
       : Effect.succeed(definition);
   };
-
-  // Named queries: resolve a name to its client-side definition + subset.
-  const queryDefOf = (
-    name: string
-  ): Effect.Effect<
-    { readonly definition: Query.AnyQuery; readonly local: Query.LocalQuery<any> },
-    QueryError
-  > => {
-    const definition = options.queries?.queries.get(name);
-    const local = options.queries?.locals.get(name);
-    return definition === undefined || local === undefined
-      ? Effect.fail(new QueryError({ message: `Unknown query: ${name}`, query: name }))
-      : Effect.succeed({ definition, local });
-  };
-  const localSubsetOf = (name: string, args: unknown): Effect.Effect<Subset.Subset, QueryError> =>
-    queryDefOf(name).pipe(Effect.map(({ local }) => local(args)));
-  const encodeQueryArgs = (name: string, args: unknown): Effect.Effect<unknown, QueryError> =>
-    queryDefOf(name).pipe(
-      Effect.flatMap(({ definition }) =>
-        Schema.encodeUnknownEffect(definition.args)(args).pipe(
-          Effect.mapError(
-            (cause) =>
-              new QueryError({ message: `Invalid args for query "${name}"`, query: name, cause })
-          )
-        )
-      )
-    );
-  // Encode + key a named subscription, then update the registry with both.
-  const updateNamedSubs = (
-    name: string,
-    args: unknown,
-    update: (
-      current: ReadonlyArray<{ name: string; argsEncoded: unknown; key: string }>,
-      entry: { name: string; argsEncoded: unknown; key: string }
-    ) => ReadonlyArray<{ name: string; argsEncoded: unknown; key: string }>
-  ): Effect.Effect<void, QueryError> =>
-    encodeQueryArgs(name, args).pipe(
-      Effect.flatMap((argsEncoded) =>
-        Ref.update(namedSubs, (current) =>
-          update(current, { name, argsEncoded, key: namedKey(name, argsEncoded) })
-        )
-      )
-    );
 
   // One sequenced step's page transition for a query's LiveView: `before`/
   // `after` are the window slices pre/post this step, `reset` marks a
@@ -2947,19 +2899,6 @@ export const make: (
   // Resolve one named subscription to its local subset, skipping (undefined)
   // any whose args can no longer decode or whose query is unregistered — a
   // read-only best effort for introspection, never a failure.
-  const resolveNamedSubset = (entry: {
-    readonly name: string;
-    readonly argsEncoded: unknown;
-  }): Effect.Effect<Option.Option<Subset.Subset>> =>
-    queryDefOf(entry.name).pipe(
-      Effect.flatMap(({ definition, local }) =>
-        Schema.decodeUnknownEffect(definition.args)(entry.argsEncoded).pipe(
-          Effect.map((decoded) => Option.some(local(decoded)))
-        )
-      ),
-      Effect.catchTag(["QueryError", "SchemaError"], () => Effect.succeedNone)
-    );
-
   // Read-only snapshot of every active subset: raw subscriptions plus each
   // named subscription resolved through its local factory. The introspection
   // seam — reads the Refs internally, exposes only the resolved subsets.
@@ -2967,9 +2906,7 @@ export const make: (
     ReadonlyArray<Subset.Subset>
   > {
     const raw = yield* Ref.get(subscriptions);
-    const named = yield* Ref.get(namedSubs);
-    const resolved = yield* Effect.forEach(named, resolveNamedSubset, { concurrency: 1 });
-    return [...raw, ...Arr.getSomes(resolved)];
+    return [...raw, ...Arr.getSomes(yield* named.subsets)];
   });
 
   // Fallthrough reads made in the same tick go to the server as one read (ADR-0025).
@@ -3021,13 +2958,10 @@ export const make: (
         current.filter((s) => Subset.hash(s) !== Subset.hash(subset))
       ),
     subscribeQuery: (name, args) =>
-      updateNamedSubs(name, args, (current, entry) =>
-        current.some((e) => e.key === entry.key) ? current : [...current, entry]
-      ).pipe(Effect.andThen(publishChange(REBUILD))),
-    unsubscribeQuery: (name, args) =>
-      updateNamedSubs(name, args, (current, entry) => current.filter((e) => e.key !== entry.key)),
+      named.subscribe(name, args).pipe(Effect.andThen(publishChange(REBUILD))),
+    unsubscribeQuery: (name, args) => named.unsubscribe(name, args),
     query,
-    queryNamed: (name, args) => localSubsetOf(name, args).pipe(Effect.flatMap(queryResolved)),
+    queryNamed: (name, args) => named.localSubset(name, args).pipe(Effect.flatMap(queryResolved)),
     observe: observeProjected,
     observeWindow,
     observeChanges: observeSubsetChanges,
@@ -3037,13 +2971,15 @@ export const make: (
     observeAggregateGrouped,
     observeNamed: (name, args) =>
       Stream.unwrap(
-        localSubsetOf(name, args).pipe(
-          Effect.map((subset) =>
-            PredicateModule.hasExists(subset.where)
-              ? observeResolved(subset)
-              : observeSubset(subset)
+        named
+          .localSubset(name, args)
+          .pipe(
+            Effect.map((subset) =>
+              PredicateModule.hasExists(subset.where)
+                ? observeResolved(subset)
+                : observeSubset(subset)
+            )
           )
-        )
       ),
     push,
     pull,
