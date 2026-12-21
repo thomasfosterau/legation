@@ -108,12 +108,15 @@ export interface RoomObject extends DurableFanoutBroker.PokeSurface {
   /** The room's HTTP routes ({@link routes}): push, pull, read and the poke socket. */
   readonly fetch: HttpEffect<RoomServices>;
   /**
-   * The RPC a publish calls when it matched this room's leases: the topics go
-   * to the room's bus, whose fan-out pokes the client groups they affect over
-   * their sockets, and every socket the sync server is not poking for its
-   * group gets a contentless poke frame.
+   * The RPC a publish calls when it matched this room's leases: the topics (and the publish's
+   * hints, when the publisher carried them; see {@link Config.carryHints}) go to the room's bus,
+   * whose fan-out pokes the client groups they affect over their sockets, and every socket the
+   * sync server is not poking for its group gets a contentless poke frame.
    */
-  readonly poke: (topics: ReadonlyArray<string>) => Effect.Effect<void, never, RuntimeContext>;
+  readonly poke: (
+    topics: ReadonlyArray<string>,
+    hints?: ReadonlyArray<Backend.ChangeHint>
+  ) => Effect.Effect<void, never, RuntimeContext>;
   /**
    * The object's alarm: while the room has poke sockets it renews the room's shard leases and
    * re-arms one heartbeat later; with none it does neither, and the room can hibernate.
@@ -207,6 +210,15 @@ export interface RoomConfig<R = never> {
    * without waiting for its publish. Default 5 seconds.
    */
   readonly publishTimeout?: Duration.Input | undefined;
+  /**
+   * Carry each write's change hints, ids and row values, in the pokes its publish sends to other
+   * rooms (`FanoutBus.MakeOptions.carryHints`), so a receiving room pokes or streams only to the
+   * groups whose windows the write can affect, as it does for its own writes, instead of every
+   * group on a poked collection. Row values then cross Durable Object RPC between rooms; they
+   * never reach a client. A write with more than 256 ids and values together carries none.
+   * Default off.
+   */
+  readonly carryHints?: boolean | undefined;
   /**
    * The clock the room's boot, heartbeat and request handling run on, as a test seam.
    * Unset in production (the real clock); a test passes its `TestClock` so
@@ -367,8 +379,12 @@ export const make = <R>(
             const durable: DurableFanoutBroker.DurableBroker = yield* DurableFanoutBroker.make({
               shards,
               // A publish that matched this room's own lease is delivered here, not over RPC.
-              poke: (target, topics) =>
-                target === roomId ? deliver(topics) : rooms.getByName(target).poke(topics),
+              poke: (target, topics, hints) =>
+                target === roomId
+                  ? deliver(topics, hints)
+                  : hints === undefined
+                    ? rooms.getByName(target).poke(topics)
+                    : rooms.getByName(target).poke(topics, hints),
               timeout: config.publishTimeout,
             });
             /**
@@ -376,8 +392,10 @@ export const make = <R>(
              * sockets their forwarders serve, and every other socket gets a
              * contentless frame.
              */
-            const deliver = (topics: ReadonlyArray<FanoutTopics.Topic>) =>
-              Effect.andThen(durable.notify(topics), nudgeSockets());
+            const deliver = (
+              topics: ReadonlyArray<FanoutTopics.Topic>,
+              hints?: ReadonlyArray<Backend.ChangeHint>
+            ) => Effect.andThen(durable.notify(topics, hints), nudgeSockets());
             // The topics leased before this instance was built (it woke from hibernation, or
             // replaced an evicted one), leased again until the groups behind them pull here.
             const restored = yield* Ref.make<ReadonlyArray<FanoutTopics.Topic>>(
@@ -416,6 +434,7 @@ export const make = <R>(
                 ),
               heartbeat,
               timeout: config.publishTimeout,
+              carryHints: config.carryHints ?? false,
             });
             const beat = Duration.toMillis(Duration.fromInputUnsafe(heartbeat));
             /** Arm the alarm one beat from now, unless one is already set. */
@@ -644,10 +663,10 @@ export const make = <R>(
 
             return {
               fetch,
-              poke: (topics) =>
+              poke: (topics, hints) =>
                 onRoomClock(
                   Option.fromUndefinedOr(config.clock),
-                  deliver(topics).pipe(Effect.provideService(RuntimeContext, runtime))
+                  deliver(topics, hints).pipe(Effect.provideService(RuntimeContext, runtime))
                 ),
               alarm: () =>
                 onRoomClock(

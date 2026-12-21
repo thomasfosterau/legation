@@ -142,7 +142,7 @@ describe("FanoutTopics", () => {
  * routed from not routed without waiting: a take forked here either finds the
  * batch at once or is still suspended once the test has yielded to it.
  */
-const waitingPoke = (pokes: { readonly take: Effect.Effect<ReadonlyArray<string>> }) =>
+const waitingPoke = (pokes: { readonly take: Effect.Effect<FanoutBroker.Poke> }) =>
   Effect.gen(function* () {
     const taker = yield* Effect.forkChild(pokes.take);
     // Zero-length turns, not one: a routed batch is handed over within a few
@@ -157,7 +157,7 @@ const waitingPoke = (pokes: { readonly take: Effect.Effect<ReadonlyArray<string>
     yield* turns(50);
     const exit = taker.pollUnsafe();
     yield* Fiber.interrupt(taker);
-    return exit !== undefined && Exit.isSuccess(exit) ? exit.value : undefined;
+    return exit !== undefined && Exit.isSuccess(exit) ? exit.value.topics : undefined;
   });
 
 const p1Reviews: ReadonlySet<string> = new Set(["reviews/productId=p-1"]);
@@ -208,6 +208,92 @@ describe("FanoutBroker leases", () => {
   );
 });
 
+/** What an RPC from another version could deliver, whatever its types say. */
+const claimedHints = (value: unknown): ReadonlyArray<Backend.ChangeHint> =>
+  // SAFETY: the point of the tests that use it: a receiver must not trust the claimed type.
+  value as ReadonlyArray<Backend.ChangeHint>;
+
+/** Two buses over one broker: room A leases every review, room B writes. */
+const busPair = (carryHints: NonNullable<FanoutBus.MakeOptions["carryHints"]> = false) =>
+  Effect.gen(function* () {
+    const broker = yield* FanoutBroker.makeInProcess;
+    const roomA = yield* FanoutBus.make({
+      roomId: "room-a",
+      broker,
+      nodes,
+      subsets: Effect.succeed([Subset.make({ collection: "reviews" })]),
+    });
+    const roomB = yield* FanoutBus.make({
+      roomId: "room-b",
+      broker,
+      nodes,
+      subsets: Effect.succeed([]),
+      carryHints,
+    });
+    return { received: yield* takes(roomA.subscribe), roomB };
+  });
+
+describe("carried hints", () => {
+  const p1Review = {
+    collection: "reviews",
+    ids: [RowId.make("r-1")],
+    values: [{ id: RowId.make("r-1"), value: { productId: "p-1", body: "b" } }],
+    oldValues: [{ id: RowId.make("r-1"), value: { productId: "p-0", body: "a" } }],
+  };
+  const productHint = { collection: "products", ids: [RowId.make("p-1")] };
+
+  it.effect("a poke carries the publish's hints on its matched collections only", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* FanoutBroker.makeInProcess;
+        const pokes = yield* takes(broker.pokes("room-a"));
+        yield* broker.register("room-a", new Set(["reviews"]), "1 minute");
+        yield* broker.publish(["reviews", "products"], [p1Review, productHint]);
+        expect(yield* pokes.take).toEqual({ topics: ["reviews"], hints: [p1Review] });
+        // A publish without hints pokes without them.
+        yield* broker.publish(["reviews"]);
+        expect(yield* pokes.take).toEqual({ topics: ["reviews"] });
+      })
+    )
+  );
+
+  it.effect("a bus carrying hints hands the receiving room the write's ids and values", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { received, roomB } = yield* busPair(true);
+        yield* roomB.publish([p1Review]);
+        // Old values stay with the publisher: they only derive its topics.
+        const { oldValues: _, ...carried } = p1Review;
+        expect(yield* received.take).toEqual([carried]);
+      })
+    )
+  );
+
+  it.effect("without carryHints, or past maxEntries, the receiving room gets the collection", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const off = yield* busPair();
+        yield* off.roomB.publish([p1Review]);
+        expect(yield* off.received.take).toEqual([{ collection: "reviews", ids: [] }]);
+
+        // Two ids and values: over a bound of one, so nothing is carried.
+        const capped = yield* busPair({ maxEntries: 1 });
+        yield* capped.roomB.publish([p1Review]);
+        expect(yield* capped.received.take).toEqual([{ collection: "reviews", ids: [] }]);
+      })
+    )
+  );
+
+  it("decodes hints from another process, and refuses malformed ones", () => {
+    const { oldValues: _, ...wire } = p1Review;
+    expect(FanoutBroker.decodeHints([wire])).toEqual(Option.some([wire]));
+    expect(FanoutBroker.decodeHints(claimedHints([{ collection: "reviews" }]))).toEqual(
+      Option.none()
+    );
+    expect(FanoutBroker.decodeHints(claimedHints("reviews"))).toEqual(Option.none());
+  });
+});
+
 // ─── Two rooms over one broker: precision end to end ─────────────────────────
 
 // Advance the TestClock in 10 ms steps (a fifth of the rooms' heartbeat) until `read` satisfies `until`. Each `TestClock.adjust` yields to
@@ -245,11 +331,11 @@ const observedBroker = (broker: FanoutBroker.FanoutBroker) =>
         broker
           .register(roomId, topics, ttl)
           .pipe(Effect.tap(() => Ref.update(registered, HashMap.set(roomId, topics)))),
-      publish: (topics) => {
+      publish: (topics, hints) => {
         const all = HashSet.fromIterable(topics);
-        return broker
-          .publish(all)
-          .pipe(Effect.tap(() => Ref.update(published, (list) => [...list, all])));
+        return (hints === undefined ? broker.publish(all) : broker.publish(all, hints)).pipe(
+          Effect.tap(() => Ref.update(published, (list) => [...list, all]))
+        );
       },
       pokes: broker.pokes,
     };
@@ -354,7 +440,7 @@ describe("two rooms over one broker", () => {
         const roomAPokes = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
         const probe = yield* broker.pokes("room-a");
         yield* Effect.forkScoped(
-          Stream.runForEach(probe, (topics) => Ref.update(roomAPokes, (all) => [...all, topics]))
+          Stream.runForEach(probe, (poke) => Ref.update(roomAPokes, (all) => [...all, poke.topics]))
         );
         const roomA = yield* makeRoom("room-a", backend, broker);
         const roomB = yield* recordPushes(yield* makeRoom("room-b", backend, broker));

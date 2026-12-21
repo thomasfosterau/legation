@@ -27,7 +27,8 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import type { FanoutBroker } from "./FanoutBroker.js";
+import type { ChangeHint } from "./Backend.js";
+import * as FanoutBroker from "./FanoutBroker.js";
 import * as FanoutTopics from "./FanoutTopics.js";
 import type { InvalidationBus } from "./InvalidationBus.js";
 import type * as Node from "./Node.js";
@@ -40,7 +41,7 @@ import type * as Subset from "./Subset.js";
 export interface MakeOptions {
   /** This room's identity at the broker (typically the user id). */
   readonly roomId: string;
-  readonly broker: FanoutBroker;
+  readonly broker: FanoutBroker.FanoutBroker;
   /** The node graph — the derivable sets both derivation sides agree on. */
   readonly nodes: Node.NodeRegistry;
   /**
@@ -78,7 +79,29 @@ export interface MakeOptions {
    * the next pull, which `syncLoop.pullInterval` bounds when it is configured. Default 5 seconds.
    */
   readonly timeout?: Duration.Input | undefined;
+  /**
+   * Carry a write's change hints (ids and values, never old values) in the pokes its publish
+   * sends, so a receiving room matches them against its groups' predicates as it does its own
+   * writes, instead of pulling for every group on a poked collection. Values stay server-side:
+   * they cross the broker, never reach a client. A publish whose hints hold more than
+   * `maxEntries` ids and values together carries none, and its rooms fall back to the
+   * collection-level match. Off by default.
+   */
+  readonly carryHints?: boolean | { readonly maxEntries?: number };
 }
+
+/**
+ * An inbound poke as hints: the carried ones on each poked collection, or a collection-level
+ * hint for a collection the poke carries none on.
+ */
+const hintsOfPoke = (poke: FanoutBroker.Poke): ReadonlyArray<ChangeHint> =>
+  Arr.flatMap(
+    Arr.dedupe(poke.topics.map(FanoutTopics.collectionOf)),
+    (collection): ReadonlyArray<ChangeHint> => {
+      const on = (poke.hints ?? []).filter((hint) => hint.collection === collection);
+      return Arr.isReadonlyArrayNonEmpty(on) ? on : [{ collection, ids: [] }];
+    }
+  );
 
 /** A topic set's identity, whatever its order. */
 const keyOf = (topics: ReadonlySet<string>): string => [...topics].toSorted().join("\u0000");
@@ -165,18 +188,27 @@ export const makeLeased: (options: MakeOptions) => Effect.Effect<Leased, never, 
       if (!fresh) yield* Effect.forkIn(register(topics), scope);
     });
 
+    const maxEntries =
+      options.carryHints === undefined || options.carryHints === false
+        ? Option.none<number>()
+        : Option.some(
+            options.carryHints === true
+              ? FanoutBroker.MAX_CARRIED_ENTRIES
+              : (options.carryHints.maxEntries ?? FanoutBroker.MAX_CARRIED_ENTRIES)
+          );
     const bus: InvalidationBus = {
       publish: (hints) => {
         const topics = FanoutTopics.topicsForHints(hints, derivable);
-        return bounded("publish", options.broker.publish(topics)).pipe(Effect.andThen(renew()));
+        const send = Option.match(
+          Option.flatMap(maxEntries, (max) => FanoutBroker.carried(hints, max)),
+          {
+            onNone: () => options.broker.publish(topics),
+            onSome: (carry) => options.broker.publish(topics, carry),
+          }
+        );
+        return bounded("publish", send).pipe(Effect.andThen(renew()));
       },
-      subscribe: Effect.map(
-        options.broker.pokes(options.roomId),
-        Stream.map((topics) => {
-          const collections = Arr.dedupe(topics.map(FanoutTopics.collectionOf));
-          return collections.map((collection) => ({ collection, ids: [] }));
-        })
-      ),
+      subscribe: Effect.map(options.broker.pokes(options.roomId), Stream.map(hintsOfPoke)),
     };
     return { bus, renew: registerNow };
   });

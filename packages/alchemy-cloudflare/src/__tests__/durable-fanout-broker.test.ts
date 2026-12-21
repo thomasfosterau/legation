@@ -16,7 +16,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { Edge, Node } from "@thomasfosterau/legation";
+import { type Backend, Edge, Node } from "@thomasfosterau/legation";
 import { FanoutTopics, Protocol } from "@thomasfosterau/legation/internal";
 import * as DurableFanoutBroker from "../DurableFanoutBroker.js";
 import type * as FanoutShard from "../FanoutShard.js";
@@ -115,10 +115,58 @@ describe("DurableFanoutBroker publish", () => {
       const { broker, notify } = yield* makeBroker(hungShards().shards);
       const pokes = yield* broker.pokes("room-a");
       yield* notify([FanoutTopics.coarse("products")]);
-      expect(yield* Stream.runHead(pokes)).toEqual(Option.some([FanoutTopics.coarse("products")]));
+      expect(yield* Stream.runHead(pokes)).toEqual(
+        Option.some({ topics: [FanoutTopics.coarse("products")] })
+      );
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("each room's poke carries the hints on its own topics' collections", () =>
+    Effect.gen(function* () {
+      const leased: LeasedRooms = { products: ["room-a"], reviews: ["room-b"] };
+      const shards = fakeBinding<Workers.DurableObject<FanoutShard.ShardObject>>({
+        getByName: (topic: string) => ({
+          register: () => Effect.void,
+          publish: () => Effect.succeed(leased[topic] ?? []),
+        }),
+      });
+      const poked: Array<readonly [string, unknown]> = [];
+      const { broker } = yield* makeBroker(shards, (roomId, _topics, hints) =>
+        Effect.sync(() => void poked.push([roomId, hints]))
+      );
+      yield* broker.publish(["products", "reviews"], [productHint, reviewHint]);
+      expect(poked.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+        ["room-a", [productHint]],
+        ["room-b", [reviewHint]],
+      ]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("notify decodes an inbound poke's hints, and drops malformed ones", () =>
+    Effect.gen(function* () {
+      const { broker, notify } = yield* makeBroker(hungShards().shards);
+      const pokes = yield* broker.pokes("room-a");
+      yield* notify(["reviews"], [reviewHint]);
+      yield* notify(["reviews"], claimedHints([{ collection: "reviews", ids: [1] }]));
+      expect(Array.from(yield* Stream.runCollect(Stream.take(pokes, 2)))).toEqual([
+        { topics: ["reviews"], hints: [reviewHint] },
+        { topics: ["reviews"] },
+      ]);
     }).pipe(Effect.scoped)
   );
 });
+
+const productHint = { collection: "products", ids: [Protocol.RowId.make("p-1")] };
+const reviewHint = {
+  collection: "reviews",
+  ids: [Protocol.RowId.make("r-1")],
+  values: [{ id: Protocol.RowId.make("r-1"), value: { body: "b", productId: "p-1" } }],
+};
+
+/** What an RPC from another version could deliver, whatever the stub's types say. */
+const claimedHints = (value: unknown): ReadonlyArray<Backend.ChangeHint> =>
+  // SAFETY: the point of the test that uses it: notify must not trust the claimed type.
+  value as ReadonlyArray<Backend.ChangeHint>;
 
 const nodes = Node.registry([
   Node.make("products", { attributes: { name: Schema.String } }),
@@ -129,9 +177,14 @@ const nodes = Node.registry([
 ]);
 
 /** Shards answering `leased[topic]`, and a room namespace recording each poke (or hanging on one). */
-const outOfBand = (leased: Record<string, ReadonlyArray<string>>, hungRoom?: string) => {
+const outOfBand = (
+  leased: Record<string, ReadonlyArray<string>>,
+  hungRoom?: string,
+  carryHints = false
+) => {
   const published: Array<string> = [];
   const poked: Array<readonly [string, ReadonlyArray<string>]> = [];
+  const carried: Array<readonly [string, unknown]> = [];
   const shards = fakeBinding<Workers.DurableObject<FanoutShard.ShardObject>>({
     getByName: (topic: string) => ({
       register: () => Effect.void,
@@ -144,8 +197,13 @@ const outOfBand = (leased: Record<string, ReadonlyArray<string>>, hungRoom?: str
   });
   const rooms = fakeBinding<Workers.DurableObject<DurableFanoutBroker.PokeSurface>>({
     getByName: (roomId: string) => ({
-      poke: (topics: ReadonlyArray<string>) =>
-        roomId === hungRoom ? Effect.never : Effect.sync(() => void poked.push([roomId, topics])),
+      poke: (topics: ReadonlyArray<string>, hints?: ReadonlyArray<Backend.ChangeHint>) =>
+        roomId === hungRoom
+          ? Effect.never
+          : Effect.sync(() => {
+              poked.push([roomId, topics]);
+              carried.push([roomId, hints]);
+            }),
     }),
   });
   const publish = DurableFanoutBroker.publishOutOfBand({
@@ -153,10 +211,12 @@ const outOfBand = (leased: Record<string, ReadonlyArray<string>>, hungRoom?: str
     rooms,
     nodes,
     timeout: "3 seconds",
+    carryHints,
   });
   return {
     published,
     poked,
+    carried,
     publish: (hints: Parameters<typeof publish>[0]) =>
       publish(hints).pipe(Effect.provideService(RuntimeContext, runtimeContext)),
   };
@@ -217,5 +277,18 @@ describe("DurableFanoutBroker.publishOutOfBand", () => {
       expect(Exit.isSuccess(yield* Fiber.await(publishing))).toBe(true);
       expect(poked).toEqual([["room-ok", ["products"]]]);
     }).pipe(Effect.scoped)
+  );
+
+  it.effect("with carryHints, each room's poke carries the write's hints, without old values", () =>
+    Effect.gen(function* () {
+      const { carried, publish } = outOfBand({ reviews: ["room-coarse"] }, undefined, true);
+      yield* publish([
+        {
+          ...reviewHint,
+          oldValues: [{ id: Protocol.RowId.make("r-1"), value: { body: "a", productId: "p-1" } }],
+        },
+      ]);
+      expect(carried).toEqual([["room-coarse", [reviewHint]]]);
+    })
   );
 });
