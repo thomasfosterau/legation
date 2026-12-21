@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as TestClock from "effect/testing/TestClock";
 import * as ActivityLog from "../ActivityLog.js";
+import * as Hash from "../Hash.js";
 import * as Authorization from "../Authorization.js";
 import { Backend } from "../Backend.js";
 import * as ClientEngine from "../ClientEngine.js";
@@ -128,7 +129,7 @@ describe("ActivityLog server entries", () => {
         expect(last?.rows).toEqual([{ collection: "todos", id: "1" }]);
         expect(last?.cvrRows).toBe(1);
         // Entries name rows and mutations, never their values.
-        expect(JSON.stringify([...server, ...client])).not.toContain(SECRET);
+        expect(Hash.canonicalJson([...server, ...client])).not.toContain(SECRET);
       })
     )
   );

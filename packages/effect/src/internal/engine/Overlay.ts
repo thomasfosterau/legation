@@ -108,7 +108,8 @@ export const rebuildFor = (collections: Option.Option<ReadonlySet<string>>): Vie
 // ---------------------------------------------------------------------------
 
 // One key for a row of a collection, for maps over rows of several collections.
-const rowKey = (collection: string, id: RowId): string => JSON.stringify([collection, id]);
+// The collection's length prefix keeps the key unambiguous whatever either part holds.
+const rowKey = (collection: string, id: RowId): string => `${collection.length}:${collection}${id}`;
 
 /** Narrows an op to the patch's `Clear`, the one variant that names no row. */
 export const isClear = (
