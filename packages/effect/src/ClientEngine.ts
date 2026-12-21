@@ -46,6 +46,7 @@ import * as EngineOverlay from "./internal/engine/Overlay.js";
 import * as EngineIndexes from "./internal/engine/Indexes.js";
 import type { Indexes } from "./internal/engine/Indexes.js";
 import * as EngineEvents from "./internal/engine/Events.js";
+import * as EnginePushLoop from "./internal/engine/PushLoop.js";
 import type { Events, SeqChange } from "./internal/engine/Events.js";
 import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
 import { REBUILD, rebuildFor, isClear } from "./internal/engine/Overlay.js";
@@ -391,12 +392,6 @@ const withExistsWindows = (
     (a, b) => Subset.hash(a) === Subset.hash(b)
   );
   return Arr.isReadonlyArrayEmpty(extra) ? raw : [...raw, ...extra];
-};
-
-/** The client every mutation belongs to, or `undefined` when there are none or several. */
-const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined => {
-  const clientId = mutations[0]?.clientId;
-  return Arr.every(mutations, (mutation) => mutation.clientId === clientId) ? clientId : undefined;
 };
 
 /** Whether two row lists hold the same ids and values in the same order. */
@@ -1465,7 +1460,6 @@ export const make: (
   const rebasedPatch = overlay.rebasedPatch;
   const applyMutationToOverlayLocked = overlay.applyMutationLocked;
   const acknowledgeLocked = overlay.acknowledgeLocked;
-  const acknowledgePushed = overlay.acknowledgePushed;
   const rollForwardPullLocked = overlay.rollForwardLocked;
 
   // Secondary field-value indexes over confirmed rows: the declared-plus-
@@ -1815,144 +1809,28 @@ export const make: (
       )
     );
 
-  // Claim the pending set for one push, atomically with respect to
-  // `dropIfPending` and `journal` (all three hold `overlayLock`): read the
-  // snapshot, count the push in flight, and durably raise the sent watermark
-  // to the highest id per client in it — *before* the request can leave. A
-  // failed or interrupted round trip does not prove the backend never
-  // applied it, so from here on those ids are frozen: compaction may not
-  // drop or renumber them. A chunked push claims its whole journal this way, so the chunks it
-  // has not sent yet are frozen as well. The counter is released on every path that does
-  // not hand the claim to the push body.
-  const claimPending: Effect.Effect<ReadonlyArray<Mutation>, StoreError> = Semaphore.withPermit(
-    overlayLock,
-    Effect.gen(function* () {
-      const pending = yield* store.pendingMutations;
-      yield* adoptPending(pending);
-      if (Arr.isReadonlyArrayEmpty(pending)) return pending;
-      const highest = Arr.reduce(pending, new Map<string, number>(), (acc, m) =>
-        m.mutationId > (acc.get(m.clientId) ?? 0) ? acc.set(m.clientId, m.mutationId) : acc
-      );
-      yield* Ref.update(pushInFlight, (n) => n + 1);
-      yield* Effect.forEach(highest, ([clientId, upTo]) => store.markSent(clientId, upTo), {
-        concurrency: 1,
-        discard: true,
-      }).pipe(Effect.onError(() => Ref.update(pushInFlight, (n) => n - 1)));
-      return pending;
-    })
+  // The push loop: claiming the journal, sending it in chunks the tail's bound allows, and
+  // settling what each chunk's response reports.
+  const pushLoop = yield* EnginePushLoop.make({
+    store,
+    transport,
+    overlay,
+    events,
+    clientGroupId: options.clientGroupId,
+    ...Defined.fields({ schemaVersion: options.schemaVersion }),
+    unpulledLimit,
+    pullAheadAt,
+    inFlight: pushInFlight,
+    adoptPending,
+    sampleJournalDepth,
+    settleRejected,
+    settleOwnApplied,
+    pullBetweenChunks: Effect.suspend(() => pullBetweenChunks),
+    pullAhead: Effect.suspend(() => pullAhead),
+  });
+  const push: ClientEngine["push"] = withVersionLatch(pushLoop.push).pipe(
+    Telemetry.withTriggerSpan(Telemetry.span.clientPush)
   );
-
-  // The room a chunk may take. The bound less the acknowledged tail and the chunks other pushes
-  // have sent and not yet settled. Overlapping pushes share it: a chunk reserves its room under
-  // `overlayLock`, so the tail and the reservations together never exceed the bound, and the reservation
-  // is given back when the chunk's acknowledgement or failure has settled, or when the chunk is
-  // interrupted (`sendChunk`). The reservation takes no more than `pullAheadAt` and no more than the
-  // mutations left to send.
-  const reservedRoom = yield* Ref.make(0);
-  const reserveChunk = (remaining: number) =>
-    Semaphore.withPermit(
-      overlayLock,
-      Effect.gen(function* () {
-        const tail = yield* tailLocked;
-        const room = unpulledLimit - tail.length - (yield* Ref.get(reservedRoom));
-        const size = Math.max(0, Math.min(pullAheadAt, room, remaining));
-        yield* Ref.update(reservedRoom, (n) => n + size);
-        return size;
-      })
-    );
-  const releaseChunk = (size: number) => Ref.update(reservedRoom, (n) => n - size);
-
-  const pushClaimed = Effect.fn("legation/ClientEngine.pushClaimed")(function* (
-    pending: ReadonlyArray<Mutation>
-  ) {
-    const started = yield* emitEngineEventSeq(
-      { _tag: "PushStarted" },
-      pending.map((mutation) => mutation.mutationId),
-      soleClientId(pending)
-    );
-    return yield* pushSent(pending).pipe(ActivityLog.causedBy(started));
-  });
-
-  // The body of `pushClaimed`, after `PushStarted`: what it records is caused by that entry.
-  const pushSent = Effect.fnUntraced(function* (pending: ReadonlyArray<Mutation>) {
-    // The claimed journal goes out in chunks of at most the pull-ahead threshold, in id order,
-    // one request at a time. Each chunk reserves the room the tail leaves (see `reserveChunk`), so a
-    // chunk never takes the tail past the bound, and an odd bound, or a push that overlaps another,
-    // is covered by the same reservation. Before every chunk after the first, a pull releases the tail
-    // the earlier chunks left; a push whose first chunk finds no room pulls first. That pull is awaited,
-    // and if it fails the push fails with it, so the unsent entries stay journaled for the next push.
-    // Nothing is forked per chunk.
-    // Reserve the room, send the chunk it sizes, and give the room back, as one acquire/use/release:
-    // the reservation is taken uninterruptibly and released on every exit, so an interrupt cannot
-    // leak it. Resolves to the mutations sent from `sent`, or 0 when the room is short.
-    const sendChunk = (remaining: number, sent: number) =>
-      Effect.acquireUseRelease(
-        reserveChunk(remaining),
-        (size) =>
-          size < 1
-            ? Effect.succeed(0)
-            : Effect.gen(function* () {
-                const response = yield* transport.push({
-                  clientGroupId: options.clientGroupId,
-                  mutations: pending.slice(sent, sent + size),
-                  ...Defined.fields({ schemaVersion: options.schemaVersion }),
-                });
-                // Settle permanently-rejected mutations before the ack sweep, so a
-                // rejected id reports `rejected` rather than `applied`.
-                yield* settleRejected(response);
-                // The applied entries keep their overlay effects in the unpulled tail
-                // until a pull reports them, so the view does not change here.
-                // Only a permanent rejection leaves the overlay now; reveal just those
-                // collections.
-                const rejected = yield* acknowledgePushed(response);
-                yield* settleOwnApplied(response.lastMutationIds);
-                yield* sampleJournalDepth; // the trim changed journal depth
-                if (Arr.isReadonlyArrayNonEmpty(rejected)) {
-                  yield* publishChange(rebuildFor(yield* collectionsTouchedByMutations(rejected)));
-                }
-                return size;
-              }),
-        (size) => releaseChunk(size)
-      );
-    let sent = 0;
-    while (sent < pending.length) {
-      const remaining = pending.length - sent;
-      if (sent > 0) yield* pullBetweenChunks;
-      let size = yield* sendChunk(remaining, sent);
-      if (size < 1 && sent === 0) {
-        yield* pullBetweenChunks;
-        size = yield* sendChunk(remaining, sent);
-      }
-      // A pull that succeeded but left no room has not released the tail. Sending over it would take
-      // the tail past the bound, so the push stops here as it does on a failed pull.
-      if (size < 1) {
-        return yield* new TransportError({
-          message:
-            "A pull released no room for the next chunk: the unpulled tail and the chunks other pushes have in flight still fill the bound; the unsent mutations stay journaled",
-        });
-      }
-      sent += size;
-    }
-    // A tail that has reached half the bound starts a pull ahead of the bound.
-    // The push does not wait for it. A push ended early still gets this check.
-    if ((yield* Ref.get(unpulled)).length >= pullAheadAt) yield* pullAhead;
-    yield* Metric.update(Telemetry.mutationsPushedTotal, sent);
-    yield* Metric.update(Telemetry.pushesTotal, 1);
-    yield* Metric.update(Telemetry.pushMutations, sent);
-    return yield* emitEngineEvent({ _tag: "PushCompleted", mutations: sent });
-  });
-
-  // The claim is held for the whole round trip (through the ack sweep) and
-  // released on every exit path, including failure and interruption, so a
-  // transient push error never wedges the counter.
-  const push: ClientEngine["push"] = withVersionLatch(
-    Effect.acquireUseRelease(
-      claimPending,
-      (pending) => (Arr.isReadonlyArrayEmpty(pending) ? Effect.void : pushClaimed(pending)),
-      (pending) =>
-        Arr.isReadonlyArrayEmpty(pending) ? Effect.void : Ref.update(pushInFlight, (n) => n - 1)
-    )
-  ).pipe(Telemetry.withTriggerSpan(Telemetry.span.clientPush));
 
   // The distinct collections and individual rows a pulled patch touches,
   // computed before the patch is applied so a `Clear` can stand for every
@@ -3161,7 +3039,7 @@ export const make: (
       args: args.encoded,
       createdAt: yield* Clock.currentTimeMillis,
     };
-    const reserved = yield* reserveChunk(1);
+    const reserved = yield* pushLoop.reserveChunk(1);
     const change = yield* Semaphore.withPermit(
       overlayLock,
       Effect.gen(function* () {
@@ -3172,7 +3050,7 @@ export const make: (
         yield* Ref.update(formsInFlight, (forms) => [...forms, entry]);
         return yield* applyMutationToOverlayLocked(mutator, args.encoded, args.decoded, base);
       })
-    ).pipe(Effect.onError(() => releaseChunk(reserved)));
+    ).pipe(Effect.onError(() => pushLoop.releaseChunk(reserved)));
     yield* publishChange(change);
     const open = yield* Ref.make(true);
     // End the entry once: take it out of the in-flight list, park it when
@@ -3194,10 +3072,9 @@ export const make: (
         }).pipe(Effect.ensuring(Ref.set(overlayCache, Option.none())))
       ).pipe(
         Effect.ensuring(
-          releaseChunk(reserved).pipe(
-            Effect.andThen(publishChange(REBUILD)),
-            Effect.andThen(signalPull)
-          )
+          pushLoop
+            .releaseChunk(reserved)
+            .pipe(Effect.andThen(publishChange(REBUILD)), Effect.andThen(signalPull))
         )
       );
     });
