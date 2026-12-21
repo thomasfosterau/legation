@@ -929,6 +929,16 @@ export default defineConfig({
         },
       },
       {
+        extends: true,
+        test: {
+          name: "react",
+          environment: "jsdom",
+          include: ["examples/react-todo/tests/**/*.test.tsx"],
+          benchmark: { include: [] },
+          testTimeout: 30_000,
+        },
+      },
+      {
         // The Svelte bindings mount real components, so this project compiles
         // `.svelte` fixtures and resolves Svelte's client (browser) build.
         extends: true,

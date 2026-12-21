@@ -42,6 +42,7 @@ A complete in-process example (server, client and loopback transport) is in [doc
 ## Docs
 
 - [docs/overview.md](docs/overview.md): architecture, the quick start and the example apps.
+- [docs/bindings.md](docs/bindings.md): React, Vue and Solid over `EngineAtoms` and `@effect/atom-*`.
 - [CONTEXT.md](CONTEXT.md): the glossary. [docs/adr/](docs/adr/): design decisions.
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md): workflow, toolchain and gates.
 - [docs/native-clients.md](docs/native-clients.md): the wire a native (Kotlin, Swift, C#) client speaks, and the prototypes.
