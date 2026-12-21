@@ -53,14 +53,12 @@ export interface MakeOptions {
    * Topics leased beside the subsets' own, re-evaluated on every renewal (e.g. the set a
    * host persisted before it was evicted, until its client groups pull again).
    */
-  readonly extraTopics?: Effect.Effect<ReadonlyArray<FanoutTopics.Topic>> | undefined;
+  readonly extraTopics?: Effect.Effect<ReadonlyArray<FanoutTopics.Topic>>;
   /**
    * Called after a registration whose topic set differs from the last one registered, with
    * that set, so a host can persist what it leases. Not called for a renewal of the same set.
    */
-  readonly onRegistered?:
-    | ((topics: ReadonlySet<FanoutTopics.Topic>) => Effect.Effect<void>)
-    | undefined;
+  readonly onRegistered?: (topics: ReadonlySet<FanoutTopics.Topic>) => Effect.Effect<void>;
   /**
    * Lease heartbeat. Default 10 seconds. {@link make} renews on it; with {@link makeLeased} it
    * is the interval the host promises to call `renew` at, which sets the default TTL and the
