@@ -1,0 +1,614 @@
+/**
+ * Offline attachments (ADR-0039): file bytes kept beside the replica and moved
+ * through storage adapters, while the metadata that names them syncs as rows.
+ *
+ * A row holds an attachment's id ({@link Ref}). The bytes live in a local
+ * `KeyValueStore` and a {@link RemoteBlobStore}. A mutation whose args name an
+ * attachment that has not uploaded yet is held in the journal ({@link Queue.gate}),
+ * so no other client receives a row whose file does not exist.
+ */
+import * as Arr from "effect/Array";
+import * as Brand from "effect/Brand";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
+import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as P from "effect/Predicate";
+import * as R from "effect/Record";
+import * as SyncRef from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Str from "effect/String";
+import { KeyValueStore } from "effect/persistence";
+import type { ClientStore, CompactionResult } from "./ClientStore.js";
+import type { StoreError } from "./Errors.js";
+import type { Mutation } from "./Protocol.js";
+
+/**
+ * A kind of attachment: its name (part of every id it issues) and what it accepts.
+ */
+export interface AttachmentType<Name extends string = string> {
+  readonly name: Name;
+  /** The largest file accepted, in bytes. Unset accepts any size. */
+  readonly maxBytes?: number;
+  /** Accepted media types; `type/*` matches a whole family. Unset accepts any. */
+  readonly mediaTypes?: ReadonlyArray<string>;
+}
+
+/**
+ * Declare an attachment type. The name must not contain `:`, which separates the parts of an id.
+ */
+export const make = <const Name extends string>(
+  name: Name,
+  options?: { readonly maxBytes?: number; readonly mediaTypes?: ReadonlyArray<string> }
+): AttachmentType<Name> => {
+  if (Str.isEmpty(name) || name.includes(":")) {
+    throw new AttachmentError({
+      reason: "InvalidType",
+      message: `Attachment type name "${name}" must be non-empty and contain no ":"`,
+    });
+  }
+  return { name, ...options };
+};
+
+/** The prefix every attachment id starts with. */
+const ID_PREFIX = "att:";
+
+/**
+ * An attachment's id: `att:{type}:{uuid}`. The form is fixed so that the queue can find
+ * references in mutation args and rows without their schemas.
+ */
+export const Id = Schema.String.check(Schema.isStartingWith(ID_PREFIX)).pipe(
+  Schema.brand("@thomasfosterau/legation/AttachmentId")
+);
+
+/**
+ * The type {@link Id} decodes to.
+ */
+export type Id = typeof Id.Type;
+
+/** An attachment id from text already known to have the id's form. */
+const asId: Brand.Constructor<Id> = Brand.nominal<Id>();
+
+/**
+ * A row field holding an attachment of `type`, by id.
+ */
+export const Ref = (type: AttachmentType) =>
+  Id.annotate({ description: `An attachment of type "${type.name}"` });
+
+/**
+ * Whether `value` has the form of an attachment id.
+ */
+export const isId = (value: unknown): value is Id =>
+  P.isString(value) && value.startsWith(ID_PREFIX) && value.split(":").length === 3;
+
+/**
+ * The type name an id was issued for.
+ */
+export const typeOf = (id: Id): string => id.split(":")[1] ?? "";
+
+/**
+ * Where an attachment is in its life:
+ *
+ * - `queuedUpload`: stored locally, not yet uploaded. Mutations naming it are held.
+ * - `queuedDownload`: referenced by a row, bytes not held here yet.
+ * - `synced`: uploaded or downloaded, bytes held here.
+ * - `queuedDelete`: removed here, the remote copy not yet deleted.
+ * - `archived`: bytes held but no row references it; first to be evicted.
+ * - `failed`: the upload failed permanently. Mutations naming it are dropped.
+ */
+export const State = Schema.Literals([
+  "queuedUpload",
+  "queuedDownload",
+  "synced",
+  "queuedDelete",
+  "archived",
+  "failed",
+]);
+
+/**
+ * The type {@link State} decodes to.
+ */
+export type State = typeof State.Type;
+
+/**
+ * What the queue records about one attachment.
+ */
+export const AttachmentRecord = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  state: State,
+  mediaType: Schema.optional(Schema.String),
+  size: Schema.optional(Schema.Finite),
+  attempts: Schema.Finite,
+  /** Clock milliseconds of the last write or read, for eviction order. */
+  touchedAt: Schema.Finite,
+});
+
+/**
+ * The type {@link AttachmentRecord} decodes to.
+ */
+export type AttachmentRecord = typeof AttachmentRecord.Type;
+
+/**
+ * A file's bytes and media type.
+ */
+export interface Blob {
+  readonly bytes: Uint8Array;
+  readonly mediaType: string;
+}
+
+/**
+ * Why an attachment operation failed. `TooLarge`, `MediaType` and `UnknownType` refuse a
+ * `put`; `Storage` wraps a local store failure; `InvalidType` is thrown by {@link make}.
+ */
+export class AttachmentError extends Schema.TaggedError<
+  AttachmentError,
+  { readonly brand: unique symbol }
+>()("AttachmentError", {
+  reason: Schema.Literals(["TooLarge", "MediaType", "UnknownType", "Storage", "InvalidType"]),
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/**
+ * A remote store's failure. `transient` failures are retried on the next sync, up to the
+ * queue's `maxAttempts`; others are final.
+ */
+export class RemoteBlobError extends Schema.TaggedError<
+  RemoteBlobError,
+  { readonly brand: unique symbol }
+>()("RemoteBlobError", {
+  transient: Schema.Boolean,
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/**
+ * Where attachment bytes live off the device (R2 in the Cloudflare adapter).
+ */
+export interface RemoteBlobStore {
+  readonly upload: (id: Id, blob: Blob) => Effect.Effect<void, RemoteBlobError>;
+  readonly download: (id: Id) => Effect.Effect<Blob, RemoteBlobError>;
+  readonly delete: (id: Id) => Effect.Effect<void, RemoteBlobError>;
+}
+
+const blobKey = (id: string) => `blob/${id}`;
+const mediaKey = (id: string) => `media/${id}`;
+
+const storage = (message: string) => (cause: unknown) =>
+  new AttachmentError({ reason: "Storage", message, cause });
+
+const isBlocking = (state: State) => state === "queuedUpload" || state === "failed";
+
+/**
+ * An in-memory {@link RemoteBlobStore}, for tests. `objects` is its contents.
+ */
+export const memoryRemote: Effect.Effect<
+  RemoteBlobStore & { readonly objects: SyncRef.Ref<HashMap.HashMap<Id, Blob>> }
+> = SyncRef.make(HashMap.empty<Id, Blob>()).pipe(
+  Effect.map((objects) => ({
+    objects,
+    upload: (id, blob) => SyncRef.update(objects, HashMap.set(id, blob)),
+    download: (id) =>
+      SyncRef.get(objects).pipe(
+        Effect.flatMap((m) =>
+          Effect.fromOption(HashMap.get(m, id)).pipe(
+            Effect.mapError(
+              () => new RemoteBlobError({ transient: false, message: `No object ${id}` })
+            )
+          )
+        )
+      ),
+    delete: (id) => SyncRef.update(objects, HashMap.remove(id)),
+  }))
+);
+
+/**
+ * The attachment queue: the local copy of every attachment this client holds, their states,
+ * and the work that moves them.
+ */
+export interface Queue {
+  /** Store a file locally and queue its upload. Put the returned id in a mutation's args. */
+  readonly put: (type: AttachmentType, blob: Blob) => Effect.Effect<Id, AttachmentError>;
+  /** The file's bytes, when held here. A referenced file not held yet is queued by `reconcile`. */
+  readonly get: (id: Id) => Effect.Effect<Option.Option<Blob>, AttachmentError>;
+  /** What the queue records about an attachment. */
+  readonly record: (id: Id) => Effect.Effect<Option.Option<AttachmentRecord>>;
+  /** Every record, for devtools and tests. */
+  readonly records: Effect.Effect<ReadonlyArray<AttachmentRecord>>;
+  /** Delete an attachment: drop the local bytes now and the remote copy on the next sync. */
+  readonly remove: (id: Id) => Effect.Effect<void, AttachmentError>;
+  /**
+   * Run one round of queued work: uploads, then deletes, then downloads, then eviction.
+   * Reports whether any upload finished, so a caller can push what it held.
+   */
+  readonly sync: Effect.Effect<{ readonly uploaded: boolean }, AttachmentError>;
+  /**
+   * Match the queue to the ids rows and pending mutations reference: queue downloads for
+   * referenced files not held here, and archive held files nothing references.
+   */
+  readonly reconcile: (referenced: HashSet.HashSet<string>) => Effect.Effect<void, AttachmentError>;
+  /** The pushable prefix of `pending`: up to the first mutation naming an unfinished upload. */
+  readonly gate: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<Mutation>>;
+  /** The ids of `pending`'s mutations that name an upload that failed for good. */
+  readonly failedIn: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<number>>;
+  /** Forget failed records once their mutations are dropped. */
+  readonly clearFailed: Effect.Effect<void, AttachmentError>;
+}
+
+/**
+ * Options for {@link makeQueue}.
+ */
+export interface QueueOptions {
+  readonly types: ReadonlyArray<AttachmentType>;
+  readonly remote: RemoteBlobStore;
+  /** Bytes of archived (unreferenced) files kept before the oldest are evicted. Default 50 MB. */
+  readonly archivedCacheLimit?: number;
+  /** Attempts before a transiently failing upload or download is given up. Default 5. */
+  readonly maxAttempts?: number;
+  /** Key prefix in the local store. Default `"legation-attachments/"`. */
+  readonly prefix?: string;
+}
+
+/**
+ * Every attachment id in `value`, however deeply nested: the ids a mutation's args or a
+ * row's value name.
+ */
+export const idsIn = (value: unknown): ReadonlyArray<Id> =>
+  isId(value)
+    ? [value]
+    : Array.isArray(value)
+      ? Arr.flatMap(value, idsIn)
+      : P.isReadonlyObject(value)
+        ? Arr.flatMap(R.values(value), idsIn)
+        : [];
+
+const accepts = (type: AttachmentType, mediaType: string): boolean =>
+  type.mediaTypes === undefined ||
+  Arr.some(type.mediaTypes, (pattern) =>
+    Str.endsWith("/*")(pattern) ? mediaType.startsWith(pattern.slice(0, -1)) : pattern === mediaType
+  );
+
+/**
+ * Build an attachment queue over the local `KeyValueStore` in context (IndexedDB in the browser
+ * through `@effect/platform-browser`, memory in tests). Records and bytes persist there, so a
+ * restart resumes the queued work.
+ */
+export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
+  options: QueueOptions
+) {
+  const kv = KeyValueStore.prefix(
+    yield* KeyValueStore.KeyValueStore,
+    options.prefix ?? "legation-attachments/"
+  );
+  const recordStore = KeyValueStore.toSchemaStore(
+    KeyValueStore.prefix(kv, "record/"),
+    Schema.fromJsonString(AttachmentRecord)
+  );
+  const cacheLimit = options.archivedCacheLimit ?? 50_000_000;
+  const maxAttempts = options.maxAttempts ?? 5;
+  const types = HashSet.fromIterable(Arr.map(options.types, (t) => t.name));
+  const lock = yield* Semaphore.make(1);
+
+  // Load every record once; the in-memory map is the authority from here on.
+  const keys = yield* kv.keys.pipe(Effect.mapError(storage("Failed to list attachments")));
+  const loaded = yield* Effect.forEach(
+    Arr.map(Arr.filter(keys, Str.startsWith("record/")), (k) => k.slice("record/".length)),
+    (id) => recordStore.get(id).pipe(Effect.mapError(storage(`Corrupt attachment record ${id}`))),
+    { concurrency: 1 }
+  );
+  const records = yield* SyncRef.make(
+    HashMap.fromIterable(Arr.map(Arr.getSomes(loaded), (r) => [r.id, r] as const))
+  );
+
+  const save = (record: AttachmentRecord) =>
+    recordStore
+      .set(record.id, record)
+      .pipe(
+        Effect.mapError(storage(`Failed to write attachment record ${record.id}`)),
+        Effect.andThen(SyncRef.update(records, HashMap.set(record.id, record)))
+      );
+  const forget = (id: string) =>
+    Effect.all([recordStore.remove(id), kv.remove(blobKey(id)), kv.remove(mediaKey(id))], {
+      concurrency: 1,
+      discard: true,
+    }).pipe(
+      Effect.mapError(storage(`Failed to remove attachment ${id}`)),
+      Effect.andThen(SyncRef.update(records, HashMap.remove(id)))
+    );
+  const writeBlob = (id: string, blob: Blob) =>
+    Effect.all([kv.set(blobKey(id), blob.bytes), kv.set(mediaKey(id), blob.mediaType)], {
+      concurrency: 1,
+      discard: true,
+    }).pipe(Effect.mapError(storage(`Failed to write attachment ${id}`)));
+  const readBlob = (id: string) =>
+    Effect.all([kv.getUint8Array(blobKey(id)), kv.get(mediaKey(id))], { concurrency: 1 }).pipe(
+      Effect.mapError(storage(`Failed to read attachment ${id}`)),
+      Effect.map(([bytes, mediaType]) =>
+        bytes === undefined
+          ? Option.none<Blob>()
+          : Option.some<Blob>({ bytes, mediaType: mediaType ?? "application/octet-stream" })
+      )
+    );
+  const dropBlob = (id: string) =>
+    Effect.all([kv.remove(blobKey(id)), kv.remove(mediaKey(id))], {
+      concurrency: 1,
+      discard: true,
+    }).pipe(Effect.mapError(storage(`Failed to evict attachment ${id}`)));
+  const recordOf = (id: string) => SyncRef.get(records).pipe(Effect.map(HashMap.get(id)));
+  const withState = (state: State) =>
+    SyncRef.get(records).pipe(
+      Effect.map((m) => Arr.filter(HashMap.toValues(m), (r) => r.state === state))
+    );
+
+  const put: Queue["put"] = (type, blob) =>
+    Effect.gen(function* () {
+      if (!HashSet.has(types, type.name)) {
+        return yield* new AttachmentError({
+          reason: "UnknownType",
+          message: `Attachment type "${type.name}" is not registered with this queue`,
+        });
+      }
+      if (type.maxBytes !== undefined && blob.bytes.byteLength > type.maxBytes) {
+        return yield* new AttachmentError({
+          reason: "TooLarge",
+          message: `${blob.bytes.byteLength} bytes exceeds "${type.name}"'s ${type.maxBytes}`,
+        });
+      }
+      if (!accepts(type, blob.mediaType)) {
+        return yield* new AttachmentError({
+          reason: "MediaType",
+          message: `"${type.name}" does not accept ${blob.mediaType}`,
+        });
+      }
+      const id = asId(`${ID_PREFIX}${type.name}:${crypto.randomUUID()}`);
+      yield* writeBlob(id, blob);
+      yield* save({
+        id,
+        type: type.name,
+        state: "queuedUpload",
+        mediaType: blob.mediaType,
+        size: blob.bytes.byteLength,
+        attempts: 0,
+        touchedAt: yield* Clock.currentTimeMillis,
+      });
+      return id;
+    }).pipe(Semaphore.withPermit(lock));
+
+  const get: Queue["get"] = (id) =>
+    Effect.gen(function* () {
+      const record = yield* recordOf(id);
+      if (Option.isNone(record) || record.value.state === "queuedDelete") return Option.none();
+      const blob = yield* readBlob(id);
+      if (Option.isSome(blob)) {
+        yield* save({ ...record.value, touchedAt: yield* Clock.currentTimeMillis });
+      }
+      return blob;
+    }).pipe(Semaphore.withPermit(lock));
+
+  const remove: Queue["remove"] = (id) =>
+    Effect.gen(function* () {
+      const record = yield* recordOf(id);
+      if (Option.isNone(record)) return;
+      // An upload that never left needs no remote delete.
+      yield* isBlocking(record.value.state)
+        ? forget(id)
+        : dropBlob(id).pipe(
+            Effect.andThen(save({ ...record.value, state: "queuedDelete", attempts: 0 }))
+          );
+    }).pipe(Semaphore.withPermit(lock));
+
+  // A remote failure: counted, and final once permanent or out of attempts.
+  const failure = (record: AttachmentRecord, error: RemoteBlobError, finalState: State) =>
+    Effect.gen(function* () {
+      const attempts = record.attempts + 1;
+      const final = !error.transient || attempts >= maxAttempts;
+      yield* save({ ...record, attempts, state: final ? finalState : record.state });
+    });
+
+  // Each upload in turn; reports whether any finished.
+  const upload = (record: AttachmentRecord) =>
+    Effect.gen(function* () {
+      const blob = yield* readBlob(record.id);
+      if (Option.isNone(blob)) {
+        yield* save({ ...record, state: "failed" });
+        return false;
+      }
+      return yield* options.remote.upload(asId(record.id), blob.value).pipe(
+        Effect.matchEffect({
+          onSuccess: () => save({ ...record, state: "synced", attempts: 0 }).pipe(Effect.as(true)),
+          onFailure: (error) => failure(record, error, "failed").pipe(Effect.as(false)),
+        })
+      );
+    });
+  const runUploads = withState("queuedUpload").pipe(
+    Effect.flatMap((queued) => Effect.forEach(queued, upload, { concurrency: 1 })),
+    Effect.map(Arr.some((done) => done))
+  );
+
+  const deleteRemote = (record: AttachmentRecord) =>
+    options.remote.delete(asId(record.id)).pipe(
+      Effect.matchEffect({
+        onSuccess: () => forget(record.id),
+        onFailure: (error) =>
+          error.transient ? failure(record, error, "queuedDelete") : forget(record.id),
+      })
+    );
+  const runDeletes = withState("queuedDelete").pipe(
+    Effect.flatMap((queued) =>
+      Effect.forEach(queued, deleteRemote, { concurrency: 1, discard: true })
+    )
+  );
+
+  const download = (record: AttachmentRecord) =>
+    options.remote.download(asId(record.id)).pipe(
+      Effect.matchEffect({
+        onSuccess: (blob) =>
+          writeBlob(record.id, blob).pipe(
+            Effect.andThen(Clock.currentTimeMillis),
+            Effect.flatMap((touchedAt) =>
+              save({
+                ...record,
+                state: "synced",
+                attempts: 0,
+                mediaType: blob.mediaType,
+                size: blob.bytes.byteLength,
+                touchedAt,
+              })
+            )
+          ),
+        // A download stays queued while referenced; past its attempts it waits for a restart.
+        onFailure: (error) =>
+          save({ ...record, attempts: error.transient ? record.attempts + 1 : maxAttempts }),
+      })
+    );
+  const runDownloads = withState("queuedDownload").pipe(
+    Effect.map(Arr.filter((record) => record.attempts < maxAttempts)),
+    Effect.flatMap((queued) => Effect.forEach(queued, download, { concurrency: 1, discard: true }))
+  );
+
+  // Evict archived files, least recently touched first, until they fit the cache limit.
+  const byTouched = Order.mapInput(Order.Number, (record: AttachmentRecord) => record.touchedAt);
+  const evict = withState("archived").pipe(
+    Effect.flatMap((archived) => {
+      const total = Arr.reduce(archived, 0, (n, r) => n + (r.size ?? 0));
+      const [, evicted] = Arr.mapAccum(Arr.sort(archived, byTouched), total, (left, record) =>
+        left > cacheLimit
+          ? [left - (record.size ?? 0), Option.some(record.id)]
+          : [left, Option.none<string>()]
+      );
+      return Effect.forEach(Arr.getSomes(evicted), forget, { concurrency: 1, discard: true });
+    })
+  );
+
+  const sync: Queue["sync"] = Effect.gen(function* () {
+    const uploaded = yield* runUploads;
+    yield* runDeletes;
+    yield* runDownloads;
+    yield* evict;
+    return { uploaded };
+  }).pipe(Semaphore.withPermit(lock));
+
+  const reconcile: Queue["reconcile"] = (referenced) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const current = yield* SyncRef.get(records);
+      const wanted = (id: Id) =>
+        Option.match(HashMap.get(current, id), {
+          onNone: () =>
+            save({ id, type: typeOf(id), state: "queuedDownload", attempts: 0, touchedAt: now }),
+          onSome: (record) =>
+            record.state === "archived"
+              ? save({ ...record, state: "synced", touchedAt: now })
+              : Effect.void,
+        });
+      // A held file nobody references is archived; a download nobody wants is dropped.
+      const unwanted = (record: AttachmentRecord) =>
+        HashSet.has(referenced, record.id)
+          ? Effect.void
+          : record.state === "synced"
+            ? save({ ...record, state: "archived" })
+            : record.state === "queuedDownload"
+              ? forget(record.id)
+              : Effect.void;
+      yield* Effect.forEach(Arr.filter(Arr.fromIterable(referenced), isId), wanted, {
+        concurrency: 1,
+        discard: true,
+      });
+      yield* Effect.forEach(HashMap.toValues(current), unwanted, { concurrency: 1, discard: true });
+    }).pipe(Semaphore.withPermit(lock));
+
+  const gate: Queue["gate"] = (pending) =>
+    SyncRef.get(records).pipe(
+      Effect.map((m) => {
+        const held = Arr.findFirstIndex(pending, (mutation) =>
+          Arr.some(idsIn(mutation.args), (id) =>
+            Option.exists(HashMap.get(m, id), (r) => isBlocking(r.state))
+          )
+        );
+        return Option.match(held, { onNone: () => pending, onSome: (i) => pending.slice(0, i) });
+      })
+    );
+
+  const failedIn: Queue["failedIn"] = (pending) =>
+    SyncRef.get(records).pipe(
+      Effect.map((m) =>
+        Arr.map(
+          Arr.filter(pending, (mutation) =>
+            Arr.some(idsIn(mutation.args), (id) =>
+              Option.exists(HashMap.get(m, id), (r) => r.state === "failed")
+            )
+          ),
+          (mutation) => mutation.mutationId
+        )
+      )
+    );
+
+  const clearFailed: Queue["clearFailed"] = withState("failed").pipe(
+    Effect.flatMap((failed) =>
+      Effect.forEach(failed, (record) => forget(record.id), { concurrency: 1, discard: true })
+    ),
+    Semaphore.withPermit(lock)
+  );
+
+  return {
+    put,
+    get,
+    record: recordOf,
+    records: SyncRef.get(records).pipe(Effect.map(HashMap.toValues)),
+    remove,
+    sync,
+    reconcile,
+    gate,
+    failedIn,
+    clearFailed,
+  } satisfies Queue;
+});
+
+/** What one {@link round} reads from and drives in the engine. */
+export interface RoundDeps {
+  readonly store: Pick<ClientStore, "listCollections" | "listRows" | "pendingMutations">;
+  readonly dropIfPending: (
+    mutationIds: ReadonlyArray<number>
+  ) => Effect.Effect<CompactionResult, StoreError>;
+  /** Push the journal, after an upload let held mutations through. */
+  readonly push: Effect.Effect<void>;
+}
+
+/** Every attachment id the confirmed rows and the pending journal name. */
+const referencedIds = (store: RoundDeps["store"]) =>
+  Effect.gen(function* () {
+    const collections = yield* store.listCollections;
+    const rows = yield* Effect.forEach(collections, store.listRows, { concurrency: 1 });
+    const pending = yield* store.pendingMutations;
+    return HashSet.fromIterable<string>([
+      ...Arr.flatMap(Arr.flatten(rows), (row) => idsIn(row.value)),
+      ...Arr.flatMap(pending, (mutation) => idsIn(mutation.args)),
+    ]);
+  });
+
+/**
+ * One round of attachment work against an engine: reconcile the queue with the ids the replica
+ * and journal reference, run the queued transfers, drop the pending mutations whose upload failed
+ * for good (the journal's own compaction, so ids stay contiguous), and push when an upload let
+ * held mutations through. `Client.make` runs it on its `attachments.interval`.
+ */
+export const round = (
+  queue: Queue,
+  deps: RoundDeps
+): Effect.Effect<void, AttachmentError | StoreError> =>
+  Effect.gen(function* () {
+    yield* queue.reconcile(yield* referencedIds(deps.store));
+    const { uploaded } = yield* queue.sync;
+    const failed = yield* queue.failedIn(yield* deps.store.pendingMutations);
+    if (Arr.isReadonlyArrayNonEmpty(failed)) {
+      yield* deps.dropIfPending(failed);
+      // A drop skipped by a push in flight leaves the record, so the gate keeps holding them.
+      const left = yield* queue.failedIn(yield* deps.store.pendingMutations);
+      if (Arr.isReadonlyArrayEmpty(left)) yield* queue.clearFailed;
+    }
+    if (uploaded) yield* deps.push;
+  });

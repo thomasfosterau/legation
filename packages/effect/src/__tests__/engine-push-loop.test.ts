@@ -123,6 +123,7 @@ const makePushLoop = (options: Options) =>
       settleOwnApplied: () => Effect.void,
       pullBetweenChunks: pull,
       pullAhead: Effect.void,
+      pushGate: Effect.succeed,
     });
     return { pushLoop, chunks, pulls, inFlight, store };
   });

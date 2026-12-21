@@ -77,6 +77,10 @@
       "types": "./dist/Mutator.d.ts",
       "import": "./dist/Mutator.js"
     },
+    "./Attachment": {
+      "types": "./dist/Attachment.d.ts",
+      "import": "./dist/Attachment.js"
+    },
     "./CrudMutation": {
       "types": "./dist/CrudMutation.d.ts",
       "import": "./dist/CrudMutation.js"

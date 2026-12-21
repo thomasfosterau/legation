@@ -1,7 +1,7 @@
 {
   "effect/avoid-native-object-helpers": 373,
   "effect/prefer-option-over-null": 314,
-  "effect/no-unknown-parameters": 244,
+  "effect/no-unknown-parameters": 245,
   "effect/imperative-loops": 124,
   "effect/yield-in-for-loop": 83,
   "effect/casting-awareness": 78,

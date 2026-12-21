@@ -60,10 +60,12 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
+import * as Attachment from "./Attachment.js";
 import * as ClientEngine from "./ClientEngine.js";
 import * as ClientStore from "./ClientStore.js";
 import * as RpcTransport from "./RpcTransport.js";
@@ -1729,6 +1731,16 @@ export interface MakeOptions<
    * off — today's behaviour.
    */
   readonly identity?: Identity.Fingerprint;
+  /**
+   * Offline attachments (ADR-0039): the queue (`Attachment.makeQueue`) whose files this
+   * Client's rows and mutations name. The engine holds a mutation in the journal until the
+   * files its args name have uploaded, and the Client runs `Attachment.round` every `interval`
+   * (default 5 seconds) while it is open.
+   */
+  readonly attachments?: {
+    readonly queue: Attachment.Queue;
+    readonly interval?: Duration.Input;
+  };
 }
 
 /** The view options of a larger option set, absent keys left absent. */
@@ -1808,6 +1820,7 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     ...Defined.fields({
       autoIndex: options.autoIndex,
       checkReplayable: options.checkReplayable,
+      pushGate: options.attachments?.queue.gate,
     }),
   }).pipe(
     Effect.provideService(ClientStore.ClientStore, store),
@@ -1820,6 +1833,20 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
   // replica to is the bug this whole boundary exists to prevent.
   if (options.identity !== undefined) yield* engine.reset(options.identity).pipe(Effect.orDie);
   if (sync) yield* engine.runSync;
+  if (options.attachments !== undefined) {
+    const { queue } = options.attachments;
+    const deps: Attachment.RoundDeps = {
+      store,
+      dropIfPending: engine.dropIfPending,
+      push: sync ? Effect.ignore(engine.push) : Effect.void,
+    };
+    // A failed round is logged and retried on the next tick; the queue's records survive it.
+    yield* Attachment.round(queue, deps).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("legation: attachment round failed", cause)),
+      Effect.repeat(Schedule.spaced(options.attachments.interval ?? "5 seconds")),
+      Effect.forkScoped
+    );
+  }
   return {
     client: yield* fromViewScoped(
       options.nodes,

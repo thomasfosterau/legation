@@ -1,0 +1,24 @@
+# ADR-0039: Offline attachments, held in the journal until their bytes upload
+
+Date: 2026-12-21
+Status: Accepted (the owner chose to build it straight away). Extends [ADR-0008](0008-mutation-log-rebase-with-cvr-patches.md): a mutation is still a named intent replayed on the server, and an attachment is a file it names by id.
+
+## Context
+
+Rows sync as JSON. An app that lets users attach images or documents offline must keep the files' bytes somewhere, upload them, download the ones other clients attached, evict the ones nobody needs, and above all never push a row that names a file which has not uploaded: another client would receive a reference to nothing. Each app would write that queue itself, and its ordering against the journal is the subtle part.
+
+## Decision
+
+- **Metadata syncs as rows; bytes move through storage seams.** A row field holds an attachment id (`Attachment.Ref(type)`), of the fixed form `att:{type}:{uuid}`, so the queue finds references in mutation args and rows without their schemas. Bytes live in the local `KeyValueStore` (IndexedDB in the browser through `@effect/platform-browser`, memory in tests) and in a `RemoteBlobStore` (R2 in the Cloudflare adapter). The core module, `Attachment`, imports only `effect`.
+- **States.** Each attachment is `queuedUpload`, `queuedDownload`, `synced`, `queuedDelete`, `archived` or `failed`. The records persist beside the bytes, so a restart resumes queued work.
+- **The journal hold.** The push loop takes an optional `pushGate`; with attachments, `Client.make` passes the queue's `gate`, which returns the pending journal up to the first mutation naming an attachment in `queuedUpload` or `failed`. Only that prefix is claimed and pushed. A prefix keeps mutation ids contiguous, so the server's gap check (Backend guarantee 1) still holds, and later mutations wait behind the held one as they would behind a slow push.
+- **A permanent upload failure drops the mutation.** A non-transient remote failure, or a transient one past `maxAttempts`, marks the attachment `failed`. The next round drops the pending mutations naming it through the journal's own compaction (`dropIfPending`), the path a permanent rejection takes, rebases the rest, and then forgets the record.
+- **Downloads follow references.** Each round reconciles the queue with the ids the confirmed rows and the pending journal name: a referenced id not held is queued for download; a held file nothing references becomes `archived`. Archived files are evicted, least recently read first, once they exceed `archivedCacheLimit`. A referenced or pending file is never archived, so never evicted.
+- **One round** (`Attachment.round`) reconciles, runs uploads, deletes, downloads and eviction, drops failed mutations and pushes when an upload let held mutations through. `Client.make({ attachments: { queue, interval } })` runs it on an interval in the client's scope; a failed round is logged and retried on the next tick.
+
+## Consequences
+
+- No wire or storage-layout change to the journal or replica: the hold is a read-side filter on what a push claims.
+- A held mutation holds every later one, as the journal is ordered. An app that wants unrelated writes to flow while a large file uploads must put the attachment's mutation last, or upload before mutating.
+- The remote store adapters (an HTTP store over the room's Worker and an R2 handler in legation-alchemy-cloudflare) and continuing uploads under Background Sync in the service worker follow separately; the core seams do not change for them.
+- Out of scope: image transforms, resumable or multipart uploads, serving attachments through the JSON:API façade.

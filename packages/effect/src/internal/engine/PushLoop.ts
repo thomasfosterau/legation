@@ -56,6 +56,8 @@ export interface PushLoopDeps {
    */
   readonly pullBetweenChunks: Effect.Effect<void, TransportError | SyncRejectedError | StoreError>;
   readonly pullAhead: Effect.Effect<void>;
+  /** The pushable prefix of the pending journal (`ClientEngine.EngineOptions.pushGate`). */
+  readonly pushGate: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<Mutation>>;
 }
 
 /** The client every mutation belongs to, or `undefined` when there are none or several. */
@@ -79,7 +81,7 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
   const claimPending: Effect.Effect<ReadonlyArray<Mutation>, StoreError> = Semaphore.withPermit(
     lock,
     Effect.gen(function* () {
-      const pending = yield* store.pendingMutations;
+      const pending = yield* deps.pushGate(yield* store.pendingMutations);
       yield* deps.adoptPending(pending);
       if (Arr.isReadonlyArrayEmpty(pending)) return pending;
       const highest = Arr.reduce(pending, new Map<string, number>(), (acc, m) =>
