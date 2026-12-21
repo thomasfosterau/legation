@@ -14,8 +14,8 @@ what Hyperdrive guarantees about the backend's transactions and reads.
   outlives the request, by design: the server, its CVR conversations and its
   poke hub are long-lived, and so is the backend they hold.
 - **An eviction rebuilds it.** The first request after an eviction constructs
-  a new instance and runs `backend` again. (A room does not hibernate: its
-  lease heartbeat keeps it resident until it is evicted.)
+  a new instance and runs `backend` again. A room that hibernates (it renews its leases from an alarm,
+  not a timer) is rebuilt the same way when it wakes.
 - **Its scope is the instance's, and is never closed.** `backend` runs with the
   room instance's `Scope`, so `Layer.build(PgClient.layer(...))` there holds
   the pool for the instance's life. Nothing closes that scope: on eviction the
@@ -54,11 +54,10 @@ backend: Effect.gen(function* () {
   pooler, is the usual shape.
 - **Set an idle timeout.** An open outbound connection is pending I/O, which
   keeps a Durable Object from being evicted for up to 15 minutes per
-  operation (Cloudflare's "Durable Object lifecycle"). A room is resident
-  anyway (its lease heartbeat stops it hibernating), but an idle pool would
-  hold database connections for every resident room and keep the server
-  holding sockets that will never close cleanly. The idle timeout releases
-  them.
+  operation (Cloudflare's "Durable Object lifecycle"). An idle pool would
+  keep its room from hibernating, hold database connections for every resident
+  room and keep the server holding sockets that will never close cleanly. The
+  idle timeout releases them.
 - **A dropped connection is not an error to handle.** A statement on a dead
   connection fails as a `BackendError`, the client retries its push or pull,
   and the pool reconnects.

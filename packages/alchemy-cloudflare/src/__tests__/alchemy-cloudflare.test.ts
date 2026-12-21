@@ -23,6 +23,7 @@ import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -619,6 +620,23 @@ const makeClient = (
     );
   });
 
+/**
+ * One lease beat: move the room's clock on by `interval` and fire the room's alarm, as the
+ * runtime does when the alarm it armed comes due. The alarm runs in the background, so a beat
+ * whose renewal hangs doesn't hold the test.
+ */
+const beat = (
+  room: Instance<Room.RoomObject>,
+  clock: TestClock.TestClock,
+  interval: Duration.Input
+) =>
+  clock
+    .adjust(interval)
+    .pipe(
+      Effect.andThen(Effect.forkScoped(room.run(room.object.alarm()), { startImmediately: true })),
+      Effect.asVoid
+    );
+
 /** The first streamed patch `socket` was sent, waiting up to five seconds for one. */
 const firstStreamed = (socket: { readonly sent: ReadonlyArray<string> }) =>
   Effect.suspend(() =>
@@ -686,7 +704,7 @@ describe("rooms + shards, end to end", () => {
         yield* Deferred.await(isSubscribed);
         yield* reader.pull.pipe(Effect.orDie);
         // One beat (on the room's clock) leases the fine topic at its shard.
-        yield* clock.adjust("10 minutes");
+        yield* beat(roomA, clock, "10 minutes");
         yield* shardCalls.next(
           (call) =>
             call.shard === "reviews/productId=p-1" &&
@@ -775,7 +793,7 @@ describe("rooms + shards, end to end", () => {
         );
         yield* reader.subscribe(Subset.make({ collection: "reviews" }));
         yield* reader.pull.pipe(Effect.orDie);
-        yield* clock.adjust("10 minutes");
+        yield* beat(roomA, clock, "10 minutes");
         yield* shardCalls.next(
           (call) =>
             call.shard === "reviews" && call.method === "register" && call.roomId === "room-a"
@@ -954,7 +972,7 @@ describe("Room publishTimeout", () => {
   );
 
   it.live(
-    "a hung lease registration at a heartbeat is dropped at publishTimeout, and the heartbeat goes on",
+    "a hung lease registration at an alarm is dropped at publishTimeout, and the next alarm renews",
     () =>
       Effect.gen(function* () {
         const clock = yield* TestClock.make();
@@ -963,6 +981,8 @@ describe("Room publishTimeout", () => {
           heartbeat: "1 second",
           publishTimeout: "200 millis",
         });
+        // The alarm renews leases only while the room has a poke socket.
+        room.sockets.push(makeSocket());
         const reader = yield* makeClient(room, "client-lease", "group-lease", {
           pullInterval: "10 minutes",
           pushDebounce: "10 millis",
@@ -979,19 +999,19 @@ describe("Room publishTimeout", () => {
         yield* Deferred.await(isSubscribed);
         yield* reader.pull.pipe(Effect.orDie);
 
-        // t = 1 s: the first heartbeat registers the window and hangs.
-        yield* clock.adjust("1 second");
+        // t = 1 s: the first alarm registers the window and hangs.
+        yield* beat(room, clock, "1 second");
         yield* hung.arrived(1);
         expect((yield* hung.received)[0]).toEqual({
           shard: "reviews/productId=p-1",
           method: "register",
         });
-        // The bound drops it at t = 1.2 s; the next heartbeat is one interval later, at
-        // t = 2.2 s. With the 5 second default that second registration would not start
-        // until t = 6 s.
+        // The bound drops it at t = 1.2 s, and the next alarm registers again. With the 5 second
+        // default the first would still be pending then.
         yield* clock.adjust("199 millis");
         yield* clock.adjust("1 millis");
-        yield* clock.adjust("1 second");
+        yield* hung.droppedAtLeast(1);
+        yield* beat(room, clock, "1 second");
         yield* hung.arrived(2);
         expect((yield* hung.received).map((call) => call.method)).toEqual(["register", "register"]);
       }),
@@ -1337,7 +1357,7 @@ describe("out-of-band writes", () => {
         });
         const converged = yield* observeP1(reader, 1);
         yield* Effect.orDie(reader.pull);
-        yield* clock.adjust("10 minutes");
+        yield* beat(roomA, clock, "10 minutes");
         yield* calls.next(
           (call) =>
             call.shard === "reviews/productId=p-1" &&
@@ -1422,7 +1442,7 @@ describe("out-of-band writes", () => {
         });
         const converged = yield* observeP1(reader, 1);
         yield* Effect.orDie(reader.pull);
-        yield* clock.adjust("10 minutes");
+        yield* beat(roomA, clock, "10 minutes");
         yield* calls.next((call) => call.method === "register" && call.roomId === "room-a");
 
         yield* Effect.orDie(
@@ -1448,6 +1468,124 @@ describe("out-of-band writes", () => {
         expect(yield* Deferred.await(converged)).toEqual([
           expect.objectContaining({ id: review.id }),
         ]);
+      }).pipe(Effect.scoped),
+    20_000
+  );
+});
+
+const alarmOf = (room: Instance<Room.RoomObject>) =>
+  Effect.orDie(awaitPromise(() => room.raw.state.storage.getAlarm()));
+const storedTopics = (room: Instance<Room.RoomObject>) =>
+  Effect.orDie(awaitPromise(() => room.raw.state.storage.get("legation:room:topics")));
+
+// The room's leases renew from its alarm, never a timer, so a room can hibernate. The room runs
+// on a TestClock; the shards stamp leases on the real clock, with a TTL no run outlives.
+describe("Room hibernation", () => {
+  it.live(
+    "the alarm renews the leases and re-arms while the room has sockets, and stops without them",
+    () =>
+      Effect.gen(function* () {
+        const clock = yield* TestClock.make();
+        const backend = yield* backendOf();
+        const { shards, calls } = yield* makeShards();
+        const { room } = yield* makeRooms({
+          nodes,
+          backend: Effect.succeed(backend),
+          policy: publishPolicy,
+          shards: Effect.succeed(shards),
+          heartbeat: "10 minutes",
+          clock,
+        });
+        const roomA = yield* room("room-a");
+        const socket = makeSocket();
+        roomA.sockets.push(socket);
+        const reader = yield* makeClient(roomA, "client-a", "group-a", {
+          pullInterval: "10 minutes",
+          pushDebounce: "10 millis",
+        });
+        yield* observeP1(reader, 1);
+        yield* Effect.orDie(reader.pull);
+
+        // The alarm registers the window and arms the next beat, ten minutes on.
+        const start = yield* Clock.currentTimeMillis.pipe(
+          Effect.provideService(Clock.Clock, clock)
+        );
+        yield* clock.adjust("10 minutes");
+        yield* roomA.run(roomA.object.alarm());
+        yield* calls.next(
+          (call) => call.shard === "reviews/productId=p-1" && call.roomId === "room-a"
+        );
+        expect(yield* alarmOf(roomA)).toBe(start + 20 * 60_000);
+        // The leased set is persisted, for an instance that wakes without it.
+        expect(yield* storedTopics(roomA)).toEqual(["reviews/productId=p-1"]);
+
+        // With its socket gone, the alarm renews nothing and arms no next beat.
+        roomA.sockets.length = 0;
+        yield* Effect.orDie(awaitPromise(() => roomA.raw.state.storage.deleteAlarm()));
+        const mark = yield* calls.count;
+        yield* clock.adjust("10 minutes");
+        yield* roomA.run(roomA.object.alarm());
+        expect(yield* alarmOf(roomA)).toBeNull();
+        expect(yield* calls.count).toBe(mark);
+      }).pipe(Effect.scoped),
+    20_000
+  );
+
+  it.live(
+    "an instance rebuilt over the same storage leases the persisted topics before any pull",
+    () =>
+      Effect.gen(function* () {
+        const clock = yield* TestClock.make();
+        const backend = yield* backendOf();
+        const { shards, calls } = yield* makeShards();
+        const config: Room.RoomConfig = {
+          nodes,
+          backend: Effect.succeed(backend),
+          policy: publishPolicy,
+          shards: Effect.succeed(shards),
+          heartbeat: "10 minutes",
+          clock,
+        };
+        const { room, namespace } = yield* makeRooms(config);
+        const roomA = yield* room("room-a");
+        roomA.sockets.push({ ...makeSocket(), tags: ["group:group-a"] });
+        const reader = yield* makeClient(roomA, "client-a", "group-a", {
+          pullInterval: "10 minutes",
+          pushDebounce: "10 millis",
+        });
+        yield* observeP1(reader, 1);
+        yield* Effect.orDie(reader.pull);
+        yield* beat(roomA, clock, "10 minutes");
+        yield* calls.next(
+          (call) => call.shard === "reviews/productId=p-1" && call.roomId === "room-a"
+        );
+
+        // The registration is persisted once the shard has answered it.
+        yield* storedTopics(roomA).pipe(
+          Effect.filterOrFail(
+            (topics) => Arr.isArray(topics) && topics.includes("reviews/productId=p-1"),
+            () => new TestFailure({ message: "topics not persisted yet" })
+          ),
+          Effect.retry(Schedule.spaced("5 millis")),
+          Effect.timeout("5 seconds"),
+          Effect.orDie
+        );
+        // The instance is gone (hibernated or evicted); a new one over the same storage and
+        // sockets has served no pull, yet leases the window at once, and on its alarm.
+        const mark = yield* calls.count;
+        const rebuilt = yield* construct("room-a", Room.make(config), namespace, roomA.raw);
+        yield* calls.next(
+          (call) => call.shard === "reviews/productId=p-1" && call.roomId === "room-a",
+          mark
+        );
+        // It had a socket when it was built, so it armed its alarm.
+        expect(yield* alarmOf(rebuilt)).not.toBeNull();
+        const renewed = yield* calls.count;
+        yield* beat(rebuilt, clock, "10 minutes");
+        yield* calls.next(
+          (call) => call.shard === "reviews/productId=p-1" && call.roomId === "room-a",
+          renewed
+        );
       }).pipe(Effect.scoped),
     20_000
   );

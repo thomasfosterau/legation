@@ -17,11 +17,13 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   (and the client's `ping`, which the runtime answers `pong` without running
   room code). A socket opened for a client group gets that group's pokes, each
   carrying the pull the room ran for it (a streamed patch, `streamPatches`,
-  default on) so the client skips the request; any other gets contentless ones. **A room does not hibernate**: the bus renews its shard leases
-  on a heartbeat (`heartbeat`, default 30 seconds), and a Durable Object with a
-  pending timer cannot hibernate, so a room stays in memory and is billed for
-  duration from its first request until the platform evicts it. Staying
-  resident is also what keeps its leases, and so its pokes, alive. Each shard call, room poke and lease
+  default on) so the client skips the request; any other gets contentless ones. **A room can hibernate**: it renews its shard leases from the
+  object's alarm (`heartbeat`, default 30 seconds), not a timer, and re-arms the
+  alarm only while it has poke sockets, so an idle room with open sockets costs
+  one short wake per beat and a room with none lets its leases lapse. The
+  leased topic set is persisted in the object's storage, so an instance woken
+  from hibernation or rebuilt after an eviction leases it again at once. A
+  polling `hints` source holds a timer, which keeps its room resident. Each shard call, room poke and lease
   registration is bounded by `publishTimeout` (default 5 seconds): a hung shard
   is dropped with its poke, so it cannot hold a push open, and a lost poke only
   delays the next pull.

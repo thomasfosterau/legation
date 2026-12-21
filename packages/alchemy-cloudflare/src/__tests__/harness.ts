@@ -56,6 +56,8 @@ export const runtimeContext: RuntimeContext["Service"] = {
 /** The raw workerd storage, over a map. */
 export const makeRawStorage = (): cf.DurableObjectStorage => {
   const data = MutableHashMap.empty<string, unknown>();
+  // The one alarm a Durable Object can hold, as an epoch-millisecond time.
+  let alarm: number | null = null;
   const remove = (key: string): boolean => {
     const had = MutableHashMap.has(data, key);
     MutableHashMap.remove(data, key);
@@ -72,6 +74,13 @@ export const makeRawStorage = (): cf.DurableObjectStorage => {
         if (options?.prefix === undefined || key.startsWith(options.prefix)) out.set(key, value);
       });
       return out;
+    },
+    getAlarm: async () => alarm,
+    setAlarm: async (time: number | Date) => {
+      alarm = P.isNumber(time) ? time : time.getTime();
+    },
+    deleteAlarm: async () => {
+      alarm = null;
     },
   });
 };
@@ -118,6 +127,9 @@ export const makeRawState = (name: string) => {
   return { state, sockets, autoResponses };
 };
 
+/** A raw workerd state and its sockets, which a re-construction can take over. */
+export type RawState = ReturnType<typeof makeRawState>;
+
 /** A Durable Object implementation, as `SomeClass.make(...)` takes it (its init needs only the object's own services). */
 export type Implementation<Surface> = Effect.Effect<
   Effect.Effect<Surface, never, Workers.DurableObjectState | RuntimeContext>,
@@ -129,6 +141,8 @@ export type Implementation<Surface> = Effect.Effect<
 export interface Instance<Surface> {
   readonly object: Surface;
   readonly sockets: Array<FakeSocket>;
+  /** The raw state it was built over: pass it to {@link construct} to rebuild the object over the same storage and sockets. */
+  readonly raw: RawState;
   /** Each WebSocket auto-response pair the instance registered, in order. */
   readonly autoResponses: Array<cf.WebSocketRequestResponsePair>;
   /** Run one of the instance's effects as the bridge runs a call: with its state and context. */
@@ -145,10 +159,10 @@ export interface Instance<Surface> {
 export const construct = <Surface>(
   name: string,
   implementation: Implementation<Surface>,
-  self: Workers.DurableObject
+  self: Workers.DurableObject,
+  raw: RawState = makeRawState(name)
 ): Effect.Effect<Instance<Surface>> =>
   Effect.gen(function* () {
-    const raw = makeRawState(name);
     const state = Workers.fromDurableObjectState(raw.state);
     const run = <A, E>(
       effect: Effect.Effect<A, E, Workers.DurableObjectState | RuntimeContext | Scope.Scope>
@@ -164,7 +178,7 @@ export const construct = <Surface>(
       Effect.provideService(Workers.DurableObjectScope, fakeBinding<Workers.DurableObject>(self))
     );
     const object = yield* run(inner);
-    return { object, sockets: raw.sockets, autoResponses: raw.autoResponses, run };
+    return { object, sockets: raw.sockets, raw, autoResponses: raw.autoResponses, run };
   });
 
 /** An RPC method of a Durable Object's surface, as the bridge calls it. */

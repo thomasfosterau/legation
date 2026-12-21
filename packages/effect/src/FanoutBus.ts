@@ -15,7 +15,8 @@
  * Registration: the room's current windows compile to topics
  * ({@link FanoutTopics.topicForSubset}) and are leased on a heartbeat —
  * registration is idempotent, so the heartbeat IS renewal, and a crashed
- * room simply ages out shard-side.
+ * room simply ages out shard-side. {@link makeLeased} leaves the heartbeat to
+ * the host (a Durable Object alarm), which calls its `renew`.
  */
 
 import * as Arr from "effect/Array";
@@ -48,7 +49,23 @@ export interface MakeOptions {
    * heartbeat, so new subscriptions register within one beat.
    */
   readonly subsets: Effect.Effect<ReadonlyArray<Subset.Subset>>;
-  /** Lease heartbeat. Default 10 seconds. */
+  /**
+   * Topics leased beside the subsets' own, re-evaluated on every renewal (e.g. the set a
+   * host persisted before it was evicted, until its client groups pull again).
+   */
+  readonly extraTopics?: Effect.Effect<ReadonlyArray<FanoutTopics.Topic>> | undefined;
+  /**
+   * Called after a registration whose topic set differs from the last one registered, with
+   * that set, so a host can persist what it leases. Not called for a renewal of the same set.
+   */
+  readonly onRegistered?:
+    | ((topics: ReadonlySet<FanoutTopics.Topic>) => Effect.Effect<void>)
+    | undefined;
+  /**
+   * Lease heartbeat. Default 10 seconds. {@link make} renews on it; with {@link makeLeased} it
+   * is the interval the host promises to call `renew` at, which sets the default TTL and the
+   * freshness a publish's renewal checks against.
+   */
   readonly heartbeat?: Duration.Input;
   /** Lease time-to-live. Default 3× the heartbeat. */
   readonly ttl?: Duration.Input;
@@ -68,9 +85,24 @@ export interface MakeOptions {
 /** A topic set's identity, whatever its order. */
 const keyOf = (topics: ReadonlySet<string>): string => [...topics].toSorted().join("\u0000");
 
-/** Build the bus; the lease heartbeat runs until the scope closes. */
-export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, never, Scope.Scope> =
-  Effect.fn("legation/FanoutBus.make")(function* (options) {
+/** A bus whose lease renewal the host drives, from {@link makeLeased}. */
+export interface Leased {
+  readonly bus: InvalidationBus;
+  /**
+   * Register the room's current topics now, bounded like every broker call. A host calls it
+   * once per heartbeat; registration is idempotent, so each call is a renewal.
+   */
+  readonly renew: Effect.Effect<void>;
+}
+
+/**
+ * Build the bus without a heartbeat: it registers the room's topics once, and again beside a
+ * write whose topics are new or whose lease is half a beat old, and otherwise only when the
+ * host calls `renew`. For a host that must not hold a timer, such as a Durable Object that
+ * hibernates and renews from an alarm.
+ */
+export const makeLeased: (options: MakeOptions) => Effect.Effect<Leased, never, Scope.Scope> =
+  Effect.fn("legation/FanoutBus.makeLeased")(function* (options) {
     const derivable = FanoutTopics.derivableSets(options.nodes);
     const heartbeat = options.heartbeat ?? "10 seconds";
     const ttl = options.ttl ?? Duration.times(Duration.fromInputUnsafe(heartbeat), 3);
@@ -89,34 +121,37 @@ export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, neve
       );
 
     const halfBeat = Duration.toMillis(Duration.fromInputUnsafe(heartbeat)) / 2;
-    const leasedTopics = options.subsets.pipe(
-      Effect.map(
-        (subsets) =>
-          new Set(
-            subsets.map((subset) =>
-              FanoutTopics.topicForSubset(subset, derivable.get(subset.collection))
-            )
-          )
-      )
+    const extraTopics = options.extraTopics ?? Effect.succeed([]);
+    const leasedTopics = Effect.map(
+      Effect.all([options.subsets, extraTopics], { concurrency: 1 }),
+      ([subsets, extra]) =>
+        new Set([
+          ...subsets.map((subset) =>
+            FanoutTopics.topicForSubset(subset, derivable.get(subset.collection))
+          ),
+          ...extra,
+        ])
     );
     // The topic set last registered and when, so a publish renews only what
     // the heartbeat has not: a new topic, or a lease older than half a beat.
     const lastRegistered = yield* Ref.make(
       Option.none<{ readonly key: string; readonly at: number }>()
     );
+    const onRegistered = options.onRegistered;
     const register = (topics: ReadonlySet<string>) =>
       bounded(
         "lease registration",
-        options.broker.register(options.roomId, topics, ttl).pipe(
-          Effect.andThen(Clock.currentTimeMillis),
-          Effect.flatMap((at) => Ref.set(lastRegistered, Option.some({ key: keyOf(topics), at })))
-        )
+        Effect.gen(function* () {
+          yield* options.broker.register(options.roomId, topics, ttl);
+          const at = yield* Clock.currentTimeMillis;
+          const key = keyOf(topics);
+          const previous = yield* Ref.getAndSet(lastRegistered, Option.some({ key, at }));
+          const changed = !Option.exists(previous, (last) => last.key === key);
+          if (changed && onRegistered !== undefined) yield* onRegistered(topics);
+        })
       );
     const registerNow = Effect.flatMap(leasedTopics, register);
     yield* registerNow;
-    yield* Effect.forkScoped(
-      Effect.forever(Effect.sleep(heartbeat).pipe(Effect.andThen(registerNow)))
-    );
     const scope = yield* Effect.scope;
     // Freshen the lease beside a write, off the publish's path: a busy room's
     // new windows register before the next beat, and its lease never lapses
@@ -132,7 +167,7 @@ export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, neve
       if (!fresh) yield* Effect.forkIn(register(topics), scope);
     });
 
-    return {
+    const bus: InvalidationBus = {
       publish: (hints) => {
         const topics = FanoutTopics.topicsForHints(hints, derivable);
         return bounded("publish", options.broker.publish(topics)).pipe(Effect.andThen(renew()));
@@ -145,4 +180,15 @@ export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, neve
         })
       ),
     };
+    return { bus, renew: registerNow };
+  });
+
+/** Build the bus; the lease heartbeat runs until the scope closes. */
+export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, never, Scope.Scope> =
+  Effect.fn("legation/FanoutBus.make")(function* (options) {
+    const { bus, renew } = yield* makeLeased(options);
+    yield* Effect.forkScoped(
+      Effect.forever(Effect.sleep(options.heartbeat ?? "10 seconds").pipe(Effect.andThen(renew)))
+    );
+    return bus;
   });
