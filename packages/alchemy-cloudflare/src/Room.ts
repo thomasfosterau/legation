@@ -218,7 +218,7 @@ export interface RoomConfig<R = never> {
    * never reach a client. A write with more than 256 ids and values together carries none.
    * Default off.
    */
-  readonly carryHints?: boolean | undefined;
+  readonly carryHints?: boolean;
   /**
    * The clock the room's boot, heartbeat and request handling run on, as a test seam.
    * Unset in production (the real clock); a test passes its `TestClock` so
