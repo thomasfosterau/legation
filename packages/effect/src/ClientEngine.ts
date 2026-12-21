@@ -50,6 +50,8 @@ import * as EnginePullLoop from "./internal/engine/PullLoop.js";
 import type { PullLoop, PullTouched } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
 import * as EngineNamedQueries from "./internal/engine/NamedQueries.js";
+import * as EngineForms from "./internal/engine/Forms.js";
+import type { Forms } from "./internal/engine/Forms.js";
 import type { NamedEntry, NamedQueries } from "./internal/engine/NamedQueries.js";
 import type { Events, SeqChange } from "./internal/engine/Events.js";
 import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
@@ -196,12 +198,6 @@ export interface MutationHandle {
 export interface FormClient {
   readonly clientId: string;
   readonly mutationId: MutationId;
-}
-
-/** A form mutation's args in both forms: `encoded` as persisted, `decoded` as its handler runs on. */
-interface FormArgs {
-  readonly encoded: unknown;
-  readonly decoded: unknown;
 }
 
 /**
@@ -1438,7 +1434,6 @@ export const make: (
   const formsInFlight = overlayState.formsInFlight;
   const invalidateOverlay = overlay.invalidate;
   const writesOf = overlay.writesOf;
-  const tailLocked = overlay.tailLocked;
   const overlayJournalLocked = overlay.journalLocked;
   const overlayJournal = overlay.journal;
   const collectionRows = overlay.collectionRows;
@@ -2824,81 +2819,20 @@ export const make: (
     );
   });
 
-  // The client half of an enhanced form submit (ADR-0030 §4). The entry
-  // is overlaid under the form client's id but never journaled: the form
-  // action delivers it. It holds one place of the tail's bound from the start
-  // (`reserveChunk`), so parking it on acknowledgement never takes the tail
-  // past the bound. A pull that covers the form client releases it from the
-  // tail as it releases a pushed mutation (`acknowledgeLocked`).
   const engineScope = yield* Effect.scope;
-  const signalPull = Effect.forkIn(
-    pull.pipe(Effect.ignore, Telemetry.withTrigger("push")),
-    engineScope
-  ).pipe(Effect.asVoid);
-  // `args.encoded` is what the tail persists; `args.decoded` is what the
-  // local handler runs on.
-  const beginForm = Effect.fn("legation/ClientEngine.beginForm")(function* (
-    form: FormClient,
-    mutator: string,
-    args: FormArgs
-  ) {
-    const entry: Mutation = {
-      clientId: form.clientId,
-      mutationId: form.mutationId,
-      mutator,
-      args: args.encoded,
-      createdAt: yield* Clock.currentTimeMillis,
-    };
-    const reserved = yield* pushLoop.reserveChunk(1);
-    const change = yield* Semaphore.withPermit(
-      overlayLock,
-      Effect.gen(function* () {
-        const cachedBefore = yield* Ref.get(overlayCache);
-        const base: OverlayBase = Option.isNone(cachedBefore)
-          ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked }
-          : { _tag: "Warm", view: cachedBefore.value };
-        yield* Ref.update(formsInFlight, (forms) => [...forms, entry]);
-        return yield* applyMutationToOverlayLocked(mutator, args.encoded, args.decoded, base);
-      })
-    ).pipe(Effect.onError(() => pushLoop.releaseChunk(reserved)));
-    yield* publishChange(change);
-    const open = yield* Ref.make(true);
-    // End the entry once: take it out of the in-flight list, park it when
-    // `park` and it holds a place, give the place back, and pull.
-    const end = Effect.fnUntraced(function* (park: boolean) {
-      if (!(yield* Ref.getAndSet(open, false))) return;
-      // Whether parking succeeds or the store fails it, the entry has
-      // left the in-flight list: rebuild the overlay and pull, so a
-      // failed park shows the server's state rather than a stale overlay.
-      yield* Semaphore.withPermit(
-        overlayLock,
-        Effect.gen(function* () {
-          yield* Ref.update(formsInFlight, (forms) => forms.filter((m) => m !== entry));
-          if (park && reserved > 0) {
-            const held = yield* tailLocked;
-            yield* store.parkUnpulled([entry]);
-            yield* Ref.set(unpulled, [...held, entry]);
-          }
-        }).pipe(Effect.ensuring(Ref.set(overlayCache, Option.none())))
-      ).pipe(
-        Effect.ensuring(
-          pushLoop
-            .releaseChunk(reserved)
-            .pipe(Effect.andThen(publishChange(REBUILD)), Effect.andThen(signalPull))
-        )
-      );
-    });
-    const submission: FormSubmission = {
-      form,
-      settle: (ruling) => end(ruling.phase === "acknowledged"),
-      abandon: end(false).pipe(Effect.ignore),
-    };
-    return submission;
+  // Enhanced form submits (ADR-0030 §4): overlaid under the form client, never journaled.
+  const forms: Forms = EngineForms.make({
+    store,
+    overlay,
+    reserveChunk: pushLoop.reserveChunk,
+    releaseChunk: pushLoop.releaseChunk,
+    publishChange,
+    signalPull: Effect.forkIn(
+      pull.pipe(Effect.ignore, Telemetry.withTrigger("push")),
+      engineScope
+    ).pipe(Effect.asVoid),
   });
 
-  // Resolve one named subscription to its local subset, skipping (undefined)
-  // any whose args can no longer decode or whose query is unregistered — a
-  // read-only best effort for introspection, never a failure.
   // Read-only snapshot of every active subset: raw subscriptions plus each
   // named subscription resolved through its local factory. The introspection
   // seam — reads the Refs internally, exposes only the resolved subsets.
@@ -2941,12 +2875,12 @@ export const make: (
     }),
     beginFormMutation: (form, mutator, args) =>
       encodeFor(mutator, args).pipe(
-        Effect.flatMap((encoded) => beginForm(form, mutator, { encoded, decoded: args }))
+        Effect.flatMap((encoded) => forms.begin(form, mutator, { encoded, decoded: args }))
       ),
     beginFormMutationEncoded: (form, mutator, args) =>
       // Decoding validates the encoded form; the tail keeps it as-is.
       decodeFor(mutator, args).pipe(
-        Effect.flatMap((decoded) => beginForm(form, mutator, { encoded: args, decoded }))
+        Effect.flatMap((decoded) => forms.begin(form, mutator, { encoded: args, decoded }))
       ),
     subscribe: subscribeSubset,
     hydrate,
