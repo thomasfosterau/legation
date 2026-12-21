@@ -160,18 +160,8 @@ export interface OverlayDeps {
   readonly checkReplayable: boolean;
   /** Active subscriptions, for uncovered-write reporting. */
   readonly subscriptions: Ref.Ref<ReadonlyArray<Subset.Subset>>;
-  /** Named subscriptions, for uncovered-write reporting. */
-  readonly namedSubs: Ref.Ref<
-    ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown; readonly key: string }>
-  >;
-  /**
-   * Resolve a named subscription to its local subset. Lazy: the engine
-   * defines this after the overlay is constructed.
-   */
-  readonly resolveNamedSubset: () => (entry: {
-    readonly name: string;
-    readonly argsEncoded: unknown;
-  }) => Effect.Effect<Option.Option<Subset.Subset>>;
+  /** Each named subscription's local subset (`None` where it no longer resolves), for uncovered-write reporting. */
+  readonly namedSubsets: Effect.Effect<ReadonlyArray<Option.Option<Subset.Subset>>>;
   /** Sample the journal-depth gauge after a journal change. */
   readonly sampleJournalDepth: Effect.Effect<void>;
   /**
@@ -530,9 +520,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     );
     if (Arr.isReadonlyArrayEmpty(candidates)) return;
     const raw = yield* Ref.get(deps.subscriptions);
-    const named = yield* Effect.forEach(yield* Ref.get(deps.namedSubs), deps.resolveNamedSubset(), {
-      concurrency: 1,
-    });
+    const named = yield* deps.namedSubsets;
     if (named.some(Option.isNone)) return;
     const subsets = [...raw, ...Arr.getSomes(named)];
     const uncovered = Arr.dedupeWith(

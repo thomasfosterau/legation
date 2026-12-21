@@ -49,6 +49,11 @@ import * as EngineEvents from "./internal/engine/Events.js";
 import * as EnginePullLoop from "./internal/engine/PullLoop.js";
 import type { PullLoop, PullTouched } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
+import * as EngineNamedQueries from "./internal/engine/NamedQueries.js";
+import * as EngineForms from "./internal/engine/Forms.js";
+import * as EngineReset from "./internal/engine/Reset.js";
+import type { Forms } from "./internal/engine/Forms.js";
+import type { NamedEntry, NamedQueries } from "./internal/engine/NamedQueries.js";
 import type { Events, SeqChange } from "./internal/engine/Events.js";
 import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
 import { REBUILD, rebuildFor, isClear } from "./internal/engine/Overlay.js";
@@ -61,7 +66,6 @@ import * as ReadBatch from "./internal/ReadBatch.js";
 import * as Coverage from "./Coverage.js";
 import type { RowId, RowVersion } from "./Collection.js";
 import { ClientStore, NO_COMPACTION, freezePending, type CompactionResult } from "./ClientStore.js";
-import * as Hash from "./Hash.js";
 import * as Identity from "./Identity.js";
 import {
   MutatorError,
@@ -195,12 +199,6 @@ export interface MutationHandle {
 export interface FormClient {
   readonly clientId: string;
   readonly mutationId: MutationId;
-}
-
-/** A form mutation's args in both forms: `encoded` as persisted, `decoded` as its handler runs on. */
-interface FormArgs {
-  readonly encoded: unknown;
-  readonly decoded: unknown;
 }
 
 /**
@@ -1148,9 +1146,6 @@ const counted = (
   );
 };
 
-const namedKey = (name: string, argsEncoded: unknown) =>
-  `${name}:${Hash.canonicalJson(argsEncoded)}`;
-
 // Apply a Patch's deltas for one collection to a LiveView — confirmed-row
 // ops from a pull, or optimistic `OverlayOp`s from a mutate; both
 // shapes carry the `_tag`/`collection`/`id`/`value` this only reads.
@@ -1363,9 +1358,7 @@ export const make: (
       >
     >()
   );
-  const namedSubs = yield* Ref.make<
-    ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown; readonly key: string }>
-  >([]);
+  const named: NamedQueries = yield* EngineNamedQueries.make(options.queries ?? Query.registry([]));
   const events: Events = yield* EngineEvents.make({
     activity,
     changeHubCapacity: options.changeHubCapacity ?? DEFAULT_CHANGE_HUB_CAPACITY,
@@ -1429,8 +1422,7 @@ export const make: (
     mutators: options.mutators,
     checkReplayable: options.checkReplayable !== "never",
     subscriptions,
-    namedSubs,
-    resolveNamedSubset: () => resolveNamedSubset,
+    namedSubsets: named.subsets,
     sampleJournalDepth,
     settleOwnApplied: () => settleOwnApplied,
     isCoveredBy,
@@ -1440,10 +1432,8 @@ export const make: (
   const overlayLock = overlayState.lock;
   const unpulled = overlayState.unpulled;
   const unpulledStale = overlayState.unpulledStale;
-  const formsInFlight = overlayState.formsInFlight;
   const invalidateOverlay = overlay.invalidate;
   const writesOf = overlay.writesOf;
-  const tailLocked = overlay.tailLocked;
   const overlayJournalLocked = overlay.journalLocked;
   const overlayJournal = overlay.journal;
   const collectionRows = overlay.collectionRows;
@@ -1696,79 +1686,27 @@ export const make: (
     );
   });
 
-  // The identity boundary at runtime. The transition rule itself
-  // lives in `Identity`, so this and the store's open-time check are the
-  // same decision applied at two moments — a sign-out mid-session and a
-  // reload under a new session must not disagree about whether the replica
-  // survives.
-  //
-  // On a `Reset` the order matters: quarantine the journal FIRST (nothing
-  // is destroyed, and the entries leave the keyspace `push` reads), then
-  // drop rows, the cookie and every registered subscription. The stamp is
-  // written last, so an interrupted reset leaves the store stamped for the
-  // superseded identity and the next open re-runs the whole transition
-  // rather than trusting a half-applied one.
-  const reset: ClientEngine["reset"] = Effect.fn("legation/ClientEngine.reset")(function* (next) {
-    const current = (yield* store.getIdentity) ?? Identity.unstamped;
-    const transition = Identity.transitionOf(current, next);
-    let quarantined = 0;
-    if (transition === "Reset") {
-      quarantined = yield* store.quarantinePending(current);
-      // The unpulled tail's effects belong to the superseded identity's rows,
-      // which are cleared just below, so the tail goes with them.
-      yield* Semaphore.withPermit(
-        overlayLock,
-        store.clearUnpulled.pipe(
-          Effect.andThen(Ref.set(unpulled, [])),
-          Effect.andThen(Ref.set(formsInFlight, []))
-        )
-      );
-      yield* clearConfirmedRows;
-      yield* store.clearCookie;
+  // The identity boundary at runtime: `internal/engine/Reset`.
+  const reset: ClientEngine["reset"] = EngineReset.make({
+    store,
+    overlay,
+    clearConfirmedRows,
+    forgetSession: Effect.gen(function* () {
       yield* Ref.set(restoredWindows, NOTHING_RESTORED);
       yield* Ref.set(subscriptions, []);
-      yield* Ref.set(namedSubs, []);
+      yield* named.clear;
       yield* Ref.set(totals, []);
       // Outcome deferreds were issued to the superseded identity's
       // session; that session is over and the backend will never settle
       // them here. Interrupt them so no `mutateWithAck` caller hangs —
       // the same treatment scope close gives them.
-      yield* Ref.getAndSet(acks, new Map()).pipe(
-        Effect.flatMap((map) =>
-          Effect.forEach([...map.values()], Deferred.interrupt, { concurrency: 1 })
-        )
-      );
-    }
-    if (transition !== "Unchanged") {
-      yield* store.setIdentity(next);
-      // The scoped client identity moves with the stamp, so this
-      // principal's mutations get their own contiguous id sequence (see
-      // `clientIdFor`). Journal entries already written keep the client
-      // id they were authored under, and push under it — each ledger
-      // stays contiguous on its own.
-      yield* Ref.set(clientIdRef, clientIdFor(Option.fromUndefinedOr(next)));
-    }
-    // Every branch, `Unchanged` included: re-signing in is what makes an
-    // identity's own quarantined entries pushable again, and running it
-    // unconditionally also closes the window where a reset was
-    // interrupted between stamping and releasing.
-    const released = yield* store.releaseQuarantine(next);
-    if (transition === "Unchanged" && released === 0) {
-      return { transition, quarantined: 0, released: 0 };
-    }
-    // The journal and the confirmed rows both moved: reseed the keyed
-    // state map from what is actually pending now, drop the materialized
-    // overlay, and reveal the whole thing with one unscoped rebuild.
-    yield* SubscriptionRef.set(mutationStates, MutationState.seed(yield* store.pendingMutations));
-    yield* invalidateOverlay;
-    yield* sampleJournalDepth;
-    yield* publishChange(REBUILD);
-    return {
-      transition,
-      ...Defined.fields({ quarantinedUnder: transition === "Reset" ? current : undefined }),
-      quarantined,
-      released,
-    };
+      const pending = yield* Ref.getAndSet(acks, new Map());
+      yield* Effect.forEach([...pending.values()], Deferred.interrupt, { concurrency: 1 });
+    }),
+    switchClient: (next) => Ref.set(clientIdRef, clientIdFor(Option.fromUndefinedOr(next))),
+    reseedStates: (pending) => SubscriptionRef.set(mutationStates, MutationState.seed(pending)),
+    sampleJournalDepth,
+    publishChange,
   });
 
   // Latch so an ongoing schema-version rejection fires `onUpdateNeeded`
@@ -1974,11 +1912,11 @@ export const make: (
   // The raw subscriptions plus the foreign windows their `exists` filters and
   // the named subscriptions' local subsets test (`withExistsWindows`).
   const subsetsToPull = (
-    named: ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown }>
+    entries: ReadonlyArray<NamedEntry>
   ): Effect.Effect<ReadonlyArray<Subset.Subset>> =>
     Effect.gen(function* () {
       const raw = yield* Ref.get(subscriptions);
-      const resolved = yield* Effect.forEach(named, resolveNamedSubset, { concurrency: 1 });
+      const resolved = yield* Effect.forEach(entries, named.resolve, { concurrency: 1 });
       return withExistsWindows(raw, Arr.getSomes(resolved));
     });
 
@@ -1988,7 +1926,7 @@ export const make: (
     transport,
     clientGroupId: options.clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
-    namedSubs: Ref.get(namedSubs),
+    namedSubs: named.entries,
     subsetsToPull,
     applyPull,
     totals,
@@ -2371,49 +2309,6 @@ export const make: (
       ? Effect.fail(new MutatorError({ message: `Unknown mutator: ${mutator}`, mutator }))
       : Effect.succeed(definition);
   };
-
-  // Named queries: resolve a name to its client-side definition + subset.
-  const queryDefOf = (
-    name: string
-  ): Effect.Effect<
-    { readonly definition: Query.AnyQuery; readonly local: Query.LocalQuery<any> },
-    QueryError
-  > => {
-    const definition = options.queries?.queries.get(name);
-    const local = options.queries?.locals.get(name);
-    return definition === undefined || local === undefined
-      ? Effect.fail(new QueryError({ message: `Unknown query: ${name}`, query: name }))
-      : Effect.succeed({ definition, local });
-  };
-  const localSubsetOf = (name: string, args: unknown): Effect.Effect<Subset.Subset, QueryError> =>
-    queryDefOf(name).pipe(Effect.map(({ local }) => local(args)));
-  const encodeQueryArgs = (name: string, args: unknown): Effect.Effect<unknown, QueryError> =>
-    queryDefOf(name).pipe(
-      Effect.flatMap(({ definition }) =>
-        Schema.encodeUnknownEffect(definition.args)(args).pipe(
-          Effect.mapError(
-            (cause) =>
-              new QueryError({ message: `Invalid args for query "${name}"`, query: name, cause })
-          )
-        )
-      )
-    );
-  // Encode + key a named subscription, then update the registry with both.
-  const updateNamedSubs = (
-    name: string,
-    args: unknown,
-    update: (
-      current: ReadonlyArray<{ name: string; argsEncoded: unknown; key: string }>,
-      entry: { name: string; argsEncoded: unknown; key: string }
-    ) => ReadonlyArray<{ name: string; argsEncoded: unknown; key: string }>
-  ): Effect.Effect<void, QueryError> =>
-    encodeQueryArgs(name, args).pipe(
-      Effect.flatMap((argsEncoded) =>
-        Ref.update(namedSubs, (current) =>
-          update(current, { name, argsEncoded, key: namedKey(name, argsEncoded) })
-        )
-      )
-    );
 
   // One sequenced step's page transition for a query's LiveView: `before`/
   // `after` are the window slices pre/post this step, `reset` marks a
@@ -2872,93 +2767,19 @@ export const make: (
     );
   });
 
-  // The client half of an enhanced form submit (ADR-0030 §4). The entry
-  // is overlaid under the form client's id but never journaled: the form
-  // action delivers it. It holds one place of the tail's bound from the start
-  // (`reserveChunk`), so parking it on acknowledgement never takes the tail
-  // past the bound. A pull that covers the form client releases it from the
-  // tail as it releases a pushed mutation (`acknowledgeLocked`).
   const engineScope = yield* Effect.scope;
-  const signalPull = Effect.forkIn(
-    pull.pipe(Effect.ignore, Telemetry.withTrigger("push")),
-    engineScope
-  ).pipe(Effect.asVoid);
-  // `args.encoded` is what the tail persists; `args.decoded` is what the
-  // local handler runs on.
-  const beginForm = Effect.fn("legation/ClientEngine.beginForm")(function* (
-    form: FormClient,
-    mutator: string,
-    args: FormArgs
-  ) {
-    const entry: Mutation = {
-      clientId: form.clientId,
-      mutationId: form.mutationId,
-      mutator,
-      args: args.encoded,
-      createdAt: yield* Clock.currentTimeMillis,
-    };
-    const reserved = yield* pushLoop.reserveChunk(1);
-    const change = yield* Semaphore.withPermit(
-      overlayLock,
-      Effect.gen(function* () {
-        const cachedBefore = yield* Ref.get(overlayCache);
-        const base: OverlayBase = Option.isNone(cachedBefore)
-          ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked }
-          : { _tag: "Warm", view: cachedBefore.value };
-        yield* Ref.update(formsInFlight, (forms) => [...forms, entry]);
-        return yield* applyMutationToOverlayLocked(mutator, args.encoded, args.decoded, base);
-      })
-    ).pipe(Effect.onError(() => pushLoop.releaseChunk(reserved)));
-    yield* publishChange(change);
-    const open = yield* Ref.make(true);
-    // End the entry once: take it out of the in-flight list, park it when
-    // `park` and it holds a place, give the place back, and pull.
-    const end = Effect.fnUntraced(function* (park: boolean) {
-      if (!(yield* Ref.getAndSet(open, false))) return;
-      // Whether parking succeeds or the store fails it, the entry has
-      // left the in-flight list: rebuild the overlay and pull, so a
-      // failed park shows the server's state rather than a stale overlay.
-      yield* Semaphore.withPermit(
-        overlayLock,
-        Effect.gen(function* () {
-          yield* Ref.update(formsInFlight, (forms) => forms.filter((m) => m !== entry));
-          if (park && reserved > 0) {
-            const held = yield* tailLocked;
-            yield* store.parkUnpulled([entry]);
-            yield* Ref.set(unpulled, [...held, entry]);
-          }
-        }).pipe(Effect.ensuring(Ref.set(overlayCache, Option.none())))
-      ).pipe(
-        Effect.ensuring(
-          pushLoop
-            .releaseChunk(reserved)
-            .pipe(Effect.andThen(publishChange(REBUILD)), Effect.andThen(signalPull))
-        )
-      );
-    });
-    const submission: FormSubmission = {
-      form,
-      settle: (ruling) => end(ruling.phase === "acknowledged"),
-      abandon: end(false).pipe(Effect.ignore),
-    };
-    return submission;
+  // Enhanced form submits (ADR-0030 §4): overlaid under the form client, never journaled.
+  const forms: Forms = EngineForms.make({
+    store,
+    overlay,
+    reserveChunk: pushLoop.reserveChunk,
+    releaseChunk: pushLoop.releaseChunk,
+    publishChange,
+    signalPull: Effect.forkIn(
+      pull.pipe(Effect.ignore, Telemetry.withTrigger("push")),
+      engineScope
+    ).pipe(Effect.asVoid),
   });
-
-  // Resolve one named subscription to its local subset, skipping (undefined)
-  // any whose args can no longer decode or whose query is unregistered — a
-  // read-only best effort for introspection, never a failure.
-  const resolveNamedSubset = (entry: {
-    readonly name: string;
-    readonly argsEncoded: unknown;
-  }): Effect.Effect<Option.Option<Subset.Subset>> =>
-    queryDefOf(entry.name).pipe(
-      Effect.flatMap(({ definition, local }) =>
-        Schema.decodeUnknownEffect(definition.args)(entry.argsEncoded).pipe(
-          Effect.map((decoded) => Option.some(local(decoded)))
-        )
-      ),
-      Effect.catchTag(["QueryError", "SchemaError"], () => Effect.succeedNone)
-    );
 
   // Read-only snapshot of every active subset: raw subscriptions plus each
   // named subscription resolved through its local factory. The introspection
@@ -2967,9 +2788,7 @@ export const make: (
     ReadonlyArray<Subset.Subset>
   > {
     const raw = yield* Ref.get(subscriptions);
-    const named = yield* Ref.get(namedSubs);
-    const resolved = yield* Effect.forEach(named, resolveNamedSubset, { concurrency: 1 });
-    return [...raw, ...Arr.getSomes(resolved)];
+    return [...raw, ...Arr.getSomes(yield* named.subsets)];
   });
 
   // Fallthrough reads made in the same tick go to the server as one read (ADR-0025).
@@ -3004,12 +2823,12 @@ export const make: (
     }),
     beginFormMutation: (form, mutator, args) =>
       encodeFor(mutator, args).pipe(
-        Effect.flatMap((encoded) => beginForm(form, mutator, { encoded, decoded: args }))
+        Effect.flatMap((encoded) => forms.begin(form, mutator, { encoded, decoded: args }))
       ),
     beginFormMutationEncoded: (form, mutator, args) =>
       // Decoding validates the encoded form; the tail keeps it as-is.
       decodeFor(mutator, args).pipe(
-        Effect.flatMap((decoded) => beginForm(form, mutator, { encoded: args, decoded }))
+        Effect.flatMap((decoded) => forms.begin(form, mutator, { encoded: args, decoded }))
       ),
     subscribe: subscribeSubset,
     hydrate,
@@ -3021,13 +2840,10 @@ export const make: (
         current.filter((s) => Subset.hash(s) !== Subset.hash(subset))
       ),
     subscribeQuery: (name, args) =>
-      updateNamedSubs(name, args, (current, entry) =>
-        current.some((e) => e.key === entry.key) ? current : [...current, entry]
-      ).pipe(Effect.andThen(publishChange(REBUILD))),
-    unsubscribeQuery: (name, args) =>
-      updateNamedSubs(name, args, (current, entry) => current.filter((e) => e.key !== entry.key)),
+      named.subscribe(name, args).pipe(Effect.andThen(publishChange(REBUILD))),
+    unsubscribeQuery: (name, args) => named.unsubscribe(name, args),
     query,
-    queryNamed: (name, args) => localSubsetOf(name, args).pipe(Effect.flatMap(queryResolved)),
+    queryNamed: (name, args) => named.localSubset(name, args).pipe(Effect.flatMap(queryResolved)),
     observe: observeProjected,
     observeWindow,
     observeChanges: observeSubsetChanges,
@@ -3037,13 +2853,15 @@ export const make: (
     observeAggregateGrouped,
     observeNamed: (name, args) =>
       Stream.unwrap(
-        localSubsetOf(name, args).pipe(
-          Effect.map((subset) =>
-            PredicateModule.hasExists(subset.where)
-              ? observeResolved(subset)
-              : observeSubset(subset)
+        named
+          .localSubset(name, args)
+          .pipe(
+            Effect.map((subset) =>
+              PredicateModule.hasExists(subset.where)
+                ? observeResolved(subset)
+                : observeSubset(subset)
+            )
           )
-        )
       ),
     push,
     pull,

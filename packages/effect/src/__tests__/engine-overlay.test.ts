@@ -72,16 +72,12 @@ const makeOverlay = (
       yield* store.parkUnpulled(unpulled);
     }
     const subscriptions = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
-    const namedSubs = yield* Ref.make<
-      ReadonlyArray<{ readonly name: string; readonly argsEncoded: unknown; readonly key: string }>
-    >([]);
     const overlay = yield* EngineOverlay.make({
       store,
       mutators,
       checkReplayable: false,
       subscriptions,
-      namedSubs,
-      resolveNamedSubset: () => () => Effect.succeedNone,
+      namedSubsets: Effect.succeed([]),
       sampleJournalDepth: Effect.void,
       settleOwnApplied: () => () => Effect.void,
       isCoveredBy: (lastMutationIds, m) =>

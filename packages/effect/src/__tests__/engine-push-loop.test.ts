@@ -62,14 +62,7 @@ const makePushLoop = (options: Options) =>
       mutators,
       checkReplayable: false,
       subscriptions: yield* Ref.make<ReadonlyArray<Subset.Subset>>([]),
-      namedSubs: yield* Ref.make<
-        ReadonlyArray<{
-          readonly name: string;
-          readonly argsEncoded: unknown;
-          readonly key: string;
-        }>
-      >([]),
-      resolveNamedSubset: () => () => Effect.succeedNone,
+      namedSubsets: Effect.succeed([]),
       sampleJournalDepth: Effect.void,
       settleOwnApplied: () => () => Effect.void,
       isCoveredBy: (lastMutationIds, m) =>

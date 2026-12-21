@@ -37,6 +37,7 @@ import * as Subset from "../../Subset.js";
 import * as Telemetry from "../../Telemetry.js";
 import type { ClientTransport } from "../../Transport.js";
 import type { Events } from "./Events.js";
+import type { NamedEntry } from "./NamedQueries.js";
 
 /** What a pull can fail with. */
 type PullError =
@@ -50,12 +51,6 @@ type PullError =
 export interface PullTouched {
   readonly collections: ReadonlyArray<string>;
   readonly rows: ReadonlyArray<{ readonly collection: string; readonly id: RowId }>;
-}
-
-/** A named subscription as the engine holds it: its args already encoded. */
-export interface NamedEntry {
-  readonly name: string;
-  readonly argsEncoded: unknown;
 }
 
 /** What the pull loop needs from the engine around it. */
