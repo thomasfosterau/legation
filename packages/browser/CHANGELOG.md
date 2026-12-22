@@ -1,5 +1,46 @@
 # @thomasfosterau/legation-browser
 
+## 0.15.0
+
+### Minor Changes
+
+- 535a922: Attachment uploads outlive the page. `ServiceWorkerHost.start({ backgroundSync, attachments: { queue, store } })` uploads queued files in the Background Sync flush and pushes the mutations they held, and `BackgroundSync.registerOnPut(queue)` registers the sync tag on each `put`. A flush fails with `UploadsUnfinished` while an upload is still queued, so the browser reschedules it.
+
+  Time offline no longer fails an upload: a `RemoteBlobError` marked `unreachable` (no server answered, as `Attachment.httpRemote` reports a network failure) is retried without counting towards `maxAttempts`. Before, an upload failed for good after five rounds offline, and its mutation was dropped. A queue also picks up what another context's queue over the same local store wrote (`Queue.reload`, run at the start of each round).
+
+- 52e8b27: A prototype `ClientStore` on SQLite in the Origin Private File System (ADR-0042): `./OpfsSqliteWorker` runs the database in a dedicated worker a page spawns, and `./OpfsSqliteClientStore` reaches it over a `MessagePort` from the page or the service worker. It keeps core's key-value layout in one table and commits each pull as one transaction. `@journeyapps/wa-sqlite` is a new optional peer, needed only by these two subpaths. `IndexedDbClientStore` stays the default.
+
+### Patch Changes
+
+- Updated dependencies [535a922]
+- Updated dependencies [3719396]
+- Updated dependencies [8bf5fec]
+- Updated dependencies [b72f951]
+- Updated dependencies [efc1ddc]
+- Updated dependencies [4f7c87d]
+- Updated dependencies [39aad24]
+- Updated dependencies [e5b66de]
+- Updated dependencies [9bcf410]
+- Updated dependencies [387a904]
+- Updated dependencies [e837225]
+- Updated dependencies [e837225]
+- Updated dependencies [e994879]
+- Updated dependencies [e837225]
+- Updated dependencies [69dbdee]
+- Updated dependencies [d55c544]
+- Updated dependencies [ca6d711]
+- Updated dependencies [f998e93]
+- Updated dependencies [5b454c9]
+- Updated dependencies [7066b46]
+- Updated dependencies [88bf73c]
+- Updated dependencies [9f422bb]
+- Updated dependencies [ce4c86c]
+- Updated dependencies [c30143b]
+- Updated dependencies [8fca229]
+- Updated dependencies [3162a27]
+- Updated dependencies [79a9934]
+  - @thomasfosterau/legation@0.15.0
+
 ## 0.14.0
 
 ### Patch Changes

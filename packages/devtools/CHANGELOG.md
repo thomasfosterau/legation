@@ -1,5 +1,42 @@
 # @thomasfosterau/legation-devtools
 
+## 0.15.0
+
+### Minor Changes
+
+- e994879: Local rows across an identity change and in devtools (ADR-0038 §4, §6). An identity reset, and a key-value store opened under another identity, clear local rows with the synced ones. Attachment rounds keep the attachments local rows name. Devtools' `collections` lists local-only collections after the synced ones, flagged `local: true`, and `storedRows` reads a local collection's rows.
+
+### Patch Changes
+
+- Updated dependencies [535a922]
+- Updated dependencies [3719396]
+- Updated dependencies [8bf5fec]
+- Updated dependencies [b72f951]
+- Updated dependencies [efc1ddc]
+- Updated dependencies [4f7c87d]
+- Updated dependencies [39aad24]
+- Updated dependencies [e5b66de]
+- Updated dependencies [9bcf410]
+- Updated dependencies [387a904]
+- Updated dependencies [e837225]
+- Updated dependencies [e837225]
+- Updated dependencies [e994879]
+- Updated dependencies [e837225]
+- Updated dependencies [69dbdee]
+- Updated dependencies [d55c544]
+- Updated dependencies [ca6d711]
+- Updated dependencies [f998e93]
+- Updated dependencies [5b454c9]
+- Updated dependencies [7066b46]
+- Updated dependencies [88bf73c]
+- Updated dependencies [9f422bb]
+- Updated dependencies [ce4c86c]
+- Updated dependencies [c30143b]
+- Updated dependencies [8fca229]
+- Updated dependencies [3162a27]
+- Updated dependencies [79a9934]
+  - @thomasfosterau/legation@0.15.0
+
 ## 0.14.0
 
 ### Patch Changes

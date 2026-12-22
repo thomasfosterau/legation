@@ -1,5 +1,56 @@
 # @thomasfosterau/legation-jsonapi
 
+## 0.15.0
+
+### Minor Changes
+
+- efc1ddc: `Edge.many` and `Edge.through` take a `select`: a client-local selection over each parent's rows after the edge's `where` (its target rows, or a through edge's join rows), such as `Edge.preferring("rank", ["preferred", "normal"])`, which shows the preferred rows if there are any and the normal ones otherwise. The edge still syncs every row its `where` admits; `Related` reads and the replica's JSON:API linkage show what the selection keeps. A `Collection.Relationship` carries it as `select`, and `Collection.applySelect` applies one.
+- 4f7c87d: `Edge.through(target, { join, from, to, where })` declares a many-to-many edge over a join node: the targets the join rows' `to` edge points at, for the join rows whose `from` edge points at the parent, in join-row order and each once. `Related` reads, the auto-subscribing read and the coverage check sync the join rows and then the targets they key; `Related.queryVia` fetches them in two batches. A `Collection.Relationship` carries the join hop as `through`.
+
+  Breaking: `Related.windowsFor` takes a row reader (`(subset) => Effect<rows>`) and returns an `Effect`, because a through edge's target window is keyed by join rows read from the replica.
+
+- 39aad24: `Edge.many` and `Edge.paginated` take a `where`: a static filter predicate over the target's rows, ANDed into every window the edge registers. `Related` reads and the JSON:API linkage resolve the edge from the rows that meet it. `Node.registry` refuses a `where` whose fields or operators the target's filterable set does not admit.
+- e5b66de: The JSON:API façade answers reads with text conditions from the replica. A filterable `text` field may declare the text operators a façade read can apply (`filterable: { name: { operators: ["eq"], text: ["contains", "startsWith", "endsWith"] } }`, `FilterPolicy.TextOperator`); declaring one on a field of another kind throws `FilterDeclarationError`. The engine's `where` grammar is unchanged: `checkWhere` ignores them, and a subscription cannot carry one.
+
+  `JsonApiQuery.parseRead` keeps a read's top-level text conjuncts out of its `where`, in the new `ParsedRead.residual` (always set by `parseRead`; optional, so a read built by hand needs no change). The façade answers such a read when an unwindowed subscription covers the rest of it: it matches the conjuncts over the covered rows as effect-jsonapi's SQL does (case-sensitive, by code point, `NULL` excluded), then windows the matches, with `meta.total` counted before the window and links that keep the conjuncts. A text condition under `or` or `not`, or a read only a windowed subscription covers, is forwarded to the server. `urlReads` and the derived REST handlers refuse text conditions with a 400.
+
+  `JsonApiQuery.canonical` takes the residual as an optional fourth argument, and `foreignParameter` the node read as an optional second, so a declared text operator is not foreign.
+
+- 7066b46: A node whose attribute schemas need services to decode or encode is now a type error where it joins a registry (`Node.registry`, `NodeBridge.fromResource`, `NodeBridge.registry`), since the replica decodes rows with nothing to provide. `Node.AnyNode` carries `Node.ServiceFreeFields`, and `NodeBridge` takes a `NodeBridge.BridgeableResource`: any effect-jsonapi resource with service-free attributes. Resources whose schemas need no services, the usual case, are unaffected.
+
+### Patch Changes
+
+- 387a904: Name the return types that were anonymous: `Incremental.Diffed` for `diff`, `SpecExport.Document` as an interface, and `QueryMany` for `useQueryMany`. The row comparator's last-resort order for values of the same non-literal type (objects, arrays, dates) now uses their `Formatter.format` text instead of `String`, so dates order by ISO time and distinct objects no longer tie.
+- 5b454c9: Wire, storage and filter schemas decode numbers with `Schema.Finite` rather than `Schema.Number`, so `NaN` and `±Infinity` are refused, as ADR-0028 already says. No version of the engine writes them (JSON and the journal carry finite numbers only), so stored data and other tabs are unaffected; a JSON:API `filter` literal of `Infinity` on a `double` field is now refused instead of passed on.
+- Updated dependencies [535a922]
+- Updated dependencies [3719396]
+- Updated dependencies [8bf5fec]
+- Updated dependencies [b72f951]
+- Updated dependencies [efc1ddc]
+- Updated dependencies [4f7c87d]
+- Updated dependencies [39aad24]
+- Updated dependencies [e5b66de]
+- Updated dependencies [9bcf410]
+- Updated dependencies [387a904]
+- Updated dependencies [e837225]
+- Updated dependencies [e837225]
+- Updated dependencies [e994879]
+- Updated dependencies [e837225]
+- Updated dependencies [69dbdee]
+- Updated dependencies [d55c544]
+- Updated dependencies [ca6d711]
+- Updated dependencies [f998e93]
+- Updated dependencies [5b454c9]
+- Updated dependencies [7066b46]
+- Updated dependencies [88bf73c]
+- Updated dependencies [9f422bb]
+- Updated dependencies [ce4c86c]
+- Updated dependencies [c30143b]
+- Updated dependencies [8fca229]
+- Updated dependencies [3162a27]
+- Updated dependencies [79a9934]
+  - @thomasfosterau/legation@0.15.0
+
 ## 0.14.0
 
 ### Minor Changes
