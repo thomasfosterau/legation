@@ -1418,12 +1418,10 @@ const listRowsWith = Effect.fnUntraced(function* (
   }
   if (Arr.isReadonlyArrayEmpty(ids)) return [];
   const readRow = yield* bodies(rowKey(collection, ""));
-  const rows: Array<StoredRow> = [];
-  for (const id of ids) {
-    const row = yield* readRow(rowKey(collection, id), RowFromJson);
-    if (row !== undefined) rows.push(row);
-  }
-  return rows;
+  const rows = yield* Effect.forEach(ids, (id) => readRow(rowKey(collection, id), RowFromJson), {
+    concurrency: 1,
+  });
+  return Arr.filter(rows, P.isNotUndefined);
 });
 
 /** The bodies an index lists, read through one {@link BodiesReader} call; a missing body is skipped. */

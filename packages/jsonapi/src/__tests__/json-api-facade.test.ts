@@ -864,14 +864,24 @@ describe("JsonApiFacade", () => {
             "/jsonapi/products?page[before]=p-3",
             "/jsonapi/products?includeDeleted=true",
           ];
-          for (const url of foreign) {
-            expect(yield* handler.handle(jsonApi(url))).toEqual(Option.none());
-          }
+          yield* Effect.forEach(
+            foreign,
+            (url) =>
+              Effect.gen(function* () {
+                expect(yield* handler.handle(jsonApi(url))).toEqual(Option.none());
+              }),
+            { concurrency: 1, discard: true }
+          );
           online.current = false;
-          for (const url of foreign) {
-            const response = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
-            expect(defined(response).status).toBe(503);
-          }
+          yield* Effect.forEach(
+            foreign,
+            (url) =>
+              Effect.gen(function* () {
+                const response = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
+                expect(defined(response).status).toBe(503);
+              }),
+            { concurrency: 1, discard: true }
+          );
           online.current = true;
           // The Cursor Pagination profile's page[size] is known vocabulary
           // (the read's first): a covered read is answered from the replica.
@@ -885,14 +895,19 @@ describe("JsonApiFacade", () => {
           );
           expect(defined(both).status).toBe(400);
           // Vocabulary the engine has stays the codec's 400.
-          for (const url of [
-            "/jsonapi/products?filter[nope]=1",
-            "/jsonapi/products?filter[name][gt]=x",
-            "/jsonapi/products?page[limit]=0",
-          ]) {
-            const response = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
-            expect(defined(response).status).toBe(400);
-          }
+          yield* Effect.forEach(
+            [
+              "/jsonapi/products?filter[nope]=1",
+              "/jsonapi/products?filter[name][gt]=x",
+              "/jsonapi/products?page[limit]=0",
+            ],
+            (url) =>
+              Effect.gen(function* () {
+                const response = Option.getOrUndefined(yield* handler.handle(jsonApi(url)));
+                expect(defined(response).status).toBe(400);
+              }),
+            { concurrency: 1, discard: true }
+          );
         })
       )
   );

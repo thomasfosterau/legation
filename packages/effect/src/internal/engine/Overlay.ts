@@ -462,22 +462,28 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     Effect.catchTag(["MutatorError", "StoreError"], () => Effect.succeedNone)
   );
 
-  const collectionsTouchedByMutations = Effect.fnUntraced(function* (
+  const collectionsTouchedByMutation = (
+    mutation: Mutation
+  ): Effect.Effect<Option.Option<ReadonlySet<string>>> => {
+    const definition = mutators.mutators.get(mutation.mutator);
+    if (definition === undefined) return Effect.succeedNone;
+    return Schema.decodeUnknownEffect(definition.args)(mutation.args).pipe(
+      Effect.catchTag("SchemaError", () => Effect.undefined),
+      Effect.flatMap((decoded) => collectionsTouchedBy(mutation.mutator, decoded))
+    );
+  };
+
+  const collectionsTouchedByMutations = (
     mutations: ReadonlyArray<Mutation>
-  ): Effect.fn.Return<Option.Option<ReadonlySet<string>>> {
-    const union = new Set<string>();
-    for (const mutation of mutations) {
-      const definition = mutators.mutators.get(mutation.mutator);
-      if (definition === undefined) return Option.none();
-      const decoded = yield* Schema.decodeUnknownEffect(definition.args)(mutation.args).pipe(
-        Effect.catchTag("SchemaError", () => Effect.undefined)
-      );
-      const touched = yield* collectionsTouchedBy(mutation.mutator, decoded);
-      if (Option.isNone(touched)) return Option.none();
-      for (const collection of touched.value) union.add(collection);
-    }
-    return Option.some<ReadonlySet<string>>(union);
-  });
+  ): Effect.Effect<Option.Option<ReadonlySet<string>>> =>
+    Effect.map(
+      Effect.forEach(mutations, collectionsTouchedByMutation, { concurrency: 1 }),
+      (touched) =>
+        Option.map(
+          Option.all(touched),
+          (sets): ReadonlySet<string> => new Set(sets.flatMap((set) => [...set]))
+        )
+    );
 
   const reportNotReplayable = (mutator: string, kind: Problems.HandlerNotReplayable["kind"]) =>
     Effect.suspend(() => {

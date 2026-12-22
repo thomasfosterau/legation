@@ -268,7 +268,6 @@ export default defineConfig({
       // line here and lower its baseline entry once the count reaches zero.
       "effect/avoid-native-object-helpers": "warn", // per-row and per-change maps, public ReadonlyMap/ReadonlySet types, insertion-order and reference-identity collections, benches
       "effect/imperative-loops": "warn", // per-row and per-change paths in src
-      "effect/yield-in-for-loop": "warn", // per-row writes in src, the op-count-sensitive journal race tests
 
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
