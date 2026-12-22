@@ -105,6 +105,7 @@ const CONTRACT_DDL: ReadonlyArray<string> = [
     rejections TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
+  `CREATE TABLE legation_change_log (collection TEXT PRIMARY KEY, version BIGINT NOT NULL)`,
 ];
 
 interface TableNames {
@@ -249,6 +250,7 @@ const makeContractBackend = (
       },
       mutators: registeredMutators,
       handlers: registeredHandlers,
+      changeLog: {},
     });
   });
 
@@ -615,7 +617,7 @@ describe("paced compaction against SqlBackend", () => {
  */
 const databaseUrl = Env.databaseUrl;
 
-const PG_TABLES = `DROP TABLE IF EXISTS __contract, __contract_eval, contract_sync_mutations`;
+const PG_TABLES = `DROP TABLE IF EXISTS __contract, __contract_eval, contract_sync_mutations, contract_change_log`;
 
 const PG_DDL: ReadonlyArray<string> = [
   PG_TABLES,
@@ -626,6 +628,7 @@ const PG_DDL: ReadonlyArray<string> = [
     rejections TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
+  `CREATE TABLE contract_change_log (collection TEXT PRIMARY KEY, version BIGINT NOT NULL)`,
 ];
 
 /** The shipped PostgreSQL executor: real transactions, unprepared statements. */
@@ -837,6 +840,7 @@ const backendOver = (
     handlers: handlerMap,
     dialect,
     mutationsTable: "contract_sync_mutations",
+    changeLog: { table: "contract_change_log" },
   });
 
 /**
