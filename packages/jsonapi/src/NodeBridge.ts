@@ -210,6 +210,16 @@ export interface FromResourceOptions {
   readonly sortable?: ReadonlyArray<string>;
 }
 
+/**
+ * Any resource whose attribute schemas decode and encode without services, as a node's must: the
+ * replica decodes rows with nothing to provide.
+ */
+export interface BridgeableResource extends Resource.Any {
+  readonly fields: {
+    readonly attributes: Schema.Top & { readonly fields: Node.ServiceFreeFields };
+  };
+}
+
 /** {@link FromResourceOptions} with every absent member at its default: what the bridge reads. */
 interface BridgeOptions {
   readonly via: Readonly<Record<string, string>>;
@@ -351,9 +361,9 @@ const edgesOf = (
  * case); the edge's branded id carries the field.
  */
 const attributesOf = (
-  resource: Resource.Any,
+  resource: BridgeableResource,
   edges: Record<string, Edge.Edge>
-): Schema.Struct.Fields => {
+): Node.ServiceFreeFields => {
   const keys = HashSet.fromIterable(
     R.values(edges).flatMap((edge) => (P.isTagged(edge, "one") ? [edge.via] : []))
   );
@@ -470,7 +480,7 @@ const nodeOptionsOf = (
 
 /** Bridge one resource, resolving inverses through `oneEdgesOfTarget`. */
 const bridge = (
-  resource: Resource.Any,
+  resource: BridgeableResource,
   options: BridgeOptions,
   oneEdgesOfTarget: (target: Resource.Any) => Record<string, Edge.One>
 ): Node.AnyNode => {
@@ -489,7 +499,7 @@ const bridge = (
  * across option-declared edges too.
  */
 export const fromResource = (
-  resource: Resource.Any,
+  resource: BridgeableResource,
   options: FromResourceOptions = {}
 ): Node.AnyNode =>
   bridge(resource, bridgeOptionsOf(options), (target) => oneEdgesOf(target, bridgeOptionsOf({})));
@@ -501,7 +511,7 @@ export const fromResource = (
  * Options are keyed by resource type.
  */
 export const registry = (
-  resources: ReadonlyArray<Resource.Any>,
+  resources: ReadonlyArray<BridgeableResource>,
   options: Record<string, FromResourceOptions> = {}
 ): Node.NodeRegistry =>
   Node.registry(
