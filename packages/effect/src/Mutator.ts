@@ -59,8 +59,17 @@ export const make = <const Name extends string, Args, ArgsEncoded>(
  */
 export interface LocalWriter {
   /** Write a row; `id` takes a plain string, since handlers mint ids from their args. */
-  readonly put: (collection: string, id: string, value: unknown) => Effect.Effect<void, StoreError>;
-  readonly del: (collection: string, id: string) => Effect.Effect<void, StoreError>;
+  readonly put: (
+    collection: string,
+    id: string,
+    value: unknown
+  ) => Effect.Effect<void, StoreError | MutatorError>;
+  /**
+   * Delete a row. `put` and `del` fail with a `MutatorError` caused by a
+   * `LocalWriteMismatch` when a handler writes across the local / synced
+   * line (ADR-0038 §3).
+   */
+  readonly del: (collection: string, id: string) => Effect.Effect<void, StoreError | MutatorError>;
   /** Read through confirmed rows + overlay (current local view). */
   readonly get: (collection: string, id: string) => Effect.Effect<unknown | undefined, StoreError>;
 }
@@ -75,23 +84,68 @@ export type LocalHandler<Args> = (
 export interface MutatorRegistry {
   readonly mutators: ReadonlyMap<string, AnyMutator>;
   readonly handlers: ReadonlyMap<string, LocalHandler<any>>;
+  /**
+   * The names of the local mutations (ADR-0038 §3), which write local
+   * collections only and are never journaled or pushed. Absent means none.
+   */
+  readonly localMutations?: ReadonlySet<string>;
 }
 
+/** One registry entry: a mutator and its client handler, local when `kind` says so. */
+export interface RegistryEntry {
+  readonly mutator: AnyMutator;
+  readonly local: LocalHandler<any>;
+  /** `"local"` for a local mutation (ADR-0038 §3); absent for an ordinary one. */
+  readonly kind?: "local";
+}
+
+/** A local mutation: a registry entry whose handler writes local collections only. */
+export interface LocalMutation<
+  Name extends string,
+  Args,
+  ArgsEncoded = unknown,
+> extends RegistryEntry {
+  readonly mutator: Mutator<Name, Args, ArgsEncoded>;
+  readonly kind: "local";
+}
+
+/**
+ * Declare a local mutation (ADR-0038 §3): its handler writes only local
+ * collections. Issuing it runs the handler once against the confirmed rows
+ * and commits its writes in one batch. It gets no mutation id, no journal
+ * entry and no push, so a rebase never replays it and it needn't be
+ * idempotent. Pass it to {@link registry} beside the ordinary mutators.
+ */
+export const local = <const Name extends string, Args, ArgsEncoded>(
+  name: Name,
+  args: Schema.Codec<Args, ArgsEncoded>,
+  handler: LocalHandler<Args>
+): LocalMutation<Name, Args, ArgsEncoded> => ({
+  mutator: { name, args },
+  local: handler,
+  kind: "local",
+});
+
 /** Pair mutator definitions with client handlers. Duplicate names throw. */
-export const registry = (
-  entries: ReadonlyArray<{ readonly mutator: AnyMutator; readonly local: LocalHandler<any> }>
-): MutatorRegistry => {
+export const registry = (entries: ReadonlyArray<RegistryEntry>): MutatorRegistry => {
   const mutators = new Map<string, AnyMutator>();
   const handlers = new Map<string, LocalHandler<any>>();
-  Arr.forEach(entries, ({ mutator, local }) => {
+  const localMutations = new Set<string>();
+  Arr.forEach(entries, ({ mutator, local: handler, kind }) => {
     if (mutators.has(mutator.name)) {
       throw new DuplicateNameError({ kind: "mutator", duplicate: mutator.name });
     }
     mutators.set(mutator.name, mutator);
-    handlers.set(mutator.name, local);
+    handlers.set(mutator.name, handler);
+    if (kind === "local") localMutations.add(mutator.name);
   });
-  return { mutators, handlers };
+  const built: MutatorRegistry = { mutators, handlers };
+  return localMutations.size === 0 ? built : { ...built, localMutations };
 };
+
+/** Whether a registry declares `name` as a local mutation (ADR-0038 §3). */
+export const isLocalMutation = (mutators: MutatorRegistry, name: string): boolean =>
+  mutators.localMutations?.has(name) === true;
 
 // ─── Mutation services ───────────────────────────────────────────────────────
 
@@ -115,11 +169,14 @@ export const put = (
   collection: string,
   id: string,
   value: unknown
-): Effect.Effect<void, StoreError, LocalWriter> =>
+): Effect.Effect<void, StoreError | MutatorError, LocalWriter> =>
   Effect.flatMap(Writer, (writer) => writer.put(collection, id, value));
 
 /** Delete a row through the mutation's {@link Writer}. */
-export const del = (collection: string, id: string): Effect.Effect<void, StoreError, LocalWriter> =>
+export const del = (
+  collection: string,
+  id: string
+): Effect.Effect<void, StoreError | MutatorError, LocalWriter> =>
   Effect.flatMap(Writer, (writer) => writer.del(collection, id));
 
 /** Read a row through confirmed rows and the overlay, through the mutation's {@link Writer}. */
@@ -229,6 +286,11 @@ export interface Service<
    */
   readonly definition: Mutator<Key, Args["Type"], Args["Encoded"]>;
   /**
+   * Whether this is a local mutation (ADR-0038 §3): declared with
+   * `local: true`, it writes local collections only and is never journaled.
+   */
+  readonly local: boolean;
+  /**
    * A Layer providing this mutation's client body, from a body or an Effect
    * that builds one. The body runs optimistically and again on every rebase,
    * so it must be re-runnable. The server's handler is registered on the
@@ -304,12 +366,18 @@ export const Service: <Self>() => <
   options?: {
     readonly args?: In | undefined;
     readonly error?: Error | undefined;
+    /** Declare a local mutation (ADR-0038 §3): see {@link local}. */
+    readonly local?: boolean;
   }
 ) => Service<Self, Key, ArgsSchema<In>, Error> =
   () =>
   (
     key: string,
-    options?: { readonly args?: ArgsInput | undefined; readonly error?: Schema.Top | undefined }
+    options?: {
+      readonly args?: ArgsInput | undefined;
+      readonly error?: Schema.Top | undefined;
+      readonly local?: boolean;
+    }
   ): any => {
     // Built at runtime from the options its declared type reads, as Effect
     // UI's is, so the implementation is `any` beneath that declaration.
@@ -322,6 +390,7 @@ export const Service: <Self>() => <
       static readonly args = args;
       static readonly error = error;
       static readonly definition = definition;
+      static readonly local = options?.local === true;
       static toLayer(
         build: Body<unknown> | Effect.Effect<Body<unknown>, unknown, unknown>
       ): Layer.Layer<unknown, unknown, unknown> {
@@ -355,15 +424,24 @@ export const registryFrom: <const Services extends ReadonlyArray<AnyService>>(
     Effect.forEach(
       services,
       (service) =>
-        Effect.map(service, (body) => ({ mutator: service.definition, local: handlerOf(body) })),
+        Effect.map(service, (body): RegistryEntry =>
+          service.local
+            ? { mutator: service.definition, local: handlerOf(body), kind: "local" }
+            : { mutator: service.definition, local: handlerOf(body) }
+        ),
       { concurrency: 1 }
     ),
     (entries) =>
       registry([
         ...Arr.flatMap(base, (existing) =>
-          Arr.flatMap(Arr.fromIterable(existing.handlers), ([name, local]) => {
+          Arr.flatMap(Arr.fromIterable(existing.handlers), ([name, handler]) => {
             const mutator = existing.mutators.get(name);
-            return mutator === undefined ? [] : [{ mutator, local }];
+            if (mutator === undefined) return [];
+            return [
+              isLocalMutation(existing, name)
+                ? { mutator, local: handler, kind: "local" as const }
+                : { mutator, local: handler },
+            ];
           })
         ),
         ...entries,

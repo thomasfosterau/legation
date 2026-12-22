@@ -82,6 +82,7 @@ import type * as Edge from "./Edge.js";
 import * as Mutator from "./Mutator.js";
 import { ClientGroupId, type Mutation, MutationId, type RowId } from "./Protocol.js";
 import type * as MutationState from "./MutationState.js";
+import * as Collection from "./Collection.js";
 import type * as Node from "./Node.js";
 import * as Query from "./Query.js";
 import type * as QueryModule from "./Query.js";
@@ -1747,6 +1748,23 @@ export interface MakeOptions<
 const viewOptions = (options: ViewOptions): ViewOptions =>
   Defined.fields({ urls: options.urls, idleTimeToLive: options.idleTimeToLive });
 
+/** The engine's `localCollections` option: `nodes`' local-only collections (ADR-0038), if any. */
+const localCollectionsOption = (nodes: Node.NodeRegistry) => {
+  const names = localCollectionsOf(nodes);
+  return Defined.fields({
+    localCollections: Arr.isReadonlyArrayNonEmpty(names) ? names : undefined,
+  });
+};
+
+/** The names of `nodes`' local-only collections (ADR-0038). */
+const localCollectionsOf = (nodes: Node.NodeRegistry): ReadonlyArray<string> =>
+  Arr.map(
+    Arr.filter(Arr.fromIterable(nodes.collections), ([, collection]) =>
+      Collection.isLocal(collection)
+    ),
+    ([name]) => name
+  );
+
 /** The `indexes` declared on each of `nodes`' collections, by collection name. */
 const declaredIndexes = (nodes: Node.NodeRegistry) => {
   const indexes: Record<string, ReadonlyArray<string>> = {};
@@ -1815,6 +1833,7 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     clientId: options.clientId ?? `client-${crypto.randomUUID()}`,
     clientGroupId,
     mutators,
+    ...localCollectionsOption(options.nodes),
     ...Defined.fields({ queries: options.queries, syncLoop: options.syncLoop }),
     ...Defined.fields({ indexes: !R.isEmptyReadonlyRecord(indexes) ? indexes : undefined }),
     ...Defined.fields({

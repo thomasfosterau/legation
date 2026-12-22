@@ -44,6 +44,7 @@ import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
 import * as EngineOverlay from "./internal/engine/Overlay.js";
 import * as EngineIndexes from "./internal/engine/Indexes.js";
+import * as LocalRows from "./internal/engine/LocalRows.js";
 import type { Indexes } from "./internal/engine/Indexes.js";
 import * as EngineEvents from "./internal/engine/Events.js";
 import * as EnginePullLoop from "./internal/engine/PullLoop.js";
@@ -76,7 +77,7 @@ import {
   VersionNotSupportedError,
 } from "./Errors.js";
 import * as LiveView from "./LiveView.js";
-import type { MutatorRegistry } from "./Mutator.js";
+import { isLocalMutation, type MutatorRegistry } from "./Mutator.js";
 import * as MutationState from "./MutationState.js";
 import * as Problems from "./Problems.js";
 import * as PredicateModule from "./Predicate.js";
@@ -539,6 +540,11 @@ export interface ClientEngineOptions {
   readonly clientId: string;
   readonly clientGroupId: ClientGroupId;
   readonly mutators: MutatorRegistry;
+  /**
+   * The local-only collections (ADR-0038): never subscribed or pulled, read
+   * from the store's local rows, and written only by local mutations.
+   */
+  readonly localCollections?: ReadonlyArray<string>;
   /** Named queries: client-side subset factories for local rendering. */
   readonly queries?: Query.QueryRegistry;
   /** Sync-loop scheduling (push-on-mutate debounce, interval pull). */
@@ -1256,7 +1262,9 @@ export const make: (
   // that takes the tail to this many starts a pull ahead of the bound; a push larger than this goes
   // in chunks of this size, with a pull between them.
   const pullAheadAt = Math.ceil(unpulledLimit / 2);
-  const store = yield* ClientStore;
+  const localCollections = LocalRows.collections(options.localCollections);
+  const store = LocalRows.routed(yield* ClientStore, localCollections);
+  const mutators = LocalRows.guarded(options.mutators, localCollections);
   const transport = yield* ClientTransport;
   // Read once, as Effect UI's runtime reads its `MessageLog`: off unless the app provides one.
   const activity = yield* ActivityLog.ActivityLog;
@@ -1435,7 +1443,7 @@ export const make: (
   // single semaphore owned by the Overlay module.
   const overlay: Overlay = yield* EngineOverlay.make({
     store,
-    mutators: options.mutators,
+    mutators,
     checkReplayable: options.checkReplayable !== "never",
     subscriptions,
     namedSubsets: named.subsets,
@@ -2021,10 +2029,15 @@ export const make: (
     }))
   );
 
+  // A local collection is never pulled, so subscribing to one holds nothing.
   const subscribeSubset = (subset: Subset.Subset): Effect.Effect<void> =>
-    Ref.update(subscriptions, (current) =>
-      current.some((s) => Subset.hash(s) === Subset.hash(subset)) ? current : [...current, subset]
-    );
+    Arr.contains(localCollections, subset.collection)
+      ? Effect.void
+      : Ref.update(subscriptions, (current) =>
+          current.some((s) => Subset.hash(s) === Subset.hash(subset))
+            ? current
+            : [...current, subset]
+        );
 
   // Seed confirmed rows and reveal them with one scoped rebuild, so observers
   // of the seeded collections re-materialize while others stay put. Confirmed
@@ -2176,7 +2189,8 @@ export const make: (
   )(function* (subset) {
     yield* subscribeSubset(subset);
     const rows = yield* query(subset);
-    if (Arr.isReadonlyArrayNonEmpty(rows)) return;
+    if (Arr.isReadonlyArrayNonEmpty(rows) || Arr.contains(localCollections, subset.collection))
+      return;
     yield* dedupedPull(subset);
   });
 
@@ -2358,8 +2372,8 @@ export const make: (
   });
 
   const definitionOf = (mutator: string) => {
-    const definition = options.mutators.mutators.get(mutator);
-    return definition === undefined || !options.mutators.handlers.has(mutator)
+    const definition = mutators.mutators.get(mutator);
+    return definition === undefined || !mutators.handlers.has(mutator)
       ? Effect.fail(new MutatorError({ message: `Unknown mutator: ${mutator}`, mutator }))
       : Effect.succeed(definition);
   };
@@ -2743,59 +2757,105 @@ export const make: (
   // respect to `materialize`'s fill and any other mutation's tracked write,
   // or a concurrent invalidation (push ack, pull, seed) could be clobbered
   // by this call's stale `Ref.set` once it finishes (see `invalidateOverlay`).
+  // A form submit is rebased onto the server's state (ADR-0030); a local
+  // mutation never reaches the server, so it cannot be one.
+  const refuseLocalForm = (mutator: string): Effect.Effect<void, MutatorError> =>
+    isLocalMutation(mutators, mutator)
+      ? Effect.fail(
+          new MutatorError({
+            message: `Local mutation ${mutator} cannot be submitted as a form`,
+            mutator,
+          })
+        )
+      : Effect.void;
+
+  // A local mutation (ADR-0038 §3) is committed, not journaled: it runs once
+  // against the confirmed rows, writes its local rows in one batch and
+  // reveals them, with no id, journal entry or push. The lock keeps the
+  // cached overlay's local maps in step with the store.
   const journal = (
     mutator: string,
     encoded: unknown,
     decodedArgs: unknown,
     outcome?: Deferred.Deferred<MutationOutcome>
-  ) =>
-    Semaphore.withPermit(
-      overlayLock,
-      Effect.gen(function* () {
-        // Snapshot the journal *before* appending, so the tracked-write
-        // fallback below replays exactly the mutations already pending —
-        // not this one too (it is appended next, so `store.pendingMutations`
-        // would otherwise double-count it: once from the replay, once from
-        // `trackedWriter`). Only a cold overlay cache needs that replay: a
-        // warm one already holds the pending set's effects, so the journal
-        // (every pending body, on a durable store) is read only when the
-        // cache is cold. The lock held here keeps the cache as found
-        // until `applyMutationToOverlayLocked` writes it.
-        const cachedBefore = yield* Ref.get(overlayCache);
-        const base: OverlayBase = Option.isNone(cachedBefore)
-          ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked }
-          : { _tag: "Warm", view: cachedBefore.value };
-        const clientId = yield* currentClientId;
-        const journaledAt = yield* Clock.currentTimeMillis;
-        // Allocate the id and append as one store step: a refused or
-        // failed append must not consume an id, or the next push hits a gap
-        // the backends reject.
-        const { mutationId } = yield* store.appendNext({
-          clientId,
-          mutator,
-          args: encoded,
-          createdAt: journaledAt,
-        });
-        // Register the `mutateWithAck` deferred before the lock is released:
-        // a compaction also takes it, so the id cannot be renumbered
-        // between being allocated and being keyed here.
-        if (outcome !== undefined) {
-          yield* Ref.update(acks, (map) => new Map(map).set(mutationId, outcome));
-        }
-        yield* sampleJournalDepth; // the append changed journal depth
-        yield* SubscriptionRef.update(mutationStates, (map) =>
-          MutationState.journaled(map, { mutationId, mutator, args: encoded, journaledAt })
+  ): Effect.Effect<number, StoreError | MutatorError> =>
+    isLocalMutation(mutators, mutator)
+      ? Semaphore.withPermit(
+          overlayLock,
+          Effect.gen(function* () {
+            const handler = yield* Effect.fromNullishOr(mutators.handlers.get(mutator)).pipe(
+              Effect.mapError(
+                () => new MutatorError({ message: `Unknown mutator: ${mutator}`, mutator })
+              )
+            );
+            const ops = yield* LocalRows.runLocal(
+              mutator,
+              handler,
+              decodedArgs,
+              store,
+              localCollections
+            );
+            if (Arr.isReadonlyArrayNonEmpty(ops)) {
+              yield* store.applyLocalOps(ops);
+              yield* indexes.update(ops);
+              const cached = yield* Ref.get(overlayCache);
+              if (Option.isSome(cached)) LocalRows.applyToView(cached.value, ops);
+              yield* publishChange({ _tag: "Patch", ops });
+            }
+          })
+        ).pipe(
+          Effect.andThen(
+            outcome === undefined ? Effect.void : Deferred.succeed(outcome, { _tag: "applied" })
+          ),
+          Effect.as(0)
+        )
+      : Semaphore.withPermit(
+          overlayLock,
+          Effect.gen(function* () {
+            // Snapshot the journal *before* appending, so the tracked-write
+            // fallback below replays exactly the mutations already pending —
+            // not this one too (it is appended next, so `store.pendingMutations`
+            // would otherwise double-count it: once from the replay, once from
+            // `trackedWriter`). Only a cold overlay cache needs that replay: a
+            // warm one already holds the pending set's effects, so the journal
+            // (every pending body, on a durable store) is read only when the
+            // cache is cold. The lock held here keeps the cache as found
+            // until `applyMutationToOverlayLocked` writes it.
+            const cachedBefore = yield* Ref.get(overlayCache);
+            const base: OverlayBase = Option.isNone(cachedBefore)
+              ? { _tag: "Cold", journalBefore: yield* overlayJournalLocked }
+              : { _tag: "Warm", view: cachedBefore.value };
+            const clientId = yield* currentClientId;
+            const journaledAt = yield* Clock.currentTimeMillis;
+            // Allocate the id and append as one store step: a refused or
+            // failed append must not consume an id, or the next push hits a gap
+            // the backends reject.
+            const { mutationId } = yield* store.appendNext({
+              clientId,
+              mutator,
+              args: encoded,
+              createdAt: journaledAt,
+            });
+            // Register the `mutateWithAck` deferred before the lock is released:
+            // a compaction also takes it, so the id cannot be renumbered
+            // between being allocated and being keyed here.
+            if (outcome !== undefined) {
+              yield* Ref.update(acks, (map) => new Map(map).set(mutationId, outcome));
+            }
+            yield* sampleJournalDepth; // the append changed journal depth
+            yield* SubscriptionRef.update(mutationStates, (map) =>
+              MutationState.journaled(map, { mutationId, mutator, args: encoded, journaledAt })
+            );
+            const journaled = yield* emitEvent(mutationId, "journaled");
+            // Apply the handler's effects onto the cached overlay in place and
+            // publish exactly what it did as a Patch, rather than invalidating
+            // the cache and forcing every observer to re-materialize.
+            const change = yield* applyMutationToOverlayLocked(mutator, encoded, decodedArgs, base);
+            yield* publishChange(change).pipe(ActivityLog.causedBy(journaled));
+            yield* signalPush; // the sync loop auto-pushes this unless `pushDebounce: false`
+            return mutationId;
+          })
         );
-        const journaled = yield* emitEvent(mutationId, "journaled");
-        // Apply the handler's effects onto the cached overlay in place and
-        // publish exactly what it did as a Patch, rather than invalidating
-        // the cache and forcing every observer to re-materialize.
-        const change = yield* applyMutationToOverlayLocked(mutator, encoded, decodedArgs, base);
-        yield* publishChange(change).pipe(ActivityLog.causedBy(journaled));
-        yield* signalPush; // the sync loop auto-pushes this unless `pushDebounce: false`
-        return mutationId;
-      })
-    );
   // Validate the decoded args now (fail fast at the call site) and produce the
   // journal's encoded (wire/persistence) form — shared by `mutate` and
   // `mutateWithAck`.
@@ -2876,12 +2936,14 @@ export const make: (
       return { mutationId, acknowledged: Deferred.await(deferred) };
     }),
     beginFormMutation: (form, mutator, args) =>
-      encodeFor(mutator, args).pipe(
+      refuseLocalForm(mutator).pipe(
+        Effect.andThen(encodeFor(mutator, args)),
         Effect.flatMap((encoded) => forms.begin(form, mutator, { encoded, decoded: args }))
       ),
     beginFormMutationEncoded: (form, mutator, args) =>
       // Decoding validates the encoded form; the tail keeps it as-is.
-      decodeFor(mutator, args).pipe(
+      refuseLocalForm(mutator).pipe(
+        Effect.andThen(decodeFor(mutator, args)),
         Effect.flatMap((decoded) => forms.begin(form, mutator, { encoded: args, decoded }))
       ),
     subscribe: subscribeSubset,

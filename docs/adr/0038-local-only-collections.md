@@ -38,7 +38,7 @@ A local node may declare `one` edges to synced nodes, and `many` edges whose inv
 
 It gets no mutation id, no journal entry and no push. A rebase never replays it, so it needn't be idempotent or deterministic.
 
-**The single-writer rule.** A handler writes either only local collections (a local mutation) or only synced ones (an ordinary mutation). `LocalWriter.put` and `del` fail with a typed `LocalWriteMismatch` error when a handler crosses the line. A synced mutation may still _read_ local rows; on replay it reads their current values, as it reads any other row.
+**The single-writer rule.** A handler writes either only local collections (a local mutation) or only synced ones (an ordinary mutation). `LocalWriter.put` and `del` fail with a typed `LocalWriteMismatch` error when a handler crosses the line. A synced mutation may still _read_ local rows; on replay it reads their current values, as it reads any other row. The error reaches the caller as the `cause` of a `MutatorError`. A local mutation that crosses the line fails at the call; an ordinary one is journaled before its handler runs, so, like any failing optimistic handler, its failure surfaces on the reads that replay it.
 
 The rule exists because a mixed write can't be made consistent. A synced write that is later rejected would roll back its synced half on rebase, while its local half (applied once, never replayed) would stand. To turn a draft into a post, a synced mutation reads the draft and creates the post, and a local mutation deletes the draft once the synced one is confirmed (`MutationState`). That handoff is left to the app.
 

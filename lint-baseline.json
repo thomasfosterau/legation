@@ -1,5 +1,5 @@
 {
-  "effect/avoid-native-object-helpers": 375,
+  "effect/avoid-native-object-helpers": 377,
   "effect/prefer-option-over-null": 314,
   "effect/no-unknown-parameters": 245,
   "effect/imperative-loops": 124,

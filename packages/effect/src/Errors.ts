@@ -245,3 +245,24 @@ export class LocalCollectionError extends Schema.TaggedError<
     return `Local collection "${this.collection}" can't be used by ${this.refusedBy}: local rows never leave the device`;
   }
 }
+
+/**
+ * A mutation's handler crossed the single-writer line (ADR-0038 §3): a local
+ * mutation wrote a synced collection, or an ordinary mutation wrote a local
+ * one. It reaches the caller as the `cause` of a {@link MutatorError}.
+ */
+export class LocalWriteMismatch extends Schema.TaggedError<
+  LocalWriteMismatch,
+  { readonly brand: unique symbol }
+>()("LocalWriteMismatch", {
+  /** The collection the handler tried to write. */
+  collection: Schema.String,
+  /** Whether that collection is local (so the mutation was an ordinary one). */
+  local: Schema.Boolean,
+}) {
+  override get message(): string {
+    return this.local
+      ? `An ordinary mutation can't write local collection "${this.collection}"; use a local mutation`
+      : `A local mutation can't write synced collection "${this.collection}"`;
+  }
+}
