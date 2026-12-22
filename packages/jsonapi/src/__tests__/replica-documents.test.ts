@@ -25,6 +25,7 @@ import {
   Edge,
   MemoryBackend,
   Node,
+  Predicate,
   Query,
   QueryError,
 } from "@thomasfosterau/legation";
@@ -273,6 +274,37 @@ describe("ReplicaDocuments over the replica", () => {
         const got = yield* restGet(rest, Product, "/products/p-1?include=variants");
         expect(bytes(included)).toBe(bytes(got));
       })
+  );
+
+  it.effect("an included type's linkage keeps only the rows that meet its edge's where", () =>
+    Effect.gen(function* () {
+      // The same graph, with `variants.offers` narrowed to offers under 285.
+      const conditioned = Node.registry([
+        categories,
+        products,
+        Node.make("variants", {
+          attributes: { sku: Schema.String },
+          edges: {
+            product: Edge.one("products", { via: "productId" }),
+            offers: Edge.many("offers", {
+              inverse: "variant",
+              where: Predicate.lt("priceCents", 285),
+            }),
+          },
+        }),
+        Node.make("offers", {
+          attributes: { priceCents: Schema.Finite },
+          edges: { variant: Edge.one("variants", { via: "variantId" }) },
+          filterable: { priceCents: ["lt"] },
+        }),
+        reviews,
+      ]);
+      const docs = ReplicaDocuments.make({ nodes: conditioned, resources: declared });
+      const included = yield* docs.fromUrl(view, "/products/p-1?include=variants");
+      expect(included).toHaveProperty(["included", 0, "relationships", "offers"], {
+        data: [{ type: "offers", id: "of-2" }],
+      });
+    })
   );
 
   it.effect(

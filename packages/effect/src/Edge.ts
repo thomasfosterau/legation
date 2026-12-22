@@ -16,7 +16,14 @@
  * The same key powers the join (`Related`), the sync window (an equality
  * subset), the auth scope (ADR-0015), and the fan-out topic (ADR-0023's
  * derivable set).
+ *
+ * A collection-valued edge may carry a `where`: a static predicate from the
+ * filter grammar (ADR-0028), ANDed into each parent's window, so the edge is
+ * `inverse = parent AND where` over the target's rows.
  */
+
+import * as Defined from "./Defined.js";
+import type * as Predicate from "./Predicate.js";
 
 /** A reference to a single foreign node, held as a foreign-key field. */
 export interface One<Target extends string = string, Via extends string = string> {
@@ -32,6 +39,8 @@ export interface Many<Target extends string = string> {
   readonly target: Target;
   /** The name of the `one` edge on the target that holds the key. */
   readonly inverse: string;
+  /** The condition the target's rows meet, ANDed into the edge's window. */
+  readonly where?: Predicate.Predicate;
 }
 
 /**
@@ -47,6 +56,8 @@ export interface Paginated<Target extends string = string> {
   /** The name of the `one` edge on the target that holds the key. */
   readonly inverse: string;
   readonly order: ReadonlyArray<string>;
+  /** The condition the target's rows meet, ANDed into the edge's window. */
+  readonly where?: Predicate.Predicate;
 }
 
 /**
@@ -60,19 +71,33 @@ export const one = <const Target extends string, const Via extends string>(
   options: { readonly via: Via }
 ): One<Target, Via> => ({ _tag: "one", target, via: options.via });
 
-/** Declare the dependent collection of `target` nodes (unbounded). */
+/**
+ * Declare the dependent collection of `target` nodes (unbounded). A `where`
+ * keeps only the target rows that meet it, e.g. `{ where: Predicate.isIn("rank",
+ * ["preferred", "normal"]) }`; its fields must be filterable on the target.
+ */
 export const many = <const Target extends string>(
   target: Target,
-  options: { readonly inverse: string }
-): Many<Target> => ({ _tag: "many", target, inverse: options.inverse });
+  options: { readonly inverse: string; readonly where?: Predicate.Predicate }
+): Many<Target> => ({
+  _tag: "many",
+  target,
+  inverse: options.inverse,
+  ...Defined.fields({ where: options.where }),
+});
 
-/** Declare the dependent collection of `target` nodes, paged by cursor. */
+/** Declare the dependent collection of `target` nodes, paged by cursor; `where` as for {@link many}. */
 export const paginated = <const Target extends string>(
   target: Target,
-  options: { readonly inverse: string; readonly order: ReadonlyArray<string> }
+  options: {
+    readonly inverse: string;
+    readonly order: ReadonlyArray<string>;
+    readonly where?: Predicate.Predicate;
+  }
 ): Paginated<Target> => ({
   _tag: "paginated",
   target,
   inverse: options.inverse,
   order: options.order,
+  ...Defined.fields({ where: options.where }),
 });

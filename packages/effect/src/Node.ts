@@ -423,6 +423,7 @@ const toCollection = (
         foreignField: inverseVia(node, name, edge, nodes),
         ...Defined.fields({
           order: P.isTagged(edge, "paginated") ? Subset.parseOrder(edge.order) : undefined,
+          where: edge.where,
         }),
       });
     }
@@ -487,6 +488,29 @@ const withEdgeOrders = <N extends AnyNode>(node: N, definitions: ReadonlyArray<A
 };
 
 /**
+ * A collection-valued edge's `where` is part of every window the edge
+ * registers, so the server must admit it: each field it reads must be
+ * filterable on the target, with the operator and literal kind it uses.
+ */
+const checkEdgeWhere = (
+  node: AnyNode,
+  name: string,
+  edge: Edge.Many | Edge.Paginated,
+  nodes: ReadonlyMap<string, AnyNode>
+): void => {
+  const target = nodes.get(edge.target);
+  if (edge.where === undefined || target === undefined) return;
+  const refused = FilterPolicy.checkWhere(target.type, target, edge.where);
+  if (refused !== undefined) {
+    throw new FilterDeclarationError({
+      collection: target.type,
+      field: name,
+      message: `The where of edge "${name}" on ${node.type} is not admissible on ${target.type}: ${refused.message}`,
+    });
+  }
+};
+
+/**
  * Close and validate the node graph: unique types, every edge target
  * present, every collection-valued edge's `inverse` resolving to a `one`
  * edge back to the declaring node, every paginated edge's order over fields
@@ -513,7 +537,10 @@ export const registry = <const Nodes extends AnyNode>(
           collection: edge.target,
         });
       }
-      if (!P.isTagged(edge, "one")) inverseVia(node, name, edge, declared);
+      if (!P.isTagged(edge, "one")) {
+        inverseVia(node, name, edge, declared);
+        checkEdgeWhere(node, name, edge, declared);
+      }
       // The server evaluates every synced edge and holds no local rows (ADR-0038 §2).
       if (!node.local && declared.get(edge.target)?.local === true) {
         throw new LocalCollectionError({

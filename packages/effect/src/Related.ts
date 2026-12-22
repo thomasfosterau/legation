@@ -67,6 +67,12 @@ export interface Target {
     readonly orderBy: ReadonlyArray<Subset.OrderBy>;
     readonly limit: number;
   };
+  /**
+   * The condition an edge's `where` puts on the foreign rows, ANDed into every
+   * subset the target registers. Absent when the target is unconditioned, or
+   * pinned by relationships that disagree on it (the sound superset).
+   */
+  readonly where?: Predicate.Predicate;
 }
 
 /**
@@ -158,6 +164,23 @@ const windowOf = (
     ? Option.some({ orderBy: relationship.order, limit: relationship.first })
     : Option.none();
 
+/** The rows of a bucket that meet an edge's `where` (all of them without one). */
+const meeting = (
+  rows: ReadonlyArray<LocalRow>,
+  where: Option.Option<Predicate.Predicate>
+): ReadonlyArray<LocalRow> =>
+  Option.match(where, {
+    onNone: () => rows,
+    onSome: (condition) =>
+      Arr.filter(rows, (row) =>
+        Option.getOrElse(Predicate.evaluate(condition, row.value), () => false)
+      ),
+  });
+
+/** A target's key condition, ANDed with its `where` when it has one. */
+const conditioned = (target: Target, key: Predicate.Predicate): Predicate.Predicate =>
+  target.where === undefined ? key : Predicate.and(key, target.where);
+
 /** Collect the non-null `localField` values a relationship pins. */
 const pinIds = (
   ids: Set<Predicate.Literal>,
@@ -200,6 +223,7 @@ export const fieldMappingStrategy = (
         field: string;
         ids: Set<Predicate.Literal>;
         window: Option.Option<NonNullable<Target["window"]>>;
+        where: Option.Option<Predicate.Predicate>;
       }
     >();
     for (const relationship of relationships) {
@@ -208,10 +232,14 @@ export const fieldMappingStrategy = (
         field: relationship.foreignField,
         ids: new Set<Predicate.Literal>(),
         window: windowOf(relationship),
+        where: Option.fromUndefinedOr(relationship.where),
       };
       // A second relationship pinning the same collection: fall back to the
-      // unwindowed superset (sound, merely over-syncs).
-      if (existing !== undefined) entry.window = Option.none();
+      // unwindowed, unconditioned superset (sound, merely over-syncs).
+      if (existing !== undefined) {
+        entry.window = Option.none();
+        entry.where = Option.none();
+      }
       pinIds(entry.ids, baseRows, relationship.localField);
       entries.set(relationship.collection, entry);
     }
@@ -220,7 +248,10 @@ export const fieldMappingStrategy = (
       map.set(collection, {
         field: entry.field,
         ids: entry.ids,
-        ...Defined.fields({ window: Option.getOrUndefined(entry.window) }),
+        ...Defined.fields({
+          window: Option.getOrUndefined(entry.window),
+          where: Option.getOrUndefined(entry.where),
+        }),
       });
     }
     return map;
@@ -238,7 +269,9 @@ export const fieldMappingStrategy = (
           ? first === undefined
             ? null
             : first.value
-          : (bucket ?? []).map((row) => row.value);
+          : meeting(bucket ?? [], Option.fromUndefinedOr(relationship.where)).map(
+              (row) => row.value
+            );
     }
     return related;
   },
@@ -785,11 +818,16 @@ const subsetsForTargets = (targets: ReadonlyMap<string, Target>): ReadonlyArray<
     .flatMap(([collection, target]) => {
       const window = target.window;
       return window === undefined
-        ? [Subset.make({ collection, where: Predicate.isIn(target.field, [...target.ids]) })]
+        ? [
+            Subset.make({
+              collection,
+              where: conditioned(target, Predicate.isIn(target.field, [...target.ids])),
+            }),
+          ]
         : [...target.ids].map((id) =>
             Subset.make({
               collection,
-              where: Predicate.eq(target.field, id),
+              where: conditioned(target, Predicate.eq(target.field, id)),
               orderBy: window.orderBy,
               limit: window.limit,
             })
