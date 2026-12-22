@@ -1,7 +1,7 @@
 # ADR-0043: Ephemeral presence over fan-out topics
 
 Date: 2026-12-22
-Status: Proposed (issue #952; the owner asked for the ADR before the build). Amends [ADR-0023](0023-topic-derived-fanout.md) (a second, payload-carrying publish on presence topics) and the room protocol's invariant ([ADR-0034](0034-alchemy-cloudflare-adapter.md), `RoomProtocol.ts`: the socket carries pokes and presence frames).
+Status: Accepted (2026-12-22, issue #952). Amends [ADR-0023](0023-topic-derived-fanout.md) (a second, payload-carrying publish on presence topics) and the room protocol's invariant ([ADR-0034](0034-alchemy-cloudflare-adapter.md), `RoomProtocol.ts`: the socket carries pokes and presence frames).
 
 ## Context
 
