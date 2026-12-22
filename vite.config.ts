@@ -252,11 +252,6 @@ export default defineConfig({
       // ---- Effect preset: rules this workspace's conventions cut across ----
       // Goes to `error` once every package is converted (legation-jsonapi is).
       "effect/prefer-option-over-null": "warn",
-      // `unknown` is the honest type at the boundaries this engine sits on:
-      // a row value before its collection's schema decodes it, a mutator's
-      // encoded args, a caught failure. Parsing them earlier would decode
-      // twice or change the wire shape.
-      "effect/no-unknown-parameters": "warn",
       "effect/prefer-effect-fn": "error",
       "effect/no-unknown-returns": "error",
       "effect/no-runtime-typeof": "error",
@@ -487,6 +482,74 @@ export default defineConfig({
           "packages/effect/src/__tests__/infinite-service.test.ts",
         ],
         rules: { "effect/imperative-loops": "off" },
+      },
+      // `unknown` is the honest parameter type at the boundaries this engine
+      // sits on: a row value before its collection's schema decodes it, a
+      // mutator's encoded args, a wire or host payload before it is decoded,
+      // a caught failure, and a value hashed or printed as canonical JSON.
+      // Parsing earlier would decode twice or change the wire shape, and the
+      // public `(name, args: unknown)` entry points take any registered
+      // mutator's or query's args. New modules get the rule at `error`.
+      {
+        files: [
+          "packages/alchemy-cloudflare/src/RoomProtocol.ts",
+          "packages/alchemy-cloudflare/src/internal/JsonPost.ts",
+          "packages/auth/src/Resolver.ts",
+          "packages/devtools-node/src/DevtoolsVite.ts",
+          "packages/devtools/src/Devtools.ts",
+          "packages/devtools/src/internal/tools.ts",
+          "packages/domain/src/Collections.ts",
+          "packages/domain/src/Commands.ts",
+          "packages/domain/src/Reads.ts",
+          "packages/effect/src/Aggregate.ts",
+          "packages/effect/src/Attachment.ts",
+          "packages/effect/src/BackendContract.ts",
+          "packages/effect/src/Client.ts",
+          "packages/effect/src/ClientEngine.ts",
+          "packages/effect/src/ClientStore.ts",
+          "packages/effect/src/ClientView.ts",
+          "packages/effect/src/CollectionIndex.ts",
+          "packages/effect/src/EngineAtoms.ts",
+          "packages/effect/src/EngineHost.ts",
+          "packages/effect/src/FilterCorpus.ts",
+          "packages/effect/src/Hash.ts",
+          "packages/effect/src/HostRequest.ts",
+          "packages/effect/src/HttpWire.ts",
+          "packages/effect/src/Incremental.ts",
+          "packages/effect/src/InvalidArgs.ts",
+          "packages/effect/src/MemoryBackend.ts",
+          "packages/effect/src/Mirror.ts",
+          "packages/effect/src/MirrorChannel.ts",
+          "packages/effect/src/MirrorProtocol.ts",
+          "packages/effect/src/Mutator.ts",
+          "packages/effect/src/Paced.ts",
+          "packages/effect/src/Predicate.ts",
+          "packages/effect/src/Protocol.ts",
+          "packages/effect/src/Query.ts",
+          "packages/effect/src/Subscriptions.ts",
+          "packages/effect/src/Subset.ts",
+          "packages/effect/src/Undo.ts",
+          "packages/effect/src/UnknownMutator.ts",
+          "packages/effect/src/internal/EncodedField.ts",
+          "packages/effect/src/internal/Json.ts",
+          "packages/effect/src/internal/RowIndex.ts",
+          "packages/effect/src/internal/engine/NamedQueries.ts",
+          "packages/effect/src/internal/engine/Overlay.ts",
+          "packages/effect/src/sql/Sql.ts",
+          "packages/effect/src/sql/SqlBackend.ts",
+          "packages/jsonapi/src/DocumentWriter.ts",
+          "packages/jsonapi/src/JsonApiBackend.ts",
+          "packages/jsonapi/src/JsonApiFacade.ts",
+          "packages/jsonapi/src/JsonApiQuery.ts",
+          "packages/jsonapi/src/schema.ts",
+          "packages/svelte/src/hooks.svelte.ts",
+        ],
+        rules: { "effect/no-unknown-parameters": "off" },
+      },
+      // Test fixtures build rows, mutations and responses from arbitrary values.
+      {
+        files: ["packages/*/src/**/__tests__/**/*.ts"],
+        rules: { "effect/no-unknown-parameters": "off" },
       },
       // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call,
       // and a `switch` on `_tag` is the direct tag check both rules flag.
