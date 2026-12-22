@@ -847,11 +847,15 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // `evaluationColumnsOf`) and `getRows` agree on it.
   const versionFor = (collection: string, row: SqlRow): string | number => {
     const column = config.tables[collection]?.versionColumn;
-    // SAFETY: a declared `versionColumn` holds the row's version, which the
-    // config names as a text or numeric column.
-    return column !== undefined
-      ? (row[column] as string | number)
-      : versionOf(projectRow(collection, row));
+    if (column === undefined) return versionOf(projectRow(collection, row));
+    // A declared `versionColumn` is a text or numeric column; a driver may
+    // read a `bigint` one as a `bigint`.
+    const version = row[column];
+    return P.isString(version) || P.isNumber(version)
+      ? version
+      : P.isBigInt(version)
+        ? version.toString()
+        : versionOf(projectRow(collection, row));
   };
   // Whether a decoded row is a live row, not a tombstone: no mapping or no
   // declared predicate means every row is live.
@@ -947,9 +951,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             const decoded = decodeRow(node.collection, row);
             if (!isLive(node.collection, decoded)) return [];
             const value = decoded[node.foreignField];
-            // SAFETY: a field of a decoded row is used as a raw literal
-            // (ADR-0028); the values only feed an `In` over that field.
-            return Predicate.isNullish(value) ? [] : [value as Predicate.Literal];
+            return Predicate.isLiteral(value) ? [value] : [];
           })
         ),
         // Several tombstone columns can repeat a foreign value.

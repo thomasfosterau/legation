@@ -100,10 +100,7 @@ export const edgeSelect = (input: string | EdgeSelect): EdgeSelect =>
  * collection, its current rows grouped by the pinned `foreignField` value. A
  * `resolveRow` strategy reads related rows out of it by the base row's join key.
  */
-export type CollectionIndex = ReadonlyMap<
-  string,
-  ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>
->;
+export type CollectionIndex = ReadonlyMap<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>;
 
 /**
  * The resolution strategy the generic plumbing is parameterised by. `targets`
@@ -128,15 +125,24 @@ export interface Strategy {
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
+/**
+ * A join key: the literal value of the pinned field (ADR-0028), or `null`
+ * for a NULL, absent or non-literal one.
+ */
+type JoinKey = Predicate.Literal;
+
+const keyOfValue = (value: LocalRow["value"], field: string): JoinKey => {
+  const key = Predicate.fieldValue(value, field);
+  return Predicate.isLiteral(key) ? key : null;
+};
+
 /** Group a collection's rows by the value of one field (the pinned join key). */
 const groupByField = (
   rows: ReadonlyArray<LocalRow>,
   field: string
-): Map<Predicate.Literal, ReadonlyArray<LocalRow>> =>
-  Arr.reduce(rows, new Map<Predicate.Literal, Array<LocalRow>>(), (map, row) => {
-    // SAFETY: a join key is the raw field literal (ADR-0028); a non-literal
-    // value keys a bucket no literal looks up.
-    const key = Predicate.fieldValue(row.value, field) as Predicate.Literal;
+): Map<JoinKey, ReadonlyArray<LocalRow>> =>
+  Arr.reduce(rows, new Map<JoinKey, Array<LocalRow>>(), (map, row) => {
+    const key = keyOfValue(row.value, field);
     const bucket = map.get(key);
     if (bucket === undefined) map.set(key, [row]);
     else bucket.push(row);
@@ -203,11 +209,7 @@ const pinIds = (
 ): void => {
   for (const row of baseRows) {
     const value = Predicate.fieldValue(row.value, localField);
-    if (value !== undefined && value !== null) {
-      // SAFETY: a join key is the raw field literal (ADR-0028); the ids only feed
-      // an `In` over the related collection's field.
-      ids.add(value as Predicate.Literal);
-    }
+    if (Predicate.isLiteral(value)) ids.add(value);
   }
 };
 
@@ -339,7 +341,7 @@ interface TargetEntry {
 
 /** A base row's join rows for a through relationship: its bucket, those meeting the join `where`. */
 const joinRowsOf = (
-  buckets: ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>,
+  buckets: ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>,
   baseRow: LocalRow,
   relationship: Collection.Relationship,
   through: Collection.Through
@@ -349,10 +351,7 @@ const joinRowsOf = (
 };
 
 /** A row's join key: the raw literal of `field`, as `groupByField` keys its buckets. */
-const joinKey = (value: LocalRow["value"], field: string): Predicate.Literal =>
-  // SAFETY: a join key is the raw field literal (ADR-0028), looked up in the
-  // buckets `groupByField` keyed the same way.
-  Predicate.fieldValue(value, field) as Predicate.Literal;
+const joinKey = keyOfValue;
 
 /**
  * A base row's through-edge targets: its join rows, in their order, each
@@ -417,7 +416,7 @@ export type RowsOf<E> = (subset: Subset.Subset) => Effect.Effect<ReadonlyArray<L
 const primeInto = <E>(
   rowsOf: RowsOf<E>,
   targets: Iterable<readonly [string, Target]>,
-  index: Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>
+  index: Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>
 ): Effect.Effect<void, E> =>
   Effect.forEach(
     targets,
@@ -440,12 +439,12 @@ const primeIndex = Effect.fnUntraced(function* <E>(
   base: ReadonlyArray<LocalRow>
 ): Effect.fn.Return<
   {
-    readonly index: Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>;
+    readonly index: Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>;
     readonly targets: ReadonlyMap<string, Target>;
   },
   E
 > {
-  const index = new Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>();
+  const index = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
   const direct = strategy.targets(base);
   yield* primeInto(rowsOf, direct, index);
   if (!hasIndirect(direct)) return { index, targets: direct };
@@ -547,17 +546,17 @@ interface ForeignState {
   /** Last-seen full snapshot, diffed against the next one to find the delta. */
   rowsById: Map<Collection.RowId, LocalRow>;
   /** `fk value → (row id → row)`, updated for only the touched key(s). */
-  buckets: Map<Predicate.Literal, Map<Collection.RowId, LocalRow>>;
+  buckets: Map<JoinKey, Map<Collection.RowId, LocalRow>>;
   /** `fk value → rows`: the {@link CollectionIndex} entry, cached from `buckets`. */
-  results: Map<Predicate.Literal, ReadonlyArray<LocalRow>>;
+  results: Map<JoinKey, ReadonlyArray<LocalRow>>;
 }
 
 /** The per-row key set a base row pins in each targeted collection. */
 const rowKeysOf = (
   strategy: Strategy,
   row: LocalRow
-): ReadonlyMap<string, ReadonlySet<Predicate.Literal>> => {
-  const map = new Map<string, ReadonlySet<Predicate.Literal>>();
+): ReadonlyMap<string, ReadonlySet<JoinKey>> => {
+  const map = new Map<string, ReadonlySet<JoinKey>>();
   for (const [collection, target] of strategy.targets([row])) map.set(collection, target.ids);
   return map;
 };
@@ -566,19 +565,16 @@ const rowKeysOf = (
 export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   let baseOrder: ReadonlyArray<Collection.RowId> = [];
   const baseRowsById = new Map<Collection.RowId, LocalRow>();
-  const baseKeysById = new Map<
-    Collection.RowId,
-    ReadonlyMap<string, ReadonlySet<Predicate.Literal>>
-  >();
+  const baseKeysById = new Map<Collection.RowId, ReadonlyMap<string, ReadonlySet<JoinKey>>>();
   const resolvedById = new Map<Collection.RowId, RelatedRow>();
   const foreignByCollection = new Map<string, ForeignState>();
-  const reverseIndex = new Map<string, Map<Predicate.Literal, Set<Collection.RowId>>>();
+  const reverseIndex = new Map<string, Map<JoinKey, Set<Collection.RowId>>>();
   // Collections newly targeted whose first snapshot hasn't arrived yet: while
   // non-empty the join is incompletely primed, so `result` stays `undefined`.
   const pendingCollections = new Set<string>();
 
   const indexView = (): CollectionIndex => {
-    const map = new Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>();
+    const map = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
     for (const [collection, state] of foreignByCollection) map.set(collection, state.results);
     return map;
   };
@@ -599,8 +595,8 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   // `unindexRow` differ only in what they do at each (byKey, key) — this is
   // the shared traversal.
   const forEachIndexed = (
-    keys: ReadonlyMap<string, ReadonlySet<Predicate.Literal>>,
-    f: (byKey: Map<Predicate.Literal, Set<Collection.RowId>>, key: Predicate.Literal) => void
+    keys: ReadonlyMap<string, ReadonlySet<JoinKey>>,
+    f: (byKey: Map<JoinKey, Set<Collection.RowId>>, key: JoinKey) => void
   ): void => {
     for (const [collection, ids] of keys) {
       const byKey = reverseIndex.get(collection);
@@ -609,10 +605,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     }
   };
 
-  const indexRow = (
-    id: Collection.RowId,
-    keys: ReadonlyMap<string, ReadonlySet<Predicate.Literal>>
-  ): void =>
+  const indexRow = (id: Collection.RowId, keys: ReadonlyMap<string, ReadonlySet<JoinKey>>): void =>
     forEachIndexed(keys, (byKey, key) => {
       const set = byKey.get(key) ?? new Set<Collection.RowId>();
       set.add(id);
@@ -621,7 +614,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
 
   const unindexRow = (
     id: Collection.RowId,
-    keys: ReadonlyMap<string, ReadonlySet<Predicate.Literal>>
+    keys: ReadonlyMap<string, ReadonlySet<JoinKey>>
   ): void =>
     forEachIndexed(keys, (byKey, key) => {
       const set = byKey.get(key);
@@ -728,20 +721,17 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   const diffForeignRows = (
     state: ForeignState,
     rows: ReadonlyArray<LocalRow>
-  ): ReadonlySet<Predicate.Literal> => {
-    const changedKeys = new Set<Predicate.Literal>();
-    // SAFETY: a join key is the raw field literal (ADR-0028); a non-literal
-    // value keys a bucket no literal looks up.
-    const keyOf = (row: LocalRow) =>
-      Predicate.fieldValue(row.value, state.target.field) as Predicate.Literal;
-    const putInto = (key: Predicate.Literal, row: LocalRow): void => {
+  ): ReadonlySet<JoinKey> => {
+    const changedKeys = new Set<JoinKey>();
+    const keyOf = (row: LocalRow): JoinKey => keyOfValue(row.value, state.target.field);
+    const putInto = (key: JoinKey, row: LocalRow): void => {
       const bucket = state.buckets.get(key) ?? new Map<Collection.RowId, LocalRow>();
       bucket.set(row.id, row);
       state.buckets.set(key, bucket);
       state.results.set(key, [...bucket.values()]);
       changedKeys.add(key);
     };
-    const removeFrom = (key: Predicate.Literal, id: Collection.RowId): void => {
+    const removeFrom = (key: JoinKey, id: Collection.RowId): void => {
       const bucket = state.buckets.get(key);
       if (bucket === undefined) return;
       bucket.delete(id);
@@ -773,7 +763,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   /** The base row ids that depend on any of `changedKeys` in `collection`. */
   const affectedByKeys = (
     collection: string,
-    changedKeys: ReadonlySet<Predicate.Literal>
+    changedKeys: ReadonlySet<JoinKey>
   ): ReadonlySet<Collection.RowId> => {
     const affected = new Set<Collection.RowId>();
     const byKey = reverseIndex.get(collection);
@@ -823,7 +813,7 @@ export const hydrateFromScratch = (
   foreignRows: ReadonlyMap<string, ReadonlyArray<LocalRow>>
 ): ReadonlyArray<RelatedRow> => {
   const targets = strategy.targets(base);
-  const index = new Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>();
+  const index = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
   Arr.forEach(targets, ([collection, target]) =>
     index.set(collection, groupByField(foreignRows.get(collection) ?? [], target.field))
   );
@@ -1165,7 +1155,7 @@ export const queryVia: <E>(
   const base = (yield* fetchRows([subset]))
     .filter((row) => row.collection === subset.collection)
     .map(({ id, value }) => ({ id, value }));
-  const index = new Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>();
+  const index = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
   const fetchInto = (targets: Iterable<readonly [string, Target]>) => {
     const foreignSubsets = subsetsForTargets(targets);
     return (

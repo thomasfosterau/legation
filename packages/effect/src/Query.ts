@@ -451,13 +451,11 @@ const edgeOrder =
   (a, b) => {
     // The first term whose fields differ decides; equal on every term is a tie.
     const decided = Arr.findFirst(edgePlan.order, (term) => {
-      // SAFETY: only the type changes, so that `<` type-checks: the raw field
-      // literals (ADR-0028) are compared as JavaScript compares them.
-      const left = Predicate.fieldValue(a, term.field) as string | number;
-      // SAFETY: as for `left`.
-      const right = Predicate.fieldValue(b, term.field) as string | number;
-      if (left === right) return Option.none();
-      const ascending = left < right;
+      const left = Predicate.fieldValue(a, term.field);
+      const right = Predicate.fieldValue(b, term.field);
+      const ordered = Predicate.compareLiterals(left, right) ?? 0;
+      if (ordered === 0) return Option.none();
+      const ascending = ordered < 0;
       return Option.some<-1 | 0 | 1>(
         term.direction === "asc" ? (ascending ? -1 : 1) : ascending ? 1 : -1
       );

@@ -248,11 +248,6 @@ export default defineConfig({
       // worker post, none of which takes a `targetOrigin` (that argument
       // exists only on `Window.postMessage`, which nothing here calls).
       "unicorn/require-post-message-target-origin": "off",
-      // `casting-awareness` is an awareness prompt, not a defect rule: it
-      // fires on every `as`, including the narrowings the platform types
-      // (IndexedDB, Durable Objects, WebSocket) structurally require. Stays
-      // visible as a warning.
-      "effect/casting-awareness": "warn",
 
       // ---- Effect preset: rules this workspace's conventions cut across ----
       // Goes to `error` once every package is converted (legation-jsonapi is).
@@ -309,6 +304,7 @@ export default defineConfig({
       "effecttsgo/provide-layer-succeed-to-provide-service": "error",
       "effecttsgo/prefer-succeed-some-or-none": "error",
       "effecttsgo/schema-number": "error",
+      "typescript/no-unsafe-type-assertion": "error",
       "effecttsgo/return-effect-in-gen": "error",
       "effecttsgo/catch-to-or-else-succeed": "error",
       "effecttsgo/lazy-effect": "error",
@@ -392,6 +388,72 @@ export default defineConfig({
         ],
         rules: {
           "effect/no-unsafe-dictionary-type": "off",
+        },
+      },
+      // Type assertions TypeScript gives no other way to state; each carries
+      // its `SAFETY:` comment (`require-safety-comment-for-type-assertion`):
+      // - overloaded or generic members built from one implementation (the
+      //   client's read and write methods, `EngineAtoms`, the Svelte hooks
+      //   and runtime context, `PromiseFacade`, a node's row and branded id,
+      //   `Schema.annotate` on a generic schema, `Related` over JSON:API
+      //   rows, devtools' toolkit handlers by name, effect-jsonapi's
+      //   `UrlQuery` codecs and REST handler groups);
+      // - recursive wire unions whose `Schema.optional` keys type as
+      //   `?: T | undefined` where the protocol type says `?: T` (the
+      //   predicate grammar, the mirror protocol: changing the codec changes
+      //   what older tabs may send);
+      // - the spread of a distributed `Omit` back into its union (activity
+      //   log entries), and codecs asserted service-free (`NodeRowCodec`,
+      //   legation-domain's JSON codecs and declarations);
+      // - values a schema has already decoded (derived CRUD args, JSON:API
+      //   rows and error bodies), where decoding again would decode twice;
+      // - Alchemy's Durable Object namespace binding.
+      {
+        files: [
+          "packages/effect/src/Client.ts",
+          "packages/effect/src/Node.ts",
+          "packages/effect/src/EngineAtoms.ts",
+          "packages/effect/src/PromiseFacade.ts",
+          "packages/effect/src/SpecExport.ts",
+          "packages/effect/src/ActivityLog.ts",
+          "packages/effect/src/MirrorProtocol.ts",
+          "packages/effect/src/Predicate.ts",
+          "packages/effect/src/internal/NodeRowCodec.ts",
+          "packages/domain/src/Commands.ts",
+          "packages/domain/src/Reads.ts",
+          "packages/domain/src/internal/JsonCodec.ts",
+          "packages/svelte/src/Runtime.ts",
+          "packages/svelte/src/hooks.svelte.ts",
+          "packages/devtools/src/internal/tools.ts",
+          "packages/devtools/src/internal/webmcp.ts",
+          "packages/jsonapi/src/Derive.ts",
+          "packages/jsonapi/src/JsonApiBackend.ts",
+          "packages/jsonapi/src/JsonApiQuery.ts",
+          "packages/jsonapi/src/Relationships.ts",
+          "packages/jsonapi/src/RestHandlers.ts",
+          "packages/alchemy-cloudflare/src/Room.ts",
+        ],
+        rules: {
+          "effect/casting-awareness": "off",
+          "typescript/no-unsafe-type-assertion": "off",
+        },
+      },
+      // Tests that hand an API an ill-typed value to check it is refused at
+      // run time, or stand a fake in for a platform object (a Durable Object,
+      // a Redis client, an overloaded `fetch`, an Effect UI context).
+      {
+        files: [
+          "packages/alchemy-cloudflare/src/__tests__/harness.ts",
+          "packages/browser/src/__tests__/elected-host.test.ts",
+          "packages/effect/src/__tests__/activity-log-server.test.ts",
+          "packages/effect/src/__tests__/bus-brokers.test.ts",
+          "packages/effect/src/__tests__/effect-ui.test.ts",
+          "packages/effect/src/__tests__/filter-policy.test.ts",
+          "packages/effect/src/__tests__/pulled-registrations.test.ts",
+        ],
+        rules: {
+          "effect/casting-awareness": "off",
+          "typescript/no-unsafe-type-assertion": "off",
         },
       },
       // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call,
