@@ -46,7 +46,7 @@ import * as Schema from "effect/Schema";
 /** Wire codec for one selected edge of a `related` registration. */
 export const EdgeSelect = Schema.Struct({
   name: Schema.String,
-  first: Schema.optional(Schema.Number),
+  first: Schema.optional(Schema.Finite),
 });
 
 /** The type {@link EdgeSelect} decodes to. */
@@ -59,8 +59,8 @@ export const MutationStateEntry = Schema.Struct({
   args: Schema.Unknown,
   phase: Schema.Literals(["pending", "acknowledged", "rejected", "dropped"]),
   reason: Schema.optional(Schema.String),
-  journaledAt: Schema.Number,
-  settledAt: Schema.optional(Schema.Number),
+  journaledAt: Schema.Finite,
+  settledAt: Schema.optional(Schema.Finite),
 });
 
 /** The type {@link MutationStateEntry} decodes to. */
@@ -249,7 +249,7 @@ export type MirrorMessage =
 export const MirrorMessageSchema: Schema.Codec<MirrorMessage> = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("Mutate"),
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     mirrorId: Schema.optional(Schema.String),
     mutator: Schema.String,
     args: Schema.Unknown,
@@ -298,7 +298,7 @@ export const MirrorMessageSchema: Schema.Codec<MirrorMessage> = Schema.Union([
   }),
   Schema.Struct({
     _tag: Schema.tag("Read"),
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     mirrorId: Schema.optional(Schema.String),
     subsets: Schema.Array(Subset.Subset),
   }),
@@ -309,7 +309,7 @@ export const MirrorMessageSchema: Schema.Codec<MirrorMessage> = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("EndFormMutation"),
     mirrorId: Schema.String,
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     ruling: Schema.optional(FormRuling),
   }),
   Schema.Struct({
@@ -532,18 +532,18 @@ export const HostMessageSchema: Schema.Codec<HostMessage> = Schema.Union([
   Schema.Struct({ _tag: Schema.tag("HostReady") }),
   Schema.Struct({
     _tag: Schema.tag("MutateAck"),
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     mirrorId: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     _tag: Schema.tag("MutateError"),
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     mirrorId: Schema.optional(Schema.String),
     message: Schema.String,
   }),
   Schema.Struct({
     _tag: Schema.tag("MutateSettled"),
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     mirrorId: Schema.optional(Schema.String),
     outcome: Schema.Literals(["applied", "rejected"]),
     reason: Schema.optional(Schema.String),
@@ -566,7 +566,7 @@ export const HostMessageSchema: Schema.Codec<HostMessage> = Schema.Union([
   }),
   Schema.Struct({
     _tag: Schema.tag("ReadResult"),
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     mirrorId: Schema.optional(Schema.String),
     rows: Schema.Array(
       Schema.Struct({
@@ -600,18 +600,18 @@ export const HostMessageSchema: Schema.Codec<HostMessage> = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("FormMutationBegun"),
     mirrorId: Schema.String,
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
   }),
   Schema.Struct({
     _tag: Schema.tag("FormMutationFailed"),
     mirrorId: Schema.String,
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     message: Schema.String,
   }),
   Schema.Struct({
     _tag: Schema.tag("FormMutationEnded"),
     mirrorId: Schema.String,
-    requestId: Schema.Number,
+    requestId: Schema.Finite,
     error: Schema.optional(Schema.String),
   }),
   Schema.Struct({

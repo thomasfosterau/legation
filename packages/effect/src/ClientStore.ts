@@ -57,7 +57,7 @@ const isClear = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Clear" }
  */
 export const StoredRow = Schema.Struct({
   id: RowIdSchema,
-  version: Schema.Union([Schema.String, Schema.Number]),
+  version: Schema.Union([Schema.String, Schema.Finite]),
   value: Schema.Unknown,
 });
 
@@ -1250,7 +1250,7 @@ const RowFromJson = Schema.fromJsonString(StoredRow);
 const CollectionsFromJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const MutationFromJson = Schema.fromJsonString(Mutation);
 const JournalIndexFromJson = Schema.fromJsonString(Schema.Array(JournalIndexEntry));
-const CountersFromJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number));
+const CountersFromJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Finite));
 const ReleaseIntentFromJson = Schema.fromJsonString(
   Schema.Struct({
     lastMutationIds: LastMutationIds,
@@ -1274,13 +1274,13 @@ const CompactionIntentFromJson = Schema.fromJsonString(
   Schema.Struct({
     clientId: Schema.String,
     /** Body keys to clear first: every dropped id and every old id of a moved entry. */
-    staleIds: Schema.Array(Schema.Number),
+    staleIds: Schema.Array(Schema.Finite),
     /** The renumbered bodies, at their new ids. */
     moved: Schema.Array(Mutation),
     /** The complete journal index once the compaction has applied. */
     index: Schema.Array(JournalIndexEntry),
     /** The value `clientId`'s counter takes once it has applied. */
-    counter: Schema.Number,
+    counter: Schema.Finite,
   })
 );
 /** A quarantine body, and the index of fingerprints holding one. */

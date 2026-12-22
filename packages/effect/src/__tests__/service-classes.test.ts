@@ -51,7 +51,7 @@ class TodoTitles extends Query.Service<TodoTitles>()("todos/Titles", {
 
 class BadlyDecoded extends Query.Service<BadlyDecoded>()("todos/Bad", {
   read: () => ({ collection: "todos" }),
-  success: Schema.Array(Schema.Struct({ value: Schema.Struct({ title: Schema.Number }) })),
+  success: Schema.Array(Schema.Struct({ value: Schema.Struct({ title: Schema.Finite }) })),
 }) {}
 
 /** A server whose handler stores the title upper-cased, so its rows differ from the optimistic ones. */
