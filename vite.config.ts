@@ -254,13 +254,6 @@ export default defineConfig({
       "effect/no-unknown-returns": "error",
       "effect/no-runtime-typeof": "error",
 
-      // ---- Effect preset: ported-code allowances ---------------------------
-      // At `warn` with the count left when the preset was adopted: a new site
-      // is a defect. The enforced per-rule counts live in lint-baseline.json,
-      // checked by scripts/lint-baseline-check.mjs in the `ci` task; delete a
-      // line here and lower its baseline entry once the count reaches zero.
-      "effect/avoid-native-object-helpers": "warn", // per-row and per-change maps, public ReadonlyMap/ReadonlySet types, insertion-order and reference-identity collections, benches
-
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
       "effecttsgo/unstable-api-usage": "off",
@@ -638,6 +631,65 @@ export default defineConfig({
       {
         files: ["packages/*/src/**/__tests__/**/*.ts", "packages/*/src/**/__tests__/**/*.svelte"],
         rules: { "effect/prefer-option-over-null": "off" },
+      },
+      // Native `Map` / `Set` where `HashMap` / `HashSet` would cost or change
+      // meaning: per-row and per-change maps on the IVM, index and store paths
+      // (a mutable `Map` updates in place, `HashMap` allocates per write and
+      // hashes structurally), public `ReadonlyMap` / `ReadonlySet` types callers
+      // build, collections whose insertion order or reference identity is the
+      // point, and the canonical-JSON key walk in `Hash`. New modules get the
+      // rule at `error`.
+      {
+        files: [
+          "packages/devtools-node/src/DevtoolsServer.ts",
+          "packages/devtools/src/Sessions.ts",
+          "packages/devtools/src/internal/json.ts",
+          "packages/effect/src/Aggregate.ts",
+          "packages/effect/src/Authorization.ts",
+          "packages/effect/src/Client.ts",
+          "packages/effect/src/ClientEngine.ts",
+          "packages/effect/src/ClientStore.ts",
+          "packages/effect/src/Collection.ts",
+          "packages/effect/src/CollectionIndex.ts",
+          "packages/effect/src/Cvr.ts",
+          "packages/effect/src/Derive.ts",
+          "packages/effect/src/EngineHost.ts",
+          "packages/effect/src/FanoutBus.ts",
+          "packages/effect/src/FanoutTopics.ts",
+          "packages/effect/src/Hash.ts",
+          "packages/effect/src/Incremental.ts",
+          "packages/effect/src/LiveView.ts",
+          "packages/effect/src/MemoryBackend.ts",
+          "packages/effect/src/Mirror.ts",
+          "packages/effect/src/Mutator.ts",
+          "packages/effect/src/Node.ts",
+          "packages/effect/src/Paced.ts",
+          "packages/effect/src/Predicate.ts",
+          "packages/effect/src/Query.ts",
+          "packages/effect/src/RejectionMemory.ts",
+          "packages/effect/src/Related.ts",
+          "packages/effect/src/RowChange.ts",
+          "packages/effect/src/SyncServer.ts",
+          "packages/effect/src/internal/RowIndex.ts",
+          "packages/effect/src/internal/engine/Indexes.ts",
+          "packages/effect/src/internal/engine/LocalRows.ts",
+          "packages/effect/src/internal/engine/Overlay.ts",
+          "packages/effect/src/internal/engine/PushLoop.ts",
+          "packages/effect/src/sql/SqlBackend.ts",
+          "packages/jsonapi/src/Convention.ts",
+          "packages/jsonapi/src/Derive.ts",
+          "packages/jsonapi/src/FacadeWrites.ts",
+          "packages/jsonapi/src/JsonApiBackend.ts",
+          "packages/jsonapi/src/Linkage.ts",
+          "packages/jsonapi/src/Relationships.ts",
+          "packages/jsonapi/src/JsonApiQuery.ts",
+        ],
+        rules: { "effect/avoid-native-object-helpers": "off" },
+      },
+      // Tests and benches build and inspect those native collections.
+      {
+        files: ["packages/*/src/**/__tests__/**/*.ts", "packages/*/src/**/*.bench.ts"],
+        rules: { "effect/avoid-native-object-helpers": "off" },
       },
       // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call,
       // and a `switch` on `_tag` is the direct tag check both rules flag.

@@ -758,7 +758,7 @@ export const foreignParameter = (
   node?: Node.AnyNode
 ): Option.Option<string> => {
   const admitted = admittedOperators(Option.fromUndefinedOr(node));
-  return Arr.findFirst(Object.entries(recordOf(params)), ([key, value]) =>
+  return Arr.findFirst(R.toEntries(recordOf(params)), ([key, value]) =>
     isForeign(key, value, admitted)
   ).pipe(Option.map(([key]) => key));
 };
