@@ -321,8 +321,8 @@ const literalSchema = (kind: FilterPolicy.LiteralKind): Schema.Top =>
     Match.withReturnType<Schema.Top>(),
     Match.when("text", () => Schema.String),
     Match.when("instant", () => Schema.String.pipe(Schema.check(kindCheck("instant")))),
-    Match.when("integer", () => Schema.Number.pipe(Schema.check(kindCheck("integer")))),
-    Match.when("double", () => Schema.Number),
+    Match.when("integer", () => Schema.Finite.pipe(Schema.check(kindCheck("integer")))),
+    Match.when("double", () => Schema.Finite),
     Match.when("boolean", () => Schema.Boolean),
     Match.exhaustive
   );
@@ -1459,7 +1459,7 @@ export const urlReads = (nodes: Node.NodeRegistry): Client.UrlReads => ({
 
 /** The attribute schema of a field whose literals have the JS type. */
 const scalarSchema = (type: string): Schema.Top =>
-  type === "string" ? Schema.String : type === "number" ? Schema.Number : Schema.Boolean;
+  type === "string" ? Schema.String : type === "number" ? Schema.Finite : Schema.Boolean;
 
 /** Collect the literal JS types each field of a tree is compared with (mutates `types`). */
 const collectLiteralTypes = (

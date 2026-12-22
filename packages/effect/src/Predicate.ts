@@ -102,7 +102,7 @@ export interface ExistsNode {
   readonly where: Predicate;
 }
 
-const Literal = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
+const Literal = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]);
 
 /**
  * Wire codec for {@link Predicate}. `NotIn` and `IsNull` were added by

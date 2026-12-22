@@ -310,6 +310,7 @@ export default defineConfig({
       "effecttsgo/prefer-unsafe-constructor": "error",
       "effecttsgo/provide-layer-succeed-to-provide-service": "error",
       "effecttsgo/prefer-succeed-some-or-none": "error",
+      "effecttsgo/schema-number": "error",
       "effecttsgo/return-effect-in-gen": "error",
       "effecttsgo/catch-to-or-else-succeed": "error",
       "effecttsgo/lazy-effect": "error",

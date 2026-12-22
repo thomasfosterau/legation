@@ -72,7 +72,7 @@ describe("FilterPolicy: declaration", () => {
     expect(Product.filterable["archived"]).toEqual({ kind: "boolean", operators: ["eq"] });
     expect(Product.filterable["status"]).toEqual({ kind: "text", operators: ["in"] });
     expect(Product.filterable["createdAt"]).toEqual({ kind: "instant", operators: ["gt"] });
-    expect(FilterPolicy.kindOf(Schema.Number)).toBe("double");
+    expect(FilterPolicy.kindOf(Schema.Finite)).toBe("double");
     expect(FilterPolicy.kindOf(Schema.NullOr(Schema.Int))).toBe("integer");
     expect(FilterPolicy.kindOf(Schema.optional(Schema.String))).toBe("text");
     expect(FilterPolicy.kindOf(Schema.Date)).toBeUndefined();

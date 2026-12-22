@@ -131,7 +131,7 @@ const WireCvr = Schema.fromJsonString(
     rows: Schema.Array(
       Schema.Tuple([
         Schema.String,
-        Schema.Array(Schema.Tuple([RowIdSchema, Schema.Union([Schema.String, Schema.Number])])),
+        Schema.Array(Schema.Tuple([RowIdSchema, Schema.Union([Schema.String, Schema.Finite])])),
       ])
     ),
     /** Added later; a CVR stored before it decodes without it. */
