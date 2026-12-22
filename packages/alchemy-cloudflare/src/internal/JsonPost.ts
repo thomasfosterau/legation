@@ -15,7 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { TransportError } from "@thomasfosterau/legation";
 import type { Transport } from "@thomasfosterau/legation";
-import { ErrorBody, errorOfBody } from "../RoomProtocol.js";
+import { HttpWire } from "@thomasfosterau/legation/internal";
 
 /** Where and how {@link post} sends. */
 export interface PostTarget {
@@ -38,8 +38,6 @@ export interface PostTarget {
 export const requestTimeout = (input?: Duration.Input): Duration.Duration =>
   Duration.fromInputUnsafe(input ?? Duration.seconds(30));
 
-const decodeErrorBody = HttpClientResponse.schemaBodyJson(ErrorBody);
-
 /** The Fetch-backed client, built per request so the transports stay requirement-free. */
 const fetchClient = Effect.map(Layer.build(FetchHttpClient.layer), (built) =>
   Context.get(built, HttpClient.HttpClient)
@@ -47,7 +45,7 @@ const fetchClient = Effect.map(Layer.build(FetchHttpClient.layer), (built) =>
 
 /**
  * POST a JSON body to `route` and decode the answer with `response`. A non-2xx answer fails with
- * the room's refusal or version verdict as itself (`RoomProtocol.errorOfBody`), and otherwise as a
+ * the room's refusal or version verdict as itself (`HttpWire.errorOfBody`), and otherwise as a
  * `TransportError` with the server's stated `error`, or one naming the route and status; an answer that is not
  * `response` fails as "answer is invalid", and anything else (the send) as "request failed",
  * each a `TransportError` naming the route. A request still unanswered after `target.timeout` is
@@ -72,10 +70,10 @@ export const post = <A, I>(target: PostTarget, route: string, response: Schema.C
       );
       const answer = yield* client.execute(request).pipe(Effect.mapError(failed));
       if (answer.status < 200 || answer.status >= 300) {
-        const detail = yield* decodeErrorBody(answer).pipe(
-          Effect.orElseSucceed((): ErrorBody => ({}))
+        return yield* HttpWire.failWithResponse(
+          answer,
+          `${target.label} ${route} answered ${answer.status}`
         );
-        return yield* errorOfBody(detail, `${target.label} ${route} answered ${answer.status}`);
       }
       return yield* decodeResponse(answer).pipe(
         Effect.mapError(

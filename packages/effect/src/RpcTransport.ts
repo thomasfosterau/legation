@@ -24,6 +24,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Authorization from "./Authorization.js";
+import * as Defined from "./Defined.js";
 import { SyncRejectedError, TransportError, VersionNotSupportedError } from "./Errors.js";
 import {
   ClientGroupId,
@@ -35,6 +36,7 @@ import {
   ReadRequest,
   ReadResponse,
 } from "./Protocol.js";
+import * as SharedPullHttp from "./SharedPullHttp.js";
 import { ClientTransport, ServerHandler } from "./Transport.js";
 import * as Transport from "./Transport.js";
 
@@ -309,6 +311,12 @@ export interface FromOriginOptions {
   /** The WebSocket route (the live carrier). Default `/sync-ws`. */
   readonly wsPath?: string;
   /**
+   * The shared pull route (ADR-0032), the cacheable `GET` that
+   * `SharedPullHttp.serve` answers. Default `/sync-shared`. The engine sends
+   * it only when built with `sharedPulls: true`.
+   */
+  readonly sharedPullPath?: string;
+  /**
    * Fallback tuning ({@link Transport.withFallback}). Defaults: sidelined
    * primaries retry after 30 seconds; each WebSocket call gets a 10-second
    * budget before the call falls to HTTP.
@@ -353,7 +361,8 @@ const withCallTimeout = (
 
 /**
  * The standard remote transport: sync RPCs over a WebSocket (the live
- * path, pokes included) with plain HTTP POST as the fallback carrier —
+ * path, pokes included) with plain HTTP POST as the fallback carrier, and
+ * shared anonymous pulls as a cacheable `GET` (`SharedPullHttp`) —
  * `Client.make`'s `transport: { url }` shorthand builds exactly this. The
  * HTTP carrier sends no `b3` / `traceparent` headers, so a cross-origin
  * sync server needs no CORS allowance for them.
@@ -389,8 +398,15 @@ export const fromOrigin: (
   );
   // primaryTimeout: a hanging WebSocket must not stall sync — time it
   // out, sideline it, serve through HTTP.
-  return yield* Transport.withFallback(ws, http, {
+  const carriers = yield* Transport.withFallback(ws, http, {
     restoreAfter: options.fallback?.restoreAfter ?? "30 seconds",
     primaryTimeout: options.fallback?.primaryTimeout ?? "10 seconds",
   });
+  return {
+    ...carriers,
+    sharedPull: SharedPullHttp.sharedPull({
+      url: `${options.origin}${options.sharedPullPath ?? "/sync-shared"}`,
+      ...Defined.fields({ timeout: options.requestTimeout }),
+    }),
+  };
 });

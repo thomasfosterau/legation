@@ -131,8 +131,11 @@ then resets onto its per-client path.
   `SharedPullResponse`, `Authorization.shareableCollections` and the
   `shared` options of `SyncServer`. Then the client:
   `ClientTransport.sharedPull` and the engine's `sharedPulls` option, with
-  per-conversation row membership. The cacheable `GET` carrier and per-topic
-  pokes follow.
+  per-conversation row membership. Then the cacheable `GET` carrier:
+  `SharedPullHttp.serve` answers it (`Cache-Control: public, max-age` on a
+  patch, `no-store` on anything else), `SharedPullHttp.sharedPull` sends it,
+  and `RpcTransport.fromOrigin` wires it at `/sync-shared`. The Cloudflare
+  shared room, its edge cache and per-topic pokes follow.
 
 ## Implementation notes (2026-12-22)
 
