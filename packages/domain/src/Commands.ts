@@ -23,6 +23,7 @@ import * as SchemaAST from "effect/SchemaAST";
 import {
   BackendError,
   type Backend,
+  Collection,
   type MemoryBackend,
   Mutation,
   MutationRejected,
@@ -36,7 +37,8 @@ import {
   Transaction,
   type Type,
 } from "@thomasfosterau/effect-domain";
-import type { Collections } from "./Collections.js";
+import type { Sql, SqlBackend } from "@thomasfosterau/legation/sql";
+import type { Collections, Row } from "./Collections.js";
 import * as JsonCodec from "./internal/JsonCodec.js";
 
 /** The args of a command's mutation: the instance's encoded id and the command. */
@@ -68,6 +70,34 @@ export interface Commands<Name extends string, Id, Command extends Aggregate.Tag
   readonly handlers: (
     services: (context: Backend.SyncContext) => Context.Context<Services<Name>>
   ) => Readonly<Record<string, MemoryBackend.BackendHandler>>;
+  /**
+   * The server handlers, for `SqlBackend.make`, when the application's effect-domain services run
+   * on the same `SqlClient` as the backend's executor (`SqlTransaction.layer`, `SqlRepository`,
+   * `SqlOutbox`). Then the command's transaction is a savepoint inside the push's, and the rows
+   * are upserted into the collections' tables on the same connection, so a mutation's domain
+   * write, its rows and the client's mutation id commit together or not at all, and a replayed
+   * push is skipped by the backend's ledger: exactly once.
+   */
+  readonly sqlHandlers: (
+    services: (context: Backend.SyncContext) => Context.Context<Services<Name>>,
+    options: SqlRowOptions
+  ) => Readonly<Record<string, SqlBackend.SqlHandler>>;
+}
+
+/** How {@link Commands.sqlHandlers} writes rows. */
+export interface SqlRowOptions {
+  /**
+   * The table each collection's rows are upserted into, as the backend's `TableMapping` names
+   * it. A collection not listed uses a table of its own name. Each table has a column per row
+   * field (`id`, `type` and the type's fields), with `id` its primary key; an object or array
+   * field is stored as JSON text.
+   */
+  readonly tables?: Readonly<Record<string, string>>;
+  /**
+   * The backend's SQL dialect (`Sql.sqlite`, `Sql.postgres`), for quoting, placeholders and
+   * booleans. Passed in, so an app without a database never loads `./sql`.
+   */
+  readonly dialect: Sql.Dialect;
 }
 
 /** The options of {@link make}. */
@@ -109,6 +139,40 @@ const transient = (error: unknown): boolean =>
 /** Whether `type` has a field no row holds, so a replica's instance of it is incomplete. */
 const hasSensitive = (type: Type.Any): boolean =>
   Arr.isReadonlyArrayNonEmpty(FieldRole.fieldsWith(type, "sensitive"));
+
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+/**
+ * `INSERT … ON CONFLICT (id) DO UPDATE` of one row into `table`, each field bound as its column
+ * takes it: JSON text for an object or array, the dialect's boolean for a boolean.
+ */
+const upsert = Effect.fnUntraced(function* (dialect: Sql.Dialect, table: string, row: Row) {
+  const fields = R.toEntries(row.value);
+  const params = yield* Effect.forEach(
+    fields,
+    ([, field]) =>
+      P.isBoolean(field)
+        ? Effect.succeed<unknown>(dialect.boolean(field))
+        : P.isObject(field)
+          ? Effect.orDie(encodeJson(field))
+          : Effect.succeed<unknown>(field),
+    { concurrency: 1 }
+  );
+  const columns = Arr.map(fields, ([name]) => dialect.quote(name));
+  const updates = Arr.filterMap(fields, ([name]) =>
+    name === "id"
+      ? Result.failVoid
+      : Result.succeed(`${dialect.quote(name)} = excluded.${dialect.quote(name)}`)
+  );
+  const placeholders = Arr.map(fields, (_, index) => dialect.placeholder(index + 1));
+  const conflict = Arr.isReadonlyArrayNonEmpty(updates)
+    ? `DO UPDATE SET ${updates.join(", ")}`
+    : "DO NOTHING";
+  return {
+    text: `INSERT INTO ${dialect.quote(table)} (${columns.join(", ")}) VALUES (${placeholders.join(", ")}) ON CONFLICT (${dialect.quote("id")}) ${conflict}`,
+    params,
+  };
+});
 
 /**
  * Derive the mutations of `aggregate`'s commands.
@@ -212,34 +276,65 @@ export const make = <
       yield* writeRows(writer, args.id, decision.value.state);
     });
 
+  /** Execute `args`' command in `Transaction.atomically` on the push's services. */
+  const execute = (
+    services: (context: Backend.SyncContext) => Context.Context<Services<Root["name"]>>,
+    args: Args<Command>,
+    context: Backend.SyncContext
+  ) =>
+    Effect.gen(function* () {
+      const { command, id: encodedId } = args;
+      const decodedId = yield* decodeId(encodedId).pipe(
+        Effect.mapError((cause) => new MutationRejected({ reason: "InvalidId", cause }))
+      );
+      return yield* Transaction.atomically(Aggregate.execute(aggregate, decodedId, command)).pipe(
+        Effect.provideContext(services(context)),
+        Effect.mapError((error) =>
+          transient(error)
+            ? new BackendError({
+                message: `${aggregate.name} could not execute ${command._tag}`,
+                cause: error,
+              })
+            : new MutationRejected({
+                reason:
+                  P.hasProperty(error, "_tag") && P.isString(error._tag) ? error._tag : "Rejected",
+                cause: error,
+              })
+        )
+      );
+    });
+
   const handler =
     (services: (context: Backend.SyncContext) => Context.Context<Services<Root["name"]>>) =>
     (args: Args<Command>, writer: MemoryBackend.BackendWriter, context: Backend.SyncContext) =>
+      Effect.flatMap(execute(services, args, context), (executed) =>
+        writeRows(writer, args.id, executed.state)
+      );
+
+  const sqlHandler =
+    (
+      services: (context: Backend.SyncContext) => Context.Context<Services<Root["name"]>>,
+      rowOptions: SqlRowOptions
+    ) =>
+    (args: Args<Command>, tx: SqlBackend.SqlExecutor, context: Backend.SyncContext) =>
       Effect.gen(function* () {
-        const { command, id: encodedId } = args;
-        const decodedId = yield* decodeId(encodedId).pipe(
-          Effect.mapError((cause) => new MutationRejected({ reason: "InvalidId", cause }))
+        const { dialect } = rowOptions;
+        const executed = yield* execute(services, args, context);
+        const rows = yield* collections.rowsOf(args.id, executed.state);
+        yield* Effect.forEach(
+          rows,
+          (row) =>
+            Effect.flatMap(
+              upsert(dialect, rowOptions.tables?.[row.collection] ?? row.collection, row),
+              tx.run
+            ),
+          { concurrency: 1, discard: true }
         );
-        const executed = yield* Transaction.atomically(
-          Aggregate.execute(aggregate, decodedId, command)
-        ).pipe(
-          Effect.provideContext(services(context)),
-          Effect.mapError((error) =>
-            transient(error)
-              ? new BackendError({
-                  message: `${aggregate.name} could not execute ${command._tag}`,
-                  cause: error,
-                })
-              : new MutationRejected({
-                  reason:
-                    P.hasProperty(error, "_tag") && P.isString(error._tag)
-                      ? error._tag
-                      : "Rejected",
-                  cause: error,
-                })
-          )
-        );
-        yield* writeRows(writer, encodedId, executed.state);
+        return Arr.map(rows, (row): Backend.ChangeHint => ({
+          collection: row.collection,
+          ids: [Collection.RowId.make(row.id)],
+          values: [{ id: Collection.RowId.make(row.id), value: row.value }],
+        }));
       });
 
   return {
@@ -269,6 +364,17 @@ export const make = <
               Effect.mapError((cause) => new MutationRejected({ reason: "InvalidArgs", cause })),
               Effect.flatMap((decoded) => handler(services)(decoded, writer, context))
             )) satisfies MemoryBackend.BackendHandler,
+        ])
+      ),
+    sqlHandlers: (services, rowOptions) =>
+      R.fromEntries(
+        Arr.map(entries, (entry) => [
+          entry.name,
+          ((args, tx, context) =>
+            Schema.decodeUnknownEffect(entry.args)(args).pipe(
+              Effect.mapError((cause) => new MutationRejected({ reason: "InvalidArgs", cause })),
+              Effect.flatMap((decoded) => sqlHandler(services, rowOptions)(decoded, tx, context))
+            )) satisfies SqlBackend.SqlHandler,
         ])
       ),
   };

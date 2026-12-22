@@ -57,6 +57,7 @@
   },
   "devDependencies": {
     "@effect/docgen": "catalog:",
+    "@effect/sql-sqlite-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@thomasfosterau/effect-domain": "catalog:",
     "@thomasfosterau/effect-ext": "catalog:",
