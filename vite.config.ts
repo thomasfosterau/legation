@@ -94,6 +94,12 @@ const alias = {
     "packages/browser/src/BackgroundSync.ts"
   ),
   "@thomasfosterau/legation-browser/PushPoke": source("packages/browser/src/PushPoke.ts"),
+  "@thomasfosterau/legation-browser/OpfsSqliteClientStore": source(
+    "packages/browser/src/OpfsSqliteClientStore.ts"
+  ),
+  "@thomasfosterau/legation-browser/OpfsSqliteWorker": source(
+    "packages/browser/src/OpfsSqliteWorker.ts"
+  ),
   "@thomasfosterau/legation-browser": source("packages/browser/src/index.ts"),
   "@thomasfosterau/legation-alchemy-cloudflare/BindingTransport": source(
     "packages/alchemy-cloudflare/src/BindingTransport.ts"
@@ -484,6 +490,14 @@ export default defineConfig({
           "effect/effect-run-in-body": "off",
           "effect/effect-catchall-default": "off",
           "effect/avoid-process-env": "off",
+        },
+      },
+      // The OPFS SQLite probe page and its worker are entrypoints a browser
+      // loads: they run their effects at module scope, as an app's main does.
+      {
+        files: ["packages/browser/src/__tests__/browser/{page,sqlite-worker}.ts"],
+        rules: {
+          "effect/effect-run-in-body": "off",
         },
       },
       // `NodeHttpServer.layer` takes Node's `http` server constructor.

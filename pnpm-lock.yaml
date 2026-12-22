@@ -218,6 +218,9 @@ catalogs:
     '@enfect/oxlint':
       specifier: 0.10.0
       version: 0.10.0
+    '@journeyapps/wa-sqlite':
+      specifier: ^2.0.11
+      version: 2.0.11
     '@sveltejs/adapter-node':
       specifier: ^6.0.6
       version: 6.0.6
@@ -762,15 +765,27 @@ importers:
       '@effect/platform-browser':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.2.0(effect@4.2.0)(redis@6.3.0)
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+      '@journeyapps/wa-sqlite':
+        specifier: 'catalog:'
+        version: 2.0.11
       effect:
         specifier: 4.2.0
         version: 4.2.0
       fake-indexeddb:
         specifier: 'catalog:'
         version: 6.2.8
+      playwright-core:
+        specifier: 'catalog:'
+        version: 1.65.1
+      vite:
+        specifier: 'catalog:'
+        version: '@voidzero-dev/vite-plus-core@8.3.8001(@arethetypeswrong/core@0.18.5)(@types/node@26.6.11)(@typescript/typescript6@6.0.2)(esbuild@0.28.2)(publint@0.3.25)(tsx@4.23.15)(yaml@2.9.1)'
       vitest:
         specifier: 5.1.1
         version: 5.1.1(@types/node@26.6.11)(@vitest/browser-preview@5.1.1)(@vitest/coverage-v8@5.1.1)(@vitest/ui@5.1.1)(@voidzero-dev/vite-plus-core@8.3.8001(@arethetypeswrong/core@0.18.5)(@types/node@26.6.11)(@typescript/typescript6@6.0.2)(esbuild@0.28.2)(publint@0.3.25)(tsx@4.23.15)(yaml@2.9.1))(jsdom@31.0.1(@noble/hashes@2.4.0))
@@ -1880,6 +1895,9 @@ packages:
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+
+  '@journeyapps/wa-sqlite@2.0.11':
+    resolution: {integrity: sha512-Q512rHgtqc9yjJW64T7gqmZc214lgAw9TdT6VrbeYn4MA2fmvKoyrLOZv7NT7NlJBPX2MDM+dF2pLnLLEaJW2w==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -5472,6 +5490,8 @@ snapshots:
     optional: true
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
+
+  '@journeyapps/wa-sqlite@2.0.11': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

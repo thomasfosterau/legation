@@ -129,10 +129,12 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 
 ### Entry points
 
-| Entry                                         | What it is                                                                                                  |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `@thomasfosterau/legation-browser`            | Every module below.                                                                                         |
-| `@thomasfosterau/legation-browser/http-cache` | `CacheApiHttpCache` and core's `HttpCache` alone, for a service worker that caches HTTP without the engine. |
+| Entry                                                    | What it is                                                                                                                                                                                                                 |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@thomasfosterau/legation-browser`                       | Every module below.                                                                                                                                                                                                        |
+| `@thomasfosterau/legation-browser/http-cache`            | `CacheApiHttpCache` and core's `HttpCache` alone, for a service worker that caches HTTP without the engine.                                                                                                                |
+| `@thomasfosterau/legation-browser/OpfsSqliteClientStore` | Prototype: the client half of a `ClientStore` on SQLite in OPFS, over a `MessagePort` to the worker below ([ADR-0042](../../docs/adr/0042-opfs-sqlite-client-store.md)). Needs the optional peer `@journeyapps/wa-sqlite`. |
+| `@thomasfosterau/legation-browser/OpfsSqliteWorker`      | Prototype: the dedicated worker that owns the SQLite database (`open`, `listen`).                                                                                                                                          |
 
 ### Modules
 
