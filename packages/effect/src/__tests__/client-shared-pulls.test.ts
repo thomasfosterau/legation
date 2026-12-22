@@ -26,6 +26,7 @@ import * as SyncServer from "../SyncServer.js";
 import * as Transport from "../Transport.js";
 import { KeyValueStore } from "effect/persistence";
 import { defined } from "./defined.js";
+import { eventually } from "./wait.js";
 import * as SharedMembership from "../internal/engine/SharedMembership.js";
 
 const put = Mutator.make(
@@ -145,6 +146,23 @@ describe("ClientEngine shared pulls", () => {
         yield* write("p1", false);
         yield* engine.pull;
         expect(yield* ids).toEqual(["p3"]);
+      })
+    );
+
+    scoped.effect("is poked by a write to a collection it pulls shared", () =>
+      Effect.gen(function* () {
+        const { handler, write } = yield* server();
+        yield* write("p1", true);
+        const { engine, ids, sessionSubsets } = yield* engineFor(handler);
+        yield* engine.subscribe(posts);
+        yield* engine.pull;
+        expect(yield* ids).toEqual(["p1"]);
+        yield* Effect.forkScoped(engine.runSync.pipe(Effect.orDie));
+        // The connect leg's pull lands first, so the write below is only seen through a poke.
+        yield* eventually(Ref.get(sessionSubsets), (sent) => sent.length >= 2);
+
+        yield* write("p2", true);
+        expect(yield* eventually(ids, (now) => now.length === 2)).toEqual(["p1", "p2"]);
       })
     );
 

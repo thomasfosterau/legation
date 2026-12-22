@@ -995,6 +995,36 @@ export const makeWithIntrospectionWith: (
   // Each group's last-synced view (collection → id → version), for matching a
   // delete against the rows a group actually holds.
   const activeCvrs = yield* Ref.make(HashMap.empty<ClientGroupId, Cvr.Cvr>());
+  // The collections each group reads through shared pulls. Its session CVR
+  // holds none of their rows, so the fan-out pokes it on any write to one
+  // instead of matching the write against what the group holds.
+  const sharedReaders = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<string>>());
+  const sharedLeasesOf = (request: PullRequest) => {
+    const named = Arr.dedupe(request.sharedCollections ?? []);
+    return Arr.isReadonlyArrayNonEmpty(named)
+      ? Effect.map(shareable, (collections) =>
+          Arr.filter(named, (collection) => HashSet.has(collections, collection))
+        )
+      : Effect.succeed(Arr.empty<string>());
+  };
+  // Record what a group's pull reads, for fan-out. The shareable collections it
+  // reads through shared pulls (ADR-0032) are leased like a window, so a room's
+  // fan-out registration leases their topics, and any write to one pokes the group.
+  const recordActive = (request: PullRequest, subsets: ReadonlyArray<Subset>) =>
+    Effect.gen(function* () {
+      const sharedCollections = yield* sharedLeasesOf(request);
+      yield* Ref.update(activeSubsets, (all) =>
+        HashMap.set(all, request.clientGroupId, [
+          ...subsets,
+          ...sharedCollections.map((collection) => Subsets.make({ collection })),
+        ])
+      );
+      yield* Ref.update(sharedReaders, (all) =>
+        Arr.isReadonlyArrayNonEmpty(sharedCollections)
+          ? HashMap.set(all, request.clientGroupId, sharedCollections)
+          : HashMap.remove(all, request.clientGroupId)
+      );
+    });
   // When each group last pulled, for idle eviction.
   const lastPulled = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
 
@@ -1344,9 +1374,7 @@ export const makeWithIntrospectionWith: (
           ).map((cached) => cached.source);
           const leased = Arr.dedupe(sources).map((collection) => Subsets.make({ collection }));
           const known = HashMap.has(yield* Ref.get(activeSubsets), request.clientGroupId);
-          yield* Ref.update(activeSubsets, (all) =>
-            HashMap.set(all, request.clientGroupId, [...authorized, ...leased])
-          );
+          yield* recordActive(request, [...authorized, ...leased]);
           yield* Ref.update(
             lastPulled,
             HashMap.set(request.clientGroupId, yield* Clock.currentTimeMillis)
@@ -1653,6 +1681,7 @@ export const makeWithIntrospectionWith: (
     Effect.all(
       [
         Ref.update(activeSubsets, HashMap.remove(clientGroupId)),
+        Ref.update(sharedReaders, HashMap.remove(clientGroupId)),
         Ref.update(activeCvrs, HashMap.remove(clientGroupId)),
         Ref.update(lastPulled, HashMap.remove(clientGroupId)),
         Ref.update(sessions, HashMap.remove(clientGroupId)),
@@ -1781,6 +1810,7 @@ export const makeWithIntrospectionWith: (
         const touched = new Set(hints.map((hint) => hint.collection));
         const groups = yield* Ref.get(activeSubsets);
         const cvrs = yield* Ref.get(activeCvrs);
+        const readers = yield* Ref.get(sharedReaders);
         // A write to a named set's source may move the set: those
         // sessions are poked whatever their windows hold.
         const scoped = yield* recordWrites(HashSet.fromIterable(touched));
@@ -1788,7 +1818,12 @@ export const makeWithIntrospectionWith: (
           groups,
           ([clientGroupId, subsets]) =>
             Effect.gen(function* () {
-              if (HashSet.has(scoped, clientGroupId)) {
+              if (
+                HashSet.has(scoped, clientGroupId) ||
+                Option.exists(HashMap.get(readers, clientGroupId), (collections) =>
+                  collections.some((collection) => touched.has(collection))
+                )
+              ) {
                 yield* nudge(clientGroupId);
                 return;
               }
