@@ -324,6 +324,65 @@ const decodeWith =
       Effect.mapError((cause) => new ProtocolError({ message: `Invalid ${what}`, cause }))
     );
 
+// ─── Presence (ADR-0043) ──────────────────────────────────────────────────────
+
+/** What a presence request does: join (to observe), publish a state, or leave. */
+export const PresenceOp = Schema.Union([
+  Schema.TaggedStruct("Join", {}),
+  /** The peer's state, in the channel schema's encoded (JSON) form. */
+  Schema.TaggedStruct("Set", { state: Schema.Unknown }),
+  Schema.TaggedStruct("Leave", {}),
+]);
+
+/** The type {@link PresenceOp} decodes to. */
+export type PresenceOp = typeof PresenceOp.Type;
+
+/**
+ * A client's presence request on one channel instance (a channel and a row id), sent beside push
+ * and pull. `peer` names the tab; `clock` rises on every request it sends, so the latest wins.
+ */
+export const PresenceRequest = Schema.Struct({
+  clientGroupId: ClientGroupId,
+  channel: Schema.String,
+  id: RowId,
+  peer: Schema.String,
+  clock: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  op: PresenceOp,
+});
+
+/** The type {@link PresenceRequest} decodes to. */
+export type PresenceRequest = typeof PresenceRequest.Type;
+
+/**
+ * One peer of a channel instance: its state (encoded), or none for a peer that left. `age` is how
+ * long ago, in milliseconds, the server last heard from it, when it answers from memory.
+ */
+export const PresencePeer = Schema.Struct({
+  peer: Schema.String,
+  clock: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  state: Schema.optional(Schema.Unknown),
+  age: Schema.optional(Schema.Finite),
+});
+
+/** The type {@link PresencePeer} decodes to. */
+export type PresencePeer = typeof PresencePeer.Type;
+
+/** One channel instance's changed peers, as the server sends them to the groups that joined it. */
+export const PresenceFrame = Schema.Struct({
+  channel: Schema.String,
+  id: RowId,
+  peers: Schema.Array(PresencePeer),
+});
+
+/** The type {@link PresenceFrame} decodes to. */
+export type PresenceFrame = typeof PresenceFrame.Type;
+
+/** The answer to a presence request: every live peer of the instance, so a joiner starts complete. */
+export const PresenceResponse = Schema.Struct({ peers: Schema.Array(PresencePeer) });
+
+/** The type {@link PresenceResponse} decodes to. */
+export type PresenceResponse = typeof PresenceResponse.Type;
+
 /**
  * Decode an untrusted push request; fails with `ProtocolError` when it doesn't match the schema.
  */
@@ -348,3 +407,5 @@ export const decodePushResponse = decodeWith(PushResponse, "push response");
 export const decodePullResponse = decodeWith(PullResponse, "pull response");
 /** Decode one patch operation; fails with `ProtocolError` when it doesn't match the schema. */
 export const decodePatchOp = decodeWith(PatchOp, "patch op");
+/** Decode an untrusted presence request; fails with `ProtocolError` when it doesn't match the schema. */
+export const decodePresenceRequest = decodeWith(PresenceRequest, "presence request");

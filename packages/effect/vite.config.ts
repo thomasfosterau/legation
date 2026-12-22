@@ -24,6 +24,7 @@ export default packageConfig({
     ClientStore: "src/ClientStore.ts",
     Identity: "src/Identity.ts",
     Transport: "src/Transport.ts",
+    Presence: "src/Presence.ts",
     Hydration: "src/Hydration.ts",
     ReplicaReactivity: "src/ReplicaReactivity.ts",
     Problems: "src/Problems.ts",

@@ -76,6 +76,7 @@ import type { RowId, RowVersion } from "./Collection.js";
 import {
   ClientGroupId,
   type PatchOp,
+  type PresenceRequest,
   type PullRequest,
   type PullResponse,
   type PushRequest,
@@ -94,6 +95,8 @@ import * as Background from "./internal/Background.js";
 import * as SharedConversations from "./internal/SharedConversations.js";
 import * as InvalidArgs from "./InvalidArgs.js";
 import * as PokeHub from "./PokeHub.js";
+import type * as Presence from "./Presence.js";
+import * as PresenceHub from "./internal/PresenceHub.js";
 import * as UnknownMutator from "./UnknownMutator.js";
 import { type HandleOptions, ServerHandler } from "./Transport.js";
 import type { Subset } from "./Subset.js";
@@ -128,6 +131,46 @@ const asRejection = (
     StoreError: refused("Unavailable"),
     SyncRejectedError: (rejection) => rejection,
   });
+
+/**
+ * The handler's presence members (ADR-0043) over an in-memory hub of `channels`, or none when
+ * there are no channels. `read` reads the row a join names under the session's auth filter; the
+ * join is admitted when the row comes back, refused when the filter hides it.
+ */
+const presenceMembers = (
+  channels: ReadonlyArray<Presence.AnyChannel>,
+  read: (
+    request: PresenceRequest,
+    channel: Presence.AnyChannel,
+    options?: HandleOptions
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly id: string }>,
+    AuthorizationError | QueryError | BackendError | StoreError | SyncRejectedError
+  >
+): Effect.Effect<Pick<ServerHandler, "handlePresence" | "presenceFrames">, never, Scope.Scope> =>
+  Arr.isReadonlyArrayNonEmpty(channels)
+    ? Effect.map(PresenceHub.make(channels), (hub) => ({
+        handlePresence: (request, options) =>
+          hub
+            .handle(
+              request,
+              Option.match(
+                Arr.findFirst(channels, (candidate) => candidate.name === request.channel),
+                {
+                  onNone: () => Effect.succeed(false),
+                  onSome: (channel) =>
+                    read(request, channel, options).pipe(
+                      Effect.map(Arr.some((row) => row.id === request.id)),
+                      Effect.catchTag("AuthorizationError", () => Effect.succeed(false)),
+                      Effect.mapError(asRejection)
+                    ),
+                }
+              )
+            )
+            .pipe(Effect.withSpan("legation/SyncServer.handlePresence")),
+        presenceFrames: hub.frames,
+      }))
+    : Effect.succeed({});
 
 // Whether two `lastMutationIds` watermarks name the same ids at the same values.
 const sameWatermark = (
@@ -513,6 +556,13 @@ export interface SyncServerOptions {
    * Absent, they still answer, with the defaults below.
    */
   readonly shared?: SharedPullOptions;
+  /**
+   * Presence channels (ADR-0043) this server answers, through `handlePresence` and
+   * `presenceFrames`. A join is admitted when the session may read the row, checked again at each
+   * renewal after half the channel's `ttl`. Peers live in this server's memory only. Absent or
+   * empty, the handler offers no presence and clients report `PresenceUnavailable`.
+   */
+  readonly presence?: ReadonlyArray<Presence.AnyChannel>;
 }
 
 /** Tuning for shared anonymous pulls ({@link SyncServerOptions.shared}). */
@@ -1842,11 +1892,30 @@ export const makeWithIntrospectionWith: (
     )
   );
 
+  // Presence (ADR-0043): the join is a read of the row under the session's auth filter.
+  const presence = yield* presenceMembers(
+    options?.presence ?? [],
+    (request, channel, handleOptions) =>
+      Effect.flatMap(contextFor(request.clientGroupId, handleOptions), (context) =>
+        readSubsets({ backend: configured, authPolicy, middleware }, context, {
+          clientGroupId: request.clientGroupId,
+          subsets: [
+            Subsets.make({
+              collection: channel.collection,
+              where: Predicate.eq(channel.idField, request.id),
+              limit: 1,
+            }),
+          ],
+        })
+      )
+  );
+
   const handler = ServerHandler.of({
     handlePush,
     handlePull,
     handleRead,
     handleSharedPull,
+    ...presence,
     pokes: (clientGroupId) => pokeHub.subscribe(clientGroupId),
   });
 
