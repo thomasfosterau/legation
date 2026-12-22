@@ -1176,16 +1176,14 @@ const applyOps = (
   view: LiveView.LiveView,
   collection: string,
   ops: ReadonlyArray<PatchOp | OverlayOp>
-): LiveView.LiveView => {
-  let next = view;
-  for (const op of ops) {
-    if (isClear(op) || op.collection !== collection) continue;
-    next = P.isTagged(op, "Put")
-      ? LiveView.put(next, { id: op.id, value: op.value })
-      : LiveView.del(next, op.id);
-  }
-  return next;
-};
+): LiveView.LiveView =>
+  Arr.reduce(ops, view, (next, op) =>
+    isClear(op) || op.collection !== collection
+      ? next
+      : P.isTagged(op, "Put")
+        ? LiveView.put(next, { id: op.id, value: op.value })
+        : LiveView.del(next, op.id)
+  );
 
 // A scoped rebuild that doesn't name the observed collection cannot have
 // moved it, so the observer keeps its page (and `changesWith` dedups the
@@ -1207,16 +1205,14 @@ const applyAggregatePatch = (
   agg: Aggregate.Aggregate,
   subset: Subset.Subset,
   ops: ReadonlyArray<PatchOp | OverlayOp>
-): Aggregate.State => {
-  let next = state;
-  for (const op of ops) {
-    if (isClear(op) || op.collection !== subset.collection) continue;
-    next = P.isTagged(op, "Put")
-      ? Aggregate.applyPut(next, agg, subset.where, op.id, op.value)
-      : Aggregate.applyDel(next, agg, op.id);
-  }
-  return next;
-};
+): Aggregate.State =>
+  Arr.reduce(ops, state, (next, op) =>
+    isClear(op) || op.collection !== subset.collection
+      ? next
+      : P.isTagged(op, "Put")
+        ? Aggregate.applyPut(next, agg, subset.where, op.id, op.value)
+        : Aggregate.applyDel(next, agg, op.id)
+  );
 
 const applyAggregateGroupedPatch = (
   state: Aggregate.GroupedState,
@@ -1224,16 +1220,14 @@ const applyAggregateGroupedPatch = (
   subset: Subset.Subset,
   groupBy: string,
   ops: ReadonlyArray<PatchOp | OverlayOp>
-): Aggregate.GroupedState => {
-  let next = state;
-  for (const op of ops) {
-    if (isClear(op) || op.collection !== subset.collection) continue;
-    next = P.isTagged(op, "Put")
-      ? Aggregate.applyGroupedPut(next, agg, subset.where, groupBy, op.id, op.value)
-      : Aggregate.applyGroupedDel(next, agg, op.id);
-  }
-  return next;
-};
+): Aggregate.GroupedState =>
+  Arr.reduce(ops, state, (next, op) =>
+    isClear(op) || op.collection !== subset.collection
+      ? next
+      : P.isTagged(op, "Put")
+        ? Aggregate.applyGroupedPut(next, agg, subset.where, groupBy, op.id, op.value)
+        : Aggregate.applyGroupedDel(next, agg, op.id)
+  );
 
 const invalidArgs = (mutator: string) => (cause: unknown) =>
   new MutatorError({ message: `Invalid args for mutator "${mutator}"`, mutator, cause });
@@ -1801,14 +1795,14 @@ export const make: (
     const collections = new Set<string>();
     const rows: Array<{ readonly collection: string; readonly id: RowId }> = [];
     let cleared = false;
-    for (const op of patch) {
+    Arr.forEach(patch, (op) => {
       if (isClear(op)) {
         cleared = true;
-        continue;
+        return;
       }
       collections.add(op.collection);
       rows.push({ collection: op.collection, id: op.id });
-    }
+    });
     if (cleared) {
       Arr.forEach(yield* store.listCollections, (collection) => collections.add(collection));
     }

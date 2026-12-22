@@ -738,7 +738,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
       Arr.forEach(patch, (op) => {
         if (!isClear(op)) rows.set(rowKey(op.collection, op.id), op);
       });
-      for (const [key, row] of writesOf(view)) rows.set(key, row);
+      Arr.forEach([...writesOf(view)], ([key, row]) => rows.set(key, row));
       const ops = yield* Effect.forEach(
         rows.values(),
         ({ collection, id }) =>
