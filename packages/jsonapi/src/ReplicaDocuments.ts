@@ -64,13 +64,15 @@
  * the façade routes the request to the network.
  */
 
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import type { Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
-import { type Node, type Query, QueryError } from "@thomasfosterau/legation";
-import type { ClientView, Subset } from "@thomasfosterau/legation/internal";
+import { type Node, Query, QueryError } from "@thomasfosterau/legation";
+import { type ClientEngine, type ClientView, Subset } from "@thomasfosterau/legation/internal";
+import type { Filter } from "@thomasfosterau/effect-jsonapi";
 import * as DocumentWriter from "./DocumentWriter.js";
 import * as JsonApiQuery from "./JsonApiQuery.js";
 import * as Linkage from "./Linkage.js";
@@ -260,6 +262,41 @@ const undeclared = (
   return Option.none();
 };
 
+/**
+ * A view whose answer for one subset is fixed rows: the root rows a document
+ * is written from, read once, so every later read of the root sees them.
+ */
+export const pinned = (
+  reader: ClientView.Reader,
+  root: Subset.Subset,
+  rows: ReadonlyArray<ClientEngine.LocalRow>
+): ClientView.Reader => ({
+  query: (subset) =>
+    Subset.hash(subset) === Subset.hash(root) ? Effect.succeed(rows) : reader.query(subset),
+  observe: reader.observe,
+});
+
+/**
+ * A root subset's rows under a façade read's text conjuncts
+ * (`JsonApiQuery.ParsedRead.residual`): the rows the subset matches without
+ * its window that meet every conjunct, in its order, then windowed as a
+ * backend holding the relation windows them (`Subset.seekWindow`). `total`
+ * counts the matching rows before the window. Exact only when the replica
+ * holds every row the unwindowed subset matches.
+ */
+export const residualRows = (
+  view: ClientView.Reader,
+  root: Subset.Subset,
+  residual: ReadonlyArray<Filter.Text>
+): Effect.Effect<
+  { readonly rows: ReadonlyArray<ClientEngine.LocalRow>; readonly total: number },
+  ClientView.ClientViewError
+> =>
+  Effect.map(view.query(Subset.unwindowed(root)), (held) => {
+    const matching = held.filter((row) => JsonApiQuery.meetsResidual(residual, row));
+    return { rows: Subset.seekWindow(matching, root), total: matching.length };
+  });
+
 /** Bind the replica-side writer to a graph and its declarations (a definition-time check of every declaration). */
 export const make = (options: Options): ReplicaDocuments => {
   const { nodes } = options;
@@ -298,6 +335,8 @@ export const make = (options: Options): ReplicaDocuments => {
           nodes,
           read: parsed.read,
           ...(parsed.self !== undefined && { self: parsed.self }),
+          ...(parsed.residual !== undefined &&
+            Arr.isReadonlyArrayNonEmpty(parsed.residual) && { residual: parsed.residual }),
           rows: resolved.rows,
           linkage: resolved.linkage,
           ...Option.match(parsed.fields, { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
@@ -315,12 +354,27 @@ export const make = (options: Options): ReplicaDocuments => {
   const data: ReplicaDocuments["data"] = (view, parsed) =>
     Effect.map(input(view, parsed), DocumentWriter.data);
 
+  /** The view a parsed read is written from: its root pinned to the rows its text conjuncts keep. */
+  const readerFor = (
+    view: ClientView.Reader,
+    parsed: JsonApiQuery.ParsedRead
+  ): Effect.Effect<ClientView.Reader, QueryError> =>
+    parsed.residual === undefined || Arr.isReadonlyArrayEmpty(parsed.residual)
+      ? Effect.succeed(view)
+      : Effect.gen(function* () {
+          const { root } = yield* Query.tryPlan(nodes, parsed.read);
+          const { rows } = yield* Effect.orDie(residualRows(view, root, parsed.residual ?? []));
+          return pinned(view, root, rows);
+        });
+
   const fromUrl: ReplicaDocuments["fromUrl"] = (view, url, meta) =>
-    JsonApiQuery.parseRead(nodes, url).pipe(
-      Effect.flatMap((parsed): Effect.Effect<Document, QueryError> =>
-        Option.isNone(parsed.id) ? collection(view, parsed, meta) : data(view, parsed)
-      )
-    );
+    Effect.gen(function* () {
+      const parsed = yield* JsonApiQuery.parseRead(nodes, url);
+      const reader = yield* readerFor(view, parsed);
+      return yield* Option.isNone(parsed.id)
+        ? collection(reader, parsed, meta)
+        : data(reader, parsed);
+    });
 
   const toCover: ReplicaDocuments["toCover"] = (read) =>
     Effect.map(bound(read), ({ node, plan }) => [

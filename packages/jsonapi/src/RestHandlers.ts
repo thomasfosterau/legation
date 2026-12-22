@@ -616,6 +616,15 @@ const makeRuntime = (options: Options) => {
       const request = yield* CurrentRequest;
       const context = yield* contextOf(request);
       const parsed = yield* JsonApiQuery.parseParams(nodes, node.type, searchParamsOf(request));
+      const text = parsed.residual?.[0];
+      if (text !== undefined) {
+        // The backend evaluates the grammar alone; text conjuncts are the façade's (over held rows).
+        return yield* JsonApiQuery.invalidParameter(
+          node.type,
+          `filter[${text.field}][${text.op}]`,
+          "text operators are answered from the replica only, not by a derived handler"
+        );
+      }
       const read = yield* JsonApiQuery.pageRead(
         parsed.read,
         pageSize ?? options.pageSize ?? JsonApiQuery.defaultPageSize

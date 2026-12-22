@@ -393,6 +393,7 @@ describe("DocumentWriter.collection", () => {
             where: Predicate.eq("categoryId", "c-audio"),
             after: { id: "p-2", values: ["Lamp"] },
           },
+          residual: [],
           fields: Option.some(fields),
           id: Option.none(),
         });

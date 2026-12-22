@@ -59,7 +59,7 @@
  */
 
 import { Defined } from "@thomasfosterau/legation/internal";
-import { Handlers } from "@thomasfosterau/effect-jsonapi";
+import { type Filter, Handlers } from "@thomasfosterau/effect-jsonapi";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
@@ -158,6 +158,8 @@ export interface Input {
   readonly linkage?: Linkage;
   /** The `fields[]` projection, applied to attributes at the end. */
   readonly fields?: JsonApiQuery.Projection;
+  /** The request's text conjuncts (`JsonApiQuery.ParsedRead.residual`), carried into every link. */
+  readonly residual?: ReadonlyArray<Filter.Text>;
   /** Prepended to every link (the api's mount path, e.g. `/jsonapi`); default `""`. */
   readonly prefix?: string;
   /**
@@ -349,7 +351,7 @@ const assemble = (input: Input, node: Node.AnyNode) => {
 /** A read's canonical string behind the prefix: the form every link takes. */
 const linkOf = (input: Input, read: Query.Read): string => {
   const env = envOf(input);
-  return `${env.prefix}${JsonApiQuery.canonical(input.nodes, read, Option.getOrUndefined(env.fields))}`;
+  return `${env.prefix}${JsonApiQuery.canonical(input.nodes, read, Option.getOrUndefined(env.fields), input.residual)}`;
 };
 
 /** `links.self`: the read's canonical string behind the prefix. */

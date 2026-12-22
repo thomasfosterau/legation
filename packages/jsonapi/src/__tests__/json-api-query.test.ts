@@ -623,6 +623,7 @@ describe("JsonApiQuery.parseRead", () => {
           first: 12,
           after: "p-9",
         },
+        residual: [],
         fields: Option.some({ products: ["name"], variants: ["sku"] }),
         id: Option.none(),
       });
@@ -669,6 +670,7 @@ describe("JsonApiQuery.parseRead", () => {
       ).toEqual(Predicate.or(Predicate.eq("name", "a"), Predicate.lt("priceCents", 5)));
       expect(yield* parse("http://shop.test/jsonapi/categories")).toEqual({
         read: { collection: "categories" },
+        residual: [],
         fields: Option.none(),
         id: Option.none(),
       });
@@ -691,6 +693,7 @@ describe("JsonApiQuery.parseRead", () => {
           include: { variants: true },
           first: 1,
         },
+        residual: [],
         fields: Option.none(),
         id: Option.some("p-1"),
       });
@@ -1022,7 +1025,12 @@ describe("JsonApiQuery.canonical", () => {
         const fields = { variants: ["sku"], products: ["name"] };
         const url = JsonApiQuery.canonical(nodes, read, fields);
         expect(url).toBe("/products?include=variants&fields[products]=name&fields[variants]=sku");
-        expect(yield* parse(url)).toEqual({ read, fields: Option.some(fields), id: Option.none() });
+        expect(yield* parse(url)).toEqual({
+          read,
+          residual: [],
+          fields: Option.some(fields),
+          id: Option.none(),
+        });
         // A type the read cannot carry is refused, not dropped: the same error
         // parseRead gives for `fields[orders]=id`.
         expect(() => JsonApiQuery.canonical(nodes, read, { orders: ["id"] })).toThrow(QueryError);
