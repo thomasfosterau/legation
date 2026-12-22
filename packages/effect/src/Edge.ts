@@ -61,9 +61,31 @@ export interface Paginated<Target extends string = string> {
 }
 
 /**
- * An edge on a node: a {@link One} reference, a {@link Many} collection or a {@link Paginated} one.
+ * The target nodes reached over a join node in two hops (ADR-0022): the join
+ * rows whose `from` edge points at this node, then the rows their `to` edge
+ * points at. `person.employers` over `employments` holding `employeeId` and
+ * `employerId`. It adds no storage and no sync unit beyond the two windows
+ * the hop implies (the join rows by parent, the targets by id); what it adds
+ * is a name an `include` and a JSON:API relationship can match.
  */
-export type Edge = One | Many | Paginated;
+export interface Through<Target extends string = string, Join extends string = string> {
+  readonly _tag: "through";
+  readonly target: Target;
+  /** The join node whose rows link this node to the target. */
+  readonly join: Join;
+  /** The name of the `one` edge on the join node pointing at THIS node. */
+  readonly from: string;
+  /** The name of the `one` edge on the join node pointing at the target. */
+  readonly to: string;
+  /** The condition the join rows meet, ANDed into the join window. */
+  readonly where?: Predicate.Predicate;
+}
+
+/**
+ * An edge on a node: a {@link One} reference, a {@link Many} collection, a
+ * {@link Paginated} one, or a {@link Through} hop over a join node.
+ */
+export type Edge = One | Many | Paginated | Through;
 
 /** Declare a reference to a single `target` node, stored in field `via`. */
 export const one = <const Target extends string, const Via extends string>(
@@ -99,5 +121,31 @@ export const paginated = <const Target extends string>(
   target,
   inverse: options.inverse,
   order: options.order,
+  ...Defined.fields({ where: options.where }),
+});
+
+/**
+ * Declare the `target` nodes reached over the `join` node: the join rows
+ * whose `from` edge points here, then the rows their `to` edge points at
+ * (`Edge.through("organisations", { join: "employments", from: "employee",
+ * to: "employer" })`). A `where` keeps only the join rows that meet it; its
+ * fields must be filterable on the join node. The targets come in the join
+ * rows' order, each once. A through edge is unbounded: it has no per-parent
+ * window.
+ */
+export const through = <const Target extends string, const Join extends string>(
+  target: Target,
+  options: {
+    readonly join: Join;
+    readonly from: string;
+    readonly to: string;
+    readonly where?: Predicate.Predicate;
+  }
+): Through<Target, Join> => ({
+  _tag: "through",
+  target,
+  join: options.join,
+  from: options.from,
+  to: options.to,
   ...Defined.fields({ where: options.where }),
 });

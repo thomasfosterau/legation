@@ -255,7 +255,7 @@ const relationshipOf = (
   const data = Option.map(edgeRowsOf(env, node, row, name), (rows) => ({
     data: rows.map((value) => ({ type: edge.target, id: idOf(value) })),
   }));
-  if (P.isTagged(edge, "many")) return data;
+  if (P.isTagged(edge, "many") || P.isTagged(edge, "through")) return data;
   return Option.some({
     links: {
       self: `${env.prefix}${Handlers.relationshipLink(node.type, row.id, name)}`,

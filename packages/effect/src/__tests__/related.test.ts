@@ -440,15 +440,24 @@ describe("Related edges with a where", () => {
     })
   );
 
-  it("ANDs the where into the windows the edge registers", () => {
-    const base = [{ id: RowId.make("i1"), value: { id: "i1", title: "Bug", authorId: "p1" } }];
-    expect(Related.windowsFor(conditioned, "issues", ["firstComments"], base)).toEqual([
-      Subset.make({
-        collection: "comments",
-        where: Predicate.and(Predicate.isIn("issueId", ["i1"]), firstOnly),
-      }),
-    ]);
-  });
+  it.effect("ANDs the where into the windows the edge registers", () =>
+    Effect.gen(function* () {
+      const base = [{ id: RowId.make("i1"), value: { id: "i1", title: "Bug", authorId: "p1" } }];
+      const windows = yield* Related.windowsFor(
+        conditioned,
+        "issues",
+        ["firstComments"],
+        base,
+        () => Effect.succeed([])
+      );
+      expect(windows).toEqual([
+        Subset.make({
+          collection: "comments",
+          where: Predicate.and(Predicate.isIn("issueId", ["i1"]), firstOnly),
+        }),
+      ]);
+    })
+  );
 });
 
 describe("Related reads over a failing view", () => {

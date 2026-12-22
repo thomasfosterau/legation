@@ -165,13 +165,22 @@ export const collectionsOf = (
   read: Query.Read
 ): ReadonlyArray<string> => {
   const included = read.include ?? {};
+  // An included through edge's join rows are read beside its targets.
+  const joins = R.keys(included).flatMap((name) => {
+    const edge = node.edges[name];
+    return edge !== undefined && P.isTagged(edge, "through") ? [edge.join] : [];
+  });
   const roots = plan.root.flatMap((name) => {
     const edge = node.edges[name];
-    return included[name] === undefined && edge !== undefined ? [edge.target] : [];
+    return included[name] === undefined && edge !== undefined ? collectionsReached(edge) : [];
   });
   const nested = R.keys(included).flatMap((name) => includedTargets(nodes, node, plan, name));
-  return Arr.dedupe([...roots, ...nested]);
+  return Arr.dedupe([...joins, ...roots, ...nested]);
 };
+
+/** The collections an edge's rows are read from: its target, and a through edge's join. */
+const collectionsReached = (edge: Node.AnyNode["edges"][string]): ReadonlyArray<string> =>
+  P.isTagged(edge, "through") ? [edge.join, edge.target] : [edge.target];
 
 /** The targets of the declared `many` edges of included edge `name`'s type. */
 const includedTargets = (
@@ -185,7 +194,7 @@ const includedTargets = (
   if (target === undefined) return [];
   return Option.getOrElse(HashMap.get(plan.included, name), () => []).flatMap((edge) => {
     const next = target.edges[edge];
-    return next === undefined ? [] : [next.target];
+    return next === undefined ? [] : collectionsReached(next);
   });
 };
 
@@ -213,6 +222,16 @@ interface LinkageQuery {
   /** The edge's `where`, ANDed into the subset and checked on each fetched row. */
   readonly where: Option.Option<Predicate.Predicate>;
   readonly parents: Set<string>;
+  /**
+   * A through edge's second hop: `collection` and `field` are then its join
+   * rows by parent, and each join row's `targetField` names the row of
+   * `target` whose `key` holds it.
+   */
+  readonly hop: Option.Option<{
+    readonly target: string;
+    readonly key: string;
+    readonly targetField: string;
+  }>;
 }
 
 /** Add an included type's `many` edge to the batch for a set of parents, merging into the entry the batch already has. */
@@ -231,15 +250,37 @@ const addLinkageQuery = (
   }
   const relationship = Collection.relationshipsOf(nodes.collections, type).get(edge);
   if (relationship === undefined) return;
-  MutableHashMap.set(queries, key, {
-    type,
-    edge,
-    collection: relationship.collection,
-    field: relationship.foreignField,
-    order: relationship.order ?? [],
-    where: Option.fromUndefinedOr(relationship.where),
-    parents: new Set(parents),
-  });
+  const through = relationship.through;
+  const merged = new Set(parents);
+  MutableHashMap.set(
+    queries,
+    key,
+    through === undefined
+      ? {
+          type,
+          edge,
+          collection: relationship.collection,
+          field: relationship.foreignField,
+          order: relationship.order ?? [],
+          where: Option.fromUndefinedOr(relationship.where),
+          parents: merged,
+          hop: Option.none(),
+        }
+      : {
+          type,
+          edge,
+          collection: through.collection,
+          field: through.parentField,
+          order: [],
+          where: Option.fromUndefinedOr(through.where),
+          parents: merged,
+          hop: Option.some({
+            target: relationship.collection,
+            key: relationship.foreignField,
+            targetField: through.targetField,
+          }),
+        }
+  );
 };
 
 /** The included-linkage batch a read needs: one subset per (included type, `many` edge), parents merged. */
@@ -269,10 +310,91 @@ const meets = (query: LinkageQuery, row: Related.SourcedRow): boolean =>
     onSome: (where) => Option.getOrElse(Predicate.evaluate(where, row.value), () => false),
   });
 
+/** A query's fetched rows, grouped by the parent they belong to, in fetch order. */
+const byParent = (
+  query: LinkageQuery,
+  fetched: ReadonlyArray<Related.SourcedRow>
+): Readonly<Record<string, ReadonlyArray<Related.SourcedRow>>> =>
+  Arr.groupBy(
+    fetched.filter(
+      (row) =>
+        row.collection === query.collection &&
+        meets(query, row) &&
+        query.parents.has(String(Predicate.fieldValue(row.value, query.field)))
+    ),
+    (row) => String(Predicate.fieldValue(row.value, query.field))
+  );
+
+/** The keys a through query's join rows name in its target collection. */
+const hopKeys = (
+  query: LinkageQuery,
+  fetched: ReadonlyArray<Related.SourcedRow>
+): ReadonlyArray<Predicate.Literal> =>
+  Option.match(query.hop, {
+    onNone: () => [],
+    onSome: (hop) =>
+      Arr.dedupe(
+        R.values(byParent(query, fetched)).flatMap((rows) =>
+          rows.flatMap((row) => {
+            const key = Predicate.fieldValue(row.value, hop.targetField);
+            return P.isString(key) || P.isNumber(key) ? [key] : [];
+          })
+        )
+      ),
+  });
+
+/** The second batch: each through query's targets, by the keys its join rows name. */
+const hopSubsets = (
+  queries: ReadonlyArray<LinkageQuery>,
+  fetched: ReadonlyArray<Related.SourcedRow>
+): ReadonlyArray<Subset.Subset> =>
+  queries.flatMap((query) =>
+    Option.match(query.hop, {
+      onNone: () => [],
+      onSome: (hop) => {
+        const keys = hopKeys(query, fetched);
+        return Arr.isReadonlyArrayEmpty(keys)
+          ? []
+          : [Subset.make({ collection: hop.target, where: Predicate.isIn(hop.key, keys) })];
+      },
+    })
+  );
+
+/**
+ * A query's linkage, per parent: the fetched rows keyed to it, or, over a
+ * through edge, the targets its join rows name, in join-row order, each once.
+ */
+const linkageOf = (
+  query: LinkageQuery,
+  fetched: ReadonlyArray<Related.SourcedRow>,
+  targets: ReadonlyArray<Related.SourcedRow>
+): Readonly<Record<string, ReadonlyArray<unknown>>> => {
+  const grouped = byParent(query, fetched);
+  return Option.match(query.hop, {
+    onNone: () => R.map(grouped, (rows) => rows.map((row) => row.value)),
+    onSome: (hop) => {
+      const byKey = Arr.groupBy(
+        targets.filter((target) => target.collection === hop.target),
+        (target) => String(Predicate.fieldValue(target.value, hop.key))
+      );
+      return R.map(grouped, (joins) =>
+        Arr.dedupeWith(
+          joins.flatMap((join) => {
+            const target = byKey[String(Predicate.fieldValue(join.value, hop.targetField))]?.[0];
+            return target === undefined ? [] : [target.value];
+          }),
+          (a, b) => a === b
+        )
+      );
+    },
+  });
+};
+
 /** The fetched rows of the batch, assigned to their parents: every parent gets every edge, empty or not. */
 const assignLinkage = (
   queries: ReadonlyArray<LinkageQuery>,
-  fetched: ReadonlyArray<Related.SourcedRow>
+  fetched: ReadonlyArray<Related.SourcedRow>,
+  targets: ReadonlyArray<Related.SourcedRow>
 ): DocumentWriter.Linkage => {
   const linkage = new Map<string, Map<string, Record<string, Array<unknown>>>>();
   const bucket = (type: string, parent: string, edge: string): Array<unknown> => {
@@ -283,12 +405,10 @@ const assignLinkage = (
     return (edges[edge] ??= []);
   };
   queries.forEach((query) => {
-    query.parents.forEach((parent) => bucket(query.type, parent, query.edge));
-    fetched.forEach((row) => {
-      if (row.collection !== query.collection || !meets(query, row)) return;
-      const parent = String(Predicate.fieldValue(row.value, query.field));
-      if (query.parents.has(parent)) bucket(query.type, parent, query.edge).push(row.value);
-    });
+    const linked = linkageOf(query, fetched, targets);
+    query.parents.forEach((parent) =>
+      bucket(query.type, parent, query.edge).push(...(linked[parent] ?? []))
+    );
   });
   return linkage;
 };
@@ -330,5 +450,7 @@ export const resolve: <E>(
           })
         )
       );
-  return { rows, linkage: assignLinkage(queries, fetched) };
+  const second = hopSubsets(queries, fetched);
+  const targets = Arr.isReadonlyArrayEmpty(second) ? [] : yield* fetchRows(second);
+  return { rows, linkage: assignLinkage(queries, fetched, targets) };
 });
