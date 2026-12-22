@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
+import * as Str from "effect/String";
 import { Attachment } from "@thomasfosterau/legation";
 
 /** What the caller asks to do with an attachment, for {@link Options.authorize}. */
@@ -82,6 +83,13 @@ const unavailable = (method: string, id: string) => (cause: unknown) =>
     text("storage unavailable", 503)
   );
 
+/** `path` without its trailing slashes (a loop, not a regex: a backtracking `/\/+$/` is quadratic). */
+const withoutTrailingSlashes = (path: string): string =>
+  Option.match(
+    Arr.findLastIndex(Str.split(path, ""), (char) => char !== "/"),
+    { onNone: () => "", onSome: (last) => path.slice(0, last + 1) }
+  );
+
 /**
  * Build the attachment route over an R2 bucket client (`yield* Cloudflare.R2.ReadWriteBucket` at
  * the Worker's init). The runtime context is captured here, so {@link Route.route} needs only the
@@ -92,7 +100,7 @@ export const make = <R = never>(
   options: Options<R>
 ): Effect.Effect<Route<R>, never, RuntimeContext> =>
   Effect.map(Effect.service(RuntimeContext), (runtime) => {
-    const base = (options.basePath ?? "/attachments").replace(/\/+$/, "");
+    const base = withoutTrailingSlashes(options.basePath ?? "/attachments");
     const prefix = options.keyPrefix ?? "attachments/";
     const typeNamed = (name: string) => Arr.findFirst(options.types, (type) => type.name === name);
 

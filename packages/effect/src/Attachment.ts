@@ -290,6 +290,13 @@ export interface HttpRemoteOptions {
 const isTransientStatus = (status: number): boolean =>
   status === 408 || status === 429 || status >= 500;
 
+/** `path` without its trailing slashes (a loop, not a regex: a backtracking `/\/+$/` is quadratic). */
+const withoutTrailingSlashes = (path: string): string =>
+  Option.match(
+    Arr.findLastIndex(Str.split(path, ""), (char) => char !== "/"),
+    { onNone: () => "", onSome: (last) => path.slice(0, last + 1) }
+  );
+
 /**
  * A {@link RemoteBlobStore} over HTTP, for a Worker's attachment route (the Cloudflare adapter's
  * `Attachments.route`) or any server speaking the same three requests: `PUT {url}/{id}` with the
@@ -302,7 +309,7 @@ export const httpRemote = (
   options: HttpRemoteOptions
 ): Effect.Effect<RemoteBlobStore, never, HttpClient.HttpClient> =>
   Effect.map(Effect.service(HttpClient.HttpClient), (client) => {
-    const base = options.url.replace(/\/+$/, "");
+    const base = withoutTrailingSlashes(options.url);
     const urlOf = (id: Id) => `${base}/${encodeURIComponent(id)}`;
     const send = (
       method: string,
