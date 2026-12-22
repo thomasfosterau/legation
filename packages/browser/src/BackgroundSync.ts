@@ -56,6 +56,16 @@
  * **failed terminally** (the engine's retry policy exhausted). Online, the
  * sync loop drains the journal as it always has.
  *
+ * ## Attachments
+ *
+ * With offline attachments (ADR-0039) the journal may hold mutations behind a
+ * file that has not uploaded. Pass the host the queue
+ * (`ServiceWorkerHost.start({ attachments })`) and a flush also runs
+ * `Attachment.round`, then pushes what the uploads let through. Unlike a
+ * mutation, an upload registers the tag even online ({@link registerOnPut}): a
+ * file may take longer than the page has left, and a file is one request
+ * whoever sends it, so there is no batching to defeat.
+ *
  * ## Only the library's tag
  *
  * A service worker delivers every Background Sync registration on the origin
@@ -102,13 +112,15 @@
  */
 
 import { Defined } from "@thomasfosterau/legation/internal";
-import type {
-  Identity,
-  StoreError,
-  SyncRejectedError,
-  TransportError,
+import {
+  Attachment,
+  type Identity,
+  type StoreError,
+  type SyncRejectedError,
+  type TransportError,
 } from "@thomasfosterau/legation";
 import type { ClientEngine } from "@thomasfosterau/legation/internal";
+import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -322,6 +334,21 @@ export const registerOnJournal: (
   );
 });
 
+/**
+ * `queue`, registering the tag after each `put` stores a file and queues its
+ * upload, so the service worker finishes the upload if the page closes first.
+ * Use it wherever the app calls `put`: a page (the default registration), or
+ * the worker (pass its own `registration`). Best-effort, as {@link register}
+ * is; without Background Sync the upload waits for the next open page.
+ */
+export const registerOnPut = (
+  queue: Attachment.Queue,
+  options?: RegisterOptions
+): Attachment.Queue => ({
+  ...queue,
+  put: (type, blob) => Effect.tap(queue.put(type, blob), register(options)),
+});
+
 // ─── The flush ───────────────────────────────────────────────────────────────
 
 /**
@@ -361,11 +388,73 @@ export type IdentitySource =
   | Effect.Effect<Identity.Fingerprint | undefined>
   | typeof identityUnchecked;
 
+/**
+ * The attachment work a flush does beside the journal: the queue whose `gate`
+ * the engine was built with (`Client.make({ attachments })`, or
+ * `ClientEngine`'s `pushGate`), and the engine's own store. Build the queue
+ * over the durable `KeyValueStore` the page's queue uses, if the page has one.
+ */
+export interface AttachmentWork {
+  readonly queue: Attachment.Queue;
+  readonly store: Attachment.RoundDeps["store"];
+}
+
+/**
+ * A flush pushed what it could, but uploads are still queued (the server was
+ * unreachable or failing). It fails the `sync` event, so the browser
+ * reschedules it.
+ */
+export class UploadsUnfinished extends Schema.TaggedError<
+  UploadsUnfinished,
+  { readonly brand: unique symbol }
+>()("UploadsUnfinished", {
+  remaining: Schema.Finite,
+  message: Schema.String,
+}) {}
+
+/** Why a flush failed; each leaves the journal and the attachment queue intact for the next one. */
+export type FlushError =
+  | TransportError
+  | SyncRejectedError
+  | StoreError
+  | Attachment.AttachmentError
+  | UploadsUnfinished;
+
 /** Options for {@link flush}. */
 export interface FlushOptions {
   /** See {@link ListenOptions.identity}. */
   readonly identity: IdentitySource;
+  /** Upload queued attachments too, and push the mutations they held. */
+  readonly attachments?: AttachmentWork;
 }
+
+/**
+ * One round of attachment work, then the push it unblocked. The caller has
+ * already pushed what no upload holds, so a slow file delays only the
+ * mutations that wait for it.
+ */
+const flushAttachments = Effect.fnUntraced(function* (
+  engine: ClientEngine.ClientEngine,
+  { queue, store }: AttachmentWork
+) {
+  // The round's own push cannot fail; pushing here instead lets a failure reject the event.
+  yield* Attachment.round(queue, {
+    store,
+    dropIfPending: engine.dropIfPending,
+    push: Effect.void,
+  });
+  yield* engine.push;
+  const remaining = Arr.length(
+    Arr.filter(yield* queue.records, (record) => record.state === "queuedUpload")
+  );
+  yield* Effect.when(
+    new UploadsUnfinished({
+      remaining,
+      message: `${remaining} attachment upload(s) still queued; the browser will reschedule the sync`,
+    }),
+    Effect.succeed(remaining > 0)
+  );
+});
 
 /**
  * Flush `engine`'s journal through the ordinary push path, behind the
@@ -376,32 +465,40 @@ export interface FlushOptions {
  * failure, with the journal intact. A pull between chunks that fails is a
  * transport failure of the same kind, so the flush never reports `Flushed`
  * over a journal it stopped short of.
+ *
+ * With {@link FlushOptions.attachments} it then uploads the queued files and
+ * pushes the mutations they held, failing with {@link UploadsUnfinished} while
+ * any upload is still queued.
  */
 export const flush: (
   engine: ClientEngine.ClientEngine,
   options: FlushOptions
-) => Effect.Effect<FlushOutcome, TransportError | SyncRejectedError | StoreError> = Effect.fn(
-  "legation-browser/BackgroundSync.flush"
-)(function* (engine, options) {
-  if (options.identity !== identityUnchecked) {
-    const current = yield* options.identity;
-    const stamped = yield* engine.identity;
-    // Exact match only. `undefined` (the app cannot say who is signed in),
-    // an unstamped store, and even the benign anonymous → signed-in upgrade
-    // are all left to a page boot: a context with no UI does not adopt an
-    // identity on the user's behalf.
-    if (current === undefined || stamped !== current) {
-      yield* Effect.logDebug(
-        "Background Sync flush skipped: the replica is not stamped for the current identity"
-      );
-      return "IdentityChanged" as const;
+) => Effect.Effect<FlushOutcome, FlushError> = Effect.fn("legation-browser/BackgroundSync.flush")(
+  function* (engine, options) {
+    if (options.identity !== identityUnchecked) {
+      const current = yield* options.identity;
+      const stamped = yield* engine.identity;
+      // Exact match only. `undefined` (the app cannot say who is signed in),
+      // an unstamped store, and even the benign anonymous → signed-in upgrade
+      // are all left to a page boot: a context with no UI does not adopt an
+      // identity on the user's behalf.
+      if (current === undefined || stamped !== current) {
+        yield* Effect.logDebug(
+          "Background Sync flush skipped: the replica is not stamped for the current identity"
+        );
+        return "IdentityChanged" as const;
+      }
     }
+    const { attachments } = options;
+    return yield* engine.push.pipe(
+      Effect.andThen(
+        attachments === undefined ? Effect.void : flushAttachments(engine, attachments)
+      ),
+      Effect.as("Flushed" as const),
+      Effect.catchTag("VersionNotSupportedError", () => Effect.succeed("UpdateNeeded" as const))
+    );
   }
-  return yield* engine.push.pipe(
-    Effect.as("Flushed" as const),
-    Effect.catchTag("VersionNotSupportedError", () => Effect.succeed("UpdateNeeded" as const))
-  );
-});
+);
 
 // ─── The listener ────────────────────────────────────────────────────────────
 
@@ -467,13 +564,23 @@ export interface Listener {
    * Attach `engine` for the scope's lifetime: `sync` events for the tag —
    * including any that arrived before this call — flush its journal, run
    * under the caller's services (logger, tracer). Closing the scope detaches
-   * it; a later event then waits for the next host.
+   * it; a later event then waits for the next host. With `attachments`, the
+   * events also finish queued uploads.
    */
-  readonly serve: (engine: ClientEngine.ClientEngine) => Effect.Effect<void, never, Scope.Scope>;
+  readonly serve: (
+    engine: ClientEngine.ClientEngine,
+    options?: ServeOptions
+  ) => Effect.Effect<void, never, Scope.Scope>;
+}
+
+/** Options for {@link Listener.serve}. */
+export interface ServeOptions {
+  /** See {@link FlushOptions.attachments}. */
+  readonly attachments?: AttachmentWork;
 }
 
 interface Attached {
-  readonly flush: Effect.Effect<FlushOutcome, TransportError | SyncRejectedError | StoreError>;
+  readonly flush: Effect.Effect<FlushOutcome, FlushError>;
   /** The host's services, so a flush logs and traces as the host does. */
   readonly services: Context.Context<never>;
 }
@@ -525,7 +632,7 @@ export const listen = (options: ListenOptions): Listener => {
         Effect.flatMap(({ flush: run, services }) =>
           run.pipe(
             Effect.tapError((error) =>
-              P.isTagged(error, "TransportError")
+              P.isTagged(error, "TransportError") || P.isTagged(error, "UploadsUnfinished")
                 ? Effect.logDebug(
                     event.lastChance === true
                       ? "Background Sync flush failed on its last chance; the journal flushes on the next connectivity signal"
@@ -550,22 +657,26 @@ export const listen = (options: ListenOptions): Listener => {
   scope.addEventListener?.("sync", listener);
 
   const registration = Effect.sync(() => scope.registration);
-  const serve: Listener["serve"] = Effect.fn("legation-browser/BackgroundSync.serve")(
-    function* (engine) {
-      const entry: Attached = {
-        flush: flush(engine, { identity: options.identity }),
-        services: yield* Effect.context(),
-      };
-      yield* attached.attach(entry);
-      if (options.registerOnJournal !== false) {
-        yield* registerOnJournal(engine, {
-          tag,
-          registration,
-          ...Defined.fields({ offline: options.offline }),
-        });
-      }
+  const serve: Listener["serve"] = Effect.fn("legation-browser/BackgroundSync.serve")(function* (
+    engine,
+    serveOptions = {}
+  ) {
+    const entry: Attached = {
+      flush: flush(engine, {
+        identity: options.identity,
+        ...Defined.fields({ attachments: serveOptions.attachments }),
+      }),
+      services: yield* Effect.context(),
+    };
+    yield* attached.attach(entry);
+    if (options.registerOnJournal !== false) {
+      yield* registerOnJournal(engine, {
+        tag,
+        registration,
+        ...Defined.fields({ offline: options.offline }),
+      });
     }
-  );
+  });
 
   return { tag, serve };
 };

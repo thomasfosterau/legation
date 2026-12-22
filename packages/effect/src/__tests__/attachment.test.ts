@@ -11,6 +11,10 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { KeyValueStore } from "effect/persistence";
 import * as Attachment from "../Attachment.js";
 import * as ClientEngine from "../ClientEngine.js";
@@ -50,6 +54,15 @@ const mutation = (mutationId: number, args: Mutation["args"]): Mutation => ({
 
 const stateOf = (queue: Attachment.Queue, id: Attachment.Id) =>
   queue.record(id).pipe(Effect.map(Option.map((r) => r.state)));
+
+/** An `httpRemote` whose every request fails with `reason`. */
+const failing = (reason: HttpClientError.HttpClientErrorReason) =>
+  Attachment.httpRemote({ url: "https://files.test" }).pipe(
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.fail(new HttpClientError.HttpClientError({ reason })))
+    )
+  );
 
 layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
   it.effect("put refuses a file over the size limit or of another media type", () =>
@@ -108,6 +121,90 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
       expect(yield* stateOf(queue, id)).toEqual(Option.some("failed"));
       expect(yield* Ref.get(attempts)).toBe(2);
       expect(yield* queue.failedIn([mutation(1, { x: 1 }), mutation(2, [id])])).toEqual([2]);
+    })
+  );
+
+  it.effect("an unreachable server never uses up an upload's attempts", () =>
+    Effect.gen(function* () {
+      const memory = yield* Attachment.memoryRemote;
+      const online = yield* Ref.make(false);
+      const { queue } = yield* queueWith({
+        maxAttempts: 1,
+        remote: {
+          ...memory,
+          upload: (id, blob) =>
+            Ref.get(online).pipe(
+              Effect.flatMap((up) =>
+                up
+                  ? memory.upload(id, blob)
+                  : Effect.fail(
+                      new Attachment.RemoteBlobError({
+                        transient: true,
+                        unreachable: true,
+                        message: "offline",
+                      })
+                    )
+              )
+            ),
+        },
+      });
+      const id = yield* queue.put(Image, png(4));
+      yield* Effect.repeat(queue.sync, { times: 9 });
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("queuedUpload"));
+      yield* Ref.set(online, true);
+      yield* queue.sync;
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("synced"));
+    })
+  );
+
+  it.effect(
+    "httpRemote calls a request no server answered unreachable, and an answered one not",
+    () =>
+      Effect.gen(function* () {
+        const id = yield* Schema.decodeEffect(Attachment.Id)(`att:images:${crypto.randomUUID()}`);
+        const request = HttpClientRequest.put("https://files.test");
+        const answered = (status: number) =>
+          new HttpClientError.StatusCodeError({
+            request,
+            response: HttpClientResponse.fromWeb(request, new Response(null, { status })),
+          });
+        const outcome = (reason: HttpClientError.HttpClientErrorReason) =>
+          failing(reason).pipe(
+            Effect.flatMap((remote) => Effect.flip(remote.upload(id, png(1)))),
+            Effect.map((error) => [error.transient, error.unreachable === true])
+          );
+        expect(yield* outcome(new HttpClientError.TransportError({ request }))).toEqual([
+          true,
+          true,
+        ]);
+        expect(yield* outcome(answered(503))).toEqual([true, false]);
+        expect(yield* outcome(answered(403))).toEqual([false, false]);
+      })
+  );
+
+  it.effect("a queue sees what another context's queue over the same store wrote", () =>
+    Effect.gen(function* () {
+      const remote = yield* Attachment.memoryRemote;
+      const prefix = fresh();
+      const worker = yield* Attachment.makeQueue({ types: [Image], remote, prefix });
+      const tab = yield* Attachment.makeQueue({ types: [Image], remote, prefix });
+      const id = yield* tab.put(Image, png(4));
+      const pending = [mutation(1, { cover: id })];
+      // The worker holds the mutation though it has not loaded the tab's record.
+      expect(yield* worker.gate(pending)).toEqual([]);
+      // Nor does it take the tab's unsent file for one to download.
+      yield* worker.reconcile(HashSet.make(id));
+      expect(yield* stateOf(worker, id)).toEqual(Option.some("queuedUpload"));
+      yield* worker.sync;
+      expect(yield* worker.gate(pending)).toEqual(pending);
+      // The tab's read keeps the state the worker moved it to.
+      yield* tab.get(id);
+      expect(yield* stateOf(tab, id)).toEqual(Option.some("synced"));
+      // A delete in the tab reaches the worker's next round.
+      yield* tab.remove(id);
+      yield* worker.reload;
+      yield* worker.sync;
+      expect(HashMap.size(yield* Ref.get(remote.objects))).toBe(0);
     })
   );
 

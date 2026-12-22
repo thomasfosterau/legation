@@ -24,6 +24,7 @@ import * as Str from "effect/String";
 import * as Headers from "effect/http/Headers";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { KeyValueStore } from "effect/persistence";
 import type { ClientStore, CompactionResult } from "./ClientStore.js";
@@ -159,13 +160,16 @@ export class AttachmentError extends Schema.TaggedError<
 
 /**
  * A remote store's failure. `transient` failures are retried on the next sync, up to the
- * queue's `maxAttempts`; others are final.
+ * queue's `maxAttempts`; others are final. An `unreachable` failure is a transient one no server
+ * answered (the device is offline, say): it is retried without counting, so time spent offline
+ * never fails an upload.
  */
 export class RemoteBlobError extends Schema.TaggedError<
   RemoteBlobError,
   { readonly brand: unique symbol }
 >()("RemoteBlobError", {
   transient: Schema.Boolean,
+  unreachable: Schema.optional(Schema.Boolean),
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
@@ -219,10 +223,15 @@ export interface Queue {
   readonly put: (type: AttachmentType, blob: Blob) => Effect.Effect<Id, AttachmentError>;
   /** The file's bytes, when held here. A referenced file not held yet is queued by `reconcile`. */
   readonly get: (id: Id) => Effect.Effect<Option.Option<Blob>, AttachmentError>;
-  /** What the queue records about an attachment. */
+  /** What the queue records about an attachment, as this queue last read or wrote it. */
   readonly record: (id: Id) => Effect.Effect<Option.Option<AttachmentRecord>>;
   /** Every record, for devtools and tests. */
   readonly records: Effect.Effect<ReadonlyArray<AttachmentRecord>>;
+  /**
+   * Read every record again from the local store, picking up what another context's queue over the
+   * same store (a tab beside a service worker) has written. {@link round} starts with it.
+   */
+  readonly reload: Effect.Effect<void, AttachmentError>;
   /** Delete an attachment: drop the local bytes now and the remote copy on the next sync. */
   readonly remove: (id: Id) => Effect.Effect<void, AttachmentError>;
   /**
@@ -235,7 +244,11 @@ export interface Queue {
    * referenced files not held here, and archive held files nothing references.
    */
   readonly reconcile: (referenced: HashSet.HashSet<string>) => Effect.Effect<void, AttachmentError>;
-  /** The pushable prefix of `pending`: up to the first mutation naming an unfinished upload. */
+  /**
+   * The pushable prefix of `pending`: up to the first mutation naming an unfinished upload. An id
+   * this queue has no record of is looked up in the local store, where another context's queue may
+   * have put it.
+   */
   readonly gate: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<Mutation>>;
   /** The ids of `pending`'s mutations that name an upload that failed for good. */
   readonly failedIn: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<number>>;
@@ -251,7 +264,10 @@ export interface QueueOptions {
   readonly remote: RemoteBlobStore;
   /** Bytes of archived (unreferenced) files kept before the oldest are evicted. Default 50 MB. */
   readonly archivedCacheLimit?: number;
-  /** Attempts before a transiently failing upload or download is given up. Default 5. */
+  /**
+   * Attempts a server may fail before a transiently failing upload or download is given up. An
+   * `unreachable` failure is not counted. Default 5.
+   */
   readonly maxAttempts?: number;
   /** Key prefix in the local store. Default `"legation-attachments/"`. */
   readonly prefix?: string;
@@ -290,6 +306,15 @@ export interface HttpRemoteOptions {
 const isTransientStatus = (status: number): boolean =>
   status === 408 || status === 429 || status >= 500;
 
+/**
+ * A request that failed before a usable response. A client that fails non-2xx statuses itself still
+ * carries the response, so its status decides; with none, no server answered.
+ */
+const requestFailure = (message: string, cause: HttpClientError.HttpClientError): RemoteBlobError =>
+  cause.response === undefined
+    ? new RemoteBlobError({ transient: true, unreachable: true, message, cause })
+    : new RemoteBlobError({ transient: isTransientStatus(cause.response.status), message, cause });
+
 /** `path` without its trailing slashes (a loop, not a regex: a backtracking `/\/+$/` is quadratic). */
 const withoutTrailingSlashes = (path: string): string =>
   Option.match(
@@ -301,8 +326,8 @@ const withoutTrailingSlashes = (path: string): string =>
  * A {@link RemoteBlobStore} over HTTP, for a Worker's attachment route (the Cloudflare adapter's
  * `Attachments.route`) or any server speaking the same three requests: `PUT {url}/{id}` with the
  * bytes and their `content-type`, `GET {url}/{id}` and `DELETE {url}/{id}`. A network failure, a 408,
- * a 429 or a 5xx is transient, so the queue retries it; any other status is final, except a 404 on
- * `DELETE`, which is a success (the object is already gone). Credentials are the `HttpClient`'s: add
+ * a 429 or a 5xx is transient, so the queue retries it (a network failure without counting it as an
+ * attempt); any other status is final, except a 404 on `DELETE`, which is a success (the object is already gone). Credentials are the `HttpClient`'s: add
  * them with `HttpClient.mapRequest` before providing it.
  */
 export const httpRemote = (
@@ -318,10 +343,7 @@ export const httpRemote = (
       ok: (status: number) => boolean = (status) => status >= 200 && status < 300
     ): Effect.Effect<HttpClientResponse.HttpClientResponse, RemoteBlobError> =>
       client.execute(request).pipe(
-        Effect.mapError(
-          (cause) =>
-            new RemoteBlobError({ transient: true, message: `${method} ${id} failed`, cause })
-        ),
+        Effect.mapError((cause) => requestFailure(`${method} ${id} failed`, cause)),
         Effect.filterOrFail(
           (response) => ok(response.status),
           (response) =>
@@ -395,15 +417,23 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const types = HashSet.fromIterable(Arr.map(options.types, (t) => t.name));
   const lock = yield* Semaphore.make(1);
 
-  // Load every record once; the in-memory map is the authority from here on.
-  const keys = yield* kv.keys.pipe(Effect.mapError(storage("Failed to list attachments")));
-  const loaded = yield* Effect.forEach(
-    Arr.map(Arr.filter(keys, Str.startsWith("record/")), (k) => k.slice("record/".length)),
-    (id) => recordStore.get(id).pipe(Effect.mapError(storage(`Corrupt attachment record ${id}`))),
-    { concurrency: 1 }
-  );
-  const records = yield* SyncRef.make(
-    HashMap.fromIterable(Arr.map(Arr.getSomes(loaded), (r) => [r.id, r] as const))
+  const readRecord = (id: string) =>
+    recordStore.get(id).pipe(Effect.mapError(storage(`Corrupt attachment record ${id}`)));
+  const load = Effect.fnUntraced(function* () {
+    const keys = yield* kv.keys.pipe(Effect.mapError(storage("Failed to list attachments")));
+    const loaded = yield* Effect.forEach(
+      Arr.map(Arr.filter(keys, Str.startsWith("record/")), (k) => k.slice("record/".length)),
+      readRecord,
+      { concurrency: 1 }
+    );
+    return HashMap.fromIterable(Arr.map(Arr.getSomes(loaded), (r) => [r.id, r] as const));
+  });
+  // Every write reaches the store before this map, so the store is the authority and the map its
+  // copy: another context's queue over the same store may have moved on (see `reload`).
+  const records = yield* SyncRef.make(yield* load());
+  const reload: Queue["reload"] = load().pipe(
+    Effect.flatMap((loaded) => SyncRef.set(records, loaded)),
+    Semaphore.withPermit(lock)
   );
 
   const save = (record: AttachmentRecord) =>
@@ -441,6 +471,19 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       discard: true,
     }).pipe(Effect.mapError(storage(`Failed to evict attachment ${id}`)));
   const recordOf = (id: string) => SyncRef.get(records).pipe(Effect.map(HashMap.get(id)));
+  // The record as stored now, so a change based on it does not undo another context's.
+  const latest = (id: string) =>
+    readRecord(id).pipe(
+      Effect.tap((found) =>
+        SyncRef.update(
+          records,
+          Option.match(found, {
+            onNone: () => HashMap.remove<string>(id),
+            onSome: (record) => HashMap.set(id, record),
+          })
+        )
+      )
+    );
   const withState = (state: State) =>
     SyncRef.get(records).pipe(
       Effect.map((m) => Arr.filter(HashMap.toValues(m), (r) => r.state === state))
@@ -482,7 +525,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
 
   const get: Queue["get"] = (id) =>
     Effect.gen(function* () {
-      const record = yield* recordOf(id);
+      const record = yield* latest(id);
       if (Option.isNone(record) || record.value.state === "queuedDelete") return Option.none();
       const blob = yield* readBlob(id);
       if (Option.isSome(blob)) {
@@ -493,7 +536,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
 
   const remove: Queue["remove"] = (id) =>
     Effect.gen(function* () {
-      const record = yield* recordOf(id);
+      const record = yield* latest(id);
       if (Option.isNone(record)) return;
       // An upload that never left needs no remote delete.
       yield* isBlocking(record.value.state)
@@ -503,10 +546,12 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
           );
     }).pipe(Semaphore.withPermit(lock));
 
-  // A remote failure: counted, and final once permanent or out of attempts.
+  // A remote failure: counted if a server answered, and final once permanent or out of attempts.
+  const attemptsAfter = (record: AttachmentRecord, error: RemoteBlobError) =>
+    error.unreachable === true ? record.attempts : record.attempts + 1;
   const failure = (record: AttachmentRecord, error: RemoteBlobError, finalState: State) =>
     Effect.gen(function* () {
-      const attempts = record.attempts + 1;
+      const attempts = attemptsAfter(record, error);
       const final = !error.transient || attempts >= maxAttempts;
       yield* save({ ...record, attempts, state: final ? finalState : record.state });
     });
@@ -564,7 +609,10 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
           ),
         // A download stays queued while referenced; past its attempts it waits for a restart.
         onFailure: (error) =>
-          save({ ...record, attempts: error.transient ? record.attempts + 1 : maxAttempts }),
+          save({
+            ...record,
+            attempts: error.transient ? attemptsAfter(record, error) : maxAttempts,
+          }),
       })
     );
   const runDownloads = withState("queuedDownload").pipe(
@@ -599,13 +647,21 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       const now = yield* Clock.currentTimeMillis;
       const current = yield* SyncRef.get(records);
       const wanted = (id: Id) =>
-        Option.match(HashMap.get(current, id), {
-          onNone: () =>
-            save({ id, type: typeOf(id), state: "queuedDownload", attempts: 0, touchedAt: now }),
-          onSome: (record) =>
-            record.state === "archived"
-              ? save({ ...record, state: "synced", touchedAt: now })
-              : Effect.void,
+        Effect.gen(function* () {
+          // Unknown here may still be stored: another context's upload must not become a download.
+          const known = HashMap.get(current, id);
+          const record = Option.isSome(known) ? known : yield* latest(id);
+          if (Option.isNone(record)) {
+            yield* save({
+              id,
+              type: typeOf(id),
+              state: "queuedDownload",
+              attempts: 0,
+              touchedAt: now,
+            });
+          } else if (record.value.state === "archived") {
+            yield* save({ ...record.value, state: "synced", touchedAt: now });
+          }
         });
       // A held file nobody references is archived; a download nobody wants is dropped.
       const unwanted = (record: AttachmentRecord) =>
@@ -623,17 +679,29 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       yield* Effect.forEach(HashMap.toValues(current), unwanted, { concurrency: 1, discard: true });
     }).pipe(Semaphore.withPermit(lock));
 
-  const gate: Queue["gate"] = (pending) =>
-    SyncRef.get(records).pipe(
-      Effect.map((m) => {
-        const held = Arr.findFirstIndex(pending, (mutation) =>
-          Arr.some(idsIn(mutation.args), (id) =>
-            Option.exists(HashMap.get(m, id), (r) => isBlocking(r.state))
-          )
-        );
-        return Option.match(held, { onNone: () => pending, onSome: (i) => pending.slice(0, i) });
-      })
+  // Whether an unfinished upload stands behind `id`. One the store cannot answer for is held.
+  const blocksPush = (id: Id) =>
+    recordOf(id).pipe(
+      Effect.filterOrElse(Option.isSome, () => readRecord(id)),
+      Effect.map(Option.exists((record) => isBlocking(record.state))),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "legation: holding a mutation whose attachment is unreadable",
+          error
+        ).pipe(Effect.as(true))
+      )
     );
+  const gate: Queue["gate"] = (pending) =>
+    Effect.gen(function* () {
+      const ids = HashSet.fromIterable(Arr.flatMap(pending, (mutation) => idsIn(mutation.args)));
+      const blocking = HashSet.fromIterable(
+        yield* Effect.filter(ids, blocksPush, { concurrency: 1 })
+      );
+      return Arr.takeWhile(
+        pending,
+        (mutation) => !Arr.some(idsIn(mutation.args), (id) => HashSet.has(blocking, id))
+      );
+    });
 
   const failedIn: Queue["failedIn"] = (pending) =>
     SyncRef.get(records).pipe(
@@ -661,6 +729,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     get,
     record: recordOf,
     records: SyncRef.get(records).pipe(Effect.map(HashMap.toValues)),
+    reload,
     remove,
     sync,
     reconcile,
@@ -700,7 +769,7 @@ const referencedIds = (store: RoundDeps["store"]) =>
   });
 
 /**
- * One round of attachment work against an engine: reconcile the queue with the ids the replica
+ * One round of attachment work against an engine: reload the queue's records, reconcile the queue with the ids the replica
  * and journal reference, run the queued transfers, drop the pending mutations whose upload failed
  * for good (the journal's own compaction, so ids stay contiguous), and push when an upload let
  * held mutations through. `Client.make` runs it on its `attachments.interval`.
@@ -710,6 +779,7 @@ export const round = (
   deps: RoundDeps
 ): Effect.Effect<void, AttachmentError | StoreError> =>
   Effect.gen(function* () {
+    yield* queue.reload;
     yield* queue.reconcile(yield* referencedIds(deps.store));
     const { uploaded } = yield* queue.sync;
     const failed = yield* queue.failedIn(yield* deps.store.pendingMutations);
