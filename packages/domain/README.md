@@ -8,7 +8,9 @@ the client and again, authoritatively, on the server.
 
 - **`Collections`** — a collection per ontology type, holding its extent: each
   instance has a row in its own type's collection and in each ancestor's. Sensitive
-  fields never reach a row.
+  fields never reach a row. A row carries every locale of its translatable fields,
+  and `collections.resolve(row, ["fr-CA", "en"])` serves it in the preferred one
+  from the replica, so switching language offline fetches nothing.
 - **`Reads`** — a declared `Read` as a legation subset, and as a named query the
   server resolves. Its `Query` filter becomes a `Predicate`, `exists` over a to-one
   relationship or inverse included; a filter with no exact predicate fails with
@@ -68,7 +70,9 @@ const backend = SqlBackend.make({
   written. `sqlHandlers` closes that on the SQL backend (below).
 - On the client, a named query answered from the replica treats `exists` as true;
   subscribe to the read and query its collection instead.
-- Rows hold each field in its base locale, and no open statements.
+- Rows hold each declared field in its base locale, which is what filters test; the
+  other locales are in the row's `localisation`, served with `collections.resolve`.
+  Rows hold no open statements.
 
 Peers: `@thomasfosterau/effect-domain ^0.1.0`, `@thomasfosterau/effect-ext ^0.6.0` and
 `effect ^4.2.0`. ESM only.

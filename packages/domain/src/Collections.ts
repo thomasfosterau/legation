@@ -9,7 +9,10 @@
  * so a predicate tests it as SQL tests a nullable column. A sensitive field
  * never reaches a row (`FIELD-003`). An instance is stored once per type in
  * its instance type's ancestry: its own type's row carries every exposed
- * field, each supertype's only that supertype's.
+ * field, each supertype's only that supertype's. A type with translatable
+ * fields adds a `localisation` field: the instance's every locale (ADR-0012
+ * in effect-domain), each facet with the translatable fields that row holds,
+ * so a client serves any locale from its replica with {@link Collections.resolve}.
  */
 
 import * as Arr from "effect/Array";
@@ -20,8 +23,10 @@ import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import { FilterPolicy, Node } from "@thomasfosterau/legation";
+import { LanguageRange } from "@thomasfosterau/effect-ext/Langtag";
 import {
   FieldRole,
+  Locale,
   OpenStatement,
   type Ontology,
   type Relationship,
@@ -81,7 +86,61 @@ export interface Collections {
    * in a row.
    */
   readonly instanceOf: (row: unknown) => Effect.Effect<Option.Option<Type.Instance<Type.Any>>>;
+  /**
+   * `row` as the first locale of `preferences` it carries serves it: each
+   * preference by RFC 4647 lookup (the exact tag, then its prefixes), the
+   * row's base locale when none matches, as `Locale.resolve` serves an
+   * instance. A translatable field the chosen locale lacks keeps its base
+   * value. A row with no `localisation` is served as it is, with no locale.
+   * Pure, so switching language reads the replica and fetches nothing.
+   */
+  readonly resolve: <Value>(row: Value, preferences: ReadonlyArray<string>) => Resolved<Value>;
 }
+
+/** A row as {@link Collections.resolve} serves it, and the locale served. */
+export interface Resolved<Value> {
+  /** The locale served, `none` for a row whose instance has no locale written. */
+  readonly locale: Option.Option<string>;
+  readonly value: Value;
+}
+
+/** The row field that holds an instance's locales, beside its declared fields. */
+export const localisationField = "localisation";
+
+/** What {@link Collections.resolve} reads of a row's `localisation`. */
+const RowLocales = Schema.Struct({
+  base: Schema.String,
+  facets: Schema.Record(
+    Schema.String,
+    Schema.Struct({ fields: Schema.Record(Schema.String, Schema.Unknown) })
+  ),
+});
+const decodeRowLocales = Schema.decodeUnknownOption(RowLocales);
+
+const resolve = <Value>(row: Value, preferences: ReadonlyArray<string>): Resolved<Value> => {
+  const locales = P.hasProperty(row, localisationField)
+    ? decodeRowLocales(row[localisationField])
+    : Option.none();
+  return Option.match(locales, {
+    onNone: () => ({ locale: Option.none(), value: row }),
+    onSome: ({ base, facets }) => {
+      const served = Option.getOrElse(
+        LanguageRange.lookup(preferences, [base, ...R.keys(facets)]),
+        () => base
+      );
+      return {
+        locale: Option.some(served),
+        value: Option.match(R.get(facets, served), {
+          onNone: () => row,
+          onSome: (facet) => ({
+            ...row,
+            ...R.filter(facet.fields, (_, name) => P.hasProperty(row, name)),
+          }),
+        }),
+      };
+    },
+  });
+};
 
 /** The `Option` declaration's type id, as `Schema.Option` annotates it. */
 const optionRepresentation = "effect/schema/Option";
@@ -112,11 +171,42 @@ const jsonField = (schema: Schema.Top): FieldSchema =>
 /** The fields a row of `type`'s collection holds beside its id. */
 const rowFields = (type: Type.Any): R.ReadonlyRecord<string, FieldSchema> => {
   const exposed: Schema.Struct.Fields = FieldRole.exposedFields(type);
-  return {
+  if (R.has(exposed, localisationField)) {
+    throw new globalThis.Error(
+      `legation-domain: ${type.name} declares a field "${localisationField}", which its rows hold its locales in`
+    );
+  }
+  const fields: R.ReadonlyRecord<string, FieldSchema> = {
     type: Schema.String,
     ...R.map(exposed, (field) => jsonField(Schema.make(field.ast))),
   };
+  return Option.match(localisationCodec(type), {
+    onNone: () => fields,
+    onSome: (codec) => R.set(fields, localisationField, codec),
+  });
 };
+
+/** The JSON codec of the `localisation` field of `type`'s rows, `none` without translatable fields. */
+const localisationCodec = (type: Type.Any) => {
+  const exposed: Schema.Struct.Fields = FieldRole.exposedFields(type);
+  const translatable = R.filter(exposed, (field) => FieldRole.has(field, "translatable"));
+  return R.isEmptyRecord(translatable)
+    ? Option.none()
+    : Option.some(Schema.OptionFromNullOr(Schema.toCodecJson(Locale.schemaFor(translatable))));
+};
+
+/** `localisation` with each facet narrowed to the translatable fields a row holds. */
+const localisationFor = (
+  fields: R.ReadonlyRecord<string, FieldSchema>,
+  instance: Type.Instance<Type.Any>
+): Option.Option<Locale.Localisation> =>
+  Option.map(Option.fromUndefinedOr(instance.localisation), (locales) => ({
+    ...locales,
+    facets: R.map(locales.facets, (facet) => ({
+      ...facet,
+      fields: R.filter(facet.fields, (_, name) => R.has(fields, name)),
+    })),
+  }));
 
 /**
  * Every row field a predicate can compare, with its literal kind: the
@@ -179,12 +269,19 @@ export const make = <Types extends Type.Any>(ontology: Ontology.Ontology<Types>)
   const rowsOf = (id: string, instance: Type.Instance<Type.Any>) =>
     Effect.forEach(
       ancestry(instance.type),
-      (type) =>
-        Schema.encodeEffect(rowSchema(type))({
+      (type) => {
+        const fields = fieldsOf[type.name] ?? {};
+        const plain: R.ReadonlyRecord<string, unknown> = {
           id,
-          ...R.filter(instance.fields, (_, name) => R.has(fieldsOf[type.name] ?? {}, name)),
+          ...R.filter(instance.fields, (_, name) => R.has(fields, name)),
           type: instance.type,
-        }).pipe(Effect.map((value): Row => ({ collection: type.name, id, value }))),
+        };
+        return Schema.encodeEffect(rowSchema(type))(
+          R.has(fields, localisationField)
+            ? R.set(plain, localisationField, localisationFor(fields, instance))
+            : plain
+        ).pipe(Effect.map((value): Row => ({ collection: type.name, id, value })));
+      },
       { concurrency: 1 }
     ).pipe(Effect.orDie);
   const instanceOf = (row: unknown) =>
@@ -197,11 +294,27 @@ export const make = <Types extends Type.Any>(ontology: Ontology.Ontology<Types>)
         return Option.none<Type.Instance<Type.Any>>();
       }
       const decoded = yield* Schema.decodeEffect(rowSchema(type.value))(row).pipe(Effect.option);
-      return Option.map(decoded, ({ id: _id, type: instanceType, ...fields }) => ({
-        type: P.isString(instanceType) ? instanceType : type.value.name,
-        fields,
-        statements: OpenStatement.empty,
-      }));
+      const locales = yield* Option.match(localisationCodec(type.value), {
+        onNone: () => Effect.succeed(Option.none<Locale.Localisation>()),
+        onSome: (codec) =>
+          Schema.decodeUnknownEffect(codec)(
+            P.hasProperty(row, localisationField) ? row[localisationField] : null
+          ).pipe(Effect.orElseSucceed(Option.none<Locale.Localisation>)),
+      });
+      return Option.map(
+        decoded,
+        ({ id: _id, type: instanceType, [localisationField]: _locales, ...fields }) => {
+          const instance: Type.Instance<Type.Any> = {
+            type: P.isString(instanceType) ? instanceType : type.value.name,
+            fields,
+            statements: OpenStatement.empty,
+          };
+          return Option.match(locales, {
+            onNone: () => instance,
+            onSome: (localisation): Type.Instance<Type.Any> => ({ ...instance, localisation }),
+          });
+        }
+      );
     });
   return {
     ontology: view,
@@ -214,5 +327,6 @@ export const make = <Types extends Type.Any>(ontology: Ontology.Ontology<Types>)
         : Option.fromUndefinedOr(fieldsOf[type.name]?.[field]),
     rowsOf,
     instanceOf,
+    resolve,
   };
 };
