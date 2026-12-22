@@ -181,6 +181,19 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       );
     });
 
+  // The collections of the subscriptions pulled through shared conversations,
+  // named on the session pull so a write to one pokes this client (ADR-0032).
+  const sharedCollectionsOf = (named: ReadonlyArray<NamedEntry>) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.get(membership);
+      if (HashMap.isEmpty(state.conversations)) return [];
+      const subsets = yield* subsetsToPull(named);
+      const held = Arr.filter(subsets, (subset) =>
+        HashMap.has(state.conversations, Subset.hash(subset))
+      );
+      return Arr.dedupe(Arr.map(held, (subset) => subset.collection));
+    });
+
   // Fold a per-session patch through the membership.
   const sessionPatch = (patch: ReadonlyArray<PatchOp>) =>
     Ref.modify(membership, (state) => {
@@ -308,6 +321,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       const cookie = yield* store.getCookie;
       const named = yield* namedSubs;
       const subsets = yield* sessionSubsets(named);
+      const sharedCollections = yield* sharedCollectionsOf(named);
       const namedSubscriptions: ReadonlyArray<NamedSubscription> = named.map((entry) => ({
         name: entry.name,
         args: entry.argsEncoded,
@@ -321,7 +335,12 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
             ? namedSubscriptions
             : undefined,
         }),
-        ...Defined.fields({ schemaVersion }),
+        ...Defined.fields({
+          schemaVersion,
+          sharedCollections: Arr.isReadonlyArrayNonEmpty(sharedCollections)
+            ? sharedCollections
+            : undefined,
+        }),
       });
       const hadShared = !HashMap.isEmpty((yield* Ref.get(membership)).conversations);
       const patch = yield* sessionPatch(response.patch);
@@ -415,7 +434,10 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
           subsets,
           named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
         );
+        // A streamed patch carries only the session's rows: with shared
+        // conversations the poke it stands for may be for a shared row, so pull.
         if (
+          !HashMap.isEmpty((yield* Ref.get(membership)).conversations) ||
           cookie !== streamed.baseCookie ||
           !Option.contains(yield* Ref.get(lastPulledWith), asked)
         ) {

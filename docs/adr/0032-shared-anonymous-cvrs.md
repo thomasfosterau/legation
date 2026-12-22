@@ -134,8 +134,12 @@ then resets onto its per-client path.
   per-conversation row membership. Then the cacheable `GET` carrier:
   `SharedPullHttp.serve` answers it (`Cache-Control: public, max-age` on a
   patch, `no-store` on anything else), `SharedPullHttp.sharedPull` sends it,
-  and `RpcTransport.fromOrigin` wires it at `/sync-shared`. The Cloudflare
-  shared room, its edge cache and per-topic pokes follow.
+  and `RpcTransport.fromOrigin` wires it at `/sync-shared`. Then pokes: the
+  session pull names the collections the client pulls shared
+  (`PullRequest.sharedCollections`), the server pokes that group on any write
+  to one of them, and a streamed patch is not applied while shared
+  conversations are followed, so the poke leads to a full pull. The
+  Cloudflare shared room and its edge cache follow.
 
 ## Implementation notes (2026-12-22)
 

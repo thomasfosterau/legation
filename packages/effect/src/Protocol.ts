@@ -169,6 +169,14 @@ export const PullRequest = Schema.Struct({
   subscriptions: Schema.Array(Subset),
   /** Named queries the server resolves to subsets (optional). */
   namedSubscriptions: Schema.optional(Schema.Array(NamedSubscription)),
+  /**
+   * The collections the client group reads through shared pulls (ADR-0032),
+   * which this pull leaves out of `subscriptions`. The server evaluates none
+   * of them for the group: a write to one pokes the group, which then pulls
+   * its shared conversations. Absent means none, which is what an older
+   * client sends; an older server ignores it.
+   */
+  sharedCollections: Schema.optional(Schema.Array(Schema.String)),
   /** {@inheritDoc PushRequest.schemaVersion} */
   schemaVersion: Schema.optional(Schema.String),
 });
