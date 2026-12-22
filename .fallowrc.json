@@ -28,6 +28,7 @@
     "packages/effect/src/Predicate.ts",
     "packages/effect/src/internal.ts",
     "packages/effect/src/sql/index.ts",
+    "packages/effect/src/testing/index.ts",
     "packages/browser/src/index.ts",
     "packages/browser/src/IndexedDbClientStore.ts",
     "packages/browser/src/BroadcastMirrorChannel.ts",

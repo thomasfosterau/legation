@@ -195,6 +195,52 @@ contents: per-viewer replicas, a property test against effect-auth's own
 per-row decision, façade/REST byte parity for a signed-in viewer, sign-out
 on a shared device, and offline staying bounded.
 
+## Testing that your mutations converge
+
+Every phase above leans on your mutations: client handlers that replay
+identically on rebase, server handlers that agree with them, and auth
+filters that admit what the UI expects. Those only break under
+interleavings (offline writes, a rejection ahead of dependent writes, a
+restart between push and pull, two devices editing one row), which
+example tests rarely reach. `Simulation` on
+`@thomasfosterau/legation/testing` generates them: it runs your mutations on
+several in-process clients over one server, then checks that
+
+- no step reported `HandlerNotReplayable` or `UncoveredWrite` (Replayable, Covered);
+- once every client is back online and synced, every journal is empty (Drained);
+- every client's rows for each of its reads equal what a fresh client with its
+  credentials pulls (Converged), so a rejected write left nothing behind.
+
+```ts
+import { Simulation } from "@thomasfosterau/legation/testing";
+
+it.effect("carts converge", () =>
+  Simulation.check(
+    {
+      nodes,
+      mutations, // the registry or Mutation.Service classes Client.make takes
+      server: makeServer, // a fresh Server per run
+      subscriptions: (client) => [myCartItems(userOf(client))],
+      // Narrow ids so clients collide; a function gets the client index.
+      args: { "cart/remove": (client) => Arbitrary.schema(Schema.Struct({ id: lineOf(client) })) },
+    },
+    { clients: 3, maxSteps: 30, runs: 25 }
+  ).pipe(Effect.provide(mutationLayers))
+);
+```
+
+Args come from each mutation's schema unless `args` names them, and `issue`
+narrows the mutations scenarios use. Clients sync only at generated `Push`
+and `Pull` steps and never sleep, so a run is deterministic. A failure is a
+`SimulationFailed` whose message names the broken invariant and the step,
+lists the shrunk steps, and ends with a replay token: pass it back as
+`replay` to rerun that case. A server that resolves identity from the client
+group binds `Simulation.clientGroupId(index)`. The
+[todo](../examples/todo/tests/convergence.test.ts) and
+[commerce](../examples/commerce/tests/convergence.test.ts) examples each run
+one. It simulates engines over the in-process server, not the service-worker
+host, mirrors or Durable Object rooms.
+
 ## Reads that are never covered
 
 Some reads will stay on the network whatever is subscribed, so plan for a

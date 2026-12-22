@@ -35,6 +35,7 @@
       "@thomasfosterau/legation/Predicate": ["./packages/effect/src/Predicate.ts"],
       "@thomasfosterau/legation/internal": ["./packages/effect/src/internal.ts"],
       "@thomasfosterau/legation/sql": ["./packages/effect/src/sql/index.ts"],
+      "@thomasfosterau/legation/testing": ["./packages/effect/src/testing/index.ts"],
       "@thomasfosterau/legation-browser": ["./packages/browser/src/index.ts"],
       "@thomasfosterau/legation-browser/IndexedDbClientStore": [
         "./packages/browser/src/IndexedDbClientStore.ts"
