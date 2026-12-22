@@ -4,6 +4,7 @@
  * answered from the replica offline. They are written with the cookie and cleared with it.
  */
 import { describe, expect, layer } from "@effect/vitest";
+import * as P from "effect/Predicate";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -91,7 +92,7 @@ const sequentialBatch = (kv: KeyValueStore.KeyValueStore) =>
     apply: (ops) =>
       Effect.forEach(
         ops,
-        (op) => (op._tag === "Set" ? kv.set(op.key, op.value) : kv.remove(op.key)),
+        (op) => (P.isTagged(op, "Set") ? kv.set(op.key, op.value) : kv.remove(op.key)),
         { concurrency: 1, discard: true }
       ).pipe(Effect.mapError((cause) => new StoreError({ message: "batch failed", cause }))),
   });

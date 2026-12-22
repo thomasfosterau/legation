@@ -1541,7 +1541,9 @@ const build = <Graph extends Node.NodeRegistry>(
           Effect.flatMap((handle) =>
             wait(
               handle.acknowledged.pipe(
-                Effect.flatMap((outcome) => (outcome._tag === "applied" ? refetched : Effect.void))
+                Effect.flatMap((outcome) =>
+                  P.isTagged(outcome, "applied") ? refetched : Effect.void
+                )
               )
             )
           )

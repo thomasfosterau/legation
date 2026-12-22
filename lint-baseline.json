@@ -6,6 +6,5 @@
   "effect/yield-in-for-loop": 83,
   "effect/casting-awareness": 70,
   "typescript/no-unsafe-type-assertion": 61,
-  "effect/no-unsafe-dictionary-type": 21,
-  "effect/avoid-direct-tag-checks": 20
+  "effect/no-unsafe-dictionary-type": 21
 }

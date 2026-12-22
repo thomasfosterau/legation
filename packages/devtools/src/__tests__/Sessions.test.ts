@@ -3,6 +3,7 @@
  * push to the server entries that handled it.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as P from "effect/Predicate";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -105,7 +106,7 @@ describe("Sessions", () => {
       expect(listed[1]?.clientGroupId).toBeUndefined();
 
       const client = yield* sessions.entries("client");
-      const push = Arr.findFirst(client, (entry) => entry._tag === "PushStarted");
+      const push = Arr.findFirst(client, (entry) => P.isTagged(entry, "PushStarted"));
       expect(Option.isSome(push)).toBe(true);
       if (Option.isNone(push)) return;
       const handled = yield* sessions.handledBy("client", push.value.seq);
@@ -116,7 +117,7 @@ describe("Sessions", () => {
       const back = yield* sessions.pushOf("server", handled[1]?.entry.seq ?? 0);
       expect(back).toEqual([{ session: "client", entry: push.value }]);
       // A pull is not a push.
-      const pull = Arr.findFirst(client, (entry) => entry._tag === "PullStarted");
+      const pull = Arr.findFirst(client, (entry) => P.isTagged(entry, "PullStarted"));
       expect(
         yield* sessions.handledBy(
           "client",

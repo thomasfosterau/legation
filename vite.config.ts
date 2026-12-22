@@ -275,7 +275,6 @@ export default defineConfig({
       "effect/avoid-native-object-helpers": "warn", // per-row and per-change maps, public ReadonlyMap/ReadonlySet types, insertion-order and reference-identity collections, benches
       "effect/imperative-loops": "warn", // per-row and per-change paths in src
       "effect/yield-in-for-loop": "warn", // per-row writes in src, the op-count-sensitive journal race tests
-      "effect/avoid-direct-tag-checks": "warn", // the measured switches in internal/RowDispatch.ts and the devtools/activity-log dispatches
 
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
@@ -373,11 +372,13 @@ export default defineConfig({
           "typescript/no-generated-empty-object-type": "off",
         },
       },
-      // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call.
+      // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call,
+      // and a `switch` on `_tag` is the direct tag check both rules flag.
       {
         files: ["packages/effect/src/internal/RowDispatch.ts"],
         rules: {
           "effect/prefer-match-over-switch": "off",
+          "effect/avoid-direct-tag-checks": "off",
         },
       },
       // Boolean fields a published wire names: `hydrated` (the `hydrate`
