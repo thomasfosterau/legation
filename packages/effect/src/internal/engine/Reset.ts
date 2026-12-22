@@ -8,7 +8,7 @@
  *
  * On a `Reset` the order matters: quarantine the journal first (nothing is
  * destroyed, and the entries leave the keyspace `push` reads), then drop rows,
- * the cookie and the session's subscriptions. The stamp is written last, so an
+ * the local rows, the cookie and the session's subscriptions. The stamp is written last, so an
  * interrupted reset leaves the store stamped for the superseded identity and
  * the next open re-runs the whole transition rather than trusting a
  * half-applied one.
@@ -39,6 +39,7 @@ interface ResetDeps {
     | "clearUnpulled"
     | "clearCookie"
     | "pendingMutations"
+    | "clearLocalRows"
   >;
   readonly overlay: Pick<Overlay, "state" | "invalidate">;
   /** Drops every confirmed row, under the overlay's lock. */
@@ -80,6 +81,8 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
               )
             );
             yield* deps.clearConfirmedRows;
+            // Local rows are the superseded identity's too (ADR-0038 §4).
+            yield* store.clearLocalRows;
             yield* store.clearCookie;
             yield* deps.forgetSession;
             return count;

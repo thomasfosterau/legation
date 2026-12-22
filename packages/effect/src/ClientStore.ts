@@ -2315,6 +2315,7 @@ export const makeKeyValue: (
         if (transition === "Reset") {
           yield* quarantinePendingInner(current);
           yield* clearRowsInner();
+          yield* clearRowsWith(localKeys(direct));
           yield* clearUnpulledInner();
           yield* remove("cookie");
         }

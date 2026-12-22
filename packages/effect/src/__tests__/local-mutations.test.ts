@@ -3,11 +3,12 @@
  * journal entry or push, reads of a local collection answer its local rows,
  * and a write across the local/synced line fails with LocalWriteMismatch.
  */
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { KeyValueStore } from "effect/persistence";
 import * as ActivityLog from "../ActivityLog.js";
 import * as Authorization from "../Authorization.js";
 import { Backend } from "../Backend.js";
@@ -190,4 +191,33 @@ describe("Local mutations", () => {
       ]);
     })
   );
+
+  it.effect("are cleared when the identity changes", () =>
+    Effect.gen(function* () {
+      const { engine, store } = yield* makeEngine();
+      yield* engine.reset("sha256:alice");
+      yield* engine.mutate("draft/save", { id: "d1", text: "alice's" });
+      yield* engine.reset("sha256:bob");
+      expect(yield* store.listLocalRows("drafts")).toEqual([]);
+      expect(yield* engine.query(drafts)).toEqual([]);
+    })
+  );
+});
+
+describe("Local rows in a key-value store", () => {
+  layer(KeyValueStore.layerMemory)((scoped) => {
+    scoped.effect("are cleared when a store opens under another identity", () =>
+      Effect.gen(function* () {
+        const alice = yield* ClientStore.makeKeyValue({ identity: "sha256:alice" });
+        yield* alice.applyLocalOps([
+          { _tag: "Put", collection: "drafts", id: RowId.make("d1"), version: 0, value: {} },
+        ]);
+        const again = yield* ClientStore.makeKeyValue({ identity: "sha256:alice" });
+        expect(yield* again.listLocalRows("drafts")).toHaveLength(1);
+        const bob = yield* ClientStore.makeKeyValue({ identity: "sha256:bob" });
+        expect(yield* bob.listLocalRows("drafts")).toEqual([]);
+        expect(yield* bob.listLocalCollections).toEqual([]);
+      })
+    );
+  });
 });

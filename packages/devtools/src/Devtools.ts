@@ -62,6 +62,8 @@ import {
 export interface CollectionSummary {
   readonly name: string;
   readonly rowCount: number;
+  /** A local-only collection (ADR-0038): its rows never sync. Absent for a synced one. */
+  readonly local?: true;
 }
 
 /**
@@ -236,21 +238,37 @@ export interface DevtoolsCore {
 }
 
 /** Every collection holding confirmed rows, with its row count, read off the store. */
-const collectionSummaries = (
+const collectionSummaries = Effect.fnUntraced(function* (
   store: ClientStore.ClientStore
-): Effect.Effect<ReadonlyArray<CollectionSummary>, StoreError> =>
-  store.listCollections.pipe(
-    Effect.flatMap((names) =>
-      Effect.forEach(
-        names,
-        (name) =>
-          store
-            .listRows(name)
-            .pipe(Effect.map((rows): CollectionSummary => ({ name, rowCount: rows.length }))),
-        { concurrency: 1 }
-      )
-    )
+): Effect.fn.Return<ReadonlyArray<CollectionSummary>, StoreError> {
+  const synced = yield* Effect.forEach(
+    yield* store.listCollections,
+    (name) =>
+      store
+        .listRows(name)
+        .pipe(Effect.map((rows): CollectionSummary => ({ name, rowCount: rows.length }))),
+    { concurrency: 1 }
   );
+  const local = yield* Effect.forEach(
+    yield* store.listLocalCollections,
+    (name) =>
+      store
+        .listLocalRows(name)
+        .pipe(
+          Effect.map((rows): CollectionSummary => ({ name, rowCount: rows.length, local: true }))
+        ),
+    { concurrency: 1 }
+  );
+  return [...synced, ...local];
+});
+
+/** A collection's stored rows, its local rows when it is a local-only collection. */
+const storedRowsOf =
+  (store: ClientStore.ClientStore) =>
+  (collection: string): Effect.Effect<ReadonlyArray<ClientStore.StoredRow>, StoreError> =>
+    Effect.flatMap(store.listLocalCollections, (local) =>
+      Arr.contains(local, collection) ? store.listLocalRows(collection) : store.listRows(collection)
+    );
 
 /** A value as JSON text, or none when it holds something JSON can't carry. */
 const toJson = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -381,7 +399,7 @@ export const make = (
       rows: rowsOf(engine, store, Option.fromUndefinedOr(options?.collections)),
       rowsAt: rowsAtOf(engine, store, Option.fromUndefinedOr(options?.collections)),
       reads: readsOf(options),
-      storedRows: store.listRows,
+      storedRows: storedRowsOf(store),
       events: introspection.events,
       syncFailures: introspection.syncFailures,
       activity: historyOf(options?.log),
@@ -430,7 +448,11 @@ export interface DevtoolsRequests {
 }
 
 /** Wire codec for one {@link CollectionSummary}. */
-const CollectionSummary = Schema.Struct({ name: Schema.String, rowCount: Schema.Finite });
+const CollectionSummary = Schema.Struct({
+  name: Schema.String,
+  rowCount: Schema.Finite,
+  local: Schema.optionalKey(Schema.Literal(true)),
+});
 
 /** Wire codec for one {@link RowView}. */
 const RowViewCodec = Schema.Struct({
@@ -525,7 +547,7 @@ export const hostRequests = (
   HostRequest.handler(requests.forcePull, () => done(engine.pull)),
   HostRequest.handler(requests.dropSubscription, (subset) => done(engine.unsubscribe(subset))),
   HostRequest.handler(requests.clearStore, () => done(engine.clearRows)),
-  HostRequest.handler(requests.storedRows, ({ collection }) => store.listRows(collection)),
+  HostRequest.handler(requests.storedRows, ({ collection }) => storedRowsOf(store)(collection)),
   HostRequest.handler(requests.mutate, ({ mutator, args }) =>
     done(engine.mutateEncoded(mutator, args))
   ),

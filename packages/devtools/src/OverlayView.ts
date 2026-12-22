@@ -199,7 +199,13 @@ type JournalRow = typeof JournalRow.Type;
 
 const Snapshot = Schema.Struct({
   subscriptions: Schema.Array(Subset.Subset),
-  collections: Schema.Array(Schema.Struct({ name: Schema.String, rowCount: Schema.Finite })),
+  collections: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      rowCount: Schema.Finite,
+      local: Schema.optionalKey(Schema.Literal(true)),
+    })
+  ),
   cookie: Schema.NullOr(Schema.String),
   offline: Schema.NullOr(Schema.Boolean),
 });
@@ -1117,7 +1123,9 @@ const ReadsTab = (h: H, model: Model) =>
           .class("plain")
           .children(
             ...Arr.map(model.snapshot.collections, (collection) =>
-              h.li.children(`${collection.name}: ${collection.rowCount} rows`)
+              h.li.children(
+                `${collection.name}: ${collection.rowCount} rows${collection.local === true ? " (local only)" : ""}`
+              )
             )
           )
   );

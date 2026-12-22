@@ -570,7 +570,10 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
 
 /** What one {@link round} reads from and drives in the engine. */
 export interface RoundDeps {
-  readonly store: Pick<ClientStore, "listCollections" | "listRows" | "pendingMutations">;
+  readonly store: Pick<
+    ClientStore,
+    "listCollections" | "listRows" | "listLocalCollections" | "listLocalRows" | "pendingMutations"
+  >;
   readonly dropIfPending: (
     mutationIds: ReadonlyArray<number>
   ) => Effect.Effect<CompactionResult, StoreError>;
@@ -578,14 +581,18 @@ export interface RoundDeps {
   readonly push: Effect.Effect<void>;
 }
 
-/** Every attachment id the confirmed rows and the pending journal name. */
+/** Every attachment id the confirmed rows, the local rows and the pending journal name. */
 const referencedIds = (store: RoundDeps["store"]) =>
   Effect.gen(function* () {
     const collections = yield* store.listCollections;
     const rows = yield* Effect.forEach(collections, store.listRows, { concurrency: 1 });
+    const local = yield* Effect.forEach(yield* store.listLocalCollections, store.listLocalRows, {
+      concurrency: 1,
+    });
     const pending = yield* store.pendingMutations;
     return HashSet.fromIterable<string>([
       ...Arr.flatMap(Arr.flatten(rows), (row) => idsIn(row.value)),
+      ...Arr.flatMap(Arr.flatten(local), (row) => idsIn(row.value)),
       ...Arr.flatMap(pending, (mutation) => idsIn(mutation.args)),
     ]);
   });
