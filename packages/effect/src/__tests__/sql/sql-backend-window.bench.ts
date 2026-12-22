@@ -21,6 +21,7 @@ import { BackendError, Collection } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { ClientGroupId, RowId } from "../../Protocol.js";
+import { report } from "../bench-report.js";
 
 const ROWS = 10_000;
 const context = { clientGroupId: ClientGroupId.make("g") };
@@ -101,7 +102,7 @@ describe("windowed query round trips", () => {
           })
         );
         const count = yield* Ref.get(statements);
-        console.log(`  no-cursor windowed evaluate: ${count} statement(s)`);
+        report("no-cursor windowed evaluate", `${count} statement(s)`);
         // One statement: the page with COUNT(*) OVER () folded in.
         // Previously two: the page, then a separate COUNT(*).
       })
@@ -122,7 +123,7 @@ describe("windowed query round trips", () => {
           })
         );
         const count = yield* Ref.get(statements);
-        console.log(`  cursor windowed evaluate: ${count} statement(s)`);
+        report("cursor windowed evaluate", `${count} statement(s)`);
         // Three statements: cursor row, page, count. The page and count run
         // concurrently on a non-transactional executor; the cursor-row read
         // goes away with #967's keyset cursor.

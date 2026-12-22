@@ -569,14 +569,6 @@ export default defineConfig({
           "effect/avoid-direct-json": "off",
         },
       },
-      // A benchmark's console output is its product: it prints the numbers
-      // it measured, outside any Effect runtime.
-      {
-        files: ["**/*.bench.ts"],
-        rules: {
-          "effect/use-console-service": "off",
-        },
-      },
       // Type-level tests: each expect-error directive IS the assertion (a
       // statement that must fail to compile), checked by the `check` task.
       {

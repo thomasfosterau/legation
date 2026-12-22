@@ -18,6 +18,7 @@ import { describe, test } from "vite-plus/test";
 import * as LiveView from "../LiveView.js";
 import * as Subset from "../Subset.js";
 import { RowId } from "../Protocol.js";
+import { report } from "./bench-report.js";
 
 const subset = Subset.make({
   collection: "items",
@@ -53,8 +54,7 @@ const table = [1_000, 10_000, 50_000, 100_000].map((n) => {
     msPerUpdate: Number((totalMs / UPDATES).toFixed(4)),
   };
 });
-// eslint-disable-next-line no-console
-console.table(table);
+report("LiveView churn: single-row updates by collection size", table);
 
 describe("LiveView churn (100k rows, single-row updates)", () => {
   const view = LiveView.make(subset, seedRows(100_000));
