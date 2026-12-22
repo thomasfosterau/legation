@@ -22,8 +22,12 @@
  * `inverse = parent AND where` over the target's rows.
  */
 
+import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
+import type * as Collection from "./Collection.js";
 import * as Defined from "./Defined.js";
 import type * as Predicate from "./Predicate.js";
+import { fieldValue } from "./internal/EncodedField.js";
 
 /** A reference to a single foreign node, held as a foreign-key field. */
 export interface One<Target extends string = string, Via extends string = string> {
@@ -41,6 +45,8 @@ export interface Many<Target extends string = string> {
   readonly inverse: string;
   /** The condition the target's rows meet, ANDed into the edge's window. */
   readonly where?: Predicate.Predicate;
+  /** The client-local selection over each parent's rows (see {@link Select}). */
+  readonly select?: Select;
 }
 
 /**
@@ -79,7 +85,37 @@ export interface Through<Target extends string = string, Join extends string = s
   readonly to: string;
   /** The condition the join rows meet, ANDed into the join window. */
   readonly where?: Predicate.Predicate;
+  /** The client-local selection over each parent's join rows (see {@link Select}). */
+  readonly select?: Select;
 }
+
+/**
+ * A client-local selection over one parent's rows of a `many` or `through`
+ * edge, after its `where`: the rows to show, chosen from their siblings
+ * ("the preferred statements if there are any, otherwise the normal ones").
+ * It never reaches the server: the edge's window syncs every row the `where`
+ * admits, so the selection never needs a row the client does not hold
+ * (ADR-0027). It must return some of the rows it is given, and be pure.
+ * A paginated edge takes none: a page is not all of a parent's rows.
+ */
+export type Select = Collection.Select;
+
+/**
+ * The selection that keeps the rows whose `field` holds the first of
+ * `values` any of the parent's rows holds: `preferring("rank", ["preferred",
+ * "normal"])` shows the preferred rows if there are any, otherwise the
+ * normal ones, otherwise none.
+ */
+export const preferring =
+  (field: string, values: ReadonlyArray<Predicate.Literal>): Select =>
+  (rows) =>
+    Option.match(
+      Arr.findFirst(values, (value) => rows.some((row) => fieldValue(row, field) === value)),
+      {
+        onNone: () => [],
+        onSome: (best) => rows.filter((row) => fieldValue(row, field) === best),
+      }
+    );
 
 /**
  * An edge on a node: a {@link One} reference, a {@link Many} collection, a
@@ -100,12 +136,16 @@ export const one = <const Target extends string, const Via extends string>(
  */
 export const many = <const Target extends string>(
   target: Target,
-  options: { readonly inverse: string; readonly where?: Predicate.Predicate }
+  options: {
+    readonly inverse: string;
+    readonly where?: Predicate.Predicate;
+    readonly select?: Select;
+  }
 ): Many<Target> => ({
   _tag: "many",
   target,
   inverse: options.inverse,
-  ...Defined.fields({ where: options.where }),
+  ...Defined.fields({ where: options.where, select: options.select }),
 });
 
 /** Declare the dependent collection of `target` nodes, paged by cursor; `where` as for {@link many}. */
@@ -140,6 +180,7 @@ export const through = <const Target extends string, const Join extends string>(
     readonly from: string;
     readonly to: string;
     readonly where?: Predicate.Predicate;
+    readonly select?: Select;
   }
 ): Through<Target, Join> => ({
   _tag: "through",
@@ -147,5 +188,5 @@ export const through = <const Target extends string, const Join extends string>(
   join: options.join,
   from: options.from,
   to: options.to,
-  ...Defined.fields({ where: options.where }),
+  ...Defined.fields({ where: options.where, select: options.select }),
 });

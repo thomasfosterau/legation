@@ -309,17 +309,27 @@ describe("ReplicaDocuments over the replica", () => {
 
   it.effect("resolves a through edge's linkage over its join rows, root and included", () =>
     Effect.gen(function* () {
-      // shelves → items (many); items → tags over taggings (through).
+      // shelves → items (many); items → tags over taggings (through), and
+      // the same edges narrowed by a client-local selection.
       const graph = Node.registry([
         Node.make("shelves", {
           attributes: { name: Schema.String },
-          edges: { items: Edge.many("items", { inverse: "shelf" }) },
+          edges: {
+            items: Edge.many("items", { inverse: "shelf" }),
+            lastItem: Edge.many("items", { inverse: "shelf", select: (rows) => rows.slice(-1) }),
+          },
         }),
         Node.make("items", {
           attributes: { name: Schema.String },
           edges: {
             shelf: Edge.one("shelves", { via: "shelfId" }),
             tags: Edge.through("tags", { join: "taggings", from: "item", to: "tag" }),
+            firstTag: Edge.through("tags", {
+              join: "taggings",
+              from: "item",
+              to: "tag",
+              select: (rows) => rows.slice(0, 1),
+            }),
           },
         }),
         Node.make("taggings", {
@@ -372,6 +382,12 @@ describe("ReplicaDocuments over the replica", () => {
       const nested = yield* docs.fromUrl(reader, "/shelves/s-1?include=items");
       expect(nested).toHaveProperty(["included", 0, "relationships", "tags"], tags);
       expect(nested).toHaveProperty(["included", 1, "relationships", "tags"], { data: [] });
+      expect(nested).toHaveProperty(["data", "relationships", "lastItem"], {
+        data: [{ type: "items", id: "i-2" }],
+      });
+      const firstTag = { data: [{ type: "tags", id: "g-red" }] };
+      expect(root).toHaveProperty(["data", "relationships", "firstTag"], firstTag);
+      expect(nested).toHaveProperty(["included", 0, "relationships", "firstTag"], firstTag);
       expect(
         yield* docs.toCover((yield* JsonApiQuery.parseRead(graph, "/shelves?include=items")).read)
       ).toContainEqual({ collection: "taggings" });

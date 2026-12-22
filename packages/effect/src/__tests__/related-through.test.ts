@@ -19,6 +19,7 @@ import * as ClientStoreModule from "../ClientStore.js";
 import { ClientStore } from "../ClientStore.js";
 import * as Collection from "../Collection.js";
 import * as Cvr from "../Cvr.js";
+import * as Edge from "../Edge.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
@@ -42,6 +43,7 @@ const Assignment = Schema.Struct({
 });
 
 const owners = Predicate.eq("role", "owner");
+const leadsFirst = Edge.preferring("role", ["owner", "reviewer"]);
 
 // `issues.assignees`: the people the issue's assignments point at;
 // `issues.owners`: only those of the assignments whose role is "owner".
@@ -71,6 +73,23 @@ const registry = Collection.registry([
           targetField: "personId",
           where: owners,
         },
+      },
+      {
+        name: "leads",
+        kind: "many",
+        collection: "people",
+        localField: "id",
+        foreignField: "id",
+        through: { collection: "assignments", parentField: "issueId", targetField: "personId" },
+        select: leadsFirst,
+      },
+      {
+        name: "staffing",
+        kind: "many",
+        collection: "assignments",
+        localField: "id",
+        foreignField: "issueId",
+        select: leadsFirst,
       },
     ],
   }),
@@ -178,6 +197,7 @@ const syncAll = Effect.fn("syncAll")(function* (engine: ClientEngineModule.Clien
 });
 
 const decodePeople = Schema.decodeUnknownSync(Schema.Array(Person));
+const decodeAssignments = Schema.decodeUnknownSync(Schema.Array(Assignment));
 const names = (rows: ReadonlyArray<Related.RelatedRow>, id: string, edge: string) =>
   decodePeople(defined(rows.find((row) => row.id === id)).related[edge]).map((p) => p.name);
 
@@ -196,6 +216,62 @@ describe("Related through edges", () => {
       expect(names(rows, "i1", "owners")).toEqual(["Grace"]);
       expect(names(rows, "i2", "assignees")).toEqual([]);
     })
+  );
+
+  it.effect("narrows each parent's rows by the edge's selection, live", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const engine = yield* makeEngine(yield* makeServer());
+        yield* seed(engine);
+        yield* syncAll(engine);
+
+        const once = yield* Related.query(engine, registry, "issues", issues, [
+          "leads",
+          "staffing",
+        ]);
+        // The owners' assignments win; p9 has no row, so only Grace shows.
+        expect(names(once, "i1", "leads")).toEqual(["Grace"]);
+        expect(
+          decodeAssignments(defined(once.find((row) => row.id === "i1")).related["staffing"]).map(
+            (a) => a.id
+          )
+        ).toEqual(["a1", "a4"]);
+        expect(names(once, "i2", "leads")).toEqual([]);
+
+        const seen = yield* SubscriptionRef.make<ReadonlyArray<string>>([]);
+        yield* Effect.forkScoped(
+          Stream.runForEach(
+            Related.observe(engine, registry, "issues", issues, ["leads"]),
+            (rows) => SubscriptionRef.set(seen, names(rows, "i1", "leads"))
+          )
+        );
+        const until = (expected: ReadonlyArray<string>) =>
+          SubscriptionRef.changes(seen).pipe(
+            Stream.filter((current) => current.join() === expected.join()),
+            Stream.runHead,
+            Effect.timeoutOrElse({
+              duration: "5 seconds",
+              orElse: () =>
+                Effect.die(new TestFailure({ message: `never saw ${expected.join()}` })),
+            })
+          );
+        yield* until(["Grace"]);
+        // No owner is left: the reviewers show instead.
+        yield* engine.mutate("assignment/set", {
+          id: "a1",
+          issueId: "i1",
+          personId: "p2",
+          role: "reviewer",
+        });
+        yield* engine.mutate("assignment/set", {
+          id: "a4",
+          issueId: "i1",
+          personId: "p9",
+          role: "reviewer",
+        });
+        yield* until(["Grace", "Ada"]);
+      })
+    )
   );
 
   it.effect("re-hydrates live when a join row changes", () =>

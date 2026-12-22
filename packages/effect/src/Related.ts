@@ -319,9 +319,10 @@ export const fieldMappingStrategy = (
           ? first === undefined
             ? null
             : first.value
-          : meeting(bucket ?? [], Option.fromUndefinedOr(relationship.where)).map(
-              (row) => row.value
-            );
+          : Collection.applySelect(
+              meeting(bucket ?? [], Option.fromUndefinedOr(relationship.where)),
+              relationship.select
+            ).map((row) => row.value);
     }
     return related;
   },
@@ -367,7 +368,11 @@ const throughValues = (
   const buckets = index.get(through.collection);
   const targets = index.get(relationship.collection);
   if (buckets === undefined || targets === undefined) return [];
-  const reached = joinRowsOf(buckets, baseRow, relationship, through).flatMap((join) => {
+  const joins = Collection.applySelect(
+    joinRowsOf(buckets, baseRow, relationship, through),
+    relationship.select
+  );
+  const reached = joins.flatMap((join) => {
     const target = targets.get(joinKey(join.value, through.targetField))?.[0];
     return target === undefined ? [] : [target];
   });
