@@ -83,6 +83,9 @@
       "@thomasfosterau/legation-alchemy-cloudflare/EdgeInvalidation": [
         "./packages/alchemy-cloudflare/src/EdgeInvalidation.ts"
       ],
+      "@thomasfosterau/legation-alchemy-cloudflare/Attachments": [
+        "./packages/alchemy-cloudflare/src/Attachments.ts"
+      ],
       "@thomasfosterau/legation-alchemy-cloudflare/KvStore": [
         "./packages/alchemy-cloudflare/src/KvStore.ts"
       ],

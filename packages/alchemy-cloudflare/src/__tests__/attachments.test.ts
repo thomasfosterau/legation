@@ -1,0 +1,158 @@
+/**
+ * The attachment route over a fake R2 bucket, driven through `Attachment.httpRemote` with an
+ * `HttpClient` that answers in-process: bytes and media type round-trip, the type's limits and the
+ * `authorize` hook refuse, and the status of each refusal decides whether the queue retries.
+ */
+import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2";
+import { describe, expect, it } from "@effect/vitest";
+import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as MutableHashMap from "effect/MutableHashMap";
+import * as Option from "effect/Option";
+import { Attachment } from "@thomasfosterau/legation";
+import * as Attachments from "../Attachments.js";
+import { fakeBinding, runtimeContext } from "./harness.js";
+
+const images = Attachment.make("image", { maxBytes: 8, mediaTypes: ["image/*"] });
+const id = Attachment.Id.make(`att:image:${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}`);
+
+interface Stored {
+  readonly bytes: Uint8Array;
+  readonly contentType: string;
+}
+
+const bucket = (failing: boolean) => {
+  const objects = MutableHashMap.empty<string, Stored>();
+  const down = Effect.die("R2 down");
+  const client = fakeBinding<ReadWriteBucketClient>({
+    put: (key: string, value: Uint8Array, options?: { httpMetadata?: { contentType?: string } }) =>
+      failing
+        ? down
+        : Effect.sync(() =>
+            MutableHashMap.set(objects, key, {
+              bytes: value,
+              contentType: options?.httpMetadata?.contentType ?? "",
+            })
+          ),
+    get: (key: string) =>
+      failing
+        ? down
+        : Effect.succeed(
+            Option.getOrNull(
+              Option.map(MutableHashMap.get(objects, key), (stored) => ({
+                httpMetadata: { contentType: stored.contentType },
+                bytes: () => Effect.succeed(stored.bytes),
+              }))
+            )
+          ),
+    delete: (key: string) => Effect.sync(() => void MutableHashMap.remove(objects, key)),
+  });
+  return { client, objects };
+};
+
+/** A remote whose every request is answered by the route, with `allowed` deciding `authorize`. */
+const remote = (options: { readonly failing?: boolean; readonly allowed?: boolean } = {}) =>
+  Effect.gen(function* () {
+    const fake = bucket(options.failing === true);
+    const { route } = yield* Attachments.make(fake.client, {
+      types: [images],
+      authorize: () => Effect.succeed(options.allowed !== false),
+    });
+    const client = HttpClient.make((request) => {
+      const body = request.body._tag === "Uint8Array" ? request.body.body : undefined;
+      const web = new Request(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: body === undefined ? null : new Uint8Array(body),
+      });
+      return route.pipe(
+        Effect.provideService(HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(web)),
+        Effect.map((answer) =>
+          HttpClientResponse.fromWeb(
+            request,
+            HttpServerResponse.toWeb(
+              Option.getOrElse(answer, () => HttpServerResponse.text("unrouted", { status: 418 }))
+            )
+          )
+        )
+      );
+    });
+    const store = yield* Attachment.httpRemote({ url: "https://worker/attachments/" }).pipe(
+      Effect.provideService(HttpClient.HttpClient, client)
+    );
+    return { store, objects: fake.objects };
+  }).pipe(Effect.provideService(RuntimeContext, runtimeContext));
+
+const failure = <A>(effect: Effect.Effect<A, Attachment.RemoteBlobError>) =>
+  Effect.map(Effect.exit(effect), (exit) =>
+    Exit.isFailure(exit) ? Option.getOrNull(Exit.findErrorOption(exit)) : null
+  );
+
+describe("Attachments", () => {
+  it.effect("round-trips bytes and their media type under the key prefix", () =>
+    Effect.gen(function* () {
+      const { store, objects } = yield* remote();
+      const bytes = new Uint8Array([1, 2, 3]);
+      yield* store.upload(id, { bytes, mediaType: "image/png" });
+      expect(MutableHashMap.has(objects, `attachments/${id}`)).toBe(true);
+      const blob = yield* store.download(id);
+      expect([...blob.bytes]).toEqual([1, 2, 3]);
+      expect(blob.mediaType).toBe("image/png");
+      yield* store.delete(id);
+      // A second delete finds nothing, which is still a success.
+      yield* store.delete(id);
+      expect((yield* failure(store.download(id)))?.transient).toBe(false);
+    })
+  );
+
+  it.effect("refuses a file over the type's limits, finally", () =>
+    Effect.gen(function* () {
+      const { store } = yield* remote();
+      const tooLarge = yield* failure(
+        store.upload(id, { bytes: new Uint8Array(9), mediaType: "image/png" })
+      );
+      expect(tooLarge?.message).toContain("413");
+      expect(tooLarge?.transient).toBe(false);
+      const wrongType = yield* failure(
+        store.upload(id, { bytes: new Uint8Array(1), mediaType: "text/plain" })
+      );
+      expect(wrongType?.message).toContain("415");
+    })
+  );
+
+  it.effect("answers 403 when authorize refuses, and 503 (transient) when R2 fails", () =>
+    Effect.gen(function* () {
+      const denied = yield* remote({ allowed: false });
+      const refused = yield* failure(denied.store.download(id));
+      expect(refused?.message).toContain("403");
+      expect(refused?.transient).toBe(false);
+      const down = yield* remote({ failing: true });
+      const unavailable = yield* failure(
+        down.store.upload(id, { bytes: new Uint8Array(1), mediaType: "image/png" })
+      );
+      expect(unavailable?.message).toContain("503");
+      expect(unavailable?.transient).toBe(true);
+    })
+  );
+
+  it.effect("leaves other paths to the rest of the Worker", () =>
+    Effect.gen(function* () {
+      const { route } = yield* Attachments.make(bucket(false).client, {
+        types: [images],
+        authorize: () => Effect.succeed(true),
+      }).pipe(Effect.provideService(RuntimeContext, runtimeContext));
+      const answer = yield* route.pipe(
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(new Request("https://worker/sync/pull"))
+        )
+      );
+      expect(Option.isNone(answer)).toBe(true);
+    })
+  );
+});

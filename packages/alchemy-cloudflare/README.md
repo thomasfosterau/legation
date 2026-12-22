@@ -41,6 +41,12 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   anonymous room), forwards the request to the room's stub
   (WebSocket upgrades included), and answers `Option.none()` for everything
   else, so it composes inside any existing handler.
+- **`Attachments`** — the R2 side of offline attachments (ADR-0039): a Worker
+  route answering `PUT`, `GET` and `DELETE` on `{basePath}/{id}` (default
+  `/attachments`) over an Alchemy R2 bucket client, which
+  `Attachment.httpRemote` speaks. It checks each type's `maxBytes` and
+  `mediaTypes`, asks a required `authorize` hook, and answers `Option.none()`
+  outside its base path, so it composes beside `routeSync`.
 - **`D1Executor`** — a `SqlBackend` executor over the `QueryDatabaseClient` of
   `Cloudflare.D1.QueryDatabase`. D1 has no interactive transactions, so a
   mutation's writes and its mutation-id bump commit separately, and D1 isolates

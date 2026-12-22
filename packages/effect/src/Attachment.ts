@@ -21,6 +21,10 @@ import * as SyncRef from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Str from "effect/String";
+import * as Headers from "effect/http/Headers";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { KeyValueStore } from "effect/persistence";
 import type { ClientStore, CompactionResult } from "./ClientStore.js";
 import type { StoreError } from "./Errors.js";
@@ -266,11 +270,109 @@ export const idsIn = (value: unknown): ReadonlyArray<Id> =>
         ? Arr.flatMap(R.values(value), idsIn)
         : [];
 
-const accepts = (type: AttachmentType, mediaType: string): boolean =>
+/**
+ * Whether `type` accepts a file of `mediaType`: its `mediaTypes` name it, or a `type/*` family
+ * holding it, or it declares none.
+ */
+export const accepts = (type: AttachmentType, mediaType: string): boolean =>
   type.mediaTypes === undefined ||
   Arr.some(type.mediaTypes, (pattern) =>
     Str.endsWith("/*")(pattern) ? mediaType.startsWith(pattern.slice(0, -1)) : pattern === mediaType
   );
+
+/** Options for {@link httpRemote}. */
+export interface HttpRemoteOptions {
+  /** The attachments endpoint, such as `https://example.com/attachments`; each id is a path segment under it. */
+  readonly url: string;
+}
+
+/** Whether a failed status is worth retrying: a timeout, a rate limit or a server error. */
+const isTransientStatus = (status: number): boolean =>
+  status === 408 || status === 429 || status >= 500;
+
+/** `path` without its trailing slashes (a loop, not a regex: a backtracking `/\/+$/` is quadratic). */
+const withoutTrailingSlashes = (path: string): string =>
+  Option.match(
+    Arr.findLastIndex(Str.split(path, ""), (char) => char !== "/"),
+    { onNone: () => "", onSome: (last) => path.slice(0, last + 1) }
+  );
+
+/**
+ * A {@link RemoteBlobStore} over HTTP, for a Worker's attachment route (the Cloudflare adapter's
+ * `Attachments.route`) or any server speaking the same three requests: `PUT {url}/{id}` with the
+ * bytes and their `content-type`, `GET {url}/{id}` and `DELETE {url}/{id}`. A network failure, a 408,
+ * a 429 or a 5xx is transient, so the queue retries it; any other status is final, except a 404 on
+ * `DELETE`, which is a success (the object is already gone). Credentials are the `HttpClient`'s: add
+ * them with `HttpClient.mapRequest` before providing it.
+ */
+export const httpRemote = (
+  options: HttpRemoteOptions
+): Effect.Effect<RemoteBlobStore, never, HttpClient.HttpClient> =>
+  Effect.map(Effect.service(HttpClient.HttpClient), (client) => {
+    const base = withoutTrailingSlashes(options.url);
+    const urlOf = (id: Id) => `${base}/${encodeURIComponent(id)}`;
+    const send = (
+      method: string,
+      id: Id,
+      request: HttpClientRequest.HttpClientRequest,
+      ok: (status: number) => boolean = (status) => status >= 200 && status < 300
+    ): Effect.Effect<HttpClientResponse.HttpClientResponse, RemoteBlobError> =>
+      client.execute(request).pipe(
+        Effect.mapError(
+          (cause) =>
+            new RemoteBlobError({ transient: true, message: `${method} ${id} failed`, cause })
+        ),
+        Effect.filterOrFail(
+          (response) => ok(response.status),
+          (response) =>
+            new RemoteBlobError({
+              transient: isTransientStatus(response.status),
+              message: `${method} ${id} answered ${response.status}`,
+            })
+        )
+      );
+    return {
+      upload: (id, blob) =>
+        Effect.asVoid(
+          send(
+            "PUT",
+            id,
+            HttpClientRequest.bodyUint8Array(
+              HttpClientRequest.put(urlOf(id)),
+              blob.bytes,
+              blob.mediaType
+            )
+          )
+        ),
+      download: (id) =>
+        send("GET", id, HttpClientRequest.get(urlOf(id))).pipe(
+          Effect.flatMap((response) =>
+            response.arrayBuffer.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new RemoteBlobError({ transient: true, message: `GET ${id} body failed`, cause })
+              ),
+              Effect.map((buffer): Blob => ({
+                bytes: new Uint8Array(buffer),
+                mediaType: Option.getOrElse(
+                  Headers.get(response.headers, "content-type"),
+                  () => "application/octet-stream"
+                ),
+              }))
+            )
+          )
+        ),
+      delete: (id) =>
+        Effect.asVoid(
+          send(
+            "DELETE",
+            id,
+            HttpClientRequest.delete(urlOf(id)),
+            (status) => status === 404 || (status >= 200 && status < 300)
+          )
+        ),
+    };
+  });
 
 /**
  * Build an attachment queue over the local `KeyValueStore` in context (IndexedDB in the browser

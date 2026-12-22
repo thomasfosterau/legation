@@ -116,6 +116,9 @@ const alias = {
   "@thomasfosterau/legation-alchemy-cloudflare/EdgeInvalidation": source(
     "packages/alchemy-cloudflare/src/EdgeInvalidation.ts"
   ),
+  "@thomasfosterau/legation-alchemy-cloudflare/Attachments": source(
+    "packages/alchemy-cloudflare/src/Attachments.ts"
+  ),
   "@thomasfosterau/legation-alchemy-cloudflare/KvStore": source(
     "packages/alchemy-cloudflare/src/KvStore.ts"
   ),
