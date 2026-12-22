@@ -203,18 +203,23 @@ describe("ClientStore chunked row index (layout 3)", () => {
     Effect.gen(function* () {
       const rowIds = ids(0, 1_500);
       // Four buckets, the directory, the layout-2 array's removal, and the stamp: crash after each.
-      for (let writes = 0; writes <= 8; writes++) {
-        const kv = faultyStore();
-        seedLayout2(kv, rowIds);
-        kv.state.writesLeft = writes;
-        const interrupted = yield* open(kv);
-        kv.state.writesLeft = Number.POSITIVE_INFINITY;
-        expect(yield* listedIds(interrupted)).toEqual(rowIds);
-        const reopened = yield* open(kv);
-        expect(yield* readBack(reopened)).toEqual(expectedSeed(rowIds));
-        expect(kv.data.get("legation/__layout")).toBe("3");
-        expect(kv.data.has("legation/rowIndex/todos")).toBe(false);
-      }
+      yield* Effect.forEach(
+        Arr.range(0, 8),
+        (writes) =>
+          Effect.gen(function* () {
+            const kv = faultyStore();
+            seedLayout2(kv, rowIds);
+            kv.state.writesLeft = writes;
+            const interrupted = yield* open(kv);
+            kv.state.writesLeft = Number.POSITIVE_INFINITY;
+            expect(yield* listedIds(interrupted)).toEqual(rowIds);
+            const reopened = yield* open(kv);
+            expect(yield* readBack(reopened)).toEqual(expectedSeed(rowIds));
+            expect(kv.data.get("legation/__layout")).toBe("3");
+            expect(kv.data.has("legation/rowIndex/todos")).toBe(false);
+          }),
+        { concurrency: 1, discard: true }
+      );
     })
   );
 
@@ -223,25 +228,30 @@ describe("ClientStore chunked row index (layout 3)", () => {
       // Grow one bucket to the split point, then add the row that splits it, crashing part-way.
       const before = ids(0, 1_024);
       const added = ids(1_024, 1);
-      for (let writes = 0; writes <= 6; writes++) {
-        const kv = faultyStore();
-        const store = yield* open(kv);
-        // One row first, so the index has its one bucket before the rest fills it.
-        yield* store.applyRowOps(puts(before.slice(0, 1)));
-        yield* store.applyRowOps(puts(before.slice(1)));
-        expect(bucketSizes(kv)).toEqual([1_024]);
-        kv.state.writesLeft = writes;
-        yield* Effect.exit(store.applyRowOps(puts(added)));
-        kv.state.writesLeft = Number.POSITIVE_INFINITY;
-        const listed = yield* listedIds(yield* open(kv));
-        // The new row is listed once its bucket lands; every earlier row is listed exactly once.
-        expect(listed.filter((id) => id !== added[0])).toEqual(before);
-        // The next write heals whatever the crash left.
-        const healed = yield* open(kv);
-        yield* healed.applyRowOps(puts(added));
-        expect(yield* listedIds(healed)).toEqual([...before, ...added].toSorted());
-        expect(bucketSizes(kv).length).toBeGreaterThan(1);
-      }
+      yield* Effect.forEach(
+        Arr.range(0, 6),
+        (writes) =>
+          Effect.gen(function* () {
+            const kv = faultyStore();
+            const store = yield* open(kv);
+            // One row first, so the index has its one bucket before the rest fills it.
+            yield* store.applyRowOps(puts(before.slice(0, 1)));
+            yield* store.applyRowOps(puts(before.slice(1)));
+            expect(bucketSizes(kv)).toEqual([1_024]);
+            kv.state.writesLeft = writes;
+            yield* Effect.exit(store.applyRowOps(puts(added)));
+            kv.state.writesLeft = Number.POSITIVE_INFINITY;
+            const listed = yield* listedIds(yield* open(kv));
+            // The new row is listed once its bucket lands; every earlier row is listed exactly once.
+            expect(listed.filter((id) => id !== added[0])).toEqual(before);
+            // The next write heals whatever the crash left.
+            const healed = yield* open(kv);
+            yield* healed.applyRowOps(puts(added));
+            expect(yield* listedIds(healed)).toEqual([...before, ...added].toSorted());
+            expect(bucketSizes(kv).length).toBeGreaterThan(1);
+          }),
+        { concurrency: 1, discard: true }
+      );
     })
   );
 

@@ -11,6 +11,7 @@
  */
 import { describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -69,13 +70,18 @@ const withBackend = <A, E>(
         .unprepared;
       // Seed in batches of 500 with a single multi-row INSERT each.
       const batchSize = 500;
-      for (let start = 0; start < ROWS; start += batchSize) {
-        const values = Array.from({ length: Math.min(batchSize, ROWS - start) }, (_, i) => {
-          const n = start + i;
-          return `('item-${n}', ${n % 100}, 'bucket-${n % 10}')`;
-        }).join(", ");
-        yield* sql.unsafe(`INSERT INTO items (id, rank, bucket) VALUES ${values}`).unprepared;
-      }
+      yield* Effect.forEach(
+        Arr.range(0, Math.ceil(ROWS / batchSize) - 1).map((batch) => batch * batchSize),
+        (start) =>
+          Effect.gen(function* () {
+            const values = Array.from({ length: Math.min(batchSize, ROWS - start) }, (_, i) => {
+              const n = start + i;
+              return `('item-${n}', ${n % 100}, 'bucket-${n % 10}')`;
+            }).join(", ");
+            yield* sql.unsafe(`INSERT INTO items (id, rank, bucket) VALUES ${values}`).unprepared;
+          }),
+        { concurrency: 1, discard: true }
+      );
       const statements = yield* Ref.make(0);
       const mapping = SqlBackend.fromCollection(Items, { table: "items" });
       const backend = SqlBackend.make({

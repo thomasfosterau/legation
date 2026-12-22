@@ -363,7 +363,7 @@ describe("an id that has left the journal is never reissued", () => {
         // the counter write has landed, so the journal and counter agree.
         const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber));
         // Let the interrupt be requested while the counter write is still parked.
-        yield* Effect.replicateEffect(Effect.yieldNow, 10, { discard: true });
+        yield* Effect.replicateEffect(Effect.yieldNow, 10, { concurrency: 1, discard: true });
         yield* Deferred.succeed(gate, undefined);
         yield* Fiber.join(interrupting);
         state.park = Option.none();
@@ -522,14 +522,19 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
   it.live("acknowledge never loses a concurrent releaseQuarantine", () =>
     Effect.gen(function* () {
       let lost = 0;
-      for (let round = 0; round < rounds; round++) {
-        const store = yield* ClientStoreModule.makeMemory;
-        yield* store.appendMutation(m(1, "x"));
-        yield* store.quarantinePending("A");
-        yield* store.appendMutation(m(1));
-        yield* race(store.acknowledge("c", 1), store.releaseQuarantine("A"));
-        if (!(yield* store.pendingMutations).map(key).includes("x:1")) lost++;
-      }
+      yield* Effect.forEach(
+        Arr.range(1, rounds),
+        () =>
+          Effect.gen(function* () {
+            const store = yield* ClientStoreModule.makeMemory;
+            yield* store.appendMutation(m(1, "x"));
+            yield* store.quarantinePending("A");
+            yield* store.appendMutation(m(1));
+            yield* race(store.acknowledge("c", 1), store.releaseQuarantine("A"));
+            if (!(yield* store.pendingMutations).map(key).includes("x:1")) lost++;
+          }),
+        { concurrency: 1, discard: true }
+      );
       expect(lost).toBe(0);
     }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 5))
   );
@@ -537,13 +542,18 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
   it.live("acknowledge never loses a concurrent appendMutation", () =>
     Effect.gen(function* () {
       let lost = 0;
-      for (let round = 0; round < rounds; round++) {
-        const store = yield* ClientStoreModule.makeMemory;
-        yield* store.appendMutation(m(1));
-        yield* store.appendMutation(m(2));
-        yield* race(store.acknowledge("c", 1), store.appendMutation(m(1, "other")));
-        if (!(yield* store.pendingMutations).map(key).includes("other:1")) lost++;
-      }
+      yield* Effect.forEach(
+        Arr.range(1, rounds),
+        () =>
+          Effect.gen(function* () {
+            const store = yield* ClientStoreModule.makeMemory;
+            yield* store.appendMutation(m(1));
+            yield* store.appendMutation(m(2));
+            yield* race(store.acknowledge("c", 1), store.appendMutation(m(1, "other")));
+            if (!(yield* store.pendingMutations).map(key).includes("other:1")) lost++;
+          }),
+        { concurrency: 1, discard: true }
+      );
       expect(lost).toBe(0);
     }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 5))
   );
@@ -551,16 +561,21 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
   it.live("quarantinePending never loses a concurrent appendMutation", () =>
     Effect.gen(function* () {
       let lost = 0;
-      for (let round = 0; round < rounds; round++) {
-        const store = yield* ClientStoreModule.makeMemory;
-        yield* store.appendMutation(m(1));
-        yield* race(store.quarantinePending("A"), store.appendMutation(m(2)));
-        // The new entry is either still pending or was quarantined with the
-        // rest; it must exist in one of the two.
-        const held = (yield* store.quarantinedMutations("A")).map(key);
-        const pending = (yield* store.pendingMutations).map(key);
-        if (![...held, ...pending].includes("c:2")) lost++;
-      }
+      yield* Effect.forEach(
+        Arr.range(1, rounds),
+        () =>
+          Effect.gen(function* () {
+            const store = yield* ClientStoreModule.makeMemory;
+            yield* store.appendMutation(m(1));
+            yield* race(store.quarantinePending("A"), store.appendMutation(m(2)));
+            // The new entry is either still pending or was quarantined with the
+            // rest; it must exist in one of the two.
+            const held = (yield* store.quarantinedMutations("A")).map(key);
+            const pending = (yield* store.pendingMutations).map(key);
+            if (![...held, ...pending].includes("c:2")) lost++;
+          }),
+        { concurrency: 1, discard: true }
+      );
       expect(lost).toBe(0);
     }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 5))
   );
@@ -570,15 +585,20 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
   it.live("commitPull never loses a concurrent appendNext", () =>
     Effect.gen(function* () {
       let lost = 0;
-      for (let round = 0; round < rounds; round++) {
-        const store = yield* ClientStoreModule.makeMemory;
-        yield* store.appendMutation(m(1));
-        yield* race(
-          defined(store.commitPull)({ lastMutationIds: { c: 1 }, patch: [] }),
-          store.appendNext(d()).pipe(Effect.asVoid)
-        );
-        if (!(yield* store.pendingMutations).map(key).includes("c:2")) lost++;
-      }
+      yield* Effect.forEach(
+        Arr.range(1, rounds),
+        () =>
+          Effect.gen(function* () {
+            const store = yield* ClientStoreModule.makeMemory;
+            yield* store.appendMutation(m(1));
+            yield* race(
+              defined(store.commitPull)({ lastMutationIds: { c: 1 }, patch: [] }),
+              store.appendNext(d()).pipe(Effect.asVoid)
+            );
+            if (!(yield* store.pendingMutations).map(key).includes("c:2")) lost++;
+          }),
+        { concurrency: 1, discard: true }
+      );
       expect(lost).toBe(0);
     }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 5))
   );
@@ -586,17 +606,22 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
   it.live("commitPull never resurrects an entry a concurrent acknowledge trimmed", () =>
     Effect.gen(function* () {
       let resurrected = 0;
-      for (let round = 0; round < rounds; round++) {
-        const store = yield* ClientStoreModule.makeMemory;
-        yield* store.appendMutation(m(1));
-        yield* store.appendMutation(m(1, "other"));
-        yield* race(
-          store.acknowledge("c", 1),
-          defined(store.commitPull)({ lastMutationIds: { other: 1 }, patch: [] })
-        );
-        const pending = HashSet.fromIterable((yield* store.pendingMutations).map(key));
-        if (HashSet.has(pending, "c:1") || HashSet.has(pending, "other:1")) resurrected++;
-      }
+      yield* Effect.forEach(
+        Arr.range(1, rounds),
+        () =>
+          Effect.gen(function* () {
+            const store = yield* ClientStoreModule.makeMemory;
+            yield* store.appendMutation(m(1));
+            yield* store.appendMutation(m(1, "other"));
+            yield* race(
+              store.acknowledge("c", 1),
+              defined(store.commitPull)({ lastMutationIds: { other: 1 }, patch: [] })
+            );
+            const pending = HashSet.fromIterable((yield* store.pendingMutations).map(key));
+            if (HashSet.has(pending, "c:1") || HashSet.has(pending, "other:1")) resurrected++;
+          }),
+        { concurrency: 1, discard: true }
+      );
       expect(resurrected).toBe(0);
     }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 5))
   );
@@ -608,34 +633,44 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
     () =>
       Effect.gen(function* () {
         let torn = 0;
-        for (let round = 0; round < rounds; round++) {
-          for (let yields = 0; yields < 12; yields++) {
-            const store = yield* ClientStoreModule.makeMemory;
-            yield* store.appendMutation(m(1));
-            const pulling = yield* Effect.forkChild(
-              defined(store.commitPull)({
-                lastMutationIds: { c: 1 },
-                cookie: "cookie-1",
-                patch: [
-                  {
-                    _tag: "Put",
-                    collection: "counters",
-                    id: RowId.make("x"),
-                    version: 1,
-                    value: { n: 1 },
-                  },
-                ],
-              })
-            );
-            for (let i = 0; i < yields; i++) yield* Effect.yieldNow;
-            yield* Fiber.interrupt(pulling);
-            const trimmed = !(yield* store.pendingMutations).map(key).includes("c:1");
-            const written =
-              (yield* store.getCookie) === "cookie-1" &&
-              (yield* store.getRow("counters", RowId.make("x"))) !== undefined;
-            if (trimmed !== written) torn++;
-          }
-        }
+        yield* Effect.forEach(
+          Arr.range(1, rounds),
+          () =>
+            Effect.forEach(
+              Arr.range(0, 11),
+              (yields) =>
+                Effect.gen(function* () {
+                  const store = yield* ClientStoreModule.makeMemory;
+                  yield* store.appendMutation(m(1));
+                  const pulling = yield* Effect.forkChild(
+                    defined(store.commitPull)({
+                      lastMutationIds: { c: 1 },
+                      cookie: "cookie-1",
+                      patch: [
+                        {
+                          _tag: "Put",
+                          collection: "counters",
+                          id: RowId.make("x"),
+                          version: 1,
+                          value: { n: 1 },
+                        },
+                      ],
+                    })
+                  );
+                  yield* yields > 0
+                    ? Effect.repeat(Effect.yieldNow, { times: yields - 1 })
+                    : Effect.void;
+                  yield* Fiber.interrupt(pulling);
+                  const trimmed = !(yield* store.pendingMutations).map(key).includes("c:1");
+                  const written =
+                    (yield* store.getCookie) === "cookie-1" &&
+                    (yield* store.getRow("counters", RowId.make("x"))) !== undefined;
+                  if (trimmed !== written) torn++;
+                }),
+              { concurrency: 1, discard: true }
+            ),
+          { concurrency: 1, discard: true }
+        );
         expect(torn).toBe(0);
       }).pipe(Effect.provideService(References.MaxOpsBeforeYield, 5))
   );

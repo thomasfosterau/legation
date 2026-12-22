@@ -4,10 +4,12 @@
  * answered from the replica offline. They are written with the cookie and cleared with it.
  */
 import { describe, expect, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as P from "effect/Predicate";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { KeyValueStore } from "effect/persistence";
@@ -110,7 +112,7 @@ const openStore = (path: "batch" | "record", options?: ClientStoreModule.KeyValu
 const productWindow = Subset.hash(Subset.make(products));
 
 describe("windows restored across a restart", () => {
-  for (const path of ["batch", "record"] as const) {
+  Arr.forEach(["batch", "record"] as const, (path) => {
     layer(KeyValueStore.layerMemory)((scoped) => {
       scoped.effect(
         `a restarted client counts the stored cookie's windows as pulled (${path} path)`,
@@ -146,7 +148,7 @@ describe("windows restored across a restart", () => {
           })
       );
     });
-  }
+  });
 
   layer(KeyValueStore.layerMemory)((scoped) => {
     scoped.effect("a window held while a pull is in flight is not restored", () =>
@@ -207,7 +209,7 @@ describe("the stored windows", () => {
     memory: ClientStoreModule.makeMemory,
     keyValue: openStore("record"),
   };
-  for (const [name, open] of Object.entries(stores)) {
+  Arr.forEach(R.toEntries(stores), ([name, open]) => {
     layer(KeyValueStore.layerMemory)((scoped) => {
       scoped.effect(`go with the cookie, the rows and a patch's Clear (${name})`, () =>
         Effect.gen(function* () {
@@ -230,7 +232,7 @@ describe("the stored windows", () => {
         })
       );
     });
-  }
+  });
 
   layer(KeyValueStore.layerMemory)((scoped) => {
     scoped.effect("are disowned by a cookie written beside them by an older engine", () =>

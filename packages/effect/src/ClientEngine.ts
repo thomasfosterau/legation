@@ -2049,16 +2049,17 @@ export const make: (
     // them: the rows it writes and the release it records stay one section.
     yield* Semaphore.withPermit(
       overlayLock,
-      Effect.gen(function* () {
-        for (const row of rows) {
-          yield* store.putRow(row.collection, {
-            id: row.id,
-            version: row.version,
-            value: row.value,
-          });
-          touched.add(row.collection);
-        }
-      })
+      Effect.forEach(
+        rows,
+        (row) =>
+          Effect.map(
+            store.putRow(row.collection, { id: row.id, version: row.version, value: row.value }),
+            () => {
+              touched.add(row.collection);
+            }
+          ),
+        { concurrency: 1, discard: true }
+      )
     );
     yield* indexes.update(
       rows.map((row): PatchOp => ({

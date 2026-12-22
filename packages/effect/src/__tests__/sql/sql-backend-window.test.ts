@@ -253,14 +253,19 @@ describe("windows pushed down", () => {
           // Not pushed down: no limit, so every matching row is read.
           Subset.make({ collection: "users", cursor: "nope" }),
         ];
-        for (const backend of [pushed, reference]) {
-          const counted = yield* defined(backend.evaluateCounted)(context, gone);
-          expect(counted).toEqual([
-            { entries: [], total: 7 },
-            { entries: [], total: 7 },
-            { entries: [], total: 7 },
-          ]);
-        }
+        yield* Effect.forEach(
+          [pushed, reference],
+          (backend) =>
+            Effect.gen(function* () {
+              const counted = yield* defined(backend.evaluateCounted)(context, gone);
+              expect(counted).toEqual([
+                { entries: [], total: 7 },
+                { entries: [], total: 7 },
+                { entries: [], total: 7 },
+              ]);
+            }),
+          { concurrency: 1, discard: true }
+        );
       })
     )
   );
