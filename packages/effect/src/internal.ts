@@ -23,6 +23,8 @@ export * as CollectionIndex from "./CollectionIndex.js";
 // ─── Protocol ────────────────────────────────────────────────────────────────
 export * as Protocol from "./Protocol.js";
 export * as RpcTransport from "./RpcTransport.js";
+export * as HttpWire from "./HttpWire.js";
+export * as SharedPullHttp from "./SharedPullHttp.js";
 export * as SpecExport from "./SpecExport.js";
 
 // `Hydration` is public (`@thomasfosterau/legation`) — the SSR snapshot is app-facing.
