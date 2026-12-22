@@ -50,6 +50,7 @@ import * as IndexedDbKeyValue from "../internal/IndexedDbKeyValue.js";
 import { defined } from "./defined.js";
 import { TestFailure } from "./test-failure.js";
 import { withLayer } from "./with-layer.js";
+import { report } from "./bench-report.js";
 
 // ─── Deterministic data ──────────────────────────────────────────────────────
 
@@ -269,10 +270,7 @@ const sectionA = async () => {
     },
     { what: `JSON.parse only (${parsed.length} rows)`, ms: ms(parseMs) },
   ];
-  // eslint-disable-next-line no-console
-  console.log("A1. KV ClientStore cold load (in-memory KVS)");
-  // eslint-disable-next-line no-console
-  console.table(coldLoad);
+  report("A1. KV ClientStore cold load (in-memory KVS)", coldLoad);
 
   // Write amplification: a pull touching K existing rows.
   const amplification = await sequential(
@@ -294,10 +292,7 @@ const sectionA = async () => {
       };
     }
   );
-  // eslint-disable-next-line no-console
-  console.log(`A2. Write amplification per pull over a ${ROWS}-row collection`);
-  // eslint-disable-next-line no-console
-  console.table(amplification);
+  report(`A2. Write amplification per pull over a ${ROWS}-row collection`, amplification);
 
   // Id-index growth: the index's whole size, and what one 1-op pull writes.
   const growth = await sequential(
@@ -335,10 +330,7 @@ const sectionA = async () => {
       };
     }
   );
-  // eslint-disable-next-line no-console
-  console.log("A3. The row index as the collection grows (1-op pulls)");
-  // eslint-disable-next-line no-console
-  console.table(growth);
+  report("A3. The row index as the collection grows (1-op pulls)", growth);
   return { kv, counting };
 };
 
@@ -408,10 +400,7 @@ const sectionB = async () => {
   );
   table.push({ what: `in-memory sort by name, code-point order (${ROWS})`, ms: ms(sortMs) });
   void shadow;
-  // eslint-disable-next-line no-console
-  console.log("B. CollectionIndex over 50k rows (medians of 9)");
-  // eslint-disable-next-line no-console
-  console.table(table);
+  report("B. CollectionIndex over 50k rows (medians of 9)", table);
 };
 
 // ─── C. IndexedDbClientStore over fake-indexeddb (the shipped layout) ────────
@@ -509,10 +498,7 @@ const sectionC = async () => {
       )
     )
   );
-  // eslint-disable-next-line no-console
-  console.log("C. IndexedDbClientStore (KV layout) over fake-indexeddb");
-  // eslint-disable-next-line no-console
-  console.table(table);
+  report("C. IndexedDbClientStore (KV layout) over fake-indexeddb", table);
 };
 
 // ─── D. The proposed native schema over raw fake-indexeddb ───────────────────
@@ -703,10 +689,7 @@ const sectionD = async () => {
     };
   });
   table.push(...pulls);
-  // eslint-disable-next-line no-console
-  console.log("D. Native schema over raw fake-indexeddb");
-  // eslint-disable-next-line no-console
-  console.table(table);
+  report("D. Native schema over raw fake-indexeddb", table);
   db.close();
 };
 
