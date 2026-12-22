@@ -3,7 +3,8 @@
  *
  * The browser-side `ClientTransport` for the room topology: push, pull,
  * and fallthrough reads travel as stateless HTTP POSTs (any room instance
- * can answer one, a freshly constructed one included), while a single
+ * can answer one, a freshly constructed one included), shared anonymous
+ * pulls as a cacheable `GET` (ADR-0032), while a single
  * WebSocket carries the room's poke frames, which may carry a streamed patch
  * when the socket names its client group. `status` follows
  * the HTTP tier, so a socket that can't open (a blocked upgrade, header
@@ -31,7 +32,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Socket from "effect/socket/Socket";
 import { TransportError, type Transport } from "@thomasfosterau/legation";
-import { Protocol } from "@thomasfosterau/legation/internal";
+import { Protocol, SharedPullHttp } from "@thomasfosterau/legation/internal";
 import { post, requestTimeout } from "./internal/JsonPost.js";
 import { clientGroupParam, pingFrame, pokeOfFrame, pongFrame, routes } from "./RoomProtocol.js";
 
@@ -286,6 +287,11 @@ export const make = (options: MakeOptions): RoomClientTransport => {
     push: observed(post(target, routes.push, Protocol.PushResponse)),
     pull: observed(post(target, routes.pull, Protocol.PullResponse)),
     read: observed(post(target, routes.read, Protocol.ReadResponse)),
+    // Without `headers`: a shared pull is anonymous, and its URL is its cache key.
+    sharedPull: SharedPullHttp.sharedPull({
+      url: `${options.url}${routes.sharedPull}`,
+      timeout: target.timeout,
+    }),
     pokes,
     status: Effect.flatMap(statuses, ({ http }) => SubscriptionRef.get(http)),
     statusChanges: Stream.unwrap(

@@ -59,6 +59,7 @@ import {
   Defined,
   HintSource,
   Protocol,
+  SharedPullHttp,
   Subset,
 } from "@thomasfosterau/legation/internal";
 import type { SqlBackend } from "@thomasfosterau/legation/sql";
@@ -73,7 +74,9 @@ import {
   anonymousRoomPrefix,
   type RouterConfig,
   routeSync,
+  type SharedPullCache,
   shardByClientGroup,
+  sharedRoomName,
 } from "../Worker.js";
 import { defined } from "./defined.js";
 import {
@@ -432,6 +435,68 @@ describe("routeSync", () => {
         path: `/legation${routes.push}?user=u-2`,
       });
     })
+  );
+
+  it.effect("sends every shared pull to the shared room and keeps a 200 in the cache", () =>
+    Effect.gen(function* () {
+      const reached = { count: 0 };
+      const rooms = fakeBinding<Workers.DurableObject<Room.RoomObject>>({
+        getByName: (name: string) => ({
+          fetch: () =>
+            Effect.sync(() => {
+              reached.count += 1;
+              return HttpServerResponse.jsonUnsafe({ room: name });
+            }),
+        }),
+      });
+      const stored = MutableHashMap.empty<string, Response>();
+      const sharedCache: SharedPullCache = {
+        match: async (request) => Option.getOrUndefined(MutableHashMap.get(stored, request.url)),
+        put: async (request, response) => void MutableHashMap.set(stored, request.url, response),
+      };
+      const shared = (user: string) =>
+        routeSync({ rooms, roomIdOf, sharedCache }).pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request(`https://app.example.com/sync${routes.sharedPull}?s=e30${user}`)
+            )
+          ),
+          Effect.map((routed) => HttpServerResponse.toWeb(defined(Option.getOrUndefined(routed)))),
+          Effect.flatMap((response) => awaitPromise(() => response.json())),
+          Effect.orDie
+        );
+      // Identified or not, the caller reaches the shared room, never its own.
+      expect(yield* shared("&user=u-1")).toEqual({ room: sharedRoomName });
+      expect(yield* shared("&user=u-1")).toEqual({ room: sharedRoomName });
+      expect(reached.count).toBe(1);
+      expect(yield* shared("")).toEqual({ room: sharedRoomName });
+      expect(reached.count).toBe(2);
+    })
+  );
+});
+
+describe("Room shared pulls", () => {
+  it.live("answers the shared pull GET with a cacheable patch", () =>
+    Effect.gen(function* () {
+      const room = yield* hungRoom(
+        "room-shared",
+        yield* TestClock.make(),
+        (yield* makeHungShards()).namespace,
+        { shared: { maxAge: "5 seconds" } }
+      );
+      const send = fetchOf(room);
+      const url = SharedPullHttp.url(`https://room/sync${routes.sharedPull}`, {
+        subscription: Subset.make({ collection: "products" }),
+      });
+      const answer = yield* send(new Request(url));
+      expect(answer.status).toBe(200);
+      expect(answer.headers.get("cache-control")).toBe("public, max-age=5");
+      expect(yield* awaitPromise(() => answer.json())).toMatchObject({
+        cookie: expect.any(String),
+      });
+      expect((yield* send(new Request(url, { method: "POST" }))).status).toBe(405);
+    }).pipe(Effect.scoped)
   );
 });
 

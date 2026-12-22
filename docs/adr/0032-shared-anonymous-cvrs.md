@@ -138,8 +138,12 @@ then resets onto its per-client path.
   session pull names the collections the client pulls shared
   (`PullRequest.sharedCollections`), the server pokes that group on any write
   to one of them, and a streamed patch is not applied while shared
-  conversations are followed, so the poke leads to a full pull. The
-  Cloudflare shared room and its edge cache follow.
+  conversations are followed, so the poke leads to a full pull. On
+  Cloudflare, a room answers the `GET` on `routes.sharedPull`,
+  `Worker.routeSync` sends it to one shared room (`sharedRoomName`) with an
+  optional edge cache (`sharedCache`, e.g. `caches.default`), and
+  `RoomTransport` sends it. The shared room hears no other room's writes, so
+  `maxAge` is its staleness bound.
 
 ## Implementation notes (2026-12-22)
 

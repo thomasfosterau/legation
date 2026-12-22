@@ -69,14 +69,16 @@ import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { Authorization, Backend, Query, type Node } from "@thomasfosterau/legation";
+import { Authorization, Backend, Query, Transport, type Node } from "@thomasfosterau/legation";
 import {
   Cvr,
+  Defined,
   FanoutBus,
   type FanoutTopics,
   HintSource,
   InvalidationBus,
   Protocol,
+  SharedPullHttp,
   type Subset,
   SyncServer,
 } from "@thomasfosterau/legation/internal";
@@ -243,6 +245,14 @@ export interface RoomConfig<R = never> {
    * Default `false`; every refusal is logged with its message either way.
    */
   readonly exposeErrorMessages?: boolean | undefined;
+  /**
+   * Shared anonymous pulls (ADR-0032), answered on the `GET`
+   * `routes.sharedPull` (`SyncServer.SharedPullOptions`). Their `maxAge` is
+   * also the answer's `Cache-Control` `max-age`. `Worker.routeSync` sends every
+   * shared pull to one room, which hears no other room's writes, so `maxAge`
+   * is how stale an answer can be.
+   */
+  readonly shared?: SyncServer.SharedPullOptions;
 }
 
 /** Run an effect on the room's clock: the configured one, or the real clock when none is set. */
@@ -455,6 +465,7 @@ export const make = <R>(
             const cvrs = yield* DurableCvrStore.make(state.storage);
             let build = SyncServer.makeWithIntrospectionWith({
               streamPatches: config.streamPatches ?? true,
+              ...Defined.fields({ shared: config.shared }),
             }).pipe(
               Effect.provideService(Backend.Backend, yield* config.backend),
               Effect.provideService(Authorization.AuthPolicy, yield* config.policy),
@@ -629,6 +640,12 @@ export const make = <R>(
                   }
                   yield* armAlarm;
                   return response;
+                }
+                if (route === routes.sharedPull) {
+                  return yield* SharedPullHttp.serve({
+                    ...answerOptions,
+                    ...Defined.fields({ maxAge: config.shared?.maxAge }),
+                  }).pipe(Effect.provideService(Transport.ServerHandler, handler));
                 }
                 if (route === routes.push) {
                   const body = yield* request.json;
