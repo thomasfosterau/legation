@@ -76,6 +76,11 @@ const makeBulkSeededStore = (
       listRows: (collection) =>
         Effect.sync(() => [...(collections.get(collection)?.values() ?? [])]),
       listCollections: Effect.sync(() => [...collections.keys()]),
+      getLocalRow: () => Effect.succeedNone,
+      listLocalRows: () => Effect.succeed([]),
+      listLocalCollections: Effect.succeed([]),
+      applyLocalOps: () => Effect.void,
+      clearLocalRows: Effect.void,
       putRow: (collection, row) =>
         Effect.sync(() => void collectionOf(collection).set(row.id, row)),
       delRow: (collection, id) => Effect.sync(() => void collections.get(collection)?.delete(id)),

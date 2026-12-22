@@ -116,6 +116,12 @@ export interface Collection<A, I = unknown> {
   readonly filterable?: Readonly<Record<string, FilterPolicy.FilterableField>>;
   /** The fields a client may order by; always includes the identity. */
   readonly sortable?: ReadonlyArray<string>;
+  /**
+   * A local-only collection (ADR-0038): its rows live in the client store
+   * under their own keys, are written only by local mutations, and never
+   * reach a pull, a push or the server. Absent means synced.
+   */
+  readonly local?: boolean;
 }
 
 /** A collection definition with the row type erased. */
@@ -134,7 +140,11 @@ export const make = <A, I>(options: {
   readonly indexes?: ReadonlyArray<string>;
   readonly filterable?: Readonly<Record<string, FilterPolicy.FilterableField>>;
   readonly sortable?: ReadonlyArray<string>;
+  readonly local?: boolean;
 }): Collection<A, I> => options;
+
+/** Whether a collection is local-only (ADR-0038). */
+export const isLocal = (collection: AnyCollection): boolean => collection.local === true;
 
 /**
  * The filter declaration `authorize` enforces for a collection: the

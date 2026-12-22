@@ -225,3 +225,44 @@ export class UnknownCollectionError extends Schema.TaggedError<
     return `Relationship "${this.relationship}" on collection "${this.from}" points at unknown collection: ${this.collection}`;
   }
 }
+
+/**
+ * A local-only collection (ADR-0038) was declared where only synced ones may
+ * be: a synced node's edge to a local node, or a server authorization policy
+ * that would serve one. A static definition bug surfaced at setup time, like
+ * {@link UnknownCollectionError}; thrown by the synchronous builders.
+ */
+export class LocalCollectionError extends Schema.TaggedError<
+  LocalCollectionError,
+  { readonly brand: unique symbol }
+>()("LocalCollectionError", {
+  /** The local collection. */
+  collection: Schema.String,
+  /** Where it was refused: the synced node and edge, or the policy. */
+  refusedBy: Schema.String,
+}) {
+  override get message(): string {
+    return `Local collection "${this.collection}" can't be used by ${this.refusedBy}: local rows never leave the device`;
+  }
+}
+
+/**
+ * A mutation's handler crossed the single-writer line (ADR-0038 §3): a local
+ * mutation wrote a synced collection, or an ordinary mutation wrote a local
+ * one. It reaches the caller as the `cause` of a {@link MutatorError}.
+ */
+export class LocalWriteMismatch extends Schema.TaggedError<
+  LocalWriteMismatch,
+  { readonly brand: unique symbol }
+>()("LocalWriteMismatch", {
+  /** The collection the handler tried to write. */
+  collection: Schema.String,
+  /** Whether that collection is local (so the mutation was an ordinary one). */
+  local: Schema.Boolean,
+}) {
+  override get message(): string {
+    return this.local
+      ? `An ordinary mutation can't write local collection "${this.collection}"; use a local mutation`
+      : `A local mutation can't write synced collection "${this.collection}"`;
+  }
+}

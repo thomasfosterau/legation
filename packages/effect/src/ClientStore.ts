@@ -64,6 +64,9 @@ export const StoredRow = Schema.Struct({
 /** The type {@link StoredRow} decodes to. */
 export type StoredRow = typeof StoredRow.Type;
 
+/** A local mutation's write (ADR-0038): a row put or deleted. A `Clear` has no local meaning. */
+export type LocalOp = Exclude<PatchOp, { readonly _tag: "Clear" }>;
+
 /**
  * What a {@link ClientStore.compactPending} call did: the ids dropped, and the
  * surviving entries it moved (`from` is the id before, `to` the id after).
@@ -181,6 +184,25 @@ export interface ClientStore {
    * collection, not the whole collection K times. A `Clear` resets rows.
    */
   readonly applyRowOps: (ops: ReadonlyArray<PatchOp>) => Effect.Effect<void, StoreError>;
+
+  // Local rows (ADR-0038): a local node's rows, which never leave the device.
+  // They sit apart from the synced rows above: `clearRows` and a `Clear` op
+  // leave them, and only `clearLocalRows` (an identity change) drops them.
+  /** A local collection's row, if it has one. */
+  readonly getLocalRow: (
+    collection: string,
+    id: RowId
+  ) => Effect.Effect<Option.Option<StoredRow>, StoreError>;
+  /** A local collection's rows. */
+  readonly listLocalRows: (
+    collection: string
+  ) => Effect.Effect<ReadonlyArray<StoredRow>, StoreError>;
+  /** The local collections that have held a row. */
+  readonly listLocalCollections: Effect.Effect<ReadonlyArray<string>, StoreError>;
+  /** Write a local mutation's puts and deletes, grouped by collection as `applyRowOps` groups them. */
+  readonly applyLocalOps: (ops: ReadonlyArray<LocalOp>) => Effect.Effect<void, StoreError>;
+  /** Drop every local row: an identity change, which local rows do not survive. */
+  readonly clearLocalRows: Effect.Effect<void, StoreError>;
 
   // Journal
   /**
@@ -581,6 +603,8 @@ const raisedCounterMap = (
 /** In-memory implementation (tests, SSR, ephemeral clients). */
 export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
   const rows = yield* Ref.make(new Map<string, Map<RowId, StoredRow>>());
+  // Local rows (ADR-0038), apart from the synced ones: no `Clear` reaches them.
+  const localRows = yield* Ref.make(new Map<string, Map<RowId, StoredRow>>());
   const journal = yield* Ref.make<ReadonlyArray<Mutation>>([]);
   const counters = yield* Ref.make(new Map<string, number>());
   const sentUpTo = yield* Ref.make(HashMap.empty<string, number>());
@@ -732,6 +756,15 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
   return ClientStore.of({
     commitPull,
     commitAcknowledgement,
+    getLocalRow: (collection, id) =>
+      Ref.get(localRows).pipe(
+        Effect.map((m) => Option.fromUndefinedOr(m.get(collection)?.get(id)))
+      ),
+    listLocalRows: (collection) =>
+      Ref.get(localRows).pipe(Effect.map((m) => Array.from(collectionMap(m, collection).values()))),
+    listLocalCollections: Ref.get(localRows).pipe(Effect.map((m) => Array.from(m.keys()))),
+    applyLocalOps: (ops) => locked(Ref.update(localRows, (map) => applyOpsTo(map, ops))),
+    clearLocalRows: locked(Ref.set(localRows, new Map())),
     getRow: (collection, id) => Ref.get(rows).pipe(Effect.map((m) => m.get(collection)?.get(id))),
     listRows: (collection) =>
       Ref.get(rows).pipe(Effect.map((m) => Array.from(collectionMap(m, collection).values()))),
@@ -1030,6 +1063,11 @@ const sealed = (cause: StoreError): ClientStore => {
     delRow: () => refuse(),
     clearRows: refuse(),
     applyRowOps: () => refuse(),
+    getLocalRow: () => refuse(),
+    listLocalRows: () => refuse(),
+    listLocalCollections: refuse(),
+    applyLocalOps: () => refuse(),
+    clearLocalRows: refuse(),
     appendMutation: () => refuse(),
     appendNext: () => refuse(),
     pendingMutations: refuse(),
@@ -1448,6 +1486,38 @@ const replicaStateWith = Effect.fnUntraced(function* (
   };
 });
 
+/**
+ * Local rows (ADR-0038) are laid out as the synced ones are, under their own
+ * prefixes: `local/{collection}/{id}`, the id index in
+ * `localBucket/{collection}/{n}` and `localDir/{collection}`, the collection
+ * list in `localCollections`. The synced row code runs over these keys
+ * through {@link localKeys}, so neither layout can reach the other's keys.
+ */
+const localPrefixes: ReadonlyArray<readonly [string, string]> = [
+  ["rowBucket/", "localBucket/"],
+  ["rowDir/", "localDir/"],
+  ["rowIndex/", "localIndex/"],
+  ["rows/", "localRows/"],
+  ["row/", "local/"],
+];
+
+/** The local key for a synced row key; any other key gets a `local:` prefix. */
+const localKey = (key: string): string => {
+  if (key === "collections") return "localCollections";
+  const prefix = Arr.findFirst(localPrefixes, ([synced]) => key.startsWith(synced));
+  return Option.match(prefix, {
+    onNone: () => `local:${key}`,
+    onSome: ([synced, local]) => `${local}${key.slice(synced.length)}`,
+  });
+};
+
+/** `io` over the local keys. */
+const localKeys = (io: RowIndex.KeyIo): RowIndex.KeyIo => ({
+  read: (key, codec) => io.read(localKey(key), codec),
+  put: (key, value) => io.put(localKey(key), value),
+  drop: (key) => io.drop(localKey(key)),
+});
+
 const storeError = (message: string) => (cause: unknown) => new StoreError({ message, cause });
 
 // The row writes, through `io`: the store's own keys, one write at a time, or a staged batch.
@@ -1457,6 +1527,29 @@ const trackCollectionWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo, col
 });
 
 // Every tracked collection's rows and row index, and the collection list.
+type LocalRowMethods = Pick<
+  ClientStore,
+  "getLocalRow" | "listLocalRows" | "listLocalCollections" | "applyLocalOps" | "clearLocalRows"
+>;
+
+/** The key-value store's local-row members, over the `local/` key space. */
+const localRowsOver = (
+  local: RowIndex.KeyIo,
+  guard: {
+    readonly unsealed: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E | StoreError>;
+    readonly locked: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E | StoreError>;
+  }
+): LocalRowMethods => ({
+  getLocalRow: (collection, id) =>
+    guard
+      .unsealed(local.read(rowKey(collection, id), RowFromJson))
+      .pipe(Effect.map(Option.fromUndefinedOr)),
+  listLocalRows: (collection) => guard.unsealed(listRowsWith(local.read, collection)),
+  listLocalCollections: guard.unsealed(collectionsWith(local.read)),
+  applyLocalOps: (ops) => guard.locked(applyRowOpsWith(local, ops)),
+  clearLocalRows: guard.locked(clearRowsWith(local)),
+});
+
 const clearRowsWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
   yield* Effect.forEach(
     yield* collectionsWith(io.read),
@@ -2380,6 +2473,8 @@ export const makeKeyValue: (
     // An outstanding release is finished under the same lock, before the rows go.
     clearRows: locked(finishOrSeal().pipe(Effect.andThen(clearRowsInner()))),
     applyRowOps: (ops) => locked(applyRowOpsInner(ops)),
+
+    ...localRowsOver(localKeys(direct), { unsealed, locked }),
 
     // Refused for an id the tail holds (see `ClientStore.appendMutation`): a copy written here would
     // sit in the journal and the tail until a row write trimmed it, and reads would count it twice.

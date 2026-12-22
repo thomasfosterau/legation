@@ -22,6 +22,8 @@ Every collection comes from a Node and syncs through subscriptions (ADR-0022). A
 
 It never appears in a pull, a push, a `Hydration` snapshot or server-rendered state. `Server.make` and `SyncServer` refuse a local node in their registry when they are built, so a server can never serve one.
 
+The server takes its registry through `Authorization.policy`'s `collections`, so that is where the refusal sits: a policy whose `filters` name a local collection throws `LocalCollectionError`, and local collections get no filter declaration. Sharing one `Node.registry` between client and server stays possible.
+
 ### 2. Edges point from local to synced, never the other way
 
 A local node may declare `one` edges to synced nodes, and `many` edges whose inverse is on another local node. A synced node may not declare an edge whose target, or whose dependent collection, is local. The server must be able to evaluate every synced edge, and it has no local rows. `NodeRegistry` checks this when it is built and throws, like the other declaration errors. `Query`, `Related`, `Derive` and `Aggregate` read local and synced collections alike, since all of them read the replica.
@@ -36,7 +38,7 @@ A local node may declare `one` edges to synced nodes, and `many` edges whose inv
 
 It gets no mutation id, no journal entry and no push. A rebase never replays it, so it needn't be idempotent or deterministic.
 
-**The single-writer rule.** A handler writes either only local collections (a local mutation) or only synced ones (an ordinary mutation). `LocalWriter.put` and `del` fail with a typed `LocalWriteMismatch` error when a handler crosses the line. A synced mutation may still _read_ local rows; on replay it reads their current values, as it reads any other row.
+**The single-writer rule.** A handler writes either only local collections (a local mutation) or only synced ones (an ordinary mutation). `LocalWriter.put` and `del` fail with a typed `LocalWriteMismatch` error when a handler crosses the line. A synced mutation may still _read_ local rows; on replay it reads their current values, as it reads any other row. The error reaches the caller as the `cause` of a `MutatorError`. A local mutation that crosses the line fails at the call; an ordinary one is journaled before its handler runs, so, like any failing optimistic handler, its failure surfaces on the reads that replay it.
 
 The rule exists because a mixed write can't be made consistent. A synced write that is later rejected would roll back its synced half on rebase, while its local half (applied once, never replayed) would stand. To turn a draft into a post, a synced mutation reads the draft and creates the post, and a local mutation deletes the draft once the synced one is confirmed (`MutationState`). That handoff is left to the app.
 
