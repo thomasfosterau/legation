@@ -47,7 +47,7 @@ import * as EngineIndexes from "./internal/engine/Indexes.js";
 import type { Indexes } from "./internal/engine/Indexes.js";
 import * as EngineEvents from "./internal/engine/Events.js";
 import * as EnginePullLoop from "./internal/engine/PullLoop.js";
-import type { PullLoop, PullTouched } from "./internal/engine/PullLoop.js";
+import type { PullLoop, PullTouched, SharedPullDeps } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
 import * as EngineNamedQueries from "./internal/engine/NamedQueries.js";
 import * as EngineForms from "./internal/engine/Forms.js";
@@ -570,6 +570,15 @@ export interface ClientEngineOptions {
    * version-less behaviour.
    */
   readonly schemaVersion?: string;
+  /**
+   * Pull plain public subscriptions through shared conversations (ADR-0032)
+   * when the carrier offers `sharedPull` and the journal is empty: every
+   * anonymous reader at a cookie gets the same answer, which an edge can cache.
+   * A subscription the server will not share (a signed-in identity, a
+   * collection whose auth filter is not public) is pulled per session from
+   * then on. Defaults to `false`.
+   */
+  readonly sharedPulls?: boolean;
   /**
    * Invoked when the server rejects this build's `schemaVersion`
    * (`VersionNotSupportedError`) — the app's cue to prompt an update. It can run while a pull holds the
@@ -1928,6 +1937,42 @@ export const make: (
       return withExistsWindows(raw, Arr.getSomes(resolved));
     });
 
+  // Shared pulls (ADR-0032): plain subscriptions, applied outside a per-session pull.
+  const sharedPullDeps: Option.Option<SharedPullDeps> = Option.fromUndefinedOr(
+    transport.sharedPull
+  ).pipe(
+    Option.filter(() => options.sharedPulls === true),
+    Option.map((sharedPull) => ({
+      pull: sharedPull,
+      candidates: Effect.map(Ref.get(subscriptions), (raw) =>
+        Arr.filter(raw, (subset) => !PredicateModule.hasExists(subset.where))
+      ),
+      journalEmpty: Effect.gen(function* () {
+        const pending = yield* store.pendingCount;
+        const tail = yield* Ref.get(unpulled);
+        return pending === 0 && Arr.isReadonlyArrayEmpty(tail);
+      }),
+      startOver: Effect.suspend(() => clearRows).pipe(Effect.andThen(store.clearCookie)),
+      apply: (ops) =>
+        Effect.gen(function* () {
+          if (Arr.isReadonlyArrayEmpty(ops)) return;
+          const journal = yield* Semaphore.withPermit(
+            overlayLock,
+            Effect.gen(function* () {
+              const before = yield* overlayJournalLocked;
+              yield* applyPatch(ops);
+              yield* Ref.set(overlayCache, Option.none());
+              return before;
+            })
+          );
+          // Over a pending overlay the rows' effective values need the replay: rebuild.
+          yield* publishChange(
+            Arr.isReadonlyArrayEmpty(journal) ? { _tag: "Patch", ops } : REBUILD
+          );
+        }),
+    }))
+  );
+
   // The pull loop: serialised pulls, their counters and streamed patches.
   const pullLoop: PullLoop = yield* EnginePullLoop.make({
     store,
@@ -1943,6 +1988,7 @@ export const make: (
     currentClientId,
     emitEngineEventSeq,
     withVersionLatch,
+    ...Defined.fields({ shared: Option.getOrUndefined(sharedPullDeps) }),
   });
   const pull: ClientEngine["pull"] = pullLoop.pull.pipe(
     Telemetry.withTriggerSpan(Telemetry.span.clientPull)

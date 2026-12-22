@@ -79,6 +79,15 @@ export interface ClientTransport {
    * degrades to answering locally.
    */
   readonly read?: (request: ReadRequest) => Effect.Effect<ReadResponse, CallError>;
+  /**
+   * Shared pull (ADR-0032): one public subscription from a shared cookie.
+   * Optional: a client whose carrier has none pulls every subscription per
+   * session. Fails with a `Forbidden` `SyncRejectedError` when the server will
+   * not share it, and the client pulls it per session from then on.
+   */
+  readonly sharedPull?: (
+    request: SharedPullRequest
+  ) => Effect.Effect<SharedPullResponse, CallError>;
   /** Pokes from the server; may be empty for pull-only carriers. */
   readonly pokes: Stream.Stream<Poke, TransportError>;
   readonly status: Effect.Effect<ConnectionStatus>;
@@ -221,10 +230,17 @@ export const makeInMemory: (
     f: (handle: HandleOptions) => Effect.Effect<A, CallError>
   ): Effect.Effect<A, CallError> =>
     gate(Effect.flatMap(credentials, (current) => f({ credentials: current })));
+  const handleSharedPull = handler.handleSharedPull;
   return {
     push: (request) => call((handle) => handler.handlePush(request, handle)),
     pull: (request) => call((handle) => handler.handlePull(request, handle)),
     read: (request) => call((handle) => handler.handleRead(request, handle)),
+    ...Defined.fields({
+      sharedPull:
+        handleSharedPull === undefined
+          ? undefined
+          : (request: SharedPullRequest) => call((handle) => handleSharedPull(request, handle)),
+    }),
     pokes: handler.pokes(clientGroupId),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status),
@@ -315,11 +331,16 @@ export const simulateOffline: (
   ).pipe(Stream.changesWith((a, b) => a === b));
 
   const read = transport.read;
+  const sharedPull = transport.sharedPull;
   const wrapped: ClientTransport = {
     push: (request) => gate(transport.push(request)),
     pull: (request) => gate(transport.pull(request)),
     ...Defined.fields({
       read: read === undefined ? undefined : (request: ReadRequest) => gate(read(request)),
+      sharedPull:
+        sharedPull === undefined
+          ? undefined
+          : (request: SharedPullRequest) => gate(sharedPull(request)),
     }),
     pokes: transport.pokes,
     status,
@@ -355,9 +376,16 @@ export const withInferredStatus: (
         isTransportError(error) ? SubscriptionRef.set(status, "disconnected") : Effect.void
       )
     );
+  const sharedPull = transport.sharedPull;
   const inferred: ClientTransport = {
     push: (request) => observe(transport.push(request)),
     pull: (request) => observe(transport.pull(request)),
+    ...Defined.fields({
+      sharedPull:
+        sharedPull === undefined
+          ? undefined
+          : (request: SharedPullRequest) => observe(sharedPull(request)),
+    }),
     pokes: transport.pokes,
     status: SubscriptionRef.get(status),
     // Dedup consecutive repeats so a burst of successful calls doesn't spam
