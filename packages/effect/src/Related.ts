@@ -73,6 +73,12 @@ export interface Target {
    * pinned by relationships that disagree on it (the sound superset).
    */
   readonly where?: Predicate.Predicate;
+  /**
+   * Pinned through another targeted collection's rows (a through edge's
+   * targets, keyed by its join rows), so which base rows a change to it
+   * touches is not known from the base rows alone.
+   */
+  readonly indirect?: true;
 }
 
 /**
@@ -108,7 +114,15 @@ export type CollectionIndex = ReadonlyMap<
  * (e.g. JSON:API linkage) over the same machinery.
  */
 export interface Strategy {
-  readonly targets: (baseRows: ReadonlyArray<LocalRow>) => ReadonlyMap<string, Target>;
+  /**
+   * The foreign rows the base rows pin. With the index of the rows already
+   * held, a strategy may also pin rows those link to (a through edge's
+   * targets, by its join rows); without it, only what the base rows pin.
+   */
+  readonly targets: (
+    baseRows: ReadonlyArray<LocalRow>,
+    index?: CollectionIndex
+  ) => ReadonlyMap<string, Target>;
   readonly resolveRow: (index: CollectionIndex, baseRow: LocalRow) => Record<string, RelatedValue>;
 }
 
@@ -216,32 +230,63 @@ const pinIds = (
 export const fieldMappingStrategy = (
   relationships: ReadonlyArray<Collection.Relationship & { readonly first?: number }>
 ): Strategy => ({
-  targets: (baseRows) => {
-    const entries = new Map<
-      string,
-      {
-        field: string;
-        ids: Set<Predicate.Literal>;
-        window: Option.Option<NonNullable<Target["window"]>>;
-        where: Option.Option<Predicate.Predicate>;
+  targets: (baseRows, index) => {
+    const entries = new Map<string, TargetEntry>();
+    const pin = (
+      collection: string,
+      first: Omit<TargetEntry, "ids" | "indirect">,
+      indirect: boolean
+    ): TargetEntry => {
+      const existing = entries.get(collection);
+      if (existing === undefined) {
+        const entry = { ...first, ids: new Set<Predicate.Literal>(), indirect };
+        entries.set(collection, entry);
+        return entry;
       }
-    >();
-    for (const relationship of relationships) {
-      const existing = entries.get(relationship.collection);
-      const entry = existing ?? {
-        field: relationship.foreignField,
-        ids: new Set<Predicate.Literal>(),
-        window: windowOf(relationship),
-        where: Option.fromUndefinedOr(relationship.where),
-      };
       // A second relationship pinning the same collection: fall back to the
       // unwindowed, unconditioned superset (sound, merely over-syncs).
-      if (existing !== undefined) {
-        entry.window = Option.none();
-        entry.where = Option.none();
+      existing.window = Option.none();
+      existing.where = Option.none();
+      existing.indirect = existing.indirect || indirect;
+      return existing;
+    };
+    for (const relationship of relationships) {
+      const through = relationship.through;
+      if (through === undefined) {
+        const entry = pin(
+          relationship.collection,
+          {
+            field: relationship.foreignField,
+            window: windowOf(relationship),
+            where: Option.fromUndefinedOr(relationship.where),
+          },
+          false
+        );
+        pinIds(entry.ids, baseRows, relationship.localField);
+        continue;
       }
-      pinIds(entry.ids, baseRows, relationship.localField);
-      entries.set(relationship.collection, entry);
+      const join = pin(
+        through.collection,
+        {
+          field: through.parentField,
+          window: Option.none(),
+          where: Option.fromUndefinedOr(through.where),
+        },
+        false
+      );
+      pinIds(join.ids, baseRows, relationship.localField);
+      // The targets are pinned by the join rows held, read through the index.
+      const targets = pin(
+        relationship.collection,
+        { field: relationship.foreignField, window: Option.none(), where: Option.none() },
+        true
+      );
+      const buckets = index?.get(through.collection);
+      if (buckets !== undefined) {
+        Arr.forEach(baseRows, (row) =>
+          pinIds(targets.ids, joinRowsOf(buckets, row, relationship, through), through.targetField)
+        );
+      }
     }
     const map = new Map<string, Target>();
     for (const [collection, entry] of entries) {
@@ -251,6 +296,7 @@ export const fieldMappingStrategy = (
         ...Defined.fields({
           window: Option.getOrUndefined(entry.window),
           where: Option.getOrUndefined(entry.where),
+          indirect: entry.indirect ? (true as const) : undefined,
         }),
       });
     }
@@ -259,10 +305,14 @@ export const fieldMappingStrategy = (
   resolveRow: (index, baseRow) => {
     const related: Record<string, RelatedValue> = {};
     for (const relationship of relationships) {
-      // SAFETY: a join key is the raw field literal (ADR-0028), looked up in the
-      // buckets `groupByField` keyed the same way.
-      const key = Predicate.fieldValue(baseRow.value, relationship.localField) as Predicate.Literal;
-      const bucket = index.get(relationship.collection)?.get(key);
+      const through = relationship.through;
+      if (through !== undefined) {
+        related[relationship.name] = throughValues(index, baseRow, relationship, through);
+        continue;
+      }
+      const bucket = index
+        .get(relationship.collection)
+        ?.get(joinKey(baseRow.value, relationship.localField));
       const first = bucket?.[0];
       related[relationship.name] =
         relationship.kind === "one"
@@ -276,6 +326,53 @@ export const fieldMappingStrategy = (
     return related;
   },
 });
+
+/** One targeted collection as {@link fieldMappingStrategy} gathers it. */
+interface TargetEntry {
+  field: string;
+  ids: Set<Predicate.Literal>;
+  window: Option.Option<NonNullable<Target["window"]>>;
+  where: Option.Option<Predicate.Predicate>;
+  indirect: boolean;
+}
+
+/** A base row's join rows for a through relationship: its bucket, those meeting the join `where`. */
+const joinRowsOf = (
+  buckets: ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>,
+  baseRow: LocalRow,
+  relationship: Collection.Relationship,
+  through: Collection.Through
+): ReadonlyArray<LocalRow> => {
+  const bucket = buckets.get(joinKey(baseRow.value, relationship.localField));
+  return meeting(bucket ?? [], Option.fromUndefinedOr(through.where));
+};
+
+/** A row's join key: the raw literal of `field`, as `groupByField` keys its buckets. */
+const joinKey = (value: LocalRow["value"], field: string): Predicate.Literal =>
+  // SAFETY: a join key is the raw field literal (ADR-0028), looked up in the
+  // buckets `groupByField` keyed the same way.
+  Predicate.fieldValue(value, field) as Predicate.Literal;
+
+/**
+ * A base row's through-edge targets: its join rows, in their order, each
+ * mapped to the target row its `targetField` names, each target once. A join
+ * row whose target is not held yet contributes nothing.
+ */
+const throughValues = (
+  index: CollectionIndex,
+  baseRow: LocalRow,
+  relationship: Collection.Relationship,
+  through: Collection.Through
+): ReadonlyArray<unknown> => {
+  const buckets = index.get(through.collection);
+  const targets = index.get(relationship.collection);
+  if (buckets === undefined || targets === undefined) return [];
+  const reached = joinRowsOf(buckets, baseRow, relationship, through).flatMap((join) => {
+    const target = targets.get(joinKey(join.value, through.targetField))?.[0];
+    return target === undefined ? [] : [target];
+  });
+  return Arr.dedupeWith(reached, (a, b) => a.id === b.id).map((target) => target.value);
+};
 
 /** The declared relationships an edge selection picks (unknown names skipped). */
 const selectRelationships = (
@@ -302,6 +399,9 @@ const hydrate = (
 ): ReadonlyArray<RelatedRow> =>
   base.map((row) => ({ id: row.id, value: row.value, related: strategy.resolveRow(index, row) }));
 
+/** A read of the rows a subset holds: the view's `query`, or a coverage check's `rowsOf`. */
+export type RowsOf<E> = (subset: Subset.Subset) => Effect.Effect<ReadonlyArray<LocalRow>, E>;
+
 /**
  * Prime one index entry per targeted collection from the current local view:
  * only the pinned `foreignField IN (...)` rows, not the whole collection
@@ -309,27 +409,55 @@ const hydrate = (
  * lookup the engine's secondary index can resolve without a full scan when
  * `target.field` is indexed. A target with no pinned ids needs no query.
  */
-const primeIndex = Effect.fnUntraced(function* (
-  view: ClientView.Reader,
-  targets: ReadonlyMap<string, Target>
-): Effect.fn.Return<
-  Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>,
-  ClientView.ClientViewError
-> {
-  const index = new Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>();
-  yield* Effect.forEach(
+const primeInto = <E>(
+  rowsOf: RowsOf<E>,
+  targets: Iterable<readonly [string, Target]>,
+  index: Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>
+): Effect.Effect<void, E> =>
+  Effect.forEach(
     targets,
     ([collection, target]) =>
       (target.ids.size === 0
         ? Effect.succeed<ReadonlyArray<LocalRow>>([])
-        : view.query(
-            Subset.make({ collection, where: Predicate.isIn(target.field, [...target.ids]) })
-          )
+        : rowsOf(Subset.make({ collection, where: Predicate.isIn(target.field, [...target.ids]) }))
       ).pipe(Effect.map((rows) => index.set(collection, groupByField(rows, target.field)))),
     { concurrency: 1, discard: true }
   );
-  return index;
+
+/**
+ * The index a base page's join reads, and the targets it pins: the
+ * collections the base rows pin, then, when a target is pinned through them
+ * (a through edge's targets), those, keyed by the rows the first read found.
+ */
+const primeIndex = Effect.fnUntraced(function* <E>(
+  rowsOf: RowsOf<E>,
+  strategy: Strategy,
+  base: ReadonlyArray<LocalRow>
+): Effect.fn.Return<
+  {
+    readonly index: Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>;
+    readonly targets: ReadonlyMap<string, Target>;
+  },
+  E
+> {
+  const index = new Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>();
+  const direct = strategy.targets(base);
+  yield* primeInto(rowsOf, direct, index);
+  if (!hasIndirect(direct)) return { index, targets: direct };
+  const targets = strategy.targets(base, index);
+  yield* primeInto(rowsOf, indirectOf(targets), index);
+  return { index, targets };
 });
+
+/** Whether any target is pinned through another targeted collection's rows. */
+const hasIndirect = (targets: ReadonlyMap<string, Target>): boolean =>
+  [...targets.values()].some((target) => target.indirect === true);
+
+/** The targets pinned through another targeted collection's rows. */
+const indirectOf = (
+  targets: ReadonlyMap<string, Target>
+): ReadonlyArray<readonly [string, Target]> =>
+  [...targets].filter(([, target]) => target.indirect === true);
 
 /**
  * Resolve a subset's rows together with their relationships, reading the
@@ -357,7 +485,7 @@ const joinRowsWith = Effect.fnUntraced(function* (
   strategy: Strategy,
   base: ReadonlyArray<LocalRow>
 ): Effect.fn.Return<ReadonlyArray<RelatedRow>, ClientView.ClientViewError> {
-  const index = yield* primeIndex(view, strategy.targets(base));
+  const { index } = yield* primeIndex(view.query, strategy, base);
   return hydrate(strategy, base, index);
 });
 
@@ -580,7 +708,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   };
 
   const applyBase: JoinEngine["applyBase"] = (rows) => {
-    const { added, removed } = diffTargets(strategy.targets(rows));
+    const { added, removed } = diffTargets(strategy.targets(rows, indexView()));
     diffBaseRows(rows);
     return { added, removed, result: pendingCollections.size === 0 ? currentOutput() : undefined };
   };
@@ -661,11 +789,17 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     // The first snapshot for a newly-targeted collection always primes it,
     // even if it touches no base row yet (e.g. an empty foreign collection).
     const justPrimed = pendingCollections.delete(collection);
-    const affected = affectedByKeys(collection, changedKeys);
+    // Which base rows an indirect target touches goes through another
+    // collection's rows: re-hydrate the page when one of its keys changes.
+    const affected = Arr.fromIterable(
+      state.target.indirect === true && changedKeys.size > 0
+        ? baseRowsById.keys()
+        : affectedByKeys(collection, changedKeys)
+    );
     for (const id of affected) rehydrateById(id);
 
     if (pendingCollections.size > 0) return { result: undefined };
-    if (affected.size === 0 && !justPrimed) return { result: undefined };
+    if (Arr.isReadonlyArrayEmpty(affected) && !justPrimed) return { result: undefined };
     return { result: currentOutput() };
   };
 
@@ -787,32 +921,44 @@ export const observeWith = (
  * The narrowed subsets a base page's targets pin: one `foreignField IN (...)`
  * subset per unwindowed target; for windowed targets, one
  * `(foreignField = value, orderBy, limit)` subset **per pinned value** — the
- * per-parent sync windows of ADR-0024.
+ * per-parent sync windows of ADR-0024. A target pinned through other rows (a
+ * through edge's targets) is pinned by the rows `rowsOf` holds for them.
  */
-const desiredSubsets = (
+const desiredSubsets = <E>(
+  rowsOf: RowsOf<E>,
   strategy: Strategy,
   base: ReadonlyArray<LocalRow>
-): ReadonlyArray<Subset.Subset> => subsetsForTargets(strategy.targets(base));
+): Effect.Effect<ReadonlyArray<Subset.Subset>, E> => {
+  const direct = strategy.targets(base);
+  return hasIndirect(direct)
+    ? Effect.map(primeIndex(rowsOf, strategy, base), ({ targets }) => subsetsForTargets(targets))
+    : Effect.succeed(subsetsForTargets(direct));
+};
 
 /**
  * The foreign windows a relational read holds for the root rows it reads: the
  * windows {@link related}'s reconcile subscribes for `baseRows` under the
  * declared edges (ADR-0024). A read whose rows link to them depends on exactly
- * these windows, so coverage asks only for them (ADR-0029 section 3).
+ * these windows, so coverage asks only for them (ADR-0029 section 3). A
+ * through edge's target window is keyed by its join rows, read through `rowsOf`.
  */
-export const windowsFor = (
+export const windowsFor = <E>(
   registry: Collection.CollectionRegistry,
   collectionName: string,
   edges: ReadonlyArray<string | EdgeSelect>,
-  baseRows: ReadonlyArray<LocalRow>
-): ReadonlyArray<Subset.Subset> =>
+  baseRows: ReadonlyArray<LocalRow>,
+  rowsOf: RowsOf<E>
+): Effect.Effect<ReadonlyArray<Subset.Subset>, E> =>
   desiredSubsets(
+    rowsOf,
     fieldMappingStrategy(selectRelationships(registry, collectionName, edges)),
     baseRows
   );
 
 /** The narrowed subsets a set of targets pins (see {@link desiredSubsets}). */
-const subsetsForTargets = (targets: ReadonlyMap<string, Target>): ReadonlyArray<Subset.Subset> =>
+const subsetsForTargets = (
+  targets: Iterable<readonly [string, Target]>
+): ReadonlyArray<Subset.Subset> =>
   [...targets]
     .filter(([, target]) => target.ids.size > 0)
     .flatMap(([collection, target]) => {
@@ -929,7 +1075,8 @@ const trackWith = Effect.fnUntraced(function* (
   const refresh = Effect.fnUntraced(
     function* () {
       const base = yield* engine.query(subset);
-      const changed = yield* reconcile(engine, subscribed, desiredSubsets(strategy, base));
+      const desired = yield* desiredSubsets(engine.query, strategy, base);
+      const changed = yield* reconcile(engine, subscribed, desired);
       if (changed) yield* pullSoon;
     },
     Effect.catch((error) =>
@@ -940,13 +1087,25 @@ const trackWith = Effect.fnUntraced(function* (
     )
   );
   // The base syncs in the background; the derivation runs over what the
-  // replica holds now and again on every change to the base rows.
+  // replica holds now and again on every change to the base rows, and, when
+  // a target is pinned through other rows (a through edge's join rows), to
+  // the collections those rows are in.
+  const declared = strategy.targets([]);
+  const linking = hasIndirect(declared)
+    ? [...declared].flatMap(([collection, target]) =>
+        target.indirect === true ? [] : [engine.observe(Subset.make({ collection }))]
+      )
+    : [];
   yield* pullSoon;
   yield* refresh();
   yield* Effect.forkIn(
-    Stream.runForEach(engine.observe(subset).pipe(Stream.orDie), () => refresh()).pipe(
-      Background.reported("Related: the linkage tracker")
-    ),
+    Stream.runForEach(
+      (Arr.isReadonlyArrayNonEmpty(linking)
+        ? Stream.mergeAll([engine.observe(subset), ...linking], { concurrency: "unbounded" })
+        : engine.observe(subset)
+      ).pipe(Stream.orDie),
+      () => refresh()
+    ).pipe(Background.reported("Related: the linkage tracker")),
     scope
   );
 });
@@ -1001,21 +1160,33 @@ export const queryVia: <E>(
   const base = (yield* fetchRows([subset]))
     .filter((row) => row.collection === subset.collection)
     .map(({ id, value }) => ({ id, value }));
-  const targets = strategy.targets(base);
-  const foreignSubsets = subsetsForTargets(targets);
-  const foreign = Arr.isReadonlyArrayEmpty(foreignSubsets) ? [] : yield* fetchRows(foreignSubsets);
   const index = new Map<string, ReadonlyMap<Predicate.Literal, ReadonlyArray<LocalRow>>>();
-  Arr.forEach(targets, ([collection, target]) =>
-    index.set(
-      collection,
-      groupByField(
-        foreign
-          .filter((row) => row.collection === collection)
-          .map(({ id, value }) => ({ id, value })),
-        target.field
+  const fetchInto = (targets: Iterable<readonly [string, Target]>) => {
+    const foreignSubsets = subsetsForTargets(targets);
+    return (
+      Arr.isReadonlyArrayEmpty(foreignSubsets)
+        ? Effect.succeed<ReadonlyArray<SourcedRow>>([])
+        : fetchRows(foreignSubsets)
+    ).pipe(
+      Effect.map((foreign) =>
+        Arr.forEach(targets, ([collection, target]) =>
+          index.set(
+            collection,
+            groupByField(
+              foreign
+                .filter((row) => row.collection === collection)
+                .map(({ id, value }) => ({ id, value })),
+              target.field
+            )
+          )
+        )
       )
-    )
-  );
+    );
+  };
+  const direct = strategy.targets(base);
+  yield* fetchInto(direct);
+  // A through edge's targets are keyed by the join rows the first batch found.
+  if (hasIndirect(direct)) yield* fetchInto(indirectOf(strategy.targets(base, index)));
   return hydrate(strategy, base, index);
 });
 

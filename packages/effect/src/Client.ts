@@ -136,7 +136,7 @@ export type Registered = Register extends { readonly nodes: infer Graph extends 
 export type RelatedOf<Graph extends Node.NodeRegistry, E extends Edge.Edge> =
   E extends Edge.One<infer To>
     ? Node.RowOf<Node.NodeOf<Graph, To>> | null
-    : E extends Edge.Many<infer To> | Edge.Paginated<infer To>
+    : E extends Edge.Many<infer To> | Edge.Paginated<infer To> | Edge.Through<infer To>
       ? ReadonlyArray<Node.RowOf<Node.NodeOf<Graph, To>>>
       : never;
 

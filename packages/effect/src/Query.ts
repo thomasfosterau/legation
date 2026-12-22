@@ -390,7 +390,8 @@ export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<
         const window = options === true ? {} : options;
         return Result.succeed({
           edge: name,
-          kind: edge._tag,
+          // A through edge resolves as a `many` over its target.
+          kind: P.isTagged(edge, "through") ? "many" : edge._tag,
           target: edge.target,
           ...Defined.fields({ first: window.first }),
           order: P.isTagged(edge, "paginated") ? orderBy(edge.order) : [],

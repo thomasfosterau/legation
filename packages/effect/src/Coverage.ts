@@ -518,10 +518,10 @@ export const requestedOf = <E>(
   if (Arr.isReadonlyArrayEmpty(registration.edges))
     return Effect.succeed({ ...registration, windows: [] });
   return rowsOf(plan.root).pipe(
-    Effect.map((rows) => ({
-      ...registration,
-      windows: Related.windowsFor(registry, plan.root.collection, registration.edges, rows),
-    }))
+    Effect.flatMap((rows) =>
+      Related.windowsFor(registry, plan.root.collection, registration.edges, rows, rowsOf)
+    ),
+    Effect.map((windows) => ({ ...registration, windows }))
   );
 };
 

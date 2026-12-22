@@ -191,6 +191,75 @@ describe("Edges with a where", () => {
   });
 });
 
+const throughPerson = (to: string, where?: Predicate.Predicate) =>
+  Node.make("people", {
+    attributes: { name: Schema.String },
+    edges: {
+      employers: Edge.through(
+        "organisations",
+        where === undefined
+          ? { join: "employments", from: "employee", to }
+          : { join: "employments", from: "employee", to, where }
+      ),
+    },
+  });
+
+describe("Through edges", () => {
+  const Organisation = Node.make("organisations", {
+    id: "slug",
+    attributes: { slug: Schema.String, name: Schema.String },
+  });
+  const Employment = Node.make("employments", {
+    attributes: { rank: Schema.String },
+    edges: {
+      employee: Edge.one("people", { via: "employeeId" }),
+      employer: Edge.one("organisations", { via: "employerSlug" }),
+    },
+    filterable: { rank: ["eq"] },
+  });
+  it("derives a relationship over the join's one-edges", () => {
+    const graph = Node.registry([throughPerson("employer"), Employment, Organisation]);
+    expect(Collection.relationshipsOf(graph.collections, "people").get("employers")).toEqual({
+      name: "employers",
+      kind: "many",
+      collection: "organisations",
+      localField: "id",
+      foreignField: "slug",
+      through: {
+        collection: "employments",
+        parentField: "employeeId",
+        targetField: "employerSlug",
+      },
+    });
+  });
+
+  it("refuses a hop that is not a one-edge of the join to the right node", () => {
+    expect(() => Node.registry([throughPerson("employee"), Employment, Organisation])).toThrow(
+      /to "employee" is not a one-edge of employments to organisations/
+    );
+    expect(() => Node.registry([throughPerson("nowhere"), Employment, Organisation])).toThrow(
+      /to "nowhere"/
+    );
+  });
+
+  it("checks the where against the join node", () => {
+    expect(() =>
+      Node.registry([
+        throughPerson("employer", Predicate.isIn("rank", ["a"])),
+        Employment,
+        Organisation,
+      ])
+    ).toThrow(/edge "employers" on people is not admissible on employments/);
+    expect(
+      Node.registry([
+        throughPerson("employer", Predicate.eq("rank", "a")),
+        Employment,
+        Organisation,
+      ])
+    ).toBeDefined();
+  });
+});
+
 describe("Node identity attribute", () => {
   it("defaults to id, and names the declared attribute when given", () => {
     expect(Review.id).toBe("id");

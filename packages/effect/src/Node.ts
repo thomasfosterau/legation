@@ -380,6 +380,38 @@ const inverseVia = (
 };
 
 /**
+ * Resolve a through edge's two keys on its join node: the `from` edge must be
+ * a `one` edge back to the declaring node, the `to` edge one to the target.
+ */
+const throughVias = (
+  node: AnyNode,
+  name: string,
+  edge: Edge.Through,
+  nodes: ReadonlyMap<string, AnyNode>
+) => {
+  const join = nodes.get(edge.join);
+  if (join === undefined) {
+    throw new UnknownCollectionError({
+      from: node.type,
+      relationship: name,
+      collection: edge.join,
+    });
+  }
+  const hop = (edgeName: string, target: string, role: string): string => {
+    const declared = join.edges[edgeName];
+    if (declared === undefined || !P.isTagged(declared, "one") || declared.target !== target) {
+      throw new UnknownCollectionError({
+        from: node.type,
+        relationship: `${name} (${role} "${edgeName}" is not a one-edge of ${edge.join} to ${target})`,
+        collection: edge.join,
+      });
+    }
+    return declared.via;
+  };
+  return { from: hop(edge.from, node.type, "from"), to: hop(edge.to, edge.target, "to") };
+};
+
+/**
  * The identity attribute of an edge's target — resolved per-node, because
  * the two ends of one edge may name different identities (`comments.author →
  * users.username` while `comments.article → articles.slug`).
@@ -404,7 +436,22 @@ const toCollection = (
 ): Collection.AnyCollection => {
   const relationships: Array<Collection.Relationship> = [];
   Arr.forEach(R.toEntries(node.edges), ([name, edge]) => {
-    if (P.isTagged(edge, "one")) {
+    if (P.isTagged(edge, "through")) {
+      const vias = throughVias(node, name, edge, nodes);
+      relationships.push({
+        name,
+        kind: "many",
+        collection: edge.target,
+        localField: node.id,
+        foreignField: identityOf(node, name, edge.target, nodes),
+        through: {
+          collection: edge.join,
+          parentField: vias.from,
+          targetField: vias.to,
+          ...Defined.fields({ where: edge.where }),
+        },
+      });
+    } else if (P.isTagged(edge, "one")) {
       relationships.push({
         name,
         kind: "one",
@@ -495,10 +542,11 @@ const withEdgeOrders = <N extends AnyNode>(node: N, definitions: ReadonlyArray<A
 const checkEdgeWhere = (
   node: AnyNode,
   name: string,
-  edge: Edge.Many | Edge.Paginated,
+  edge: Edge.Many | Edge.Paginated | Edge.Through,
   nodes: ReadonlyMap<string, AnyNode>
 ): void => {
-  const target = nodes.get(edge.target);
+  // A through edge's `where` is on its join rows.
+  const target = nodes.get(P.isTagged(edge, "through") ? edge.join : edge.target);
   if (edge.where === undefined || target === undefined) return;
   const refused = FilterPolicy.checkWhere(target.type, target, edge.where);
   if (refused !== undefined) {
@@ -537,17 +585,23 @@ export const registry = <const Nodes extends AnyNode>(
           collection: edge.target,
         });
       }
-      if (!P.isTagged(edge, "one")) {
+      if (P.isTagged(edge, "through")) {
+        throughVias(node, name, edge, declared);
+        checkEdgeWhere(node, name, edge, declared);
+      } else if (!P.isTagged(edge, "one")) {
         inverseVia(node, name, edge, declared);
         checkEdgeWhere(node, name, edge, declared);
       }
       // The server evaluates every synced edge and holds no local rows (ADR-0038 §2).
-      if (!node.local && declared.get(edge.target)?.local === true) {
-        throw new LocalCollectionError({
-          collection: edge.target,
-          refusedBy: `edge "${name}" of synced node "${node.type}"`,
-        });
-      }
+      const reached = P.isTagged(edge, "through") ? [edge.join, edge.target] : [edge.target];
+      Arr.forEach(reached, (collection) => {
+        if (!node.local && declared.get(collection)?.local === true) {
+          throw new LocalCollectionError({
+            collection,
+            refusedBy: `edge "${name}" of synced node "${node.type}"`,
+          });
+        }
+      });
     });
   });
   const nodes = new Map<string, Nodes>();

@@ -63,6 +63,24 @@ export interface Relationship {
    * meet, ANDed into each parent's window (the edge's `where`).
    */
   readonly where?: Predicate;
+  /**
+   * For a `"many"` relationship over a join collection (a through edge): the
+   * join rows whose `parentField` holds this row's `localField` value, whose
+   * `targetField` values are the foreign rows' `foreignField` values.
+   */
+  readonly through?: Through;
+}
+
+/** The join hop of a through relationship ({@link Relationship.through}). */
+export interface Through {
+  /** The join collection. */
+  readonly collection: string;
+  /** The join row field holding the parent's key. */
+  readonly parentField: string;
+  /** The join row field holding the target's key. */
+  readonly targetField: string;
+  /** The condition the join rows meet, ANDed into the join window. */
+  readonly where?: Predicate;
 }
 
 /**
@@ -199,6 +217,14 @@ const validateRelationships = (
       throw new DuplicateNameError({ kind: "relationship", duplicate: relationship.name });
     }
     MutableHashSet.add(seen, relationship.name);
+    const join = relationship.through?.collection;
+    if (join !== undefined && !map.has(join)) {
+      throw new UnknownCollectionError({
+        from: collection.name,
+        relationship: relationship.name,
+        collection: join,
+      });
+    }
     if (!map.has(relationship.collection)) {
       throw new UnknownCollectionError({
         from: collection.name,
