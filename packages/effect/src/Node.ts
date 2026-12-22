@@ -450,6 +450,7 @@ const toCollection = (
           targetField: vias.to,
           ...Defined.fields({ where: edge.where }),
         },
+        ...Defined.fields({ select: edge.select }),
       });
     } else if (P.isTagged(edge, "one")) {
       relationships.push({
@@ -471,6 +472,7 @@ const toCollection = (
         ...Defined.fields({
           order: P.isTagged(edge, "paginated") ? Subset.parseOrder(edge.order) : undefined,
           where: edge.where,
+          select: P.isTagged(edge, "many") ? edge.select : undefined,
         }),
       });
     }

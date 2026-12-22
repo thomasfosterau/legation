@@ -222,6 +222,8 @@ interface LinkageQuery {
   /** The edge's `where`, ANDed into the subset and checked on each fetched row. */
   readonly where: Option.Option<Predicate.Predicate>;
   readonly parents: Set<string>;
+  /** The edge's client-local selection over each parent's rows (its join rows, over a through edge). */
+  readonly select: Option.Option<Collection.Select>;
   /**
    * A through edge's second hop: `collection` and `field` are then its join
    * rows by parent, and each join row's `targetField` names the row of
@@ -264,6 +266,7 @@ const addLinkageQuery = (
           order: relationship.order ?? [],
           where: Option.fromUndefinedOr(relationship.where),
           parents: merged,
+          select: Option.fromUndefinedOr(relationship.select),
           hop: Option.none(),
         }
       : {
@@ -274,6 +277,7 @@ const addLinkageQuery = (
           order: [],
           where: Option.fromUndefinedOr(through.where),
           parents: merged,
+          select: Option.fromUndefinedOr(relationship.select),
           hop: Option.some({
             target: relationship.collection,
             key: relationship.foreignField,
@@ -362,14 +366,19 @@ const hopSubsets = (
 
 /**
  * A query's linkage, per parent: the fetched rows keyed to it, or, over a
- * through edge, the targets its join rows name, in join-row order, each once.
+ * through edge, the targets its join rows name, in join-row order, each once;
+ * the edge's selection first narrows each parent's rows.
  */
 const linkageOf = (
   query: LinkageQuery,
   fetched: ReadonlyArray<Related.SourcedRow>,
   targets: ReadonlyArray<Related.SourcedRow>
 ): Readonly<Record<string, ReadonlyArray<unknown>>> => {
-  const grouped = byParent(query, fetched);
+  const grouped = Option.match(query.select, {
+    onNone: () => byParent(query, fetched),
+    onSome: (select) =>
+      R.map(byParent(query, fetched), (rows) => Collection.applySelect(rows, select)),
+  });
   return Option.match(query.hop, {
     onNone: () => R.map(grouped, (rows) => rows.map((row) => row.value)),
     onSome: (hop) => {

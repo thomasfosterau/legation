@@ -16,6 +16,8 @@
 
 import * as Arr from "effect/Array";
 import * as MutableHashSet from "effect/MutableHashSet";
+import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import type * as Schema from "effect/Schema";
 import { DuplicateNameError, UnknownCollectionError } from "./Errors.js";
 import * as FilterPolicy from "./FilterPolicy.js";
@@ -69,7 +71,44 @@ export interface Relationship {
    * `targetField` values are the foreign rows' `foreignField` values.
    */
   readonly through?: Through;
+  /**
+   * The client-local selection over each parent's rows of a `"many"`
+   * relationship: its foreign rows, or a through relationship's join rows,
+   * after the `where`. Never on the wire: the window syncs every row the
+   * `where` admits, and the read shows what `select` keeps (ADR-0027).
+   */
+  readonly select?: Select;
 }
+
+/**
+ * A per-parent selection: from one parent's rows (their values), the rows to
+ * show. It returns some of the rows it is given, perhaps reordered, and must
+ * be pure: it runs again whenever the parent's rows change. Read a row's
+ * fields with `Predicate.fieldValue`.
+ */
+export type Select = <Row extends object>(rows: ReadonlyArray<Row>) => ReadonlyArray<Row>;
+
+/**
+ * Apply a relationship's {@link Select} to rows: the rows whose values it
+ * returns, in its order. A value it returns that no row carries is dropped,
+ * so a selection only ever narrows; without a selection every row is kept.
+ */
+export const applySelect = <A extends { readonly value: unknown }>(
+  rows: ReadonlyArray<A>,
+  select?: Select
+): ReadonlyArray<A> => {
+  if (select === undefined) return rows;
+  const given = rows.flatMap((row) => {
+    const value = row.value;
+    return P.isObject(value) ? [{ row, value }] : [];
+  });
+  return select(given.map(({ value }) => value)).flatMap((value) =>
+    Arr.findFirst(given, (entry) => entry.value === value).pipe(
+      Option.map(({ row }) => row),
+      Option.toArray
+    )
+  );
+};
 
 /** The join hop of a through relationship ({@link Relationship.through}). */
 export interface Through {
