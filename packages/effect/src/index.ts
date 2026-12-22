@@ -43,6 +43,7 @@ export * as Collection from "./Collection.js";
 export * as Query from "./Query.js";
 export * as Aggregate from "./Aggregate.js";
 export * as Mutation from "./Mutator.js";
+export * as Attachment from "./Attachment.js";
 export * as CrudMutation from "./CrudMutation.js";
 
 // ─── Effect UI ───────────────────────────────────────────────────────────────

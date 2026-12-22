@@ -15,6 +15,7 @@
       "@thomasfosterau/legation/Query": ["./packages/effect/src/Query.ts"],
       "@thomasfosterau/legation/Aggregate": ["./packages/effect/src/Aggregate.ts"],
       "@thomasfosterau/legation/Mutation": ["./packages/effect/src/Mutator.ts"],
+      "@thomasfosterau/legation/Attachment": ["./packages/effect/src/Attachment.ts"],
       "@thomasfosterau/legation/CrudMutation": ["./packages/effect/src/CrudMutation.ts"],
       "@thomasfosterau/legation/StreamQuery": ["./packages/effect/src/StreamQuery.ts"],
       "@thomasfosterau/legation/MutationCommand": ["./packages/effect/src/MutationCommand.ts"],

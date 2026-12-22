@@ -613,6 +613,13 @@ export interface ClientEngineOptions {
    * heavy handlers that has already checked them. The check only reports.
    */
   readonly checkReplayable?: "always" | "never";
+  /**
+   * Hold back the end of the journal from a push: given the pending mutations in journal order,
+   * return the prefix that may be sent now. A held mutation and everything after it wait for a
+   * later push, so the journal's order is kept. `Attachment` uses it to hold a mutation until the
+   * files its args reference have uploaded. Unset sends the whole journal.
+   */
+  readonly pushGate?: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<Mutation>>;
 }
 
 /**
@@ -1757,6 +1764,7 @@ export const make: (
     settleOwnApplied,
     pullBetweenChunks: Effect.suspend(() => pullBetweenChunks),
     pullAhead: Effect.suspend(() => pullAhead),
+    pushGate: options.pushGate ?? Effect.succeed,
   });
   const push: ClientEngine["push"] = withVersionLatch(pushLoop.push).pipe(
     Telemetry.withTriggerSpan(Telemetry.span.clientPush)

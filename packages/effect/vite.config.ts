@@ -14,6 +14,7 @@ export default packageConfig({
     Query: "src/Query.ts",
     Aggregate: "src/Aggregate.ts",
     Mutator: "src/Mutator.ts",
+    Attachment: "src/Attachment.ts",
     CrudMutation: "src/CrudMutation.ts",
     StreamQuery: "src/StreamQuery.ts",
     MutationCommand: "src/MutationCommand.ts",

@@ -50,6 +50,7 @@ const alias = {
   "@thomasfosterau/legation/Query": source("packages/effect/src/Query.ts"),
   "@thomasfosterau/legation/Aggregate": source("packages/effect/src/Aggregate.ts"),
   "@thomasfosterau/legation/Mutation": source("packages/effect/src/Mutator.ts"),
+  "@thomasfosterau/legation/Attachment": source("packages/effect/src/Attachment.ts"),
   "@thomasfosterau/legation/CrudMutation": source("packages/effect/src/CrudMutation.ts"),
   "@thomasfosterau/legation/StreamQuery": source("packages/effect/src/StreamQuery.ts"),
   "@thomasfosterau/legation/MutationCommand": source("packages/effect/src/MutationCommand.ts"),

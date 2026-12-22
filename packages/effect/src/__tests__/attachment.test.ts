@@ -1,0 +1,276 @@
+/**
+ * Offline attachments (ADR-0039): the queue's state machine, the journal hold
+ * through the engine's push gate, and a failed upload dropping its mutation.
+ */
+import { expect, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
+import { KeyValueStore } from "effect/persistence";
+import * as Attachment from "../Attachment.js";
+import * as ClientEngine from "../ClientEngine.js";
+import * as ClientStore from "../ClientStore.js";
+import * as Mutator from "../Mutator.js";
+import { ClientGroupId, type Mutation, MutationId, type PushRequest, RowId } from "../Protocol.js";
+import * as Transport from "../Transport.js";
+
+const Image = Attachment.make("images", { maxBytes: 16, mediaTypes: ["image/*"] });
+const png = (n: number): Attachment.Blob => ({
+  bytes: new Uint8Array(Arr.makeBy(n, (i) => i)),
+  mediaType: "image/png",
+});
+
+// The suites share one memory store, so each queue takes a key prefix of its own.
+const fresh = () => `test-${crypto.randomUUID()}/`;
+
+const queueWith = (options?: Partial<Attachment.QueueOptions>) =>
+  Effect.gen(function* () {
+    const remote = yield* Attachment.memoryRemote;
+    const queue = yield* Attachment.makeQueue({
+      types: [Image],
+      remote,
+      prefix: fresh(),
+      ...options,
+    });
+    return { queue, remote };
+  });
+
+const mutation = (mutationId: number, args: Mutation["args"]): Mutation => ({
+  clientId: "c",
+  mutationId: MutationId.make(mutationId),
+  mutator: "post/set",
+  args,
+  createdAt: 0,
+});
+
+const stateOf = (queue: Attachment.Queue, id: Attachment.Id) =>
+  queue.record(id).pipe(Effect.map(Option.map((r) => r.state)));
+
+layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
+  it.effect("put refuses a file over the size limit or of another media type", () =>
+    Effect.gen(function* () {
+      const { queue } = yield* queueWith();
+      const big = yield* Effect.flip(queue.put(Image, png(17)));
+      const text = yield* Effect.flip(queue.put(Image, { ...png(2), mediaType: "text/plain" }));
+      const other = yield* Effect.flip(queue.put(Attachment.make("docs"), png(2)));
+      expect([big.reason, text.reason, other.reason]).toEqual([
+        "TooLarge",
+        "MediaType",
+        "UnknownType",
+      ]);
+    })
+  );
+
+  it.effect("holds the journal from the first mutation naming an unfinished upload", () =>
+    Effect.gen(function* () {
+      const { queue } = yield* queueWith();
+      const id = yield* queue.put(Image, png(4));
+      const pending = [
+        mutation(1, { title: "a" }),
+        mutation(2, { post: { cover: id } }),
+        mutation(3, { title: "c" }),
+      ];
+      expect(Arr.map(yield* queue.gate(pending), (m) => m.mutationId)).toEqual([1]);
+      yield* queue.sync;
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("synced"));
+      expect(Arr.map(yield* queue.gate(pending), (m) => m.mutationId)).toEqual([1, 2, 3]);
+    })
+  );
+
+  it.effect("a transient upload failure retries; past maxAttempts the upload fails", () =>
+    Effect.gen(function* () {
+      const memory = yield* Attachment.memoryRemote;
+      const attempts = yield* Ref.make(0);
+      const remote: Attachment.RemoteBlobStore = {
+        ...memory,
+        upload: () =>
+          Ref.update(attempts, (n) => n + 1).pipe(
+            Effect.andThen(
+              Effect.fail(new Attachment.RemoteBlobError({ transient: true, message: "503" }))
+            )
+          ),
+      };
+      const queue = yield* Attachment.makeQueue({
+        types: [Image],
+        remote,
+        maxAttempts: 2,
+        prefix: fresh(),
+      });
+      const id = yield* queue.put(Image, png(4));
+      yield* queue.sync;
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("queuedUpload"));
+      yield* queue.sync;
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("failed"));
+      expect(yield* Ref.get(attempts)).toBe(2);
+      expect(yield* queue.failedIn([mutation(1, { x: 1 }), mutation(2, [id])])).toEqual([2]);
+    })
+  );
+
+  it.effect("downloads what rows reference and archives what they no longer do", () =>
+    Effect.gen(function* () {
+      const remote = yield* Attachment.memoryRemote;
+      const id = yield* Schema.decodeEffect(Attachment.Id)(`att:images:${crypto.randomUUID()}`);
+      yield* remote.upload(id, png(3));
+      const queue = yield* Attachment.makeQueue({ types: [Image], remote, prefix: fresh() });
+
+      yield* queue.reconcile(HashSet.make(id));
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("queuedDownload"));
+      yield* queue.sync;
+      expect(Option.map(yield* queue.get(id), (b) => b.bytes.length)).toEqual(Option.some(3));
+
+      yield* queue.reconcile(HashSet.empty());
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("archived"));
+      yield* queue.reconcile(HashSet.make(id));
+      expect(yield* stateOf(queue, id)).toEqual(Option.some("synced"));
+    })
+  );
+
+  it.effect("evicts the least recently used archived files past the cache limit", () =>
+    Effect.gen(function* () {
+      const remote = yield* Attachment.memoryRemote;
+      const queue = yield* Attachment.makeQueue({
+        types: [Image],
+        remote,
+        archivedCacheLimit: 10,
+        prefix: fresh(),
+      });
+      const putThenWait = queue.put(Image, png(6)).pipe(Effect.tap(TestClock.adjust("1 second")));
+      const oldest = yield* putThenWait;
+      const middle = yield* putThenWait;
+      const newest = yield* putThenWait;
+      const pendingUpload = yield* queue.put(Image, png(6));
+      yield* queue.sync; // uploads all four
+      yield* TestClock.adjust("1 second");
+      yield* queue.get(middle); // touches the middle one
+      // Only the queued upload is still referenced (by a pending mutation, say).
+      yield* queue.reconcile(HashSet.make(pendingUpload));
+      yield* queue.sync;
+      // 18 archived bytes over a 10-byte limit: evict oldest first, then the next oldest
+      // untouched one, leaving the recently read one.
+      expect(yield* stateOf(queue, oldest)).toEqual(Option.none());
+      expect(yield* stateOf(queue, newest)).toEqual(Option.none());
+      expect(yield* stateOf(queue, middle)).toEqual(Option.some("archived"));
+      expect(yield* stateOf(queue, pendingUpload)).toEqual(Option.some("synced"));
+    })
+  );
+
+  it.effect("records and bytes survive a restart over the same store", () =>
+    Effect.gen(function* () {
+      const remote = yield* Attachment.memoryRemote;
+      const prefix = fresh();
+      const first = yield* Attachment.makeQueue({ types: [Image], remote, prefix });
+      const id = yield* first.put(Image, png(5));
+      const second = yield* Attachment.makeQueue({ types: [Image], remote, prefix });
+      expect(yield* stateOf(second, id)).toEqual(Option.some("queuedUpload"));
+      yield* second.sync;
+      expect(HashMap.has(yield* Ref.get(remote.objects), id)).toBe(true);
+    })
+  );
+
+  it.effect("remove deletes the remote copy on the next sync", () =>
+    Effect.gen(function* () {
+      const { queue, remote } = yield* queueWith();
+      const id = yield* queue.put(Image, png(2));
+      yield* queue.sync;
+      yield* queue.remove(id);
+      expect(yield* queue.get(id)).toEqual(Option.none());
+      yield* queue.sync;
+      expect(HashMap.size(yield* Ref.get(remote.objects))).toBe(0);
+      expect(yield* queue.record(id)).toEqual(Option.none());
+    })
+  );
+});
+
+layer(KeyValueStore.layerMemory)("Attachment.round with the engine", (it) => {
+  const setCover = Mutator.make(
+    "post/set",
+    Schema.Struct({ id: Schema.String, cover: Attachment.Ref(Image) })
+  );
+  const mutators = Mutator.registry([
+    {
+      mutator: setCover,
+      local: (args, writer) => writer.put("posts", RowId.make(args.id), args),
+    },
+  ]);
+
+  const harness = (remote: Attachment.RemoteBlobStore) =>
+    Effect.gen(function* () {
+      const pushed = yield* Ref.make<ReadonlyArray<PushRequest>>([]);
+      const transport: Transport.ClientTransport = {
+        ...Transport.offline,
+        push: (request) =>
+          Ref.update(pushed, Arr.append(request)).pipe(
+            Effect.as({
+              lastMutationIds: {
+                c: MutationId.make(
+                  Arr.reduce(request.mutations, 0, (n, m) => Math.max(n, m.mutationId))
+                ),
+              },
+            })
+          ),
+      };
+      const queue = yield* Attachment.makeQueue({
+        types: [Image],
+        remote,
+        maxAttempts: 1,
+        prefix: fresh(),
+      });
+      const store = yield* ClientStore.makeMemory;
+      const engine = yield* ClientEngine.make({
+        clientId: "c",
+        clientGroupId: ClientGroupId.make("g"),
+        mutators,
+        pushGate: queue.gate,
+      }).pipe(
+        Effect.provideService(ClientStore.ClientStore, store),
+        Effect.provideService(Transport.ClientTransport, transport)
+      );
+      const sent = Ref.get(pushed).pipe(
+        Effect.map(Arr.flatMap((r) => Arr.map(r.mutations, (m) => m.mutationId)))
+      );
+      const round = Attachment.round(queue, {
+        store,
+        dropIfPending: engine.dropIfPending,
+        push: Effect.ignore(engine.push),
+      });
+      return { queue, engine, store, sent, round };
+    });
+
+  it.effect("a mutation naming a file is pushed only after the file uploads", () =>
+    Effect.gen(function* () {
+      const remote = yield* Attachment.memoryRemote;
+      const { queue, engine, sent, round } = yield* harness(remote);
+      const cover = yield* queue.put(Image, png(4));
+      yield* engine.mutate("post/set", { id: "p1", cover });
+      yield* engine.push;
+      expect(yield* sent).toEqual([]);
+      yield* round;
+      expect(yield* sent).toEqual([1]);
+      expect(HashMap.has(yield* Ref.get(remote.objects), cover)).toBe(true);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a permanently failed upload drops its mutation and never pushes it", () =>
+    Effect.gen(function* () {
+      const memory = yield* Attachment.memoryRemote;
+      const remote: Attachment.RemoteBlobStore = {
+        ...memory,
+        upload: () =>
+          Effect.fail(new Attachment.RemoteBlobError({ transient: false, message: "403" })),
+      };
+      const { queue, engine, store, sent, round } = yield* harness(remote);
+      const cover = yield* queue.put(Image, png(4));
+      yield* engine.mutate("post/set", { id: "p1", cover });
+      yield* round;
+      yield* engine.push;
+      expect(yield* sent).toEqual([]);
+      expect(yield* store.pendingMutations).toEqual([]);
+      expect(yield* queue.record(cover)).toEqual(Option.none());
+    }).pipe(Effect.scoped)
+  );
+});
