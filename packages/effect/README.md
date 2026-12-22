@@ -510,6 +510,25 @@ from the DDL below adopts the migrations without error. An app that doesn't use
 the migrator runs the DDL below instead. D1 has no transactions for the migrator,
 so create its ledger from the DDL.
 
+### Change log
+
+With `changeLog: {}` (or `{ table }`), `SqlBackend` keeps a change log: a
+counter per collection, bumped inside the push transaction for every collection
+a handler's hints name, so a pull skips the collections nothing has written
+since the client's position (ADR-0040). It is opt-in: hints must name every
+collection a handler writes, writes made outside the push transaction don't bump
+it, and it needs a transactional executor (`make` throws on D1). Create the
+table with `ledgerMigrations({ changeLogTable: "legation_change_log" })`, or:
+
+```sql
+CREATE TABLE legation_change_log (collection TEXT NOT NULL PRIMARY KEY, version BIGINT NOT NULL);
+-- the epoch: any random number, new each time the table is created
+INSERT INTO legation_change_log (collection, version) VALUES ('', 48211);
+```
+
+The row keyed `''` is the log's epoch. Recreating the table with a new one makes
+clients holding an old position pull in full.
+
 ### Ledger without the `rejections` column
 
 **Action required before upgrading**, unless you run the ledger's migrations

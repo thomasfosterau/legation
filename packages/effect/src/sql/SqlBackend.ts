@@ -131,6 +131,7 @@ import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+import * as Random from "effect/Random";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
@@ -146,7 +147,8 @@ import {
   Problems,
   type Mutation,
 } from "../index.js";
-import { Hash, InvalidArgs, Protocol, Subset, UnknownMutator } from "../internal.js";
+import { Defined, Hash, InvalidArgs, Protocol, Subset, UnknownMutator } from "../internal.js";
+import * as ChangeLogTable from "./changeLog.js";
 import * as Sql from "./Sql.js";
 
 // Decode pushed args against the mutator's schema (untrusted input).
@@ -586,6 +588,18 @@ export interface SqlBackendConfig {
    * with a `BackendError` naming the migration (see the sql README).
    */
   readonly mutationsTable?: string;
+  /**
+   * Keep a change log (ADR-0040), so a pull re-evaluates only the subscriptions over collections
+   * written since the last one. Each push bumps a counter in `table` (default
+   * `"legation_change_log"`, created by {@link ledgerMigrations} with `changeLogTable`) for every
+   * collection its handlers' change hints name, in the push's own transaction. Opt in only when
+   * every write to a mapped table goes through a handler that hints the collection it wrote: a
+   * write made elsewhere (a script, a trigger, another service) is never reported, and pulls keep
+   * serving the answer from before it. Needs an executor with transactions: `make` throws a
+   * `BackendError` for one with `transactional: false` (D1), where the counter could commit
+   * without the write or the write without the counter.
+   */
+  readonly changeLog?: { readonly table?: string };
 }
 
 /**
@@ -803,6 +817,20 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const mutationsTable = config.mutationsTable ?? "sync_mutations";
   const ph = (index: number) => dialect.placeholder(index);
   const q = (id: string) => dialect.quote(id);
+  if (config.changeLog !== undefined && !transactional) {
+    throw new BackendError({
+      message:
+        "SqlBackend: a change log needs an executor with transactions; this one sets transactional: false",
+    });
+  }
+  const changeLog =
+    config.changeLog === undefined
+      ? undefined
+      : ChangeLogTable.make({
+          executor,
+          dialect,
+          table: config.changeLog.table ?? ChangeLogTable.defaultTable,
+        });
 
   const idOf = (collection: string) => config.tables[collection]?.idColumn ?? "id";
   // The value a row carries off the server: its mapping's `columns` alone, or
@@ -1953,9 +1981,13 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         {
           lastMutationIds: readLastIds(context.clientGroupId),
           hints: Effect.forEach(applied.flat(), enrichHint, { concurrency: 1 }),
+          logged:
+            changeLog === undefined
+              ? Effect.void
+              : changeLog.record(Arr.map(applied.flat(), (hint) => hint.collection)),
         },
         { concurrency: 1 }
-      ),
+      ).pipe(Effect.map(({ lastMutationIds, hints }) => ({ lastMutationIds, hints }))),
   });
 
   // The group's remembered rejections, from every client's ledger row. A pull
@@ -1990,6 +2022,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         ? (_context, subsets) => Effect.forEach(subsets, evaluateOne, { concurrency: 1 })
         : evaluateCounted(dialect.unionRows),
     getRows,
+    ...Defined.fields({ changeLog: changeLog?.changeLog }),
   });
 };
 
@@ -2021,6 +2054,19 @@ const addRejections = Effect.fn("legation/SqlBackend.addRejections")(function* (
 });
 
 /**
+ * Change log migration: the table `SqlBackendConfig.changeLog` bumps, with its epoch row (a random
+ * number, under the reserved collection `""`), so a recreated table answers no older position.
+ */
+const createChangeLog = Effect.fn("legation/SqlBackend.createChangeLog")(function* (name: string) {
+  const sql = yield* SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS ${sql(name)} (
+  collection TEXT NOT NULL PRIMARY KEY, version BIGINT NOT NULL
+)`;
+  const epoch = yield* Random.nextIntBetween(1, Number.MAX_SAFE_INTEGER);
+  yield* sql`INSERT INTO ${sql(name)} (collection, version) VALUES (${ChangeLogTable.epochKey}, ${epoch}) ON CONFLICT (collection) DO NOTHING`;
+});
+
+/**
  * The mutation ledger's schema as `effect/sql` migrations: a loader for
  * `Migrator.make`, run on the same database as the backend. Step 1 creates the
  * ledger (`CREATE TABLE IF NOT EXISTS`, with the `rejections` column) and step 2
@@ -2038,6 +2084,9 @@ const addRejections = Effect.fn("legation/SqlBackend.addRejections")(function* (
  * });
  * ```
  *
+ * With `changeLogTable`, step 3 creates the change log `SqlBackendConfig.changeLog` keeps; add it
+ * to an existing run and the migrator applies only that step.
+ *
  * D1 has no transactions for the migrator to run in: create its ledger from the
  * README's DDL.
  */
@@ -2045,11 +2094,18 @@ export const ledgerMigrations = (
   options: {
     /** The ledger table; the backend's `mutationsTable`. Defaults to `"sync_mutations"`. */
     readonly mutationsTable?: string;
+    /** The change log table, `SqlBackendConfig.changeLog`'s `table` (`"legation_change_log"` by default). Unset, no change log is created. */
+    readonly changeLogTable?: string;
   } = {}
 ): Migrator.Loader => {
   const name = options.mutationsTable ?? "sync_mutations";
-  return Migrator.fromRecord({
+  const ledger = {
     "1_create_ledger": createLedger(name),
     "2_add_rejections": addRejections(name),
-  });
+  };
+  return Migrator.fromRecord(
+    options.changeLogTable === undefined
+      ? ledger
+      : R.set(ledger, "3_create_change_log", createChangeLog(options.changeLogTable))
+  );
 };
