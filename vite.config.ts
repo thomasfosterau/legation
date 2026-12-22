@@ -250,23 +250,9 @@ export default defineConfig({
       "unicorn/require-post-message-target-origin": "off",
 
       // ---- Effect preset: rules this workspace's conventions cut across ----
-      // Goes to `error` once every package is converted (legation-jsonapi is).
-      "effect/prefer-option-over-null": "warn",
-      // `unknown` is the honest type at the boundaries this engine sits on:
-      // a row value before its collection's schema decodes it, a mutator's
-      // encoded args, a caught failure. Parsing them earlier would decode
-      // twice or change the wire shape.
-      "effect/no-unknown-parameters": "warn",
       "effect/prefer-effect-fn": "error",
       "effect/no-unknown-returns": "error",
       "effect/no-runtime-typeof": "error",
-
-      // ---- Effect preset: ported-code allowances ---------------------------
-      // At `warn` with the count left when the preset was adopted: a new site
-      // is a defect. The enforced per-rule counts live in lint-baseline.json,
-      // checked by scripts/lint-baseline-check.mjs in the `ci` task; delete a
-      // line here and lower its baseline entry once the count reaches zero.
-      "effect/avoid-native-object-helpers": "warn", // per-row and per-change maps, public ReadonlyMap/ReadonlySet types, insertion-order and reference-identity collections, benches
 
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
@@ -487,6 +473,223 @@ export default defineConfig({
           "packages/effect/src/__tests__/infinite-service.test.ts",
         ],
         rules: { "effect/imperative-loops": "off" },
+      },
+      // `unknown` is the honest parameter type at the boundaries this engine
+      // sits on: a row value before its collection's schema decodes it, a
+      // mutator's encoded args, a wire or host payload before it is decoded,
+      // a caught failure, and a value hashed or printed as canonical JSON.
+      // Parsing earlier would decode twice or change the wire shape, and the
+      // public `(name, args: unknown)` entry points take any registered
+      // mutator's or query's args. New modules get the rule at `error`.
+      {
+        files: [
+          "packages/alchemy-cloudflare/src/RoomProtocol.ts",
+          "packages/alchemy-cloudflare/src/internal/JsonPost.ts",
+          "packages/auth/src/Resolver.ts",
+          "packages/devtools-node/src/DevtoolsVite.ts",
+          "packages/devtools/src/Devtools.ts",
+          "packages/devtools/src/internal/tools.ts",
+          "packages/domain/src/Collections.ts",
+          "packages/domain/src/Commands.ts",
+          "packages/domain/src/Reads.ts",
+          "packages/effect/src/Aggregate.ts",
+          "packages/effect/src/Attachment.ts",
+          "packages/effect/src/BackendContract.ts",
+          "packages/effect/src/Client.ts",
+          "packages/effect/src/ClientEngine.ts",
+          "packages/effect/src/ClientStore.ts",
+          "packages/effect/src/ClientView.ts",
+          "packages/effect/src/CollectionIndex.ts",
+          "packages/effect/src/EngineAtoms.ts",
+          "packages/effect/src/EngineHost.ts",
+          "packages/effect/src/FilterCorpus.ts",
+          "packages/effect/src/Hash.ts",
+          "packages/effect/src/HostRequest.ts",
+          "packages/effect/src/HttpWire.ts",
+          "packages/effect/src/Incremental.ts",
+          "packages/effect/src/InvalidArgs.ts",
+          "packages/effect/src/MemoryBackend.ts",
+          "packages/effect/src/Mirror.ts",
+          "packages/effect/src/MirrorChannel.ts",
+          "packages/effect/src/MirrorProtocol.ts",
+          "packages/effect/src/Mutator.ts",
+          "packages/effect/src/Paced.ts",
+          "packages/effect/src/Predicate.ts",
+          "packages/effect/src/Protocol.ts",
+          "packages/effect/src/Query.ts",
+          "packages/effect/src/Subscriptions.ts",
+          "packages/effect/src/Subset.ts",
+          "packages/effect/src/Undo.ts",
+          "packages/effect/src/UnknownMutator.ts",
+          "packages/effect/src/internal/EncodedField.ts",
+          "packages/effect/src/internal/Json.ts",
+          "packages/effect/src/internal/RowIndex.ts",
+          "packages/effect/src/internal/engine/NamedQueries.ts",
+          "packages/effect/src/internal/engine/Overlay.ts",
+          "packages/effect/src/sql/Sql.ts",
+          "packages/effect/src/sql/SqlBackend.ts",
+          "packages/jsonapi/src/DocumentWriter.ts",
+          "packages/jsonapi/src/JsonApiBackend.ts",
+          "packages/jsonapi/src/JsonApiFacade.ts",
+          "packages/jsonapi/src/JsonApiQuery.ts",
+          "packages/jsonapi/src/schema.ts",
+          "packages/svelte/src/hooks.svelte.ts",
+        ],
+        rules: { "effect/no-unknown-parameters": "off" },
+      },
+      // Test fixtures build rows, mutations and responses from arbitrary values.
+      {
+        files: ["packages/*/src/**/__tests__/**/*.ts"],
+        rules: { "effect/no-unknown-parameters": "off" },
+      },
+      // `undefined` and `null` where `Option` would change a public or stored
+      // shape: options members spelled `?: T | undefined` so callers can pass
+      // a maybe-absent value under `exactOptionalPropertyTypes` (dropping it
+      // breaks them), store and wire records (`StoredRow | null` tombstones,
+      // cookies, snapshots), platform APIs (`navigator.serviceWorker`,
+      // `Headers.get`), and per-row lookups where wrapping each result in an
+      // `Option` allocates on the hot path. New modules get the rule at `error`.
+      {
+        files: [
+          "packages/alchemy-cloudflare/src/BindingTransport.ts",
+          "packages/alchemy-cloudflare/src/DurableFanoutBroker.ts",
+          "packages/alchemy-cloudflare/src/Room.ts",
+          "packages/alchemy-cloudflare/src/RoomProtocol.ts",
+          "packages/alchemy-cloudflare/src/Worker.ts",
+          "packages/browser/src/BackgroundSync.ts",
+          "packages/browser/src/BrowserConnectivity.ts",
+          "packages/browser/src/CacheApiHttpCache.ts",
+          "packages/browser/src/ElectedHost.ts",
+          "packages/browser/src/ServiceWorkerHost.ts",
+          "packages/browser/src/internal/IndexedDbKeyValue.ts",
+          "packages/devtools-node/src/DevtoolsServer.ts",
+          "packages/devtools-node/src/DevtoolsVite.ts",
+          "packages/devtools/src/Agent.ts",
+          "packages/devtools/src/Devtools.ts",
+          "packages/devtools/src/Sessions.ts",
+          "packages/devtools/src/internal/tools.ts",
+          "packages/devtools/src/internal/webmcp.ts",
+          "packages/effect/src/ActivityLog.ts",
+          "packages/effect/src/Aggregate.ts",
+          "packages/effect/src/AtomicKeyValue.ts",
+          "packages/effect/src/Backend.ts",
+          "packages/effect/src/BackendContract.ts",
+          "packages/effect/src/BusBrokers.ts",
+          "packages/effect/src/Client.ts",
+          "packages/effect/src/ClientEngine.ts",
+          "packages/effect/src/ClientStore.ts",
+          "packages/effect/src/ClientView.ts",
+          "packages/effect/src/CollectionIndex.ts",
+          "packages/effect/src/Coverage.ts",
+          "packages/effect/src/CrudMutation.ts",
+          "packages/effect/src/Cvr.ts",
+          "packages/effect/src/EngineHost.ts",
+          "packages/effect/src/FanoutBus.ts",
+          "packages/effect/src/FanoutTopics.ts",
+          "packages/effect/src/FilterCorpus.ts",
+          "packages/effect/src/FilterPolicy.ts",
+          "packages/effect/src/FractionalIndex.ts",
+          "packages/effect/src/Hydration.ts",
+          "packages/effect/src/Incremental.ts",
+          "packages/effect/src/Introspection.ts",
+          "packages/effect/src/InvalidationBus.ts",
+          "packages/effect/src/LiveView.ts",
+          "packages/effect/src/MemoryBackend.ts",
+          "packages/effect/src/MirrorProtocol.ts",
+          "packages/effect/src/MutationCommand.ts",
+          "packages/effect/src/MutationState.ts",
+          "packages/effect/src/Mutator.ts",
+          "packages/effect/src/Node.ts",
+          "packages/effect/src/OrderedTree.ts",
+          "packages/effect/src/Paging.ts",
+          "packages/effect/src/Predicate.ts",
+          "packages/effect/src/PromiseFacade.ts",
+          "packages/effect/src/Query.ts",
+          "packages/effect/src/Related.ts",
+          "packages/effect/src/RowChange.ts",
+          "packages/effect/src/Server.ts",
+          "packages/effect/src/StreamQuery.ts",
+          "packages/effect/src/Subset.ts",
+          "packages/effect/src/SyncServer.ts",
+          "packages/effect/src/internal/Args.ts",
+          "packages/effect/src/internal/HydrationStore.ts",
+          "packages/effect/src/internal/RowDispatch.ts",
+          "packages/effect/src/internal/RowIndex.ts",
+          "packages/effect/src/internal/engine/Indexes.ts",
+          "packages/effect/src/internal/engine/PushLoop.ts",
+          "packages/effect/src/sql/Sql.ts",
+          "packages/effect/src/sql/SqlBackend.ts",
+          "packages/svelte/src/Runtime.ts",
+          "packages/svelte/src/hooks.svelte.ts",
+          "packages/svelte/src/kit/boot.ts",
+          "packages/svelte/src/kit/formMutation.ts",
+        ],
+        rules: { "effect/prefer-option-over-null": "off" },
+      },
+      // Test fixtures and oracles compare against the published shapes above;
+      // Svelte harness components are component code, outside the Effect idioms.
+      {
+        files: ["packages/*/src/**/__tests__/**/*.ts", "packages/*/src/**/__tests__/**/*.svelte"],
+        rules: { "effect/prefer-option-over-null": "off" },
+      },
+      // Native `Map` / `Set` where `HashMap` / `HashSet` would cost or change
+      // meaning: per-row and per-change maps on the IVM, index and store paths
+      // (a mutable `Map` updates in place, `HashMap` allocates per write and
+      // hashes structurally), public `ReadonlyMap` / `ReadonlySet` types callers
+      // build, collections whose insertion order or reference identity is the
+      // point, and the canonical-JSON key walk in `Hash`. New modules get the
+      // rule at `error`.
+      {
+        files: [
+          "packages/devtools-node/src/DevtoolsServer.ts",
+          "packages/devtools/src/Sessions.ts",
+          "packages/devtools/src/internal/json.ts",
+          "packages/effect/src/Aggregate.ts",
+          "packages/effect/src/Authorization.ts",
+          "packages/effect/src/Client.ts",
+          "packages/effect/src/ClientEngine.ts",
+          "packages/effect/src/ClientStore.ts",
+          "packages/effect/src/Collection.ts",
+          "packages/effect/src/CollectionIndex.ts",
+          "packages/effect/src/Cvr.ts",
+          "packages/effect/src/Derive.ts",
+          "packages/effect/src/EngineHost.ts",
+          "packages/effect/src/FanoutBus.ts",
+          "packages/effect/src/FanoutTopics.ts",
+          "packages/effect/src/Hash.ts",
+          "packages/effect/src/Incremental.ts",
+          "packages/effect/src/LiveView.ts",
+          "packages/effect/src/MemoryBackend.ts",
+          "packages/effect/src/Mirror.ts",
+          "packages/effect/src/Mutator.ts",
+          "packages/effect/src/Node.ts",
+          "packages/effect/src/Paced.ts",
+          "packages/effect/src/Predicate.ts",
+          "packages/effect/src/Query.ts",
+          "packages/effect/src/RejectionMemory.ts",
+          "packages/effect/src/Related.ts",
+          "packages/effect/src/RowChange.ts",
+          "packages/effect/src/SyncServer.ts",
+          "packages/effect/src/internal/RowIndex.ts",
+          "packages/effect/src/internal/engine/Indexes.ts",
+          "packages/effect/src/internal/engine/LocalRows.ts",
+          "packages/effect/src/internal/engine/Overlay.ts",
+          "packages/effect/src/internal/engine/PushLoop.ts",
+          "packages/effect/src/sql/SqlBackend.ts",
+          "packages/jsonapi/src/Convention.ts",
+          "packages/jsonapi/src/Derive.ts",
+          "packages/jsonapi/src/FacadeWrites.ts",
+          "packages/jsonapi/src/JsonApiBackend.ts",
+          "packages/jsonapi/src/Linkage.ts",
+          "packages/jsonapi/src/Relationships.ts",
+          "packages/jsonapi/src/JsonApiQuery.ts",
+        ],
+        rules: { "effect/avoid-native-object-helpers": "off" },
+      },
+      // Tests and benches build and inspect those native collections.
+      {
+        files: ["packages/*/src/**/__tests__/**/*.ts", "packages/*/src/**/*.bench.ts"],
+        rules: { "effect/avoid-native-object-helpers": "off" },
       },
       // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call,
       // and a `switch` on `_tag` is the direct tag check both rules flag.
