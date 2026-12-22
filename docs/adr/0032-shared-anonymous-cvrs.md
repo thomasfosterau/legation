@@ -129,8 +129,10 @@ then resets onto its per-client path.
 - **Built in parts** (#520). The server side comes first:
   `ServerHandler.handleSharedPull`, `SharedPullRequest` /
   `SharedPullResponse`, `Authorization.shareableCollections` and the
-  `shared` options of `SyncServer`. The client's per-conversation row
-  membership, the cacheable `GET` carrier and per-topic pokes follow.
+  `shared` options of `SyncServer`. Then the client:
+  `ClientTransport.sharedPull` and the engine's `sharedPulls` option, with
+  per-conversation row membership. The cacheable `GET` carrier and per-topic
+  pokes follow.
 
 ## Implementation notes (2026-12-22)
 
@@ -159,6 +161,21 @@ then resets onto its per-client path.
 - The client's middleware runs on a shared pull as it does on a per-session
   one. It must answer with one subscription and no named ones, or the pull is
   refused.
+- **The client** (`sharedPulls: true`, off by default) pulls each plain
+  subscription (no `exists` filter) through its shared conversation while the
+  journal is empty, before the per-session pull, which then leaves those
+  subscriptions out. A subscription the server refuses stays per session for
+  the engine's life. Membership needs no per-session row set: a confirmed row
+  no shared conversation holds is the session's, so a shared `Put` of a row
+  already in the replica and held by no conversation marks it as the
+  session's too. A shared `Clear` resets only its conversation; a session
+  `Clear` forgets every shared conversation, which then pulls again from no
+  cookie. Membership and shared cookies are kept in memory, not in the
+  `ClientStore`, so the store layout is unchanged. A replica that already
+  holds rows when an engine starts sharing (a restart, a hydration snapshot)
+  cannot tell which conversation holds them, so it drops its rows and session
+  cookie and pulls everything again. Persisting membership, to skip that, is
+  a follow-up.
 
 ## Rejected
 
