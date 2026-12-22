@@ -32,7 +32,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Str from "effect/String";
-import { AuthorizationError } from "./Errors.js";
+import { AuthorizationError, LocalCollectionError } from "./Errors.js";
 import { type Backend, forRequest, type SyncContext } from "./Backend.js";
 import * as Collection from "./Collection.js";
 import * as FilterPolicy from "./FilterPolicy.js";
@@ -259,19 +259,44 @@ export interface PolicyOptions {
 export const policy = (
   filters: Readonly<Record<string, AuthFilter>>,
   options?: PolicyOptions
-): AuthPolicy => ({
-  filters: new Map(R.toEntries(filters)),
-  ...Defined.fields({
-    declarations:
-      options?.collections === undefined
-        ? undefined
-        : new Map(
-            [...options.collections.values()].map(
-              (collection) => [collection.name, Collection.filterDeclarationOf(collection)] as const
-            )
-          ),
-  }),
-});
+): AuthPolicy => {
+  const collections = options?.collections;
+  if (collections !== undefined) refuseLocal(filters, collections);
+  return {
+    filters: new Map(R.toEntries(filters)),
+    ...Defined.fields({
+      declarations:
+        collections === undefined
+          ? undefined
+          : new Map(
+              Arr.map(
+                Arr.filter(
+                  [...collections.values()],
+                  (collection) => !Collection.isLocal(collection)
+                ),
+                (collection) =>
+                  [collection.name, Collection.filterDeclarationOf(collection)] as const
+              )
+            ),
+    }),
+  };
+};
+
+/**
+ * A server never serves a local collection (ADR-0038 §1): a filter for one
+ * is a definition bug, thrown when the policy is built.
+ */
+const refuseLocal = (
+  filters: Readonly<Record<string, AuthFilter>>,
+  collections: Collection.CollectionRegistry
+): void => {
+  Arr.forEach(R.keys(filters), (name) => {
+    const collection = collections.get(name);
+    if (collection !== undefined && Collection.isLocal(collection)) {
+      throw new LocalCollectionError({ collection: name, refusedBy: "the server's auth policy" });
+    }
+  });
+};
 
 /**
  * The collections whose subscriptions anonymous readers may share

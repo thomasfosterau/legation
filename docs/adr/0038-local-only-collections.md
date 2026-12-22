@@ -22,6 +22,8 @@ Every collection comes from a Node and syncs through subscriptions (ADR-0022). A
 
 It never appears in a pull, a push, a `Hydration` snapshot or server-rendered state. `Server.make` and `SyncServer` refuse a local node in their registry when they are built, so a server can never serve one.
 
+The server takes its registry through `Authorization.policy`'s `collections`, so that is where the refusal sits: a policy whose `filters` name a local collection throws `LocalCollectionError`, and local collections get no filter declaration. Sharing one `Node.registry` between client and server stays possible.
+
 ### 2. Edges point from local to synced, never the other way
 
 A local node may declare `one` edges to synced nodes, and `many` edges whose inverse is on another local node. A synced node may not declare an edge whose target, or whose dependent collection, is local. The server must be able to evaluate every synced edge, and it has no local rows. `NodeRegistry` checks this when it is built and throws, like the other declaration errors. `Query`, `Related`, `Derive` and `Aggregate` read local and synced collections alike, since all of them read the replica.

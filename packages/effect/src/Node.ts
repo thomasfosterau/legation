@@ -41,7 +41,12 @@ import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Collection from "./Collection.js";
 import * as Edge from "./Edge.js";
-import { DuplicateNameError, FilterDeclarationError, UnknownCollectionError } from "./Errors.js";
+import {
+  DuplicateNameError,
+  FilterDeclarationError,
+  LocalCollectionError,
+  UnknownCollectionError,
+} from "./Errors.js";
 import * as FilterPolicy from "./FilterPolicy.js";
 import type { NoEdges } from "./internal/NoEdges.js";
 import * as Ids from "./internal/Ids.js";
@@ -149,6 +154,12 @@ export interface Node<
    * attribute (ADR-0026's tie-break).
    */
   readonly sortable: ReadonlyArray<string>;
+  /**
+   * A local node (ADR-0038): its rows never leave the device. It has no
+   * subscriptions, authorization or fan-out topics, and only local mutations
+   * write it. A synced node may not point an edge at one.
+   */
+  readonly local: boolean;
   /** The branded id schema for this node type. */
   readonly Id: Id<Type>;
   /**
@@ -209,6 +220,13 @@ export const make = <
     };
     /** The fields a client may order by, beyond the identity attribute. */
     readonly sortable?: ReadonlyArray<FieldName<Fields, Edges, IdField>>;
+    /**
+     * Declare a local node (ADR-0038): rows kept on this device only, written
+     * by `Mutation.local`, readable by queries beside synced rows, and cleared
+     * when the identity changes. Its edges may point at synced nodes; no
+     * synced node may point at it.
+     */
+    readonly local?: boolean;
   }
 ): Node<Type, Fields, Edges, IdField> => {
   // SAFETY: `Edges` is inferred from `options.edges`; omitted, it is its
@@ -252,6 +270,7 @@ export const make = <
     indexes: options.indexes ?? [],
     filterable: declaration.filterable,
     sortable: declaration.sortable,
+    local: options.local === true,
     Id: id,
     row,
   };
@@ -423,6 +442,7 @@ const toCollection = (
     // it from the collection alone.
     filterable: node.filterable,
     sortable: node.sortable,
+    ...Defined.fields({ local: node.local ? true : undefined }),
   });
 };
 
@@ -494,6 +514,13 @@ export const registry = <const Nodes extends AnyNode>(
         });
       }
       if (!P.isTagged(edge, "one")) inverseVia(node, name, edge, declared);
+      // The server evaluates every synced edge and holds no local rows (ADR-0038 §2).
+      if (!node.local && declared.get(edge.target)?.local === true) {
+        throw new LocalCollectionError({
+          collection: edge.target,
+          refusedBy: `edge "${name}" of synced node "${node.type}"`,
+        });
+      }
     });
   });
   const nodes = new Map<string, Nodes>();
