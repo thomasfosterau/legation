@@ -1,6 +1,6 @@
 {
   "name": "@thomasfosterau/legation-devtools",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Devtools for legation: a headless core over the introspection substrate (journal, reads, sync activity, actions) and an in-page overlay built with Effect UI",
   "keywords": [
     "devtools",

@@ -1,5 +1,53 @@
 # @thomasfosterau/legation-alchemy-cloudflare
 
+## 0.15.0
+
+### Minor Changes
+
+- 3719396: Attachments reach a server: `Attachment.httpRemote({ url })` is a `RemoteBlobStore` over `HttpClient` (`PUT`, `GET` and `DELETE` on `{url}/{id}`; a network failure, 408, 429 or 5xx is retried, any other refusal is final, and a 404 on delete is a success), and `Attachment.accepts` is exported. legation-alchemy-cloudflare adds `Attachments.make(bucket, { types, authorize })`, a Worker route that stores the bytes in R2, refusing a file over its type's `maxBytes` (413) or outside its `mediaTypes` (415).
+- 8bf5fec: Cross-room pokes can carry the write's change hints. With `FanoutBus.MakeOptions.carryHints` (the Cloudflare room's `carryHints`, or `publishOutOfBand`'s), a publish sends each poked room the write's ids and row values on the matched topics' collections, so the receiving room's fan-out matches them against its groups' predicates as it does for its own writes, instead of pulling for every group on a poked collection. Values stay server-side, and a write with more than 256 ids and values together carries none. Off by default.
+
+  Breaking for broker implementations: `FanoutBroker.publish` takes optional `hints`, and `pokes` streams `FanoutBroker.Poke` (`{ topics, hints? }`) instead of a topic array. The room's `poke` RPC and `DurableFanoutBroker`'s `poke`, `PokeSurface.poke` and `notify` take optional hints; a room decodes them (`FanoutBroker.decodeHints`) and falls back to the collection-level match for malformed ones. A room on the previous version ignores the extra argument, so rooms can roll out in any order.
+
+- ca6d711: Out-of-band writers that know which entities changed, but not their rows, can poke the rooms leased on them. `FanoutTopics.topicsForEntities` (on `./internal`) derives each entity's coarse topic and a fine topic per derivable key it names, and `DurableFanoutBroker.publishEntities` publishes them through the shard and room namespaces, as `publishOutOfBand` does for change hints.
+- f998e93: Rooms can hibernate. `FanoutBus.makeLeased` builds the bus without its heartbeat timer and returns `renew` for the host to call, with `extraTopics` and `onRegistered` options. The Cloudflare room now renews its shard leases from its Durable Object `alarm` (a new member of `Room.RoomObject`, which the app's room class must expose), re-arming it only while the room has poke sockets, and persists its leased topic set under the storage key `legation:room:topics` so a woken or rebuilt instance leases it again before any client pulls. `heartbeat` is now the alarm interval.
+- 22adc9c: Shared anonymous pulls (ADR-0032) on Cloudflare. A room answers the cacheable `GET` on the new `routes.sharedPull` route (`/shared-pull`), tuned by its new `shared` option. `Worker.routeSync` sends every shared pull to one room, `Worker.sharedRoomName`, whoever asks, and keeps the answers in an optional edge cache (`sharedCache`, e.g. `caches.default`). `RoomTransport` sends shared pulls, so an engine with `sharedPulls` on uses them.
+
+### Patch Changes
+
+- ce4c86c: Shared anonymous pulls travel as a cacheable `GET` (ADR-0032). `SharedPullHttp.serve` (on `./internal`) answers it from the in-context `ServerHandler`: a patch with `Cache-Control: public, max-age=…` (`maxAge`, default 1 second), and a refusal, a malformed request or anything else with `no-store`, since a refusal can depend on the caller's credentials. `SharedPullHttp.sharedPull` sends it, and `SharedPullHttp.url` gives equal subscriptions one URL, so a CDN or Workers cache answers every reader at a cookie after the first. `RpcTransport.fromOrigin` now sets `sharedPull` to the `GET` at `/sync-shared` (`sharedPullPath`); the engine sends it only when built with `sharedPulls: true`.
+
+  The JSON error bodies and statuses the room's HTTP routes answer with move to the core as `HttpWire` (on `./internal`), which the `GET` shares. `RoomProtocol` re-exports them under the same names.
+
+- Updated dependencies [535a922]
+- Updated dependencies [3719396]
+- Updated dependencies [8bf5fec]
+- Updated dependencies [b72f951]
+- Updated dependencies [efc1ddc]
+- Updated dependencies [4f7c87d]
+- Updated dependencies [39aad24]
+- Updated dependencies [e5b66de]
+- Updated dependencies [9bcf410]
+- Updated dependencies [387a904]
+- Updated dependencies [e837225]
+- Updated dependencies [e837225]
+- Updated dependencies [e994879]
+- Updated dependencies [e837225]
+- Updated dependencies [69dbdee]
+- Updated dependencies [d55c544]
+- Updated dependencies [ca6d711]
+- Updated dependencies [f998e93]
+- Updated dependencies [5b454c9]
+- Updated dependencies [7066b46]
+- Updated dependencies [88bf73c]
+- Updated dependencies [9f422bb]
+- Updated dependencies [ce4c86c]
+- Updated dependencies [c30143b]
+- Updated dependencies [8fca229]
+- Updated dependencies [3162a27]
+- Updated dependencies [79a9934]
+  - @thomasfosterau/legation@0.15.0
+
 ## 0.14.0
 
 ### Patch Changes
