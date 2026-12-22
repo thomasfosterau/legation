@@ -27,6 +27,7 @@
  * `LegationShard.make(FanoutShard.make)`).
  */
 
+export * as Attachments from "./Attachments.js";
 export * as BindingTransport from "./BindingTransport.js";
 export * as D1Executor from "./D1Executor.js";
 export * as DurableCvrStore from "./DurableCvrStore.js";

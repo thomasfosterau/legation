@@ -57,6 +57,10 @@
       "types": "./dist/EdgeInvalidation.d.ts",
       "import": "./dist/EdgeInvalidation.js"
     },
+    "./Attachments": {
+      "types": "./dist/Attachments.d.ts",
+      "import": "./dist/Attachments.js"
+    },
     "./KvStore": {
       "types": "./dist/KvStore.d.ts",
       "import": "./dist/KvStore.js"

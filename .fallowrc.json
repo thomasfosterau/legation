@@ -43,6 +43,7 @@
     "packages/browser/src/OpfsSqliteWorker.ts",
     "packages/browser/src/http-cache.ts",
     "packages/alchemy-cloudflare/src/index.ts",
+    "packages/alchemy-cloudflare/src/Attachments.ts",
     "packages/alchemy-cloudflare/src/BindingTransport.ts",
     "packages/alchemy-cloudflare/src/D1Executor.ts",
     "packages/alchemy-cloudflare/src/DurableCvrStore.ts",

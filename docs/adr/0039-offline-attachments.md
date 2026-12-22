@@ -20,5 +20,5 @@ Rows sync as JSON. An app that lets users attach images or documents offline mus
 
 - No wire or storage-layout change to the journal or replica: the hold is a read-side filter on what a push claims.
 - A held mutation holds every later one, as the journal is ordered. An app that wants unrelated writes to flow while a large file uploads must put the attachment's mutation last, or upload before mutating.
-- The remote store adapters (an HTTP store over the room's Worker and an R2 handler in legation-alchemy-cloudflare) and continuing uploads under Background Sync in the service worker follow separately; the core seams do not change for them.
+- The remote store is `Attachment.httpRemote` (PUT, GET and DELETE on `{url}/{id}`; a network failure, 408, 429 or 5xx is transient) and, on Cloudflare, `Attachments.make` in legation-alchemy-cloudflare, a Worker route over an R2 bucket that enforces each type's `maxBytes` and `mediaTypes` and asks the app's `authorize` hook, since an id is readable by anyone who can read a row naming it. Continuing uploads under Background Sync in the service worker follows separately; the core seams do not change for it.
 - Out of scope: image transforms, resumable or multipart uploads, serving attachments through the JSON:API façade.
