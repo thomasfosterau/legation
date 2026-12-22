@@ -113,6 +113,10 @@
       "types": "./dist/Transport.d.ts",
       "import": "./dist/Transport.js"
     },
+    "./Presence": {
+      "types": "./dist/Presence.d.ts",
+      "import": "./dist/Presence.js"
+    },
     "./Hydration": {
       "types": "./dist/Hydration.d.ts",
       "import": "./dist/Hydration.js"

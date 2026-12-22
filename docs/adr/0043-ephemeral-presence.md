@@ -38,7 +38,7 @@ Yjs awareness is the model for the semantics: per-client JSON state with an incr
 8. **The client API.** `client.presence(channel, id)` returns three things:
    - `set(state)`;
    - `leave`;
-   - `observe`, a `Stream` of `ReadonlyMap<PeerId, State>` holding the peers other than this tab. Joining is scoped: when the scope closes, the tab leaves.
+   - `observe`, a `Stream` of `HashMap<PeerId, State>` holding the peers other than this tab. Joining is scoped: when the scope closes, the tab leaves.
 
    Mirrors reach the host over the existing mirror channel, so the host's single socket carries every tab's presence (ADR-0010).
 
@@ -46,6 +46,8 @@ Yjs awareness is the model for the semantics: per-client JSON state with an incr
    1. The in-process broker and loopback transport, as the reference semantics, with expiry tested under `TestClock`, re-announce on reconnect, and the refused join.
    2. The Durable Object shard and room.
    3. Devtools: channels and peers.
+
+   Step 1 is built: `Presence` (root entry), `Client.presence`, `SyncServerOptions.presence` with an in-memory hub, and the loopback's presence members. A client joins when it calls `client.presence`, not on its first `set` or `observe`, so a refusal fails the join itself. A join's reply carries the instance's live peers, which is how a late joiner gets the current state in process.
 
 ## Consequences
 

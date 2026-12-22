@@ -212,6 +212,30 @@ answer.completeness; // "partial" offline and uncovered; "complete" otherwise
 
 The answer is a plain value, `Client.Answer<R, G>` (`{ rows, completeness }`, with `Client.Completeness` = `"complete" | "partial"`), so filtering or copying the rows never loses it. `query` and `observe` resolve to the rows alone.
 
+### Presence
+
+Presence is who else is looking at a row, and where: cursors, selections, "typing…". It is not sync data. Nothing is journaled, stored or pulled, and losing it loses nothing durable ([ADR-0043](../../docs/adr/0043-ephemeral-presence.md)). Declare a channel on a node, serve it, and join an instance of it by row id:
+
+```ts
+import { Presence } from "@thomasfosterau/legation";
+
+const Cursors = Presence.make("cursors", {
+  on: Article,
+  state: Schema.Struct({ from: Schema.Int, to: Schema.Int }),
+}); // ttl: 30 seconds by default
+
+const server = yield * Server.make({ backend, auth, options: { presence: [Cursors] } });
+
+const cursors = yield * client.presence(Cursors, "a1"); // scoped: leaves when the scope closes
+yield * cursors.set({ from: 3, to: 9 });
+cursors.observe; // Stream<HashMap<PeerId, { from, to }>>: the other tabs' states
+```
+
+- **Joining is a read.** The server admits a join only when the session's auth filter lets it read the row, and checks again every `ttl / 2`. A refused join fails with `PresenceRejected`; a revoked one ends `observe` with it.
+- **Peers are tabs.** A peer is the client group plus a slot (`JoinOptions.slot`, random by default). Each state carries a clock the peer raises; the latest wins, so a late or repeated frame never rolls a peer back.
+- **Lossy and bounded.** `set` sends the latest state at most once per `throttle` (50 ms), re-sends it every `ttl / 2`, and again after a reconnect. A peer silent for `ttl` drops out. A joiner gets the current states in the join's reply.
+- **The carrier must carry it.** `ClientTransport.presence` and `presenceFrames` are optional; `Transport.makeInMemory` has them when the handler serves presence. On a carrier without them, or a client from `Client.make` without a transport, `client.presence` fails with `PresenceUnavailable` rather than showing an empty room. The RPC carrier, the Cloudflare room and mirror tabs don't carry presence yet.
+
 ### Effect UI components
 
 `StreamQuery` and `MutationCommand` connect the engine to [Effect UI](https://effect.website) (`effect/ui`). A component lists a read in `queries` and issues a mutation from `update`; the replica's optimistic overlay and the journal do what Effect UI's stream-write recipes do by hand.

@@ -29,6 +29,9 @@ import type { SyncRejectedError, SyncRejectedReason, VersionNotSupportedError } 
 import type {
   ClientGroupId,
   Poke,
+  PresenceFrame,
+  PresenceRequest,
+  PresenceResponse,
   PullRequest,
   PullResponse,
   PushRequest,
@@ -88,6 +91,14 @@ export interface ClientTransport {
   readonly sharedPull?: (
     request: SharedPullRequest
   ) => Effect.Effect<SharedPullResponse, CallError>;
+  /**
+   * Send a presence request (ADR-0043), answered with the instance's live peers. Optional, with
+   * {@link ClientTransport.presenceFrames}: a carrier without both has no presence, and
+   * `client.presence` fails with `PresenceUnavailable`.
+   */
+  readonly presence?: (request: PresenceRequest) => Effect.Effect<PresenceResponse, CallError>;
+  /** Presence frames for the instances this client group joined; lossy, never replayed. */
+  readonly presenceFrames?: Stream.Stream<PresenceFrame, TransportError>;
   /** Pokes from the server; may be empty for pull-only carriers. */
   readonly pokes: Stream.Stream<Poke, TransportError>;
   readonly status: Effect.Effect<ConnectionStatus>;
@@ -140,6 +151,17 @@ export interface ServerHandler {
     request: ReadRequest,
     options?: HandleOptions
   ) => Effect.Effect<ReadResponse, CallError>;
+  /**
+   * Answer a presence request (ADR-0043): admit the join under the session's read authorisation,
+   * record the peer's state and send it to the instance's other members. Absent on a handler with
+   * no presence channels.
+   */
+  readonly handlePresence?: (
+    request: PresenceRequest,
+    options?: HandleOptions
+  ) => Effect.Effect<PresenceResponse, CallError>;
+  /** Presence frames addressed to one client group; absent with {@link ServerHandler.handlePresence}. */
+  readonly presenceFrames?: (clientGroupId: ClientGroupId) => Stream.Stream<PresenceFrame>;
   /** Pokes addressed to one client group. */
   readonly pokes: (clientGroupId: ClientGroupId) => Stream.Stream<Poke>;
 }
@@ -231,6 +253,8 @@ export const makeInMemory: (
   ): Effect.Effect<A, CallError> =>
     gate(Effect.flatMap(credentials, (current) => f({ credentials: current })));
   const handleSharedPull = handler.handleSharedPull;
+  const handlePresence = handler.handlePresence;
+  const presenceFrames = handler.presenceFrames;
   return {
     push: (request) => call((handle) => handler.handlePush(request, handle)),
     pull: (request) => call((handle) => handler.handlePull(request, handle)),
@@ -240,6 +264,14 @@ export const makeInMemory: (
         handleSharedPull === undefined
           ? undefined
           : (request: SharedPullRequest) => call((handle) => handleSharedPull(request, handle)),
+      presence:
+        handlePresence === undefined || presenceFrames === undefined
+          ? undefined
+          : (request: PresenceRequest) => call((handle) => handlePresence(request, handle)),
+      presenceFrames:
+        handlePresence === undefined || presenceFrames === undefined
+          ? undefined
+          : presenceFrames(clientGroupId),
     }),
     pokes: handler.pokes(clientGroupId),
     status: SubscriptionRef.get(status),
@@ -251,6 +283,23 @@ export const makeInMemory: (
       ),
   };
 });
+
+/**
+ * A transport's presence members (ADR-0043), each request passed through `wrap`: both or neither,
+ * as a carrier offers them.
+ */
+const presenceOf = (
+  transport: ClientTransport,
+  wrap: (
+    effect: Effect.Effect<PresenceResponse, CallError>
+  ) => Effect.Effect<PresenceResponse, CallError> = (effect) => effect
+): Pick<ClientTransport, "presence" | "presenceFrames"> => {
+  const presence = transport.presence;
+  const frames = transport.presenceFrames;
+  return presence === undefined || frames === undefined
+    ? {}
+    : { presence: (request) => wrap(presence(request)), presenceFrames: frames };
+};
 
 /**
  * The no-server transport: every wire call fails with a `TransportError`,
@@ -342,6 +391,7 @@ export const simulateOffline: (
           ? undefined
           : (request: SharedPullRequest) => gate(sharedPull(request)),
     }),
+    ...presenceOf(transport, gate),
     pokes: transport.pokes,
     status,
     statusChanges,
@@ -386,6 +436,7 @@ export const withInferredStatus: (
           ? undefined
           : (request: SharedPullRequest) => observe(sharedPull(request)),
     }),
+    ...presenceOf(transport),
     pokes: transport.pokes,
     status: SubscriptionRef.get(status),
     // Dedup consecutive repeats so a burst of successful calls doesn't spam
@@ -598,6 +649,8 @@ export const withFallback: (
   const combined: ClientTransport = {
     push: (request) => call((transport) => transport.push(request)),
     pull: (request) => call((transport) => transport.pull(request)),
+    // Presence is lossy and re-announced (ADR-0043): the first leg that carries it serves it.
+    ...(primary.presence === undefined ? presenceOf(fallback) : presenceOf(primary)),
     pokes: fallbackPokes(primary.pokes, fallback.pokes, primarySuspect, pokeRetry),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status).pipe(Stream.changesWith((a, b) => a === b)),

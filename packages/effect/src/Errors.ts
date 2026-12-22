@@ -266,3 +266,29 @@ export class LocalWriteMismatch extends Schema.TaggedError<
       : `A local mutation can't write synced collection "${this.collection}"`;
   }
 }
+
+/**
+ * The carrier has no presence (ADR-0043): it offers neither `presence` nor `presenceFrames`, or the
+ * server declares no channel of that name. Reported instead of an empty room, so a page never
+ * shows "nobody here" when it simply cannot know.
+ */
+export class PresenceUnavailable extends Schema.TaggedError<
+  PresenceUnavailable,
+  { readonly brand: unique symbol }
+>()("PresenceUnavailable", {
+  channel: Schema.String,
+  message: Schema.String,
+}) {}
+
+/**
+ * The server refused a presence join (ADR-0043): the session's read authorisation does not admit
+ * the row, at the join or at a later renewal.
+ */
+export class PresenceRejected extends Schema.TaggedError<
+  PresenceRejected,
+  { readonly brand: unique symbol }
+>()("PresenceRejected", {
+  channel: Schema.String,
+  id: Schema.String,
+  message: Schema.String,
+}) {}

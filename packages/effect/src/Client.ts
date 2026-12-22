@@ -75,7 +75,14 @@ import * as ActivityLog from "./ActivityLog.js";
 import * as Coverage from "./Coverage.js";
 import { ClientService } from "./internal/ClientService.js";
 import * as Grace from "./internal/Grace.js";
-import { QueryError, StoreError, TransportError } from "./Errors.js";
+import {
+  PresenceRejected,
+  PresenceUnavailable,
+  QueryError,
+  StoreError,
+  TransportError,
+} from "./Errors.js";
+import * as Presence from "./Presence.js";
 import * as Identity from "./Identity.js";
 import * as Ids from "./internal/Ids.js";
 import type * as Edge from "./Edge.js";
@@ -565,6 +572,21 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
     identity: Identity.Fingerprint
   ) => Effect.Effect<void, ClientView.ClientViewError>;
   /**
+   * Join a presence channel's instance on row `id` for the scope's life (ADR-0043): `set` this
+   * tab's state, `observe` the other peers'. Fails with `PresenceRejected` when the row is not
+   * readable, and with `PresenceUnavailable` when the carrier has no presence (or this Client is a
+   * mirror, whose host does not relay presence yet).
+   */
+  readonly presence: <C extends Presence.AnyChannel>(
+    channel: C,
+    id: string,
+    options?: Presence.JoinOptions
+  ) => Effect.Effect<
+    Presence.Handle<Presence.StateOf<C>>,
+    PresenceUnavailable | PresenceRejected,
+    Scope.Scope
+  >;
+  /**
    * The underlying view — the escape hatch while the ADR-0022 program
    * lands (named-query registration, bindings plumbing).
    */
@@ -606,6 +628,11 @@ export interface ViewOptions {
    * releases at once.
    */
   readonly idleTimeToLive?: Duration.Input;
+  /**
+   * The carrier and client group presence joins over (ADR-0043); {@link make} sets it. Absent,
+   * `presence` fails with `PresenceUnavailable`.
+   */
+  readonly presence?: Presence.Connection;
 }
 
 /** The default {@link ViewOptions.idleTimeToLive}, as Effect UI's. */
@@ -1616,6 +1643,17 @@ const build = <Graph extends Node.NodeRegistry>(
           )
         : view.beginFormMutation(form, ...mutationOf(mutation, args))) as BeginFormMutation,
     mutationStates: view.mutationStates,
+    presence: (channel, id, joinOptions) => {
+      const connection = options.presence;
+      return connection === undefined
+        ? Effect.fail(
+            new PresenceUnavailable({
+              channel: channel.name,
+              message: `Presence channel "${channel.name}": this Client has no presence carrier`,
+            })
+          )
+        : Presence.join(connection, channel, id, joinOptions);
+    },
     view,
   };
   return { client, idle };
@@ -1867,11 +1905,10 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     );
   }
   return {
-    client: yield* fromViewScoped(
-      options.nodes,
-      ClientView.fromEngine(engine),
-      viewOptions(options)
-    ),
+    client: yield* fromViewScoped(options.nodes, ClientView.fromEngine(engine), {
+      ...viewOptions(options),
+      presence: { transport, clientGroupId },
+    }),
     engine,
     store,
   };
