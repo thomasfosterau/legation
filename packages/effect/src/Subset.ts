@@ -13,6 +13,7 @@
 
 import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
+import * as Formatter from "effect/Formatter";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Result from "effect/Result";
@@ -194,7 +195,7 @@ const fieldOf = Predicate.fieldValue;
  * same-typed values order numerically, by code point, or `false < true`.
  * Values of differing types never meet on a declared column (rule (d)); to
  * keep the comparator total anyway they order by type name, then by their
- * string form.
+ * `Formatter.format` form (ISO text for a `Date`, JSON for an object).
  */
 const compareValues = (left: unknown, right: unknown): number => {
   const leftNull = Predicate.isNullish(left);
@@ -203,7 +204,9 @@ const compareValues = (left: unknown, right: unknown): number => {
   const ordered = Predicate.compareLiterals(left, right);
   if (ordered !== undefined) return ordered;
   const byType = Predicate.compareText(Predicate.typeName(left), Predicate.typeName(right));
-  return byType !== 0 ? byType : Predicate.compareText(String(left), String(right));
+  return byType !== 0
+    ? byType
+    : Predicate.compareText(Formatter.format(left), Formatter.format(right));
 };
 
 /**

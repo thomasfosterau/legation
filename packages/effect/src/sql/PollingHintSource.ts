@@ -31,9 +31,11 @@
 
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Formatter from "effect/Formatter";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -89,8 +91,8 @@ const detectorQuery = (
 /** Collapse a detector row to a comparable signature `${count}|${maxVersion}`. */
 const signatureOf = (rows: ReadonlyArray<SqlBackend.SqlRow>): string => {
   const row = rows[0] ?? {};
-  const version = row.v === undefined || row.v === null ? "" : String(row.v);
-  return `${String(row.n ?? 0)}|${version}`;
+  const version = P.isNullish(row.v) ? "" : Formatter.format(row.v);
+  return `${Formatter.format(row.n ?? 0)}|${version}`;
 };
 
 /**

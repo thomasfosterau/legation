@@ -11,15 +11,14 @@ import * as Http from "node:http";
 /** Node's HTTP server on an ephemeral loopback port. */
 export const ephemeral = NodeHttpServer.layer(Http.createServer, { port: 0, host: "127.0.0.1" });
 
-const headersFor = (session: string | undefined): Record<string, string> => {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    accept: "application/json, text/event-stream",
-    "mcp-protocol-version": "2025-06-18",
-  };
-  if (session !== undefined) headers["mcp-session-id"] = session;
-  return headers;
+const baseHeaders = {
+  "content-type": "application/json",
+  accept: "application/json, text/event-stream",
+  "mcp-protocol-version": "2025-06-18",
 };
+
+const headersFor = (session: string | undefined) =>
+  session === undefined ? baseHeaders : { ...baseHeaders, "mcp-session-id": session };
 
 /** The JSON-RPC message in a reply, which is JSON or a server-sent event stream. */
 const messageOf = (contentType: string | null, text: string): any =>

@@ -8,7 +8,5 @@
   "typescript/no-unsafe-type-assertion": 61,
   "effecttsgo/schema-number": 24,
   "effect/no-unsafe-dictionary-type": 21,
-  "effect/avoid-direct-tag-checks": 20,
-  "effect/no-known-value-widening": 6,
-  "typescript/no-base-to-string": 5
+  "effect/avoid-direct-tag-checks": 20
 }
