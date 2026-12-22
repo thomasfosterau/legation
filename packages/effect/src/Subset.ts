@@ -17,7 +17,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import type { AnyCollection, RowId, RowOf } from "./Collection.js";
+import type { AnyCollection, StoredOf, RowId } from "./Collection.js";
 import * as Index from "./CollectionIndex.js";
 import * as Json from "./internal/Json.js";
 import * as Predicate from "./Predicate.js";
@@ -124,28 +124,8 @@ export interface TypedSubset<A> extends Subset {
   readonly _row?: A;
 }
 
-/**
- * Field-checked predicate constructors for a row type `A`: each mirrors the
- * matching untyped constructor in {@link Predicate}, but the field must be a
- * key of `A` and the literal must match the field's type. Composition
- * (`and`/`or`/`not`) and `always` are passed through unchanged.
- */
-export interface TypedPredicate<A> {
-  eq<K extends keyof A & string>(field: K, value: A[K]): Predicate.Predicate;
-  ne<K extends keyof A & string>(field: K, value: A[K]): Predicate.Predicate;
-  gt<K extends keyof A & string>(field: K, value: A[K]): Predicate.Predicate;
-  gte<K extends keyof A & string>(field: K, value: A[K]): Predicate.Predicate;
-  lt<K extends keyof A & string>(field: K, value: A[K]): Predicate.Predicate;
-  lte<K extends keyof A & string>(field: K, value: A[K]): Predicate.Predicate;
-  in<K extends keyof A & string>(field: K, values: ReadonlyArray<A[K]>): Predicate.Predicate;
-  notIn<K extends keyof A & string>(field: K, values: ReadonlyArray<A[K]>): Predicate.Predicate;
-  isNull(field: keyof A & string): Predicate.Predicate;
-  isNotNull(field: keyof A & string): Predicate.Predicate;
-  and(...predicates: ReadonlyArray<Predicate.Predicate>): Predicate.Predicate;
-  or(...predicates: ReadonlyArray<Predicate.Predicate>): Predicate.Predicate;
-  not(predicate: Predicate.Predicate): Predicate.Predicate;
-  readonly always: Predicate.Predicate;
-}
+/** Field-checked predicate constructors for a row type `A` ({@link Predicate.Typed}). */
+export type TypedPredicate<A> = Predicate.Typed<A>;
 
 /** One typed sort term: a field of the row type plus a direction. */
 export interface TypedOrderBy<A> {
@@ -155,7 +135,7 @@ export interface TypedOrderBy<A> {
 
 /** Options for {@link TypedSubsetBuilder.make}; mirrors the untyped `make`. */
 export interface TypedSubsetOptions<A> {
-  readonly where?: (p: TypedPredicate<A>) => Predicate.Predicate;
+  readonly where?: (p: Predicate.Typed<A>) => Predicate.Of<A>;
   readonly orderBy?: ReadonlyArray<TypedOrderBy<A>>;
   readonly limit?: number;
   readonly cursor?: string;
@@ -167,31 +147,11 @@ export interface TypedSubsetBuilder<A> {
   readonly make: (options?: TypedSubsetOptions<A>) => TypedSubset<A>;
 }
 
-// The constructors are field-agnostic at runtime (the typing lives in the
-// interface), so one shared implementation serves every row type.
-// SAFETY: only the types change: `TypedPredicate<unknown>` erases the row type,
-// and each value is passed on unchanged as the literal the typed interface
-// checked against the row field's type.
-const typedPredicate: TypedPredicate<unknown> = {
-  eq: (field, value) => Predicate.eq(field, value as Predicate.Literal),
-  ne: (field, value) => Predicate.ne(field, value as Predicate.Literal),
-  gt: (field, value) => Predicate.gt(field, value as Predicate.Literal),
-  gte: (field, value) => Predicate.gte(field, value as Predicate.Literal),
-  lt: (field, value) => Predicate.lt(field, value as Predicate.Literal),
-  lte: (field, value) => Predicate.lte(field, value as Predicate.Literal),
-  in: (field, values) => Predicate.isIn(field, values as ReadonlyArray<Predicate.Literal>),
-  notIn: (field, values) => Predicate.notIn(field, values as ReadonlyArray<Predicate.Literal>),
-  isNull: (field) => Predicate.isNull(field),
-  isNotNull: (field) => Predicate.isNotNull(field),
-  and: (...predicates) => Predicate.and(...predicates),
-  or: (...predicates) => Predicate.or(...predicates),
-  not: (predicate) => Predicate.not(predicate),
-  always: Predicate.always,
-};
-
 /**
  * Bind a subset builder to a collection: field names and literal types in
- * `where`/`orderBy` are then checked against the collection's row type. The
+ * `where`/`orderBy` are then checked against the collection's stored row
+ * type ({@link StoredOf}, ADR-0041), the form the replica holds
+ * and evaluation reads, and typed reads return rows of that type. The
  * returned `make` just calls the untyped {@link make} and re-types the result
  * as a {@link TypedSubset}.
  *
@@ -201,9 +161,9 @@ const typedPredicate: TypedPredicate<unknown> = {
  */
 export const forCollection = <C extends AnyCollection>(
   collection: C
-): TypedSubsetBuilder<RowOf<C>> => ({
+): TypedSubsetBuilder<StoredOf<C>> => ({
   make: (options) => {
-    const where = options?.where?.(typedPredicate);
+    const where = options?.where?.(Predicate.on<StoredOf<C>>());
     return make({
       collection: collection.name,
       ...Defined.fields({

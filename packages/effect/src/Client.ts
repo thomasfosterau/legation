@@ -135,9 +135,9 @@ export type Registered = Register extends { readonly nodes: infer Graph extends 
 /** An included edge's resolved value: the target row or `null` for `one`, the target rows otherwise. */
 export type RelatedOf<Graph extends Node.NodeRegistry, E extends Edge.Edge> =
   E extends Edge.One<infer To>
-    ? Node.RowOf<Node.NodeOf<Graph, To>> | null
+    ? Node.StoredOf<Node.NodeOf<Graph, To>> | null
     : E extends Edge.Many<infer To> | Edge.Paginated<infer To> | Edge.Through<infer To>
-      ? ReadonlyArray<Node.RowOf<Node.NodeOf<Graph, To>>>
+      ? ReadonlyArray<Node.StoredOf<Node.NodeOf<Graph, To>>>
       : never;
 
 /** The edges a read includes: the literal keys of its `include`. */
@@ -150,7 +150,7 @@ type IncludedOf<R> = R extends { readonly include: infer I }
 /** A row of a read of node `N`: its row value and the edges the read includes. */
 interface TypedRow<Graph extends Node.NodeRegistry, N extends Node.AnyNode, R> {
   readonly id: RowId;
-  readonly value: Node.RowOf<N>;
+  readonly value: Node.StoredOf<N>;
   readonly related: {
     readonly [E in IncludedOf<R> & Node.EdgeOf<N>]: RelatedOf<Graph, N["edges"][E]>;
   };
@@ -161,7 +161,7 @@ interface TypedRow<Graph extends Node.NodeRegistry, N extends Node.AnyNode, R> {
  *
  * For a read whose `collection` is a literal node of `Graph` (a read declared
  * `as const satisfies Query.Read`, or written inline), `value` is that node's
- * row type ({@link Node.RowOf}) and `related` carries exactly the edges the
+ * stored row type ({@link Node.StoredOf}: reads do not decode, ADR-0041) and `related` carries exactly the edges the
  * read `include`s: a `one` edge's target row, or `null` when the row it
  * references is absent; a `many` or `paginated` edge's target rows. An edge
  * the read does not include is not on `related`, so reading one is a compile
