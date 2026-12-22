@@ -5,6 +5,5 @@
   "effect/imperative-loops": 126,
   "effect/yield-in-for-loop": 83,
   "effect/casting-awareness": 70,
-  "typescript/no-unsafe-type-assertion": 61,
-  "effect/no-unsafe-dictionary-type": 21
+  "typescript/no-unsafe-type-assertion": 61
 }

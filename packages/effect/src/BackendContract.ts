@@ -1385,20 +1385,27 @@ const rule15EvaluateCountedTotals: Rule = Effect.fn(
  *     does not support `Exists` may refuse the subset with a `BackendError`;
  *     answering differently fails.
  */
-const nestedOrgs: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+/** A nested-`Exists` fixture row: `rank` is its key, `n` the key it points at. */
+interface NestedRow {
+  readonly tag: string;
+  readonly rank?: number;
+  readonly n?: number;
+}
+
+const nestedOrgs: ReadonlyArray<readonly [string, NestedRow]> = [
   // org 101 is active, 102 inactive; the third active org has no key (NULL).
   ["nx-o1", { tag: "nx-org", rank: 101, n: 1 }],
   ["nx-o2", { tag: "nx-org", rank: 102, n: 0 }],
   ["nx-o3", { tag: "nx-org", n: 1 }],
 ];
-const nestedProjects: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+const nestedProjects: ReadonlyArray<readonly [string, NestedRow]> = [
   // `n` names the project's org, `rank` is the project's key.
   ["nx-p1", { tag: "nx-proj", n: 101, rank: 201 }],
   ["nx-p2", { tag: "nx-proj", n: 102, rank: 202 }],
   ["nx-p3", { tag: "nx-proj", n: 103, rank: 203 }],
   ["nx-p4", { tag: "nx-proj", rank: 204 }],
 ];
-const nestedTodos: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+const nestedTodos: ReadonlyArray<readonly [string, NestedRow]> = [
   // `rank` names the todo's project.
   ["nx-t1", { tag: "nx-todo", rank: 201 }],
   ["nx-t2", { tag: "nx-todo", rank: 202 }],
