@@ -38,6 +38,8 @@
     "packages/browser/src/BrowserConnectivity.ts",
     "packages/browser/src/BackgroundSync.ts",
     "packages/browser/src/PushPoke.ts",
+    "packages/browser/src/OpfsSqliteClientStore.ts",
+    "packages/browser/src/OpfsSqliteWorker.ts",
     "packages/browser/src/http-cache.ts",
     "packages/alchemy-cloudflare/src/index.ts",
     "packages/alchemy-cloudflare/src/BindingTransport.ts",

@@ -74,6 +74,14 @@
       "types": "./dist/BackgroundSync.d.ts",
       "import": "./dist/BackgroundSync.js"
     },
+    "./OpfsSqliteClientStore": {
+      "types": "./dist/OpfsSqliteClientStore.d.ts",
+      "import": "./dist/OpfsSqliteClientStore.js"
+    },
+    "./OpfsSqliteWorker": {
+      "types": "./dist/OpfsSqliteWorker.d.ts",
+      "import": "./dist/OpfsSqliteWorker.js"
+    },
     "./PushPoke": {
       "types": "./dist/PushPoke.d.ts",
       "import": "./dist/PushPoke.js"
@@ -92,13 +100,23 @@
   "devDependencies": {
     "@effect/docgen": "catalog:",
     "@effect/platform-browser": "catalog:",
+    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
+    "@journeyapps/wa-sqlite": "catalog:",
     "effect": "catalog:",
     "fake-indexeddb": "catalog:",
+    "playwright-core": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   },
   "peerDependencies": {
     "@effect/platform-browser": "catalog:peers",
+    "@journeyapps/wa-sqlite": "catalog:peers",
     "effect": "catalog:peers"
+  },
+  "peerDependenciesMeta": {
+    "@journeyapps/wa-sqlite": {
+      "optional": true
+    }
   }
 }

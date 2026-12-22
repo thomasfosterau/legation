@@ -62,6 +62,9 @@ catalog:
   better-auth: ^1.7.28
   better-sqlite3: ^13.2.0
   fake-indexeddb: ^6.2.8
+  # legation-browser's OPFS/SQLite store (ADR-0042): PowerSync's maintained
+  # wa-sqlite build; the npm `wa-sqlite` package stopped at 1.0.0 (2024).
+  "@journeyapps/wa-sqlite": ^2.0.11
   fallow: 3.48.0
   jsdom: ^31.0.1
   # examples/react-todo, and the peers `@effect/atom-react` needs.
@@ -98,6 +101,8 @@ catalogs:
   peers:
     effect: ^4.2.0
     "@effect/platform-browser": ^4.0.0
+    # legation-browser's `./OpfsSqliteClientStore`, an optional peer.
+    "@journeyapps/wa-sqlite": ^2.0.0
     # legation-devtools-node: the devtools server listens with it.
     "@effect/platform-node": ^4.2.0
     svelte: ">=5.40"
