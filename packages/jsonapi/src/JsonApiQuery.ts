@@ -76,7 +76,7 @@
  * encodes to `None` and the backend skips the request.
  */
 
-import { Defined, Subset } from "@thomasfosterau/legation/internal";
+import { type ClientEngine, Defined, Subset } from "@thomasfosterau/legation/internal";
 import { Filter, Query as UrlQuery, Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
 import * as Arr from "effect/Array";
 import { identity } from "effect/Function";
@@ -338,7 +338,10 @@ const literalSchema = (kind: FilterPolicy.LiteralKind): Schema.Top =>
 const attributesOf = (node: Node.AnyNode) => {
   const filterable: Record<string, Schema.Top> = R.map(
     R.filter(node.filterable, (_, field) => field !== RESOURCE_ID),
-    (declared) => literalSchema(declared.kind).pipe(Filter.able(declared.operators))
+    (declared) =>
+      literalSchema(declared.kind).pipe(
+        Filter.able([...declared.operators, ...(declared.text ?? [])])
+      )
   );
   // Declared filterable fields first, then the other attributes, untyped.
   return {
@@ -655,6 +658,15 @@ export interface ParsedRead {
   readonly fields: Option.Option<Projection>;
   /** The row id a `/{type}/{id}` path addressed; `None` for a listing. */
   readonly id: Option.Option<string>;
+  /**
+   * The filter's top-level text conjuncts (`filter[name][contains]=…`), kept
+   * out of `read`: the grammar has no form for them (ADR-0028 §3), so a
+   * subscription never carries one. Only the façade answers such a read,
+   * applying them to the covered rows before the window ({@link meetsResidual}).
+   * {@link parseRead} always sets it; a read built by hand may leave it out,
+   * which is none.
+   */
+  readonly residual?: ReadonlyArray<Filter.Text>;
 }
 
 /** The flat query record: `URLSearchParams` with repeated keys as arrays (as `UrlParams.toRecord` does). */
@@ -679,6 +691,16 @@ const recordOf = (
 const pageMembers: ReadonlySet<string> = new Set(R.keys(PageWindow));
 const coreOperators: ReadonlySet<string> = new Set(Filter.coreOperators);
 
+/** The operators a node's filter may name: the core, plus every text operator one of its fields declares. */
+const admittedOperators = (node: Option.Option<Node.AnyNode>): ((operator: string) => boolean) => {
+  const text = Option.match(node, {
+    onNone: (): ReadonlyArray<string> => [],
+    onSome: (declared) => R.values(declared.filterable).flatMap((field) => field.text ?? []),
+  });
+  return (operator) =>
+    coreOperators.has(operator) || text.some((declared) => declared === operator);
+};
+
 /** A parameter's values, one or many. */
 const valuesOf = (value: string | ReadonlyArray<string>): ReadonlyArray<string> =>
   P.isString(value) ? [value] : value;
@@ -687,7 +709,11 @@ const valuesOf = (value: string | ReadonlyArray<string>): ReadonlyArray<string> 
 const isPath = (field: string): boolean => field.includes(".");
 
 /** Whether one query parameter names vocabulary the engine's grammar has no form for. */
-const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean => {
+const isForeign = (
+  key: string,
+  value: string | ReadonlyArray<string>,
+  admitted: (operator: string) => boolean
+): boolean => {
   if (key === "include" || /^fields\[.*\]$/.test(key)) return false;
   const page = /^page\[([^\]]*)\]$/.exec(key);
   if (page !== null) return !pageMembers.has(page[1] ?? "");
@@ -701,14 +727,14 @@ const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean 
   if (condition !== null) {
     if (condition[1] === "value") return false;
     return valuesOf(value).some((member) =>
-      condition[1] === "path" ? isPath(member) : !coreOperators.has(member)
+      condition[1] === "path" ? isPath(member) : !admitted(member)
     );
   }
   const bracket = /^filter\[([^\]]*)\](?:\[([^\]]*)\])?$/.exec(key);
   if (bracket === null) return true;
   const [, field = "", operator] = bracket;
   if (operator === "condition" || operator === "group") return false;
-  return isPath(field) || (operator !== undefined && !coreOperators.has(operator));
+  return isPath(field) || (operator !== undefined && !admitted(operator));
 };
 
 /**
@@ -723,14 +749,19 @@ const isForeign = (key: string, value: string | ReadonlyArray<string>): boolean 
  * vocabulary may accept the URL, so a reader of the replica treats it as a
  * read it cannot answer rather than one the server rejects. A rejection in
  * vocabulary the engine has (an undeclared field, a core operator a field
- * does not declare, a malformed literal) is not foreign.
+ * does not declare, a malformed literal) is not foreign. Given the node read,
+ * a text operator one of its fields declares (`FilterPolicy.TextOperator`)
+ * is not foreign either: the façade evaluates it ({@link ParsedRead.residual}).
  */
 export const foreignParameter = (
-  params: URLSearchParams | Readonly<Record<string, string | ReadonlyArray<string>>>
-): Option.Option<string> =>
-  Arr.findFirst(Object.entries(recordOf(params)), ([key, value]) => isForeign(key, value)).pipe(
-    Option.map(([key]) => key)
-  );
+  params: URLSearchParams | Readonly<Record<string, string | ReadonlyArray<string>>>,
+  node?: Node.AnyNode
+): Option.Option<string> => {
+  const admitted = admittedOperators(Option.fromUndefinedOr(node));
+  return Arr.findFirst(Object.entries(recordOf(params)), ([key, value]) =>
+    isForeign(key, value, admitted)
+  ).pipe(Option.map(([key]) => key));
+};
 
 /**
  * The rejection of one query parameter, in the shape every check here
@@ -909,6 +940,79 @@ const decodeError =
 const orderOf = (sort: ReadonlyArray<SortTerm>): ReadonlyArray<string> =>
   sort.map((term) => (term.direction === "desc" ? `-${term.field}` : term.field));
 
+// ─── Text conjuncts (the façade's residual) ──────────────────────────────────
+
+/** The `QueryError` cause marking a text filter nested under `or` / `not` ({@link isNestedText}). */
+const NESTED_TEXT = { _tag: "NestedTextFilter" } as const;
+
+/**
+ * Whether a {@link parseParams} rejection is a text filter under `or` or
+ * `not`: a request the grammar declares, which the replica cannot answer
+ * (only top-level text conjuncts become a {@link ParsedRead.residual}), so
+ * the façade forwards it rather than answering 400.
+ */
+export const isNestedText = (error: QueryError): boolean => error.cause === NESTED_TEXT;
+
+/** Whether a filter mentions a text operator anywhere. */
+const containsText = (filter: Filter.Node): boolean =>
+  Match.value(filter).pipe(
+    Match.tag("Text", () => true),
+    Match.tag("And", "Or", (group) => group.members.some(containsText)),
+    Match.tag("Not", (negation) => containsText(negation.member)),
+    Match.orElse(() => false)
+  );
+
+/** The top-level conjuncts of a filter: nested `And`s flattened. */
+const conjunctsOf = (filter: Filter.Node): ReadonlyArray<Filter.Node> =>
+  P.isTagged(filter, "And") ? filter.members.flatMap(conjunctsOf) : [filter];
+
+/**
+ * A filter split into its top-level text conjuncts and the rest. A filter
+ * with no text conjunct is returned whole, so a read without one keeps the
+ * structure {@link canonical} relies on.
+ */
+const splitResidual = (filter: Filter.Node) => {
+  const conjuncts = conjunctsOf(filter);
+  const residual = conjuncts.filter((node): node is Filter.Text => P.isTagged(node, "Text"));
+  if (Arr.isReadonlyArrayEmpty(residual)) return { rest: Option.some(filter), residual } as const;
+  const rest = conjuncts.filter((node) => !P.isTagged(node, "Text"));
+  return {
+    rest: Arr.match(rest, {
+      onEmpty: () => Option.none(),
+      onNonEmpty: (members) =>
+        Option.some<Filter.Node>(members.length === 1 ? members[0] : Filter.and(...members)),
+    }),
+    residual,
+  };
+};
+
+/**
+ * Whether a text field matches one text conjunct, as effect-jsonapi's SQL
+ * does (`SqlService`'s `textMatch`): case-sensitive, by code point, so a
+ * fragment matches whole characters only (a well-formed UTF-16 fragment
+ * cannot match half a surrogate pair).
+ */
+export const matchesText = (text: Filter.Text, field: string): boolean =>
+  Match.value(text.op).pipe(
+    Match.when("contains", () => field.includes(text.value)),
+    Match.when("startsWith", () => field.startsWith(text.value)),
+    Match.when("endsWith", () => field.endsWith(text.value)),
+    Match.exhaustive
+  );
+
+/**
+ * Whether a replica row meets every text conjunct of a {@link ParsedRead.residual}.
+ * `NULL`, an absent field or a non-text value is unknown, so the row is excluded.
+ */
+export const meetsResidual = (
+  residual: ReadonlyArray<Filter.Text>,
+  row: ClientEngine.LocalRow
+): boolean =>
+  residual.every((text) => {
+    const field = P.hasProperty(row.value, text.field) ? row.value[text.field] : undefined;
+    return P.isString(field) && matchesText(text, field);
+  });
+
 /**
  * The declarative read a decoded query describes, or the typed `QueryError`
  * {@link fromFilterAst} fails with for `decoded.filter` — unreachable in
@@ -916,12 +1020,31 @@ const orderOf = (sort: ReadonlyArray<SortTerm>): ReadonlyArray<string> =>
  * rather than thrown so {@link parseParams}'s `Effect.Effect<_, QueryError>`
  * contract holds even if that precondition is ever violated.
  */
-const readOf = (collection: string, decoded: DecodedQuery): Result.Result<Query.Read, QueryError> =>
+const readOf = (
+  collection: string,
+  decoded: DecodedQuery
+): Result.Result<
+  { readonly read: Query.Read; readonly residual: ReadonlyArray<Filter.Text> },
+  QueryError
+> =>
   Result.gen(function* () {
-    const whereResult =
+    const split =
       decoded.filter === undefined
-        ? Result.succeed(Option.none<Predicate.Predicate>())
-        : Result.map(fromFilterAst(decoded.filter), Option.some);
+        ? { rest: Option.none<Filter.Node>(), residual: [] }
+        : splitResidual(decoded.filter);
+    if (Option.exists(split.rest, containsText)) {
+      return yield* Result.fail(
+        new QueryError({
+          message: `A text filter on "${collection}" is not a top-level conjunct, so the replica cannot apply it`,
+          query: collection,
+          cause: NESTED_TEXT,
+        })
+      );
+    }
+    const whereResult = Option.match(split.rest, {
+      onNone: () => Result.succeed(Option.none<Predicate.Predicate>()),
+      onSome: (filter) => Result.map(fromFilterAst(filter), Option.some),
+    });
     const where = yield* whereResult;
     const afterResult =
       decoded.page?.after === undefined
@@ -950,7 +1073,7 @@ const readOf = (collection: string, decoded: DecodedQuery): Result.Result<Query.
         })
       );
     }
-    return {
+    const read: Query.Read = {
       collection,
       ...Option.match(where, { onNone: () => ({}), onSome: (predicate) => ({ where: predicate }) }),
       ...Defined.fields({
@@ -964,6 +1087,7 @@ const readOf = (collection: string, decoded: DecodedQuery): Result.Result<Query.
         offset: decoded.page?.offset,
       }),
     };
+    return { read, residual: split.residual };
   });
 
 /**
@@ -988,8 +1112,8 @@ export const parseParams: (
     const decoded = yield* Schema.decodeEffect(codecOf(nodes, node).schema)(record).pipe(
       Effect.mapError(decodeError(collection))
     );
-    const read = yield* Effect.fromResult(readOf(collection, decoded));
-    return { read, fields: Option.fromUndefinedOr(decoded.fields), id: Option.none() };
+    const { read, residual } = yield* Effect.fromResult(readOf(collection, decoded));
+    return { read, residual, fields: Option.fromUndefinedOr(decoded.fields), id: Option.none() };
   }
 );
 
@@ -1164,6 +1288,24 @@ const filterOf = (
   return settle(foldConstants(where), 0);
 };
 
+/** A read's filter with its text conjuncts AND-ed back in, normalised as the grammar's canonical form. */
+const withResidual = (
+  filter: Option.Option<Filter.Node>,
+  residual: ReadonlyArray<Filter.Text>,
+  declaration: Filter.LiteralCodecs
+): Option.Option<Filter.Node> =>
+  Arr.isReadonlyArrayEmpty(residual)
+    ? filter
+    : Option.some(
+        Filter.normalise(
+          Filter.and(
+            ...Option.match(filter, { onNone: () => [], onSome: conjunctsOf }),
+            ...residual
+          ),
+          declaration
+        )
+      );
+
 /**
  * The decoded query a compiled read denotes. The page comes from the
  * **read**, not the compiled window: an offset read's `root.limit`
@@ -1175,7 +1317,8 @@ const decodedOf = (
   compiled: Query.Plan,
   declaration: Filter.LiteralCodecs,
   fields: Option.Option<Projection>,
-  read: Query.Read
+  read: Query.Read,
+  residual: ReadonlyArray<Filter.Text>
 ): Result.Result<DecodedQuery, QueryError> => {
   const { root } = compiled;
   const parts = Result.all({
@@ -1183,7 +1326,8 @@ const decodedOf = (
     filter: filterOf(root.collection, declaration, root.where),
   });
   if (Result.isFailure(parts)) return Result.fail(parts.failure);
-  const { include, filter } = parts.success;
+  const { include } = parts.success;
+  const filter = withResidual(parts.success.filter, residual, declaration);
   const page =
     read.offset === undefined
       ? {
@@ -1220,14 +1364,16 @@ const projectionOf = (fields: Projection): Projection =>
  * `QueryError` for a read the plan or the grammar refuses: an unknown
  * collection or edge, a field outside the filterable set, an `Exists`, a
  * `null` literal, or a per-edge window. A `fields[]` projection rides
- * along when given. A read built from runtime input goes through
- * {@link canonicalResult}.
+ * along when given, and so do a façade read's text conjuncts
+ * ({@link ParsedRead.residual}), so its links name the request it answered.
+ * A read built from runtime input goes through {@link canonicalResult}.
  */
 export const canonical = (
   nodes: Node.NodeRegistry,
   read: Query.Read,
-  fields?: Projection
-): string => Result.getOrThrowWith(canonicalResult(nodes, read, fields), identity);
+  fields?: Projection,
+  residual: ReadonlyArray<Filter.Text> = []
+): string => Result.getOrThrowWith(canonicalResult(nodes, read, fields, residual), identity);
 
 /**
  * {@link canonical} as a `Result`: the canonical URL, or a `QueryError` for a
@@ -1237,7 +1383,8 @@ export const canonical = (
 export const canonicalResult = (
   nodes: Node.NodeRegistry,
   read: Query.Read,
-  fields?: Projection
+  fields?: Projection,
+  residual: ReadonlyArray<Filter.Text> = []
 ): Result.Result<string, QueryError> =>
   Result.gen(function* () {
     const compiled = yield* Query.planResult(nodes, read);
@@ -1252,7 +1399,13 @@ export const canonicalResult = (
     const refused = Arr.findFirst(R.keys(fields ?? {}), (type) => projectionError(node, type));
     if (Option.isSome(refused)) return yield* Result.fail(refused.value);
     const declaration = Resource.filterable(resourceIn(resourcesOf(nodes), node.type));
-    const decoded = yield* decodedOf(compiled, declaration, Option.fromUndefinedOr(fields), read);
+    const decoded = yield* decodedOf(
+      compiled,
+      declaration,
+      Option.fromUndefinedOr(fields),
+      read,
+      residual
+    );
     // effect-jsonapi's encoder is a plain function that throws what it refuses.
     const query = yield* Result.try({
       try: () => codecOf(nodes, node).canonical(decoded),
@@ -1281,10 +1434,24 @@ const tryCanonical = (
  * a page with no Client can register by URL. The `fields[]` projection a
  * URL carries is dropped: it never changes what a subscription syncs
  * (ADR-0029 §5), so two URLs differing only in `fields[]` are one
- * subscription.
+ * subscription. A URL with a text conjunct ({@link ParsedRead.residual}) is
+ * refused: text operators are façade-only.
  */
 export const urlReads = (nodes: Node.NodeRegistry): Client.UrlReads => ({
-  parse: (url) => Effect.map(parseRead(nodes, url), (parsed) => parsed.read),
+  parse: (url) =>
+    Effect.flatMap(parseRead(nodes, url), (parsed) => {
+      const text = parsed.residual?.[0];
+      // A subscription syncs a `Predicate`, which has no text form (ADR-0028 §3).
+      return text === undefined
+        ? Effect.succeed(parsed.read)
+        : Effect.fail(
+            invalid(
+              parsed.read.collection,
+              `filter[${text.field}][${text.op}]`,
+              "text operators narrow a façade read; a subscription cannot carry one"
+            )
+          );
+    }),
   canonical: (read) => tryCanonical(nodes, read),
 });
 

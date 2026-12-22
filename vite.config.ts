@@ -583,6 +583,15 @@ export default defineConfig({
           "effect/avoid-process-env": "off",
         },
       },
+      // The façade's text-match test runs effect-jsonapi's SQLite `textMatch`
+      // in `node:sqlite` as its oracle; the jsonapi package has no Effect SQL
+      // driver to run it through.
+      {
+        files: ["packages/jsonapi/src/__tests__/facade-text.test.ts"],
+        rules: {
+          "effect/avoid-node-imports": "off",
+        },
+      },
       // Build/test configs and the release scripts are evaluated by Vite,
       // Vitest and Node directly, before any Effect runtime exists: there is
       // no `Config` provider to read and no `FileSystem` service to call, so

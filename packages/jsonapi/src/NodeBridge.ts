@@ -72,7 +72,7 @@
  */
 
 import { Resource } from "@thomasfosterau/effect-jsonapi";
-import { Edge, type FilterPolicy, Node } from "@thomasfosterau/legation";
+import { Edge, FilterPolicy, Node } from "@thomasfosterau/legation";
 import * as Arr from "effect/Array";
 import * as HashSet from "effect/HashSet";
 import * as P from "effect/Predicate";
@@ -362,8 +362,20 @@ const attributesOf = (
 
 /** One entry of `Resource.filterable`, as the bridge reads it. */
 interface DeclaredField {
-  readonly operators: ReadonlyArray<FilterPolicy.FilterOperator>;
+  readonly operators: ReadonlyArray<string>;
 }
+
+/** A declared operator list split into the grammar's core and the façade-only text operators. */
+const splitOperators = (operators: ReadonlyArray<string>) => ({
+  operators: operators.filter(isCoreOperator),
+  text: operators.filter(isTextOperator),
+});
+
+const isCoreOperator = (operator: string): operator is FilterPolicy.FilterOperator =>
+  FilterPolicy.operators.some((core) => core === operator);
+
+const isTextOperator = (operator: string): operator is FilterPolicy.TextOperator =>
+  FilterPolicy.textOperators.some((text) => text === operator);
 
 /**
  * The filterable set the resource declares, keyed by **row field**: an
@@ -389,9 +401,12 @@ const declaredFilterable = (resource: Resource.Any, edges: Record<string, Edge.E
         `key field "${field}" is declared filterable twice (by relationship "${key}" and by the attribute it is stored in) — declare it once`
       );
     }
+    const split = splitOperators(entry.operators);
     declared[field] = viaRelationship
-      ? { operators: entry.operators, kind: "text" }
-      : entry.operators;
+      ? { operators: split.operators, kind: "text" }
+      : Arr.isReadonlyArrayEmpty(split.text)
+        ? split.operators
+        : split;
   });
   return declared;
 };
@@ -418,8 +433,10 @@ const withKinds = (
           `"${field}" has a kind in "${KindsAnnotation}" but is not declared filterable on the resource`
         );
       }
-      const operators = "operators" in entry ? entry.operators : entry;
-      return { ...current, [field]: { operators, kind } };
+      return {
+        ...current,
+        [field]: "operators" in entry ? { ...entry, kind } : { operators: entry, kind },
+      };
     }
   );
 

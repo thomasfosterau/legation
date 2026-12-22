@@ -115,7 +115,7 @@ import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 import type * as HttpApi from "effect/http-api/HttpApi";
 import type * as HttpApiGroup from "effect/http-api/HttpApiGroup";
-import { MEDIA_TYPE, type Resource } from "@thomasfosterau/effect-jsonapi";
+import { type Filter, MEDIA_TYPE, type Resource } from "@thomasfosterau/effect-jsonapi";
 import { Query } from "@thomasfosterau/legation";
 import type {
   CrudMutation,
@@ -582,17 +582,6 @@ const queryFailure = (error: QueryError, cookie: Option.Option<string>): Outcome
 
 // ─── The handler ─────────────────────────────────────────────────────────────
 
-/** The replica with the request's root window answered from `rows`: the rows coverage judged, not a second read. */
-const pinned = (
-  reader: ClientView.Reader,
-  root: Subset.Subset,
-  rows: ReadonlyArray<ClientEngine.LocalRow>
-): ClientView.Reader => ({
-  query: (subset) =>
-    Subset.hash(subset) === Subset.hash(root) ? Effect.succeed(rows) : reader.query(subset),
-  observe: reader.observe,
-});
-
 /**
  * Build the façade over an api and a replica. Route reflection and the
  * writer's declaration checks run here, so a declaration the graph cannot
@@ -727,8 +716,11 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
   const coveredRows = Effect.fnUntraced(function* (
     needed: ReadonlyArray<Query.Read>,
     root: Subset.Subset,
-    listing: boolean
+    listing: boolean,
+    residual: ReadonlyArray<Filter.Text>
   ) {
+    if (Arr.isReadonlyArrayNonEmpty(residual))
+      return yield* residualCovered(needed, root, residual);
     const rows = yield* view.query(root).pipe(Effect.catch(() => uncovered));
     const verdict = yield* covered(needed, { subset: root, rows });
     if (Option.isNone(verdict)) return yield* uncovered;
@@ -737,6 +729,28 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     return Option.isNone(total)
       ? yield* uncovered
       : { rows, meta: Option.some({ total: total.value }) };
+  });
+
+  /**
+   * {@link coveredRows} for a read with text conjuncts (#948): covered only
+   * when the read without them is covered by an **unwindowed** subscription,
+   * which holds every row they could keep, so the conjuncts filter the held
+   * rows before the window and the total counts them. A windowed one may hold
+   * too few matches to fill the window, so the read is {@link uncovered}.
+   */
+  const residualCovered = Effect.fnUntraced(function* (
+    needed: ReadonlyArray<Query.Read>,
+    root: Subset.Subset,
+    residual: ReadonlyArray<Filter.Text>
+  ) {
+    const { rows, total } = yield* ReplicaDocuments.residualRows(view, root, residual).pipe(
+      Effect.catch(() => uncovered)
+    );
+    const verdict = yield* covered(needed, { subset: root, rows });
+    if (Option.isNone(verdict) || Coverage.isWindowed(verdict.value.by.root)) {
+      return yield* uncovered;
+    }
+    return { rows, meta: Option.some<DocumentWriter.CollectionMeta>({ total }) };
   });
 
   const answer = Effect.fn("legation-jsonapi/JsonApiFacade.answer")(function* ({
@@ -748,8 +762,14 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     if (Option.isNone(writer)) return yield* Effect.fail(forward);
     const docs = writer.value;
     // Vocabulary the engine cannot express is the server's to rule on, never a local 400.
-    if (Option.isSome(JsonApiQuery.foreignParameter(url.searchParams))) return yield* uncovered;
-    const read = yield* JsonApiQuery.parseRead(nodes, url).pipe(Effect.catch(rejected));
+    const node = nodes.nodes.get(route.type);
+    if (Option.isSome(JsonApiQuery.foreignParameter(url.searchParams, node))) {
+      return yield* uncovered;
+    }
+    // A text filter under `or` / `not` is the server's to answer: the replica applies top-level ones only.
+    const read = yield* JsonApiQuery.parseRead(nodes, url).pipe(
+      Effect.catch((error) => (JsonApiQuery.isNestedText(error) ? uncovered : rejected(error)))
+    );
     // A collection read pages as the server's `list` pages it; a single row is never paged.
     const parsed = Option.isSome(read.id)
       ? read
@@ -761,8 +781,13 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     // A collection no bound resource declares: the server rules on it.
     const needed = yield* docs.toCover(parsed.read).pipe(Effect.mapError(() => forward));
     const root = yield* Query.tryPlan(nodes, parsed.read).pipe(Effect.mapError(() => forward));
-    const { rows, meta } = yield* coveredRows(needed, root.root, Option.isNone(parsed.id));
-    const replica = pinned(view, root.root, rows);
+    const { rows, meta } = yield* coveredRows(
+      needed,
+      root.root,
+      Option.isNone(parsed.id),
+      parsed.residual ?? []
+    );
+    const replica = ReplicaDocuments.pinned(view, root.root, rows);
     const write: Effect.Effect<ReplicaDocuments.Document, QueryError> = Option.isNone(parsed.id)
       ? docs.collection(replica, parsed, Option.getOrUndefined(meta))
       : docs.data(replica, parsed);

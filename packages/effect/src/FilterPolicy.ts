@@ -29,6 +29,7 @@ import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as SchemaAST from "effect/SchemaAST";
 import { AuthorizationError, FilterDeclarationError } from "./Errors.js";
+import * as Defined from "./Defined.js";
 import * as Json from "./internal/Json.js";
 import type { Literal, Predicate } from "./Predicate.js";
 import type { OrderBy } from "./Subset.js";
@@ -60,10 +61,27 @@ export const operators: ReadonlyArray<FilterOperator> = [
  */
 export type LiteralKind = "text" | "integer" | "double" | "boolean" | "instant";
 
-/** One filterable attribute: its literal kind and the operators it accepts. */
+/**
+ * A text-matching operator: `contains`, `startsWith` or `endsWith`, matching
+ * a text attribute against one string fragment, case-sensitively and by code
+ * point (effect-jsonapi's semantics). Not part of the filter grammar
+ * (ADR-0028 §3): a subscription never carries one, and only the JSON:API
+ * façade evaluates them, over rows a subscription already holds.
+ */
+export type TextOperator = "contains" | "startsWith" | "endsWith";
+
+/** Every {@link TextOperator}, in effect-jsonapi's order. */
+export const textOperators: ReadonlyArray<TextOperator> = ["contains", "startsWith", "endsWith"];
+
+/**
+ * One filterable attribute: its literal kind and the operators it accepts.
+ * `text` lists the {@link TextOperator}s a façade read may apply to it; they
+ * never reach a subscription, so {@link checkWhere} ignores them.
+ */
 export interface FilterableField {
   readonly kind: LiteralKind;
   readonly operators: ReadonlyArray<FilterOperator>;
+  readonly text?: ReadonlyArray<TextOperator>;
 }
 
 /** A collection's filterable set: filterable attributes plus sortable ones. */
@@ -75,11 +93,16 @@ export interface FilterDeclaration {
 /**
  * The per-field form `Node.make` accepts: the operators alone (the kind is
  * derived from the attribute schema), or operators with an explicit kind
- * (required where derivation cannot tell, e.g. an `instant` stored as text).
+ * (required where derivation cannot tell, e.g. an `instant` stored as text)
+ * and the {@link TextOperator}s a façade read may apply (a `text` field only).
  */
 export type FilterableInput =
   | ReadonlyArray<FilterOperator>
-  | { readonly operators: ReadonlyArray<FilterOperator>; readonly kind?: LiteralKind };
+  | {
+      readonly operators: ReadonlyArray<FilterOperator>;
+      readonly kind?: LiteralKind;
+      readonly text?: ReadonlyArray<TextOperator>;
+    };
 
 /**
  * What a key field (the identity attribute, or a `one`-edge's `via` field) is
@@ -227,6 +250,7 @@ const isOperatorList = (input: FilterableInput): input is ReadonlyArray<FilterOp
 type DeclaredField = {
   readonly operators: ReadonlyArray<FilterOperator>;
   readonly kind?: LiteralKind;
+  readonly text?: ReadonlyArray<TextOperator>;
 };
 
 /** The declared form of one field, with the operators-only shorthand expanded. */
@@ -263,7 +287,19 @@ const resolveField = (
       message: `Collection "${options.collection}" cannot derive a literal kind for filterable field "${field}"; declare its kind explicitly (text, integer, double, boolean or instant)`,
     });
   }
-  return { kind, operators: Arr.dedupe(declared.operators) };
+  const text = Arr.dedupe(declared.text ?? []);
+  if (Arr.isReadonlyArrayNonEmpty(text) && kind !== "text") {
+    throw new FilterDeclarationError({
+      collection: options.collection,
+      field,
+      message: `Collection "${options.collection}" declares text operators on filterable field "${field}", whose kind is "${kind}"; text operators match text only`,
+    });
+  }
+  return {
+    kind,
+    operators: Arr.dedupe(declared.operators),
+    ...Defined.fields({ text: Arr.isReadonlyArrayNonEmpty(text) ? text : undefined }),
+  };
 };
 
 /**
@@ -295,7 +331,7 @@ export const withKeyDefaults = (
       base === undefined
         ? declared
         : {
-            kind: declared.kind,
+            ...declared,
             operators: Arr.dedupe([...base.operators, ...declared.operators]),
           };
   });

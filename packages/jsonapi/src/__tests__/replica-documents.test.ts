@@ -478,6 +478,7 @@ describe("ReplicaDocuments over the replica", () => {
           yield* Effect.flip(
             docs.collection(view, {
               read: { collection: "reviews" },
+              residual: [],
               fields: Option.none(),
               id: Option.none(),
             })
@@ -485,6 +486,7 @@ describe("ReplicaDocuments over the replica", () => {
           yield* Effect.flip(
             docs.data(view, {
               read: { collection: "reviews" },
+              residual: [],
               fields: Option.none(),
               id: Option.some("r-1"),
             })
