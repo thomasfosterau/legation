@@ -1,7 +1,7 @@
 # ADR-0038: Local-only collections
 
 Date: 2026-12-21
-Status: Proposed (issue #950). Amends [ADR-0022](0022-resource-graph-public-api.md) (every node is synced) and the `ClientStore` layout (ADR-0007, layout 3).
+Status: Accepted (issue #950, 2026-12-22). Amends [ADR-0022](0022-resource-graph-public-api.md) (every node is synced) and the `ClientStore` layout (ADR-0007, layout 3).
 
 ## Context
 
