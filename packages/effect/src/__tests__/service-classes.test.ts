@@ -8,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { AsyncResult } from "effect/reactivity";
@@ -252,7 +253,7 @@ describe("Query.Service", () => {
         const rows = yield* client
           .observe(OpenTodos, { listId: "l1" })
           .pipe(Stream.take(1), Stream.runHead);
-        expect(rows._tag === "Some" && titles(rows.value)).toEqual(["ship"]);
+        expect(Option.isSome(rows) && titles(rows.value)).toEqual(["ship"]);
       })
     )
   );

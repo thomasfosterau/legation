@@ -762,7 +762,11 @@ const predicateMatch = (
 /** The rows a patch names, without their values. */
 const rowRefs = (patch: ReadonlyArray<PatchOp>): Array<{ collection: string; id: RowId }> =>
   Arr.flatMap(patch, (op) =>
-    op._tag === "Clear" ? [] : [{ collection: op.collection, id: op.id }]
+    Match.valueTags(op, {
+      Put: ({ collection, id }) => [{ collection, id }],
+      Del: ({ collection, id }) => [{ collection, id }],
+      Clear: () => [],
+    })
   );
 
 /** What the server did with each mutation of a push, read off its response. */

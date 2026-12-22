@@ -6,6 +6,7 @@
  * logger and metrics.
  */
 
+import * as P from "effect/Predicate";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -565,7 +566,7 @@ export const socket: (
   return {
     record: (entry) => {
       const frame = encodeWire({ _tag: "Frame", session, entry });
-      if (entry._tag === "EngineStarted") started.push(frame);
+      if (P.isTagged(entry, "EngineStarted")) started.push(frame);
       replay.push(frame);
       if (replay.length > size) replay = replay.slice(-size);
       if (outbox !== undefined) Queue.offerUnsafe(outbox, frame);

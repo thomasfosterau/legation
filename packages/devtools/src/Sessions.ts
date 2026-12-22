@@ -3,6 +3,7 @@
  * a headless client, the sync server) is one session, fed by its socket
  * sink's Wire frames, as Effect UI's devtools server holds its sessions.
  */
+import * as P from "effect/Predicate";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -134,7 +135,7 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
     const add = (session: Held, entry: ActivityLog.Entry) => {
       if (session.bySeq.has(entry.seq)) return false;
       session.bySeq.set(entry.seq, entry);
-      if (entry._tag === "EngineStarted") session.started = Option.some(entry);
+      if (P.isTagged(entry, "EngineStarted")) session.started = Option.some(entry);
       // Drop the oldest past `size`; the session's start is kept in `started`.
       if (session.bySeq.size > size) {
         const oldest = Math.min(...session.bySeq.keys());
@@ -145,7 +146,7 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
 
     const ingest = (wire: ActivityLog.Wire) => {
       const session = open(wire.session);
-      if (wire._tag === "Hello") {
+      if (P.isTagged(wire, "Hello")) {
         session.host = wire.host;
         session.connected = true;
         changed();
@@ -202,13 +203,13 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
 
     /** A server entry's `PushReceived`: itself, or the one it was caused by. */
     const receivedOf = (session: string, entry: ActivityLog.Entry) =>
-      entry._tag === "PushReceived"
+      P.isTagged(entry, "PushReceived")
         ? Option.some(entry)
         : Option.flatMap(Option.fromUndefinedOr(entry.cause), (cause) =>
             Option.filter(
               find(session, cause),
               (by): by is Extract<ActivityLog.Entry, { readonly _tag: "PushReceived" }> =>
-                by._tag === "PushReceived"
+                P.isTagged(by, "PushReceived")
             )
           );
 
@@ -225,7 +226,7 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
       const received = Arr.filter(
         all,
         ({ entry: other }) =>
-          other._tag === "PushReceived" &&
+          P.isTagged(other, "PushReceived") &&
           other.clientGroupId === clientGroupId &&
           other.mutations.some((mutation) => pushes(started, pusher, mutation))
       );
@@ -254,7 +255,7 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
                     : Arr.filter(
                         entriesOf(state),
                         (entry) =>
-                          entry._tag === "PushStarted" &&
+                          P.isTagged(entry, "PushStarted") &&
                           received.mutations.some((mutation) =>
                             pushes(entry, entry.clientId ?? start.clientId, mutation)
                           )

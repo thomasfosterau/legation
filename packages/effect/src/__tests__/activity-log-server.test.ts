@@ -192,7 +192,7 @@ const tagsOf = (socket: FakeWebSocket | undefined) =>
   Arr.map(socket?.sent ?? [], (text) =>
     Option.match(ActivityLog.decodeWire(text), {
       onNone: () => "invalid",
-      onSome: (wire) => (wire._tag === "Hello" ? "Hello" : wire.entry._tag),
+      onSome: (wire) => (P.isTagged(wire, "Hello") ? "Hello" : wire.entry._tag),
     })
   );
 

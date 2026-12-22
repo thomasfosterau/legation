@@ -5,7 +5,7 @@
  * measured slower where they run. Each runs per row, or per emission and
  * group, on a hot path. This module is private: `Aggregate`, `Incremental`
  * and `Predicate` call into it, and its functions keep their public names
- * there. `effect/prefer-match-over-switch` is off for this module alone, in
+ * there. `effect/prefer-match-over-switch` and `effect/avoid-direct-tag-checks` are off for this module alone, in
  * the root `vite.config.ts`, which records the measurements. Re-measured on
  * Effect 4.1.4 against matchers built once at module scope (Node, 100k rows):
  * `bucketValue` 14 ns vs 35 ns (`Match.tagsExhaustive`), `addNumber` 3.5 ns
