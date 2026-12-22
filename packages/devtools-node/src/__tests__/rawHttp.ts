@@ -41,11 +41,14 @@ export interface Called {
   readonly text: string;
 }
 
+/** A JSON value, as a JSON-RPC request carries it. */
+type Json = string | number | boolean | ReadonlyArray<Json> | { readonly [key: string]: Json };
+
 /** A minimal Streamable HTTP MCP client for `server`'s `/mcp`. */
 export const mcpClient = (server: string) => {
   let session: string | undefined;
   let id = 0;
-  const send = (body: Readonly<Record<string, unknown>>) =>
+  const send = (body: { readonly [key: string]: Json }) =>
     Effect.orDie(
       Effect.tryPromise({
         try: async () => {
@@ -60,14 +63,11 @@ export const mcpClient = (server: string) => {
         catch: String,
       })
     );
-  const post = (method: string, params: Readonly<Record<string, unknown>>) => {
+  const post = (method: string, params: { readonly [key: string]: Json }) => {
     id += 1;
     return send({ jsonrpc: "2.0", id, method, params });
   };
-  const call = (
-    name: string,
-    args: Readonly<Record<string, unknown>> = {}
-  ): Effect.Effect<Called> =>
+  const call = (name: string, args: { readonly [key: string]: Json } = {}): Effect.Effect<Called> =>
     Effect.map(post("tools/call", { name, arguments: args }), (reply) => {
       const result = reply.result;
       const isError = result.isError === true;

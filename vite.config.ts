@@ -264,7 +264,6 @@ export default defineConfig({
       "effect/no-unknown-parameters": "warn",
       "effect/prefer-effect-fn": "error",
       "effect/no-unknown-returns": "error",
-      "effect/no-unsafe-dictionary-type": "warn",
       "effect/no-runtime-typeof": "error",
 
       // ---- Effect preset: ported-code allowances ---------------------------
@@ -370,6 +369,29 @@ export default defineConfig({
         ],
         rules: {
           "typescript/no-generated-empty-object-type": "off",
+        },
+      },
+      // Wire and driver boundaries whose values are `unknown` until a
+      // collection's schema decodes them: a SQL row, JSON:API attributes and
+      // relationships, a query codec's encoded side, an emitted JSON
+      // document, a mirror frame's related rows, SvelteKit form data and
+      // Svelte component props. A narrower value type would be a claim the
+      // boundary cannot make.
+      {
+        files: [
+          "packages/effect/src/sql/SqlBackend.ts",
+          "packages/effect/src/MirrorProtocol.ts",
+          "packages/effect/src/SpecExport.ts",
+          "packages/jsonapi/src/CollectionLoader.ts",
+          "packages/jsonapi/src/Derive.ts",
+          "packages/jsonapi/src/DocumentWriter.ts",
+          "packages/jsonapi/src/JsonApiBackend.ts",
+          "packages/jsonapi/src/JsonApiQuery.ts",
+          "packages/svelte/src/kit/formMutation.ts",
+          "packages/svelte/src/__tests__/svelte-modules.d.ts",
+        ],
+        rules: {
+          "effect/no-unsafe-dictionary-type": "off",
         },
       },
       // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call,
