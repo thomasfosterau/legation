@@ -168,12 +168,36 @@ type CheckInclude<N extends Node.AnyNode, I> = {
   readonly [E in LiteralKeys<I>]: E extends Node.EdgeOf<N> ? I[E] : Unknown<"edge", E, N["type"]>;
 };
 
-/** A read's equality `where`, each key checked against the node's row fields. */
+/** The literal kind a stored field compares as: a brand or a literal union widens to its base. */
+type LiteralKind<T> = T extends string
+  ? string
+  : T extends number
+    ? number
+    : T extends boolean
+      ? boolean
+      : T extends null
+        ? null
+        : never;
+
+/** The message a `where` value of the wrong kind is checked against. */
+type Mismatch<
+  Name,
+  Type extends string,
+  Expected,
+> = `field "${Name & string}" of ${Type} compares as ${[Expected] extends [never] ? "no literal" : Expected extends string ? "string" : Expected extends number ? "number" : Expected extends boolean ? "boolean" : "null"}`;
+
+/**
+ * A read's equality `where`, each key checked against the node's stored row
+ * fields (ADR-0041) and each value against the field's literal kind (or
+ * `null`, which desugars to `IS NULL`).
+ */
 type CheckWhere<N extends Node.AnyNode, W> = W extends Predicate.Predicate
   ? unknown
   : {
       readonly [F in LiteralKeys<W>]: F extends Node.FieldOf<N>
-        ? W[F]
+        ? W[F] extends LiteralKind<Node.StoredOf<N>[F]> | LiteralKind<null>
+          ? W[F]
+          : Mismatch<F, N["type"], LiteralKind<Node.StoredOf<N>[F]>>
         : Unknown<"field", F, N["type"]>;
     };
 

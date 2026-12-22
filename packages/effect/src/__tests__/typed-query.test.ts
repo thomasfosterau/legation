@@ -10,7 +10,7 @@
  * - Type-level rejections of unknown fields / mismatched literals, enforced by
  *   the typecheck gate via `@ts-expect-error`.
  */
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -231,6 +231,38 @@ describe("typed subset builder + reads", () => {
       orderBy: [{ field: "nope", direction: "asc" }],
     });
     expect(true).toBe(true);
+  });
+
+  it("types predicates and rows by the stored row, and keeps rows apart", () => {
+    // `due` decodes to a DateTime but is stored, filtered and read as its ISO string.
+    const Task = Schema.Struct({
+      id: Schema.String,
+      due: Schema.DateTimeUtcFromString,
+      tags: Schema.Array(Schema.String),
+    });
+    const tasks = Collection.make({ name: "tasks", schema: Task, id: (r) => RowId.make(r.id) });
+    type StoredTask = Collection.StoredOf<typeof tasks>;
+    expectTypeOf<StoredTask["due"]>().toEqualTypeOf<string>();
+
+    const dueBy = Subset.for(tasks).make({ where: (p) => p.lte("due", "2027-01-01T00:00:00Z") });
+    expectTypeOf(dueBy).toEqualTypeOf<Subset.TypedSubset<StoredTask>>();
+    Subset.for(tasks).make({
+      // @ts-expect-error an array field is not a filterable literal
+      where: (p) => p.eq("tags", "a"),
+    });
+
+    const onTodos = Predicate.on<Collection.StoredOf<typeof todos>>();
+    const onTasks = Predicate.on<StoredTask>();
+    // @ts-expect-error predicates over two rows do not compose
+    onTodos.and(onTodos.eq("isDone", true), onTasks.eq("id", "t1"));
+    // An untyped predicate still composes, as the escape hatch.
+    const open = onTodos.and(onTodos.eq("isDone", false), Predicate.always);
+
+    const todo = { id: "1", title: "a", isDone: false };
+    expect(Predicate.test(open, todo)).toBe(true);
+    // @ts-expect-error a typed predicate evaluates rows of its own type
+    Predicate.test(open, { id: "t1", due: "2027-01-01T00:00:00Z", tags: [] });
+    expectTypeOf(Predicate.fieldValue(todo, "isDone")).toEqualTypeOf<boolean>();
   });
 });
 

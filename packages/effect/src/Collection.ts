@@ -193,6 +193,26 @@ export type AnyCollection = Collection<any, any>;
 /** Extract the row type of a collection. */
 export type RowOf<C> = C extends Collection<infer A, any> ? A : never;
 
+/**
+ * A row as the replica stores it, for a schema decoding `I` to `A`: each
+ * field of the encoded form `I`, typed as its decoded type where that
+ * decoded value is also what is stored (a branded id is a string, a refined
+ * number a number) and as its encoded type where the schema transforms it (a
+ * `DateTime` stored as an ISO string). Reads never decode (ADR-0014), so
+ * this is the type a row's value actually has (ADR-0041). Shallow: a nested
+ * object a schema transforms anywhere inside is typed as encoded.
+ */
+export type Stored<A, I> = {
+  readonly [K in keyof I]: K extends keyof A ? (A[K] extends I[K] ? A[K] : I[K]) : I[K];
+};
+
+/**
+ * A collection's stored row type ({@link Stored}): what the replica holds,
+ * predicates evaluate and typed reads return. It equals {@link RowOf} unless
+ * the schema transforms a field.
+ */
+export type StoredOf<C> = C extends Collection<infer A, infer I> ? Stored<A, I> : never;
+
 /** Define a collection. */
 export const make = <A, I>(options: {
   readonly name: string;

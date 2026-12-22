@@ -16,9 +16,31 @@ import * as P from "effect/Predicate";
  * (`CollectionIndex.ts`) read fields with exactly this function so they bucket
  * the same way `evaluate` does.
  *
- * Its type is `unknown` because the row is the encoded form, which no schema
- * has decoded: evaluation compares the field as a raw literal (ADR-0028).
- * Rows are not typed engine-wide. `Predicate.fieldValue` re-exports it.
+ * Over a typed row (a `Collection.StoredOf` row, ADR-0041) it returns the
+ * field's type; over an untyped one, `unknown`, because nothing has decoded
+ * the row: evaluation compares the field as a raw literal (ADR-0028).
+ * `Predicate.fieldValue` re-exports it.
  */
-export const fieldValue = (row: unknown, field: string): unknown =>
+const read = (row: unknown, field: string): unknown =>
   P.isObjectOrArray(row) && P.hasProperty(row, field) ? row[field] : undefined;
+
+/** Field access typed by the row when it is typed, `unknown` otherwise. */
+interface FieldValue {
+  <Row extends object, K extends keyof Row & string>(row: Row, field: K): Row[K];
+  (row: unknown, field: string): unknown;
+}
+
+/**
+ * Top-level field access on a row value: `undefined` for a non-object row or
+ * an absent field, `null` for an explicit null. Evaluation treats the two
+ * alike (ADR-0028 rule (b): absent ≡ NULL); accelerated evaluators
+ * (`CollectionIndex.ts`) read fields with exactly this function so they bucket
+ * the same way `evaluate` does.
+ *
+ * Over a typed row (a `Collection.StoredOf` row, ADR-0041) it returns the
+ * field's type; over an untyped one, `unknown`, because nothing has decoded
+ * the row: evaluation compares the field as a raw literal (ADR-0028).
+ * `Predicate.fieldValue` re-exports it.
+ */
+
+export const fieldValue: FieldValue = read;

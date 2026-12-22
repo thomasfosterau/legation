@@ -181,8 +181,15 @@ export type AnyNode = Omit<Node, "Id"> & {
   readonly Id: Schema.Codec<string & Brand.Brand<string>, string>;
 };
 
-/** The decoded row type of a node. */
+/** The decoded row type of a node: what a read class's schema decodes a row to. */
 export type RowOf<N extends AnyNode> = N["row"]["Type"];
+
+/**
+ * The stored row type of a node ({@link Collection.Stored}): what the replica
+ * holds, predicates evaluate and graph reads return (ADR-0041). It equals
+ * {@link RowOf} unless an attribute's schema transforms its value.
+ */
+export type StoredOf<N extends AnyNode> = Collection.Stored<N["row"]["Type"], N["row"]["Encoded"]>;
 
 /** Define a node type. */
 export const make = <
@@ -348,7 +355,7 @@ export type NodeOf<Graph extends NodeRegistry, Type extends string> = Extract<
 >;
 
 /** The field names of a node's row: its identity, attributes and `one`-edge keys. */
-export type FieldOf<N extends AnyNode> = keyof RowOf<N> & string;
+export type FieldOf<N extends AnyNode> = keyof StoredOf<N> & string;
 
 /** The edge names declared on a node. */
 export type EdgeOf<N extends AnyNode> = keyof N["edges"] & string;

@@ -225,6 +225,75 @@ export const or = (...predicates: ReadonlyArray<Predicate>): Predicate => {
 /** Negation (three-valued: `not` of unknown stays unknown). */
 export const not = (predicate: Predicate): Predicate => ({ _tag: "Not", predicate });
 
+// ─── Typed by row ────────────────────────────────────────────────────────────
+//
+// ADR-0041: a predicate can carry the row type it was built against, as a
+// phantom, so its fields and literals are checked and predicates over
+// different rows do not mix. The row is the stored (encoded) form, which is
+// what evaluation reads. The value is a plain `Predicate` at runtime.
+
+declare const RowTypeId: unique symbol;
+
+/**
+ * A {@link Predicate} built against row type `Row`. `Row` is invariant, so
+ * `and(…)` of predicates over two rows is a compile error; an untyped
+ * `Predicate` is assignable to every `Of<Row>`, as the escape hatch.
+ */
+export type Of<Row> = Predicate & { readonly [RowTypeId]?: (row: Row) => Row };
+
+/** The fields of `Row` whose value is a filterable {@link Literal} (or absent). */
+export type FieldOf<Row> = {
+  readonly [K in keyof Row & string]-?: [Exclude<Row[K], undefined>] extends [Literal] ? K : never;
+}[keyof Row & string];
+
+/** The literals a field of `Row` compares against: its type, without `undefined`. */
+export type ValueOf<Row, K extends keyof Row> = Exclude<Row[K], undefined> & Literal;
+
+/**
+ * Field-checked constructors for row type `Row` ({@link on}): each mirrors
+ * the untyped constructor of the same name, but the field must be a
+ * {@link FieldOf} `Row` and the literal of that field's type, and they
+ * compose only with predicates over the same row.
+ */
+export interface Typed<Row> {
+  eq<K extends FieldOf<Row>>(field: K, value: ValueOf<Row, K>): Of<Row>;
+  ne<K extends FieldOf<Row>>(field: K, value: ValueOf<Row, K>): Of<Row>;
+  gt<K extends FieldOf<Row>>(field: K, value: ValueOf<Row, K>): Of<Row>;
+  gte<K extends FieldOf<Row>>(field: K, value: ValueOf<Row, K>): Of<Row>;
+  lt<K extends FieldOf<Row>>(field: K, value: ValueOf<Row, K>): Of<Row>;
+  lte<K extends FieldOf<Row>>(field: K, value: ValueOf<Row, K>): Of<Row>;
+  in<K extends FieldOf<Row>>(field: K, values: ReadonlyArray<ValueOf<Row, K>>): Of<Row>;
+  notIn<K extends FieldOf<Row>>(field: K, values: ReadonlyArray<ValueOf<Row, K>>): Of<Row>;
+  isNull(field: FieldOf<Row>): Of<Row>;
+  isNotNull(field: FieldOf<Row>): Of<Row>;
+  and(...predicates: ReadonlyArray<Of<Row>>): Of<Row>;
+  or(...predicates: ReadonlyArray<Of<Row>>): Of<Row>;
+  not(predicate: Of<Row>): Of<Row>;
+  readonly always: Of<Row>;
+}
+
+/**
+ * The {@link Typed} constructors for row type `Row`, the stored row of a
+ * collection: `Predicate.on<Collection.StoredOf<typeof todos>>()`.
+ * `Subset.for(collection)` hands them to its `where`.
+ */
+export const on = <Row>(): Typed<Row> => ({
+  eq: (field, value) => eq(field, value),
+  ne: (field, value) => ne(field, value),
+  gt: (field, value) => gt(field, value),
+  gte: (field, value) => gte(field, value),
+  lt: (field, value) => lt(field, value),
+  lte: (field, value) => lte(field, value),
+  in: (field, values) => isIn(field, values),
+  notIn: (field, values) => notIn(field, values),
+  isNull: (field) => isNull(field),
+  isNotNull: (field) => isNotNull(field),
+  and: (...predicates) => and(...predicates),
+  or: (...predicates) => or(...predicates),
+  not: (predicate) => not(predicate),
+  always,
+});
+
 /**
  * A correlated relationship test: this row matches if a row exists in
  * `collection` where `where` holds and `foreignField` equals this row's
@@ -428,7 +497,7 @@ const negate = (inner: Option.Option<boolean>): Option.Option<boolean> =>
  * - `InSet` → `Some(false)`: an unbound named set is the empty set.
  *   The sync server binds every one before evaluation ({@link bindSets}).
  */
-export const evaluate = (predicate: Predicate, row: unknown): Option.Option<boolean> =>
+export const evaluate = <Row>(predicate: Of<Row>, row: Row): Option.Option<boolean> =>
   dispatch(predicate._tag, predicate, row);
 
 /** A predicate node by its tag: the key the evaluator table is correlated over. */
@@ -471,7 +540,7 @@ const evaluators: Evaluators = {
  * {@link evaluate} — `true` iff the result is `Some(true)`, so an unknown
  * (a NULL or absent field under `ne`, `NotIn`, `Not(eq)`, …) never matches.
  */
-export const test = (predicate: Predicate, row: unknown): boolean =>
+export const test = <Row>(predicate: Of<Row>, row: Row): boolean =>
   Option.getOrElse(evaluate(predicate, row), () => false);
 
 /**

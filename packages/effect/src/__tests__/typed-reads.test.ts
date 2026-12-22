@@ -242,12 +242,29 @@ describe("typed reads", () => {
       void client.query(misspeltOrder);
       // @ts-expect-error inline, too: "categry" is not an edge of products
       void client.query({ collection: "products", include: { categry: true } });
+      // @ts-expect-error "priceCents" compares as a number
+      void client.query({ collection: "products", where: { priceCents: "cheap" } });
+      // A branded id compares as its base string, and `null` means IS NULL.
+      void client.query({ collection: "products", where: { categoryId: "c1", name: null } });
       // Every field of the row is nameable: identity, attributes, `one`-edge keys.
       void client.query({
         collection: "products",
         where: { id: "p1", name: "Lamp", categoryId: "c1" },
         order: ["-priceCents", "id"],
       });
+    }));
+
+  it("types a graph read's rows as stored, not decoded", () =>
+    compileOnly(() => {
+      const events = Node.make("events", {
+        attributes: { at: Schema.DateTimeUtcFromString, title: Schema.String },
+      });
+      const row = rowOf(clientOver(Node.registry([events])).query({ collection: "events" }));
+      // Reads never decode (ADR-0014): the replica holds the ISO string.
+      expectTypeOf(row.value.at).toEqualTypeOf<string>();
+      expectTypeOf(row.value.title).toEqualTypeOf<string>();
+      // The id keeps its brand: a branded string is stored as itself.
+      expectTypeOf(row.id).toEqualTypeOf<RowId>();
     }));
 
   it("renaming an attribute or an edge breaks the use site", () =>

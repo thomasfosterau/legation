@@ -111,11 +111,12 @@ export interface LocalRow {
 }
 
 /**
- * A {@link LocalRow} whose `value` is refined to the collection's row type `A`.
- * Produced by the typed `query`/`observe` overloads when handed a
- * {@link Subset.TypedSubset}. The refinement is a trust-cast: server data
- * already passed the row schema on write, so the read path never decodes
- * (ADR-0014) — only the static type is narrowed.
+ * A {@link LocalRow} whose `value` is refined to the collection's stored row
+ * type `A` (`Collection.StoredOf`, ADR-0041). Produced by the typed
+ * `query`/`observe` overloads when handed a {@link Subset.TypedSubset}. The
+ * refinement is a trust-cast: server data already passed the row schema on
+ * write, so the read path never decodes (ADR-0014); only the static type is
+ * narrowed, to the form the replica actually holds.
  */
 export interface TypedRow<A> {
   readonly id: RowId;
