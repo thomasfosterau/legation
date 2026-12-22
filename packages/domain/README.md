@@ -42,10 +42,30 @@ const { client } =
 yield * client.mutate(works.issue("w-1", new Retitle({ title: "Engines" })));
 ```
 
+On the SQL backend, give the domain services the backend's own `SqlClient` and use
+`sqlHandlers`: each command's transaction is a savepoint of the push's, and its rows
+are upserted into the collections' tables on the same connection, so the domain write,
+the rows and the mutation-id ledger commit together, and a replayed push is skipped.
+
+```ts
+const services = Layer.mergeAll(
+  SqlTransaction.layer,
+  SqlOutbox.layer(),
+  SqlRepository.layer(Works, { table: "works" })
+); // over the SqlClient the executor wraps
+const backend = SqlBackend.make({
+  executor, // an SqlExecutor over that SqlClient
+  tables: { Work: { table: "Work" }, Note: { table: "Note" } },
+  mutators: works.registry.mutators,
+  handlers: works.sqlHandlers(() => context, { dialect: Sql.sqlite }),
+});
+```
+
 ## Limits
 
-- A push is not one transaction across effect-domain and legation's backend: each
-  mutation commits on its own, then its rows are written.
+- With `handlers` and the memory backend, a push is not one transaction across
+  effect-domain and legation: each mutation commits on its own, then its rows are
+  written. `sqlHandlers` closes that on the SQL backend (below).
 - On the client, a named query answered from the replica treats `exists` as true;
   subscribe to the read and query its collection instead.
 - Rows hold each field in its base locale, and no open statements.
