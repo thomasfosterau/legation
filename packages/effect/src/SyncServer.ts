@@ -202,28 +202,103 @@ const rowsOf = Effect.fnUntraced(function* (
   );
 });
 
+/** Every collection a predicate reads: those its `Exists` nodes name, however nested. */
+const existsCollections = (predicate: Predicate.Predicate): ReadonlyArray<string> =>
+  Match.value(predicate).pipe(
+    Match.tag("Exists", (node) => [node.collection, ...existsCollections(node.where)]),
+    Match.tag("And", "Or", (node) => Arr.flatMap(node.predicates, existsCollections)),
+    Match.tag("Not", (node) => existsCollections(node.predicate)),
+    Match.orElse(() => [])
+  );
+
+/**
+ * Whether a subset's answer may have moved when `written` collections were
+ * written: it reads its own collection and every collection its `where` joins.
+ */
+const touchedBy = (subset: Subset, written: HashSet.HashSet<string>): boolean =>
+  HashSet.has(written, subset.collection) ||
+  Arr.some(existsCollections(subset.where), (collection) => HashSet.has(written, collection));
+
+/**
+ * The subsets of a pull whose stored answers still hold (ADR-0040): when the
+ * backend keeps a change log and the presented CVR recorded a position, those
+ * whose answer it holds and that read no collection written since. Empty when
+ * either is missing, so every subset is evaluated.
+ */
+const reusableAnswers = Effect.fnUntraced(function* (
+  backend: Backend,
+  context: SyncContext,
+  subsets: ReadonlyArray<Subset>,
+  previous: Option.Option<Cvr.Cvr>
+): Effect.fn.Return<HashMap.HashMap<number, Cvr.SubsetAnswer>, BackendError> {
+  const log = backend.changeLog;
+  const stored = Option.flatMap(previous, (cvr) =>
+    cvr.position === undefined || cvr.subsets === undefined
+      ? Option.none()
+      : Option.some({ position: cvr.position, answers: cvr.subsets })
+  );
+  if (log === undefined || Option.isNone(stored)) return HashMap.empty();
+  const written = yield* log.changedSince(context, stored.value.position);
+  if (Option.isNone(written)) return HashMap.empty();
+  return HashMap.fromIterable(
+    Arr.flatMap(subsets, (subset, index) =>
+      touchedBy(subset, written.value)
+        ? []
+        : Arr.map(
+            Arr.fromOption(HashMap.get(stored.value.answers, Subsets.hash(subset))),
+            (answer) => [index, answer] as const
+          )
+    )
+  );
+});
+
 // Evaluate the desired next view: (collection → id → version) per subset.
-// The subsets go to the backend together (`Backend.evaluateAll`), so a
-// backend with `evaluateMany` answers the pull in a bounded number of
-// round trips; one without it is asked per subset.
+// A subset whose stored answer still holds (`reused`, by index) keeps it;
+// the rest go to the backend together (`Backend.evaluateAll`), so a backend
+// with `evaluateMany` answers the pull in a bounded number of round trips;
+// one without it is asked per subset.
 // Each subset's total rides beside it: `undefined` when the backend
 // cannot count (`Backend.evaluateCounted` absent).
 const evaluateView = Effect.fnUntraced(function* (
   backend: Backend,
   context: SyncContext,
-  subsets: ReadonlyArray<Subset>
+  subsets: ReadonlyArray<Subset>,
+  reused: HashMap.HashMap<number, Cvr.SubsetAnswer> = HashMap.empty()
 ) {
-  const evaluated = yield* evaluateCountedAll(backend, context, subsets);
+  const pending = Arr.filter(subsets, (_, index) => !HashMap.has(reused, index));
+  const evaluated = yield* evaluateCountedAll(backend, context, pending);
+  // Stitch the evaluated answers back between the reused ones, in subset order.
+  const [, answers] = Arr.mapAccum(subsets, 0, (next, _, index) =>
+    Option.match(HashMap.get(reused, index), {
+      onSome: (answer): readonly [number, Cvr.SubsetAnswer] => [next, answer],
+      onNone: (): readonly [number, Cvr.SubsetAnswer] => {
+        const fresh = evaluated[next];
+        return [
+          next + 1,
+          {
+            entries: Arr.map(fresh?.entries ?? [], (entry) => [entry.id, entry.version] as const),
+            ...Defined.fields({ total: fresh?.total }),
+          },
+        ];
+      },
+    })
+  );
   const rows = new Map<string, Map<RowId, RowVersion>>();
-  Arr.forEach(subsets, (subset, index) => {
+  Arr.forEach(Arr.zip(subsets, answers), ([subset, answer]) => {
     const collection = rows.get(subset.collection) ?? new Map<RowId, RowVersion>();
-    Arr.forEach(evaluated[index]?.entries ?? [], (entry) => {
-      collection.set(entry.id, entry.version);
+    Arr.forEach(answer.entries, ([id, version]) => {
+      collection.set(id, version);
     });
     rows.set(subset.collection, collection);
   });
   const view: Cvr.NextView = { rows };
-  return { view, totals: evaluated.map((answer) => answer.total) };
+  return {
+    view,
+    totals: answers.map((answer) => answer.total),
+    answers: HashMap.fromIterable(
+      Arr.zipWith(subsets, answers, (subset, answer) => [Subsets.hash(subset), answer] as const)
+    ),
+  };
 });
 
 // Assemble the patch from a CVR diff: a reset clear, then puts (rows fetched
@@ -1084,8 +1159,18 @@ export const makeWithIntrospectionWith: (
     cookie: Option.Option<string>
   ) {
     const before = yield* backend.lastMutationIds(context);
-    const { view: next, totals } = yield* evaluateView(backend, context, authorized);
+    // The change-log position before evaluation: a write after it is
+    // reported to the next pull, whether or not this one saw it (ADR-0040).
+    const log = backend.changeLog;
+    const position =
+      log === undefined ? Option.none<string>() : Option.some(yield* log.position(context));
     const previous = yield* resolvePrevious(cookie);
+    const reused = yield* reusableAnswers(backend, context, authorized, previous);
+    const {
+      view: next,
+      totals,
+      answers,
+    } = yield* evaluateView(backend, context, authorized, reused);
     const isReset = Option.isSome(cookie) && Option.isNone(previous);
     const difference = Cvr.diff(
       Option.getOrElse(previous, () => Cvr.empty),
@@ -1098,6 +1183,8 @@ export const makeWithIntrospectionWith: (
     return {
       next,
       totals,
+      position,
+      answers,
       patch,
       lastMutationIds: after,
       rejections,
@@ -1223,13 +1310,22 @@ export const makeWithIntrospectionWith: (
           // The pull's one acquisition: every pass over its view, ledger
           // reads included, goes through it.
           const backend = yield* forRequest(configured);
-          const { next, totals, patch, lastMutationIds, rejections, previous, unchanged } =
-            yield* readPullView(
-              backend,
-              context,
-              authorized,
-              Option.fromUndefinedOr(checked.cookie)
-            );
+          const {
+            next,
+            totals,
+            position,
+            answers,
+            patch,
+            lastMutationIds,
+            rejections,
+            previous,
+            unchanged,
+          } = yield* readPullView(
+            backend,
+            context,
+            authorized,
+            Option.fromUndefinedOr(checked.cookie)
+          );
 
           // The permanent rejections this pull's watermark covers. A
           // rejected id is bumped into the watermark, so the client must learn
@@ -1261,6 +1357,11 @@ export const makeWithIntrospectionWith: (
             yield* cvrStore.set(cookie, {
               rows: next.rows,
               ...Defined.fields({ previous: presented }),
+              // The answers ride only with a position, which is what makes them reusable.
+              ...Defined.fields({
+                position: Option.getOrUndefined(position),
+                subsets: Option.isSome(position) ? answers : undefined,
+              }),
             });
             if (!streamed) yield* dropSuperseded(previous);
           }

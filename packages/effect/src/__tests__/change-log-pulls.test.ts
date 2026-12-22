@@ -1,0 +1,209 @@
+/**
+ * Change-log pulls (ADR-0040): a pull presenting a cookie re-evaluates only
+ * the subscriptions whose collections (or `Exists`-joined collections) were
+ * written since the CVR's position, and reuses the stored answers of the rest.
+ */
+import { describe, expect, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import { KeyValueStore } from "effect/persistence";
+import * as Authorization from "../Authorization.js";
+import { Backend } from "../Backend.js";
+import * as Cvr from "../Cvr.js";
+import * as Defined from "../Defined.js";
+import * as InvalidationBus from "../InvalidationBus.js";
+import * as MemoryBackend from "../MemoryBackend.js";
+import * as Mutator from "../Mutator.js";
+import * as Predicate from "../Predicate.js";
+import { ClientGroupId, MutationId, type PatchOp, RowId } from "../Protocol.js";
+import * as Subset from "../Subset.js";
+import * as SyncServer from "../SyncServer.js";
+import type { ServerHandler } from "../Transport.js";
+
+const put = Mutator.make(
+  "row/put",
+  Schema.Struct({ collection: Schema.String, id: Schema.String, owner: Schema.String })
+);
+
+const todos = Subset.make({ collection: "todos", limit: 1 });
+const notes = Subset.make({ collection: "notes" });
+const ownersWithNotes = Subset.make({
+  collection: "owners",
+  where: Predicate.exists({ collection: "notes", localField: "id", foreignField: "owner" }),
+});
+
+/** A memory backend whose evaluations record the collections they read. */
+const countingServer = Effect.fn("countingServer")(function* (options: {
+  readonly changeLog: boolean;
+}) {
+  const inner = yield* MemoryBackend.make(
+    MemoryBackend.validatedHandlers([
+      MemoryBackend.handler(put, (args, w) =>
+        w.put(args.collection, RowId.make(args.id), { id: args.id, owner: args.owner })
+      ),
+    ])
+  );
+  const evaluated = yield* Ref.make<ReadonlyArray<string>>([]);
+  const record = (subsets: ReadonlyArray<Subset.Subset>) =>
+    Ref.update(evaluated, (seen) => [...seen, ...Arr.map(subsets, (subset) => subset.collection)]);
+  const { changeLog, ...rest } = inner;
+  const backend: Backend = {
+    ...rest,
+    evaluate: (context, subset) =>
+      record([subset]).pipe(Effect.andThen(inner.evaluate(context, subset))),
+    evaluateMany: undefined,
+    evaluateCounted: (context, subsets) =>
+      record(subsets).pipe(
+        Effect.andThen(
+          inner.evaluateCounted === undefined
+            ? Effect.die("the memory backend counts")
+            : inner.evaluateCounted(context, subsets)
+        )
+      ),
+    ...Defined.fields({ changeLog: options.changeLog ? changeLog : undefined }),
+  };
+  const server = yield* SyncServer.make.pipe(
+    Effect.provideService(Backend, backend),
+    Effect.provideService(
+      Authorization.AuthPolicy,
+      Authorization.policy({
+        todos: Authorization.allowAll,
+        notes: Authorization.allowAll,
+        owners: Authorization.allowAll,
+      })
+    ),
+    Effect.provideServiceEffect(Cvr.CvrStore, Cvr.makeKeyValueStore()),
+    Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)
+  );
+  const takeEvaluated = Ref.getAndSet(evaluated, []);
+  return { server, takeEvaluated };
+});
+
+let nextId = 0;
+const write = (server: ServerHandler, collection: string, id: string, owner = "o1") =>
+  server.handlePush({
+    clientGroupId: ClientGroupId.make("g"),
+    mutations: [
+      {
+        clientId: "c",
+        mutationId: MutationId.make((nextId += 1)),
+        mutator: put.name,
+        args: { collection, id, owner },
+        createdAt: 0,
+      },
+    ],
+  });
+
+const pull = (
+  server: ServerHandler,
+  cookie: Option.Option<string>,
+  subscriptions: ReadonlyArray<Subset.Subset>
+) =>
+  server.handlePull({
+    clientGroupId: ClientGroupId.make("g"),
+    cookie: Option.getOrUndefined(cookie),
+    subscriptions,
+  });
+
+const putIds = (patch: ReadonlyArray<PatchOp>) =>
+  Arr.flatMap(patch, (op) => (P.isTagged(op, "Put") ? [`${op.collection}/${op.id}`] : []));
+
+const seed = Effect.fn("seed")(function* (server: ServerHandler) {
+  nextId = 0;
+  yield* write(server, "todos", "t1");
+  yield* write(server, "todos", "t2");
+  yield* write(server, "owners", "o1");
+  yield* write(server, "owners", "o2");
+});
+
+describe("change-log pulls", () => {
+  layer(KeyValueStore.layerMemory)((it) => {
+    it.effect("re-evaluates only the subscriptions a write touched", () =>
+      Effect.gen(function* () {
+        const { server, takeEvaluated } = yield* countingServer({ changeLog: true });
+        yield* seed(server);
+        const first = yield* pull(server, Option.none(), [todos, notes]);
+        expect(yield* takeEvaluated).toEqual(["todos", "notes"]);
+        expect(first.totals).toEqual([2, 0]);
+
+        yield* write(server, "notes", "n1");
+        const second = yield* pull(server, Option.some(first.cookie), [todos, notes]);
+        expect(yield* takeEvaluated).toEqual(["notes"]);
+        expect(putIds(second.patch)).toEqual(["notes/n1"]);
+        expect(second.patch.some((op) => P.isTagged(op, "Del"))).toBe(false);
+        // The reused subscription's total survives from the stored answer.
+        expect(second.totals).toEqual([2, 1]);
+
+        // Nothing written: nothing evaluated, nothing patched.
+        const third = yield* pull(server, Option.some(second.cookie), [todos, notes]);
+        expect(yield* takeEvaluated).toEqual([]);
+        expect(third.patch).toEqual([]);
+        expect(third.totals).toEqual([2, 1]);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((it) => {
+    it.effect("a write to an Exists-joined collection re-evaluates the subscription", () =>
+      Effect.gen(function* () {
+        const { server, takeEvaluated } = yield* countingServer({ changeLog: true });
+        yield* seed(server);
+        const first = yield* pull(server, Option.none(), [todos, ownersWithNotes]);
+        yield* takeEvaluated;
+        expect(putIds(first.patch)).toEqual(["todos/t1"]);
+
+        yield* write(server, "notes", "n1", "o2");
+        const second = yield* pull(server, Option.some(first.cookie), [todos, ownersWithNotes]);
+        expect(yield* takeEvaluated).toEqual(["owners"]);
+        expect(putIds(second.patch)).toEqual(["owners/o2"]);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((it) => {
+    it.effect("a changed subscription list evaluates only the new subscription", () =>
+      Effect.gen(function* () {
+        const { server, takeEvaluated } = yield* countingServer({ changeLog: true });
+        yield* seed(server);
+        const first = yield* pull(server, Option.none(), [todos]);
+        yield* takeEvaluated;
+        yield* pull(server, Option.some(first.cookie), [todos, notes]);
+        expect(yield* takeEvaluated).toEqual(["notes"]);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((it) => {
+    it.effect("without a change log every subscription is evaluated", () =>
+      Effect.gen(function* () {
+        const { server, takeEvaluated } = yield* countingServer({ changeLog: false });
+        yield* seed(server);
+        const first = yield* pull(server, Option.none(), [todos, notes]);
+        yield* takeEvaluated;
+        yield* write(server, "notes", "n1");
+        const second = yield* pull(server, Option.some(first.cookie), [todos, notes]);
+        expect(yield* takeEvaluated).toEqual(["todos", "notes"]);
+        expect(putIds(second.patch)).toEqual(["notes/n1"]);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((it) => {
+    it.effect("a CVR without a position (an older server's) evaluates everything", () =>
+      Effect.gen(function* () {
+        const { server: old, takeEvaluated: _ } = yield* countingServer({ changeLog: false });
+        yield* seed(old);
+        const first = yield* pull(old, Option.none(), [todos, notes]);
+        // A new server over the same CVR storage, with a change log.
+        const { server, takeEvaluated } = yield* countingServer({ changeLog: true });
+        yield* seed(server);
+        yield* pull(server, Option.some(first.cookie), [todos, notes]);
+        expect(yield* takeEvaluated).toEqual(["todos", "notes"]);
+      })
+    );
+  });
+});

@@ -58,7 +58,8 @@
  * included, in one call and checks each list against `evaluate` for that
  * subset. A backend without it passes that rule vacuously. Likewise rule 15
  * for the optional `evaluateCounted`: its entries are `evaluate`'s and
- * its totals are the unwindowed subset's size.
+ * its totals are the unwindowed subset's size, and rule 18 for the optional
+ * `changeLog`: a write is reported since every position taken before it.
  */
 
 import * as P from "effect/Predicate";
@@ -72,6 +73,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
+import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
@@ -1538,6 +1540,41 @@ const rule17PermanentRequestFailures: Rule = Effect.fn(
 });
 
 /** The contract, in the order the rules build on one another's state. */
+/**
+ * 18. The change log (guarantee 5), when the backend keeps one, reports a
+ *     write since every position taken before it: `changedSince` a position
+ *     from before a push answers, and its answer names the collection the push
+ *     wrote. A backend that leaves out a written collection lets a pull keep a
+ *     stale answer (ADR-0040). Reporting more than was written is allowed.
+ */
+const rule18ChangeLogReportsWrites: Rule = Effect.fn(
+  "legation/BackendContract.rule18ChangeLogReportsWrites"
+)(function* (h) {
+  const log = h.backend.changeLog;
+  if (log === undefined) return;
+  const rule = "changeLog reports every collection written since a position";
+  const collection = h.evalRows;
+  const before = yield* h.expectOk(rule, log.position(h.context));
+  const startId = yield* h.lastIdOf(rule);
+  yield* h.expectOk(
+    rule,
+    h.backend.applyMutations(h.context, [h.put(startId + 1, collection, "change-log", { n: 1 })])
+  );
+  const written = yield* h.expectOk(rule, log.changedSince(h.context, before));
+  yield* h.check(
+    rule,
+    Option.isSome(written),
+    `changedSince must answer for a position this backend just issued ("${before}"), got none`
+  );
+  yield* h.check(
+    rule,
+    Option.exists(written, HashSet.has(collection)),
+    `A write to "${collection}" after position "${before}" must be reported, got ${Json.show(
+      Option.map(written, (set) => Arr.fromIterable(set))
+    )}`
+  );
+});
+
 const rules: ReadonlyArray<Rule> = [
   rule1InOrderApplication,
   rule2IdempotentSkip,
@@ -1558,6 +1595,7 @@ const rules: ReadonlyArray<Rule> = [
   rule13ListsRejections,
   rule14EvaluateManyEquivalence,
   rule15EvaluateCountedTotals,
+  rule18ChangeLogReportsWrites,
 ];
 
 // ─── Verification ────────────────────────────────────────────────────────────
