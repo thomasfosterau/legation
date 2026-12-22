@@ -307,6 +307,77 @@ describe("ReplicaDocuments over the replica", () => {
     })
   );
 
+  it.effect("resolves a through edge's linkage over its join rows, root and included", () =>
+    Effect.gen(function* () {
+      // shelves → items (many); items → tags over taggings (through).
+      const graph = Node.registry([
+        Node.make("shelves", {
+          attributes: { name: Schema.String },
+          edges: { items: Edge.many("items", { inverse: "shelf" }) },
+        }),
+        Node.make("items", {
+          attributes: { name: Schema.String },
+          edges: {
+            shelf: Edge.one("shelves", { via: "shelfId" }),
+            tags: Edge.through("tags", { join: "taggings", from: "item", to: "tag" }),
+          },
+        }),
+        Node.make("taggings", {
+          attributes: {},
+          edges: {
+            item: Edge.one("items", { via: "itemId" }),
+            tag: Edge.one("tags", { via: "tagId" }),
+          },
+        }),
+        Node.make("tags", { attributes: { label: Schema.String } }),
+      ]);
+      const rows: Seed = {
+        shelves: [{ id: "s-1", name: "Top" }],
+        items: [
+          { id: "i-1", shelfId: "s-1", name: "Cup" },
+          { id: "i-2", shelfId: "s-1", name: "Jug" },
+        ],
+        taggings: [
+          { id: "t-1", itemId: "i-1", tagId: "g-red" },
+          { id: "t-2", itemId: "i-1", tagId: "g-blue" },
+          { id: "t-3", itemId: "i-1", tagId: "g-red" },
+        ],
+        tags: [
+          { id: "g-red", label: "Red" },
+          { id: "g-blue", label: "Blue" },
+        ],
+      };
+      const reader: ClientView.Reader = {
+        query: (subset) =>
+          Effect.succeed(
+            Subset.apply(
+              (rows[subset.collection] ?? []).map((value) => ({
+                id: Protocol.RowId.make(value.id),
+                value,
+              })),
+              subset
+            )
+          ),
+        observe: (subset) => Stream.fromEffect(reader.query(subset)),
+      };
+      const docs = ReplicaDocuments.make({ nodes: graph });
+      const tags = {
+        data: [
+          { type: "tags", id: "g-red" },
+          { type: "tags", id: "g-blue" },
+        ],
+      };
+      const root = yield* docs.fromUrl(reader, "/items/i-1");
+      expect(root).toHaveProperty(["data", "relationships", "tags"], tags);
+      const nested = yield* docs.fromUrl(reader, "/shelves/s-1?include=items");
+      expect(nested).toHaveProperty(["included", 0, "relationships", "tags"], tags);
+      expect(nested).toHaveProperty(["included", 1, "relationships", "tags"], { data: [] });
+      expect(
+        yield* docs.toCover((yield* JsonApiQuery.parseRead(graph, "/shelves?include=items")).read)
+      ).toContainEqual({ collection: "taggings" });
+    })
+  );
+
   it.effect(
     "without declarations, emits the node graph's edges — what a REST handler over the synthetic resources emits",
     () =>
