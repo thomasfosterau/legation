@@ -167,8 +167,16 @@ const toWire = (cvr: Cvr): WireCvr => ({
   }),
 });
 
+/** A CVR's rows from `(collection, (id, version) pairs)` entries. */
+export const rowsOf = (
+  entries: Iterable<readonly [string, Iterable<readonly [RowId, RowVersion]>]>
+): Cvr["rows"] =>
+  new Map(
+    Arr.map(Arr.fromIterable(entries), ([collection, versions]) => [collection, new Map(versions)])
+  );
+
 const fromWire = (wire: WireCvr): Cvr => ({
-  rows: new Map(wire.rows.map(([collection, versions]) => [collection, new Map(versions)])),
+  rows: rowsOf(wire.rows),
   ...Defined.fields({
     previous: wire.previous,
     position: wire.position,

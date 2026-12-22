@@ -35,6 +35,8 @@ import type {
   PushResponse,
   ReadRequest,
   ReadResponse,
+  SharedPullRequest,
+  SharedPullResponse,
 } from "./Protocol.js";
 
 /**
@@ -113,6 +115,17 @@ export interface ServerHandler {
     request: PullRequest,
     options?: HandleOptions
   ) => Effect.Effect<PullResponse, CallError>;
+  /**
+   * Answer a shared pull (ADR-0032): one public subscription's patch from a
+   * shared cookie, the same for every anonymous reader at that cookie. Fails
+   * with a `Forbidden` `SyncRejectedError` for a signed-in identity or a
+   * collection whose auth filter is not shareable, and the client then pulls
+   * the subscription per session. Absent on a handler that serves none.
+   */
+  readonly handleSharedPull?: (
+    request: SharedPullRequest,
+    options?: HandleOptions
+  ) => Effect.Effect<SharedPullResponse, CallError>;
   /** Point-in-time fallthrough read (ADR-0025): auth-filtered, no CVR. */
   readonly handleRead: (
     request: ReadRequest,

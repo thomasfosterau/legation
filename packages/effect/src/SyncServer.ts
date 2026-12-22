@@ -58,6 +58,7 @@ import {
   checkFilterable,
   passthroughMiddleware,
   resolveContext,
+  shareableCollections,
 } from "./Authorization.js";
 import * as Cvr from "./Cvr.js";
 import * as Hash from "./Hash.js";
@@ -72,22 +73,25 @@ import {
   VersionNotSupportedError,
 } from "./Errors.js";
 import type { RowId, RowVersion } from "./Collection.js";
-import type {
+import {
   ClientGroupId,
-  PatchOp,
-  PullRequest,
-  PullResponse,
-  PushRequest,
-  PushResponse,
-  ReadRequest,
-  ReadResponse,
-  StreamedPatch,
+  type PatchOp,
+  type PullRequest,
+  type PullResponse,
+  type PushRequest,
+  type PushResponse,
+  type ReadRequest,
+  type ReadResponse,
+  type SharedPullRequest,
+  type SharedPullResponse,
+  type StreamedPatch,
 } from "./Protocol.js";
 import * as Predicate from "./Predicate.js";
 import * as Problems from "./Problems.js";
 import * as Query from "./Query.js";
 import * as Telemetry from "./Telemetry.js";
 import * as Background from "./internal/Background.js";
+import * as SharedConversations from "./internal/SharedConversations.js";
 import * as InvalidArgs from "./InvalidArgs.js";
 import * as PokeHub from "./PokeHub.js";
 import * as UnknownMutator from "./UnknownMutator.js";
@@ -504,7 +508,35 @@ export interface SyncServerOptions {
    * minutes.
    */
   readonly groupIdleTtl?: Duration.Input;
+  /**
+   * Shared anonymous pulls (ADR-0032), which `handleSharedPull` serves.
+   * Absent, they still answer, with the defaults below.
+   */
+  readonly shared?: SharedPullOptions;
 }
+
+/** Tuning for shared anonymous pulls ({@link SyncServerOptions.shared}). */
+export interface SharedPullOptions {
+  /**
+   * The identity the `IdentityResolver` gives an anonymous request: a shared
+   * pull is served only to a request that resolves to it, and a collection is
+   * shareable when its auth filter, for it, is a constant. Default `undefined`,
+   * what a request resolves to with no resolver.
+   */
+  readonly anonymousIdentity?: unknown;
+  /**
+   * How long one generation answers without the backend being asked again,
+   * when no write this server hears of touched it: the staleness bound for
+   * writes the invalidation bus does not carry. Default 1 second.
+   */
+  readonly maxAge?: Duration.Input;
+}
+
+/** The default {@link SharedPullOptions.maxAge}. */
+const DEFAULT_SHARED_MAX_AGE = Duration.seconds(1);
+
+/** The client group a shared pull's context names: a shareable filter never reads it. */
+const SHARED_CLIENT_GROUP = ClientGroupId.make("legation/shared");
 
 /** Tuning for {@link SyncServerOptions.streamPatches}. */
 export interface StreamPatchesOptions {
@@ -801,6 +833,25 @@ export const makeWithIntrospectionWith: (
       ),
     }).pipe(Effect.mapError(refused("Unauthorized")));
 
+  // Shared anonymous pulls (ADR-0032): which collections may share, and the
+  // conversations.
+  const anonymousIdentity = options?.shared?.anonymousIdentity;
+  const anonymousKey = Hash.canonicalJson(anonymousIdentity ?? null);
+  // Probed once, on the first shared pull, so a server that serves none never
+  // runs its filters outside a request.
+  const shareable = yield* Effect.cached(
+    shareableCollections(authPolicy, { identity: anonymousIdentity })
+  );
+  const sharedOptions: SharedConversations.SharedOptions = {
+    namespace: cookieNamespace,
+    maxAge: Duration.fromInputUnsafe(options?.shared?.maxAge ?? DEFAULT_SHARED_MAX_AGE),
+    idleTtl: Duration.fromInputUnsafe(options?.groupIdleTtl ?? DEFAULT_GROUP_IDLE_TTL),
+  };
+  const shared: SharedConversations.SharedConversations = yield* SharedConversations.make(
+    cvrStore,
+    sharedOptions
+  );
+
   const pokeHub = yield* PokeHub.make;
   // A request's entries go to the server's own log, caused only by the server's
   // own entries: an in-process transport runs the handler in the client's fiber,
@@ -938,7 +989,7 @@ export const makeWithIntrospectionWith: (
       HashSet.reduce(sources, counts, (next, collection) =>
         HashMap.set(next, collection, Option.getOrElse(HashMap.get(next, collection), () => 0) + 1)
       )
-    ).pipe(Effect.andThen(staleSets(sources)));
+    ).pipe(Effect.andThen(shared.touched(sources)), Effect.andThen(staleSets(sources)));
   // Active subscriptions per client group, for fan-out matching.
   const activeSubsets = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<Subset>>());
   // Each group's last-synced view (collection → id → version), for matching a
@@ -1666,6 +1717,62 @@ export const makeWithIntrospectionWith: (
       Effect.withSpan(Telemetry.span.serverRead)
     );
 
+  // A shared pull (ADR-0032): only for the anonymous identity and a shareable
+  // collection, refused as `Forbidden` otherwise, so the client falls back to
+  // its per-session pull. The subscription runs through the client checks and
+  // middleware as one per-session pull's would, then the anonymous auth filter.
+  const handleSharedPull = (
+    request: SharedPullRequest,
+    handleOptions?: HandleOptions
+  ): Effect.Effect<SharedPullResponse, SyncRejectedError | VersionNotSupportedError> =>
+    checkVersion(request.schemaVersion).pipe(
+      Effect.andThen(
+        Effect.gen(function* () {
+          const context = yield* contextFor(SHARED_CLIENT_GROUP, handleOptions);
+          if (Hash.canonicalJson(context.identity ?? null) !== anonymousKey) {
+            return yield* new SyncRejectedError({
+              reason: "Forbidden",
+              message: "Shared pulls are for anonymous readers: pull this subscription per session",
+            });
+          }
+          yield* checkClientSubsets([request.subscription]);
+          const checked = yield* middleware.onPull(context, {
+            clientGroupId: SHARED_CLIENT_GROUP,
+            subscriptions: [request.subscription],
+            ...Defined.fields({ schemaVersion: request.schemaVersion }),
+          });
+          const [subscription] = checked.subscriptions;
+          if (
+            subscription === undefined ||
+            checked.subscriptions.length !== 1 ||
+            Arr.isReadonlyArrayNonEmpty(checked.namedSubscriptions ?? []) ||
+            !HashSet.has(yield* shareable, subscription.collection)
+          ) {
+            return yield* new SyncRejectedError({
+              reason: "Forbidden",
+              message: `Collection "${request.subscription.collection}" is not shareable: pull it per session`,
+            });
+          }
+          const authorized = yield* authorize(authPolicy, context, subscription, "server");
+          const backend = yield* forRequest(configured);
+          const answer: SharedConversations.SharedAnswer = yield* shared.pull(
+            backend,
+            context,
+            authorized,
+            Option.fromUndefinedOr(request.cookie)
+          );
+          yield* Metric.update(Telemetry.patchOps, answer.patch.length);
+          return {
+            cookie: answer.cookie,
+            patch: answer.patch,
+            ...Defined.fields({ total: Option.getOrUndefined(answer.total) }),
+          };
+        }).pipe(Effect.scoped, Effect.mapError(asRejection))
+      ),
+      asServer(Option.none()),
+      Effect.withSpan(Telemetry.span.serverPull)
+    );
+
   // The fan-out loop, forked once everything it calls is defined.
   yield* Effect.forkScoped(
     Stream.runForEach(hintStream, (hints) =>
@@ -1704,6 +1811,7 @@ export const makeWithIntrospectionWith: (
     handlePush,
     handlePull,
     handleRead,
+    handleSharedPull,
     pokes: (clientGroupId) => pokeHub.subscribe(clientGroupId),
   });
 
