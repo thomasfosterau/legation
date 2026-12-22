@@ -172,6 +172,17 @@ describe("Devtools.make", () => {
     }).pipe(Effect.scoped)
   );
 
+  it.effect("collections lists local-only collections after the synced ones, flagged", () =>
+    Effect.gen(function* () {
+      const { store, devtools } = yield* setup();
+      yield* store.applyLocalOps([
+        { _tag: "Put", collection: "drafts", id: Protocol.RowId.make("d1"), version: 0, value: {} },
+      ]);
+      expect(yield* devtools.collections).toEqual([{ name: "drafts", rowCount: 1, local: true }]);
+      expect(yield* devtools.storedRows("drafts")).toHaveLength(1);
+    }).pipe(Effect.scoped)
+  );
+
   it.effect("mutationStates streams the journal/mutation timeline, including a settled entry", () =>
     Effect.gen(function* () {
       const { engine, devtools } = yield* setup();
