@@ -1471,6 +1471,67 @@ describe("out-of-band writes", () => {
   );
 
   it.live(
+    "publishEntities pokes the room leased on an entity's fine topic, without its row",
+    () =>
+      Effect.gen(function* () {
+        const clock = yield* TestClock.make();
+        const backend = yield* backendOf();
+        const { shards, calls } = yield* makeShards();
+        const { room, pokes, namespace } = yield* makeRooms({
+          nodes,
+          backend: Effect.succeed(backend),
+          policy: publishPolicy,
+          shards: Effect.succeed(shards),
+          heartbeat: "10 minutes",
+          clock,
+        });
+        const roomA = yield* room("room-a");
+        const socket = makeSocket();
+        roomA.sockets.push(socket);
+        const reader = yield* makeClient(roomA, "client-a", "group-a", {
+          pullInterval: "10 minutes",
+          pushDebounce: "10 millis",
+        });
+        const converged = yield* observeP1(reader, 1);
+        yield* Effect.orDie(reader.pull);
+        yield* beat(roomA, clock, "10 minutes");
+        yield* calls.next(
+          (call) =>
+            call.shard === "reviews/productId=p-1" &&
+            call.method === "register" &&
+            call.roomId === "room-a"
+        );
+
+        yield* Effect.orDie(
+          backend.applyMutations({ clientGroupId: Protocol.ClientGroupId.make("import") }, [
+            {
+              clientId: "import",
+              mutationId: Protocol.MutationId.make(1),
+              mutator: "review/set",
+              args: review,
+              createdAt: 0,
+            },
+          ])
+        );
+        const publish = DurableFanoutBroker.publishEntities({ shards, rooms: namespace, nodes });
+        yield* publish([{ collection: "reviews", keys: { productId: "p-1" } }]).pipe(
+          Effect.provideService(RuntimeContext, runtimeContext),
+          Effect.provideService(Clock.Clock, clock)
+        );
+
+        yield* pokes.next(
+          (poke) => poke.room === "room-a" && poke.topics.includes("reviews/productId=p-1")
+        );
+        expect(socket.sent.length).toBeGreaterThan(0);
+        yield* Effect.orDie(reader.pull);
+        expect(yield* Deferred.await(converged)).toEqual([
+          expect.objectContaining({ id: review.id }),
+        ]);
+      }).pipe(Effect.scoped),
+    20_000
+  );
+
+  it.live(
     "a room's hints source publishes like a push, poking the rooms leased on its topics",
     () =>
       Effect.gen(function* () {

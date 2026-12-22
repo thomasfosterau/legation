@@ -143,3 +143,38 @@ export const topicsForHints = (
   });
   return topics;
 };
+
+/**
+ * An entity a writer names without its row: its collection, and the values it
+ * knows of the collection's derivable fields (`one`-edge keys and `hintKeys`).
+ */
+export interface EntityRef {
+  readonly collection: string;
+  readonly keys?: Readonly<Record<string, string | number | boolean>>;
+}
+
+/**
+ * The topics a batch of entities derives: each collection's coarse topic, plus
+ * a fine topic per key in its derivable set. It is {@link topicsForWrite} over
+ * the keys alone, so a writer that knows which entities changed, but not their
+ * rows, pokes the windows leased on them. A key outside the derivable set
+ * derives nothing, since no window can lease it; a window leased on a
+ * derivable field the writer leaves out converges on its next pull.
+ */
+export const topicsForEntities = (
+  entities: ReadonlyArray<EntityRef>,
+  derivable: ReadonlyMap<string, ReadonlySet<string>>
+): ReadonlySet<Topic> => {
+  const topics = new Set<Topic>();
+  Arr.forEach(entities, (entity) =>
+    Arr.forEach(
+      topicsForWrite(entity.collection, derivable.get(entity.collection), {
+        newValue: entity.keys ?? {},
+      }),
+      (topic) => {
+        topics.add(topic);
+      }
+    )
+  );
+  return topics;
+};

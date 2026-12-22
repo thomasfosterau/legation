@@ -22,6 +22,8 @@
  * a cron or queue Worker that wrote rows without a mutation hands it the
  * write's `ChangeHint`s, and every room leased on the derived topics is poked
  * through the room namespace, as a push's publish pokes them.
+ * {@link publishEntities} does the same for a writer that knows which entities
+ * changed but not their rows.
  */
 
 import type * as Workers from "@alchemy.run/cloudflare/Workers";
@@ -225,7 +227,8 @@ export interface OutOfBandOptions {
  * `oldValues`. A hint without values derives only the coarse topic, which reaches the rooms whose
  * windows leased it; a window that leased a fine topic (an equality on an edge or hint key) then
  * converges on its next interval pull instead. Pass the written rows as `values` (and the previous
- * ones as `oldValues` for a row that moved or was deleted) to poke those too. Each shard and room call is bounded by {@link OutOfBandOptions.timeout} and
+ * ones as `oldValues` for a row that moved or was deleted) to poke those too, or name the entities
+ * with {@link publishEntities}. Each shard and room call is bounded by {@link OutOfBandOptions.timeout} and
  * fire-and-forget, like a room's publish: a failed or hung call is dropped, and the rooms converge
  * on their next pull. It never fails.
  *
@@ -244,26 +247,73 @@ export const publishOutOfBand = (
   options: OutOfBandOptions
 ): ((hints: ReadonlyArray<Backend.ChangeHint>) => Effect.Effect<void, never, RuntimeContext>) => {
   const derivable = FanoutTopics.derivableSets(options.nodes);
-  const timeout = options.timeout ?? "5 seconds";
+  const publish = publishWith(options);
   return (hints) =>
-    make({
+    publish(
+      FanoutTopics.topicsForHints(hints, derivable),
+      options.carryHints === true ? FanoutBroker.carried(hints) : Option.none()
+    );
+};
+
+/** Options for {@link publishEntities}: those of {@link publishOutOfBand}, which carry no hints. */
+export type EntitiesOptions = Omit<OutOfBandOptions, "carryHints">;
+
+/**
+ * Pokes every room leased on the topics of entities a writer outside any room changed, when it
+ * knows which entities they are but not their rows: build it once at the writer's init, then
+ * call it with the entities after the write commits.
+ *
+ * Each entity names its collection and the values it knows of the collection's derivable fields
+ * (`one`-edge keys and `hintKeys`), and derives that collection's coarse topic plus a fine topic
+ * per key (`FanoutTopics.topicsForEntities`). So a window leased on `results/contestId=c-1` is
+ * poked by `{ collection: "results", keys: { contestId: "c-1" } }`, without the results' values.
+ * The pokes carry no hints, since the writer has no rows to carry. Bounded and fire-and-forget
+ * like {@link publishOutOfBand}; it never fails.
+ *
+ * @example
+ * ```ts
+ * const publishEntities = DurableFanoutBroker.publishEntities({
+ *   shards: yield* LegationShard,
+ *   rooms: yield* LegationRoom,
+ *   nodes,
+ * });
+ * // after the count import for contest c-1 commits
+ * yield* publishEntities([{ collection: "results", keys: { contestId: "c-1" } }]);
+ * ```
+ */
+export const publishEntities = (
+  options: EntitiesOptions
+): ((
+  entities: ReadonlyArray<FanoutTopics.EntityRef>
+) => Effect.Effect<void, never, RuntimeContext>) => {
+  const derivable = FanoutTopics.derivableSets(options.nodes);
+  const publish = publishWith(options);
+  return (entities) => publish(FanoutTopics.topicsForEntities(entities, derivable), Option.none());
+};
+
+// One out-of-band publish of `topics` through a broker over the shard and room namespaces,
+// bounded by the options' timeout as a whole.
+const publishWith =
+  (options: EntitiesOptions) =>
+  (
+    topics: ReadonlySet<FanoutTopics.Topic>,
+    carry: Option.Option<ReadonlyArray<Backend.ChangeHint>>
+  ): Effect.Effect<void, never, RuntimeContext> => {
+    const timeout = options.timeout ?? "5 seconds";
+    return make({
       shards: options.shards,
-      poke: (roomId, topics, carried) =>
+      poke: (roomId, roomTopics, carried) =>
         carried === undefined
-          ? options.rooms.getByName(roomId).poke(topics)
-          : options.rooms.getByName(roomId).poke(topics, carried),
+          ? options.rooms.getByName(roomId).poke(roomTopics)
+          : options.rooms.getByName(roomId).poke(roomTopics, carried),
       timeout,
     }).pipe(
-      Effect.flatMap(({ broker }) => {
-        const topics = FanoutTopics.topicsForHints(hints, derivable);
-        return Option.match(
-          options.carryHints === true ? FanoutBroker.carried(hints) : Option.none(),
-          {
-            onNone: () => broker.publish(topics),
-            onSome: (carry) => broker.publish(topics, carry),
-          }
-        );
-      }),
+      Effect.flatMap(({ broker }) =>
+        Option.match(carry, {
+          onNone: () => broker.publish(topics),
+          onSome: (hints) => broker.publish(topics, hints),
+        })
+      ),
       Effect.timeoutOrElse({
         duration: timeout,
         orElse: () =>
@@ -271,4 +321,4 @@ export const publishOutOfBand = (
       }),
       Effect.scoped
     );
-};
+  };

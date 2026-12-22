@@ -134,6 +134,25 @@ describe("FanoutTopics", () => {
       new Set(["reviews"])
     );
   });
+
+  it("derives entity topics from derivable keys alone", () => {
+    const topics = FanoutTopics.topicsForEntities(
+      [
+        // A key outside the derivable set (`id`) derives nothing.
+        { collection: "reviews", keys: { id: "r-1", productId: "p-1", moderatorId: "m-1" } },
+        { collection: "reviews", keys: { productId: "p-2" } },
+        { collection: "products" },
+      ],
+      FanoutTopics.derivableSets(nodes)
+    );
+    expect(Arr.fromIterable(topics)).toEqual([
+      "reviews",
+      "reviews/moderatorId=m-1",
+      "reviews/productId=p-1",
+      "reviews/productId=p-2",
+      "products",
+    ]);
+  });
 });
 
 /**
