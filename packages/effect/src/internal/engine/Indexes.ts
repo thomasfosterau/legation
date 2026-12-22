@@ -260,24 +260,24 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
     return Ref.modify(indexState, (state) => {
       let clears = state.clears;
       const generations = new Map(state.generations);
-      for (const op of ops) {
+      Arr.forEach(ops, (op) => {
         if (isClear(op)) clears++;
         else generations.set(op.collection, (generations.get(op.collection) ?? 0) + 1);
-      }
+      });
       return [state.built, { built: state.built, generations, clears }] as const;
     }).pipe(
       Effect.map((built) => {
         if (built.size === 0) return;
-        for (const op of ops) {
+        Arr.forEach(ops, (op) => {
           if (isClear(op)) {
-            for (const index of built.values()) Index.clear(index);
-            continue;
+            built.forEach(Index.clear);
+            return;
           }
           const index = built.get(op.collection);
-          if (index === undefined) continue;
+          if (index === undefined) return;
           if (P.isTagged(op, "Put")) Index.upsertRow(index, op.id, op.value);
           else Index.deleteRow(index, op.id);
-        }
+        });
       })
     );
   };

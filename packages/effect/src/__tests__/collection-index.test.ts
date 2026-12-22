@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
+import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -236,7 +237,7 @@ describe("CollectionIndex", () => {
     const rebuilt = CollectionIndex.empty(["n", "s"]);
     CollectionIndex.rebuild(rebuilt, rows);
     const incremental = CollectionIndex.empty(["n", "s"]);
-    for (const { id, value } of rows) CollectionIndex.upsertRow(incremental, id, value);
+    Arr.forEach(rows, ({ id, value }) => CollectionIndex.upsertRow(incremental, id, value));
     expect(rebuilt).toEqual(incremental);
   });
 });

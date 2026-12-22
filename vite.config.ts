@@ -267,7 +267,6 @@ export default defineConfig({
       // checked by scripts/lint-baseline-check.mjs in the `ci` task; delete a
       // line here and lower its baseline entry once the count reaches zero.
       "effect/avoid-native-object-helpers": "warn", // per-row and per-change maps, public ReadonlyMap/ReadonlySet types, insertion-order and reference-identity collections, benches
-      "effect/imperative-loops": "warn", // per-row and per-change paths in src
 
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
@@ -454,6 +453,40 @@ export default defineConfig({
           "effect/casting-awareness": "off",
           "typescript/no-unsafe-type-assertion": "off",
         },
+      },
+      // Per-row and per-op loops (IVM, indexes, the ordered tree, predicate
+      // evaluation, row stores, hashing, fractional keys): `Arr.reduce` measured
+      // 1.4x slower than `for...of` over 1,000 items, and `Arr.filter` over a
+      // copied `Map` 1.8x slower, and these run per row, per poke or per
+      // keystroke (benches: write-ivm, aggregate-ivm, live-view-churn,
+      // secondary-index, per-row-store, overlay-delta).
+      {
+        files: [
+          "packages/effect/src/Incremental.ts",
+          "packages/effect/src/Related.ts",
+          "packages/effect/src/CollectionIndex.ts",
+          "packages/effect/src/Aggregate.ts",
+          "packages/effect/src/OrderedTree.ts",
+          "packages/effect/src/Predicate.ts",
+          "packages/effect/src/ClientStore.ts",
+          "packages/effect/src/Subset.ts",
+          "packages/effect/src/LiveView.ts",
+          "packages/effect/src/internal/RowDispatch.ts",
+          "packages/effect/src/FractionalIndex.ts",
+          "packages/effect/src/Hash.ts",
+        ],
+        rules: { "effect/imperative-loops": "off" },
+      },
+      // Loops that wait on state between awaits or yields: the OPFS worker's
+      // non-Effect message pump, the push loop's retry `while`, and a test that
+      // drives a paging subscription until it has loaded enough.
+      {
+        files: [
+          "packages/browser/src/OpfsSqliteWorker.ts",
+          "packages/effect/src/internal/engine/PushLoop.ts",
+          "packages/effect/src/__tests__/infinite-service.test.ts",
+        ],
+        rules: { "effect/imperative-loops": "off" },
       },
       // Hot-path tag dispatches: `Match` measured 1.2x–7x slower per call,
       // and a `switch` on `_tag` is the direct tag check both rules flag.
