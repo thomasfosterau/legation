@@ -210,6 +210,8 @@ interface LinkageQuery {
   readonly collection: string;
   readonly field: string;
   readonly order: ReadonlyArray<Subset.OrderBy>;
+  /** The edge's `where`, ANDed into the subset and checked on each fetched row. */
+  readonly where: Option.Option<Predicate.Predicate>;
   readonly parents: Set<string>;
 }
 
@@ -235,6 +237,7 @@ const addLinkageQuery = (
     collection: relationship.collection,
     field: relationship.foreignField,
     order: relationship.order ?? [],
+    where: Option.fromUndefinedOr(relationship.where),
     parents: new Set(parents),
   });
 };
@@ -259,6 +262,13 @@ const linkageQueries = (
   return Arr.fromIterable(MutableHashMap.values(queries));
 };
 
+/** Whether a fetched row meets a query's edge `where` (always, without one). */
+const meets = (query: LinkageQuery, row: Related.SourcedRow): boolean =>
+  Option.match(query.where, {
+    onNone: () => true,
+    onSome: (where) => Option.getOrElse(Predicate.evaluate(where, row.value), () => false),
+  });
+
 /** The fetched rows of the batch, assigned to their parents: every parent gets every edge, empty or not. */
 const assignLinkage = (
   queries: ReadonlyArray<LinkageQuery>,
@@ -275,7 +285,7 @@ const assignLinkage = (
   queries.forEach((query) => {
     query.parents.forEach((parent) => bucket(query.type, parent, query.edge));
     fetched.forEach((row) => {
-      if (row.collection !== query.collection) return;
+      if (row.collection !== query.collection || !meets(query, row)) return;
       const parent = String(Predicate.fieldValue(row.value, query.field));
       if (query.parents.has(parent)) bucket(query.type, parent, query.edge).push(row.value);
     });
@@ -311,7 +321,11 @@ export const resolve: <E>(
         queries.map((query) =>
           Subset.make({
             collection: query.collection,
-            where: Predicate.isIn(query.field, [...query.parents]),
+            where: Option.match(query.where, {
+              onNone: () => Predicate.isIn(query.field, [...query.parents]),
+              onSome: (where) =>
+                Predicate.and(Predicate.isIn(query.field, [...query.parents]), where),
+            }),
             orderBy: query.order,
           })
         )

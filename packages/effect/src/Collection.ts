@@ -19,6 +19,7 @@ import * as MutableHashSet from "effect/MutableHashSet";
 import type * as Schema from "effect/Schema";
 import { DuplicateNameError, UnknownCollectionError } from "./Errors.js";
 import * as FilterPolicy from "./FilterPolicy.js";
+import type { Predicate } from "./Predicate.js";
 import { RowId } from "./Protocol.js";
 
 /** The identifier of one row within a collection: a branded string (`RowId.make("…")`). */
@@ -57,6 +58,11 @@ export interface Relationship {
   readonly foreignField: string;
   /** The declared sort for `"paginated"` — part of the edge's identity (ADR-0022). */
   readonly order?: ReadonlyArray<{ readonly field: string; readonly direction: "asc" | "desc" }>;
+  /**
+   * The condition the foreign rows of a `"many"` or `"paginated"` relationship
+   * meet, ANDed into each parent's window (the edge's `where`).
+   */
+  readonly where?: Predicate;
 }
 
 /**

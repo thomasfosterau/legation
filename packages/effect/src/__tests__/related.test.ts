@@ -404,6 +404,53 @@ const failingPeople = (
       : engine.observe(subset),
 });
 
+describe("Related edges with a where", () => {
+  // `issues.firstComments`: the issue's comments whose body is "first".
+  const firstOnly = Predicate.eq("body", "first");
+  const conditioned = Collection.registry([
+    Collection.make({
+      name: "issues",
+      schema: Issue,
+      id: (row) => RowId.make(row.id),
+      relationships: [
+        {
+          name: "firstComments",
+          kind: "many",
+          collection: "comments",
+          localField: "id",
+          foreignField: "issueId",
+          where: firstOnly,
+        },
+      ],
+    }),
+    commentsCollection,
+    peopleCollection,
+  ]);
+
+  it.effect("resolves only the foreign rows that meet the edge's where", () =>
+    Effect.gen(function* () {
+      const handler = yield* makeServer();
+      const { engine } = yield* makeClient(handler, "a");
+      yield* seed(engine);
+      yield* syncAll(engine);
+
+      const rows = yield* Related.query(engine, conditioned, "issues", issues, ["firstComments"]);
+      const i1 = defined(rows.find((r) => r.id === "i1"));
+      expect(decodeComments(i1.related.firstComments).map((c) => c.body)).toEqual(["first"]);
+    })
+  );
+
+  it("ANDs the where into the windows the edge registers", () => {
+    const base = [{ id: RowId.make("i1"), value: { id: "i1", title: "Bug", authorId: "p1" } }];
+    expect(Related.windowsFor(conditioned, "issues", ["firstComments"], base)).toEqual([
+      Subset.make({
+        collection: "comments",
+        where: Predicate.and(Predicate.isIn("issueId", ["i1"]), firstOnly),
+      }),
+    ]);
+  });
+});
+
 describe("Related reads over a failing view", () => {
   it.effect("a one-shot join fails with the view's error", () =>
     Effect.gen(function* () {

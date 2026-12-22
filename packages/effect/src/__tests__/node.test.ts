@@ -159,6 +159,38 @@ const Bookmark = Node.make("bookmarks", {
   edges: { post: Edge.one("posts", { via: "postSlug" }) },
 });
 
+const employment = (filterable: Record<string, ReadonlyArray<FilterPolicy.FilterOperator>>) =>
+  Node.make("employments", {
+    attributes: { rank: Schema.String },
+    edges: { employee: Edge.one("people", { via: "employeeId" }) },
+    filterable,
+  });
+
+describe("Edges with a where", () => {
+  const Person = Node.make("people", {
+    attributes: { name: Schema.String },
+    edges: {
+      employments: Edge.many("employments", {
+        inverse: "employee",
+        where: Predicate.isIn("rank", ["preferred", "normal"]),
+      }),
+    },
+  });
+  it("carries the where to the derived relationship", () => {
+    const graph = Node.registry([Person, employment({ rank: ["in"] })]);
+    expect(
+      Collection.relationshipsOf(graph.collections, "people").get("employments")?.where
+    ).toEqual(Predicate.isIn("rank", ["preferred", "normal"]));
+  });
+
+  it("refuses a where the target does not admit", () => {
+    expect(() => Node.registry([Person, employment({ rank: ["eq"] })])).toThrow(
+      /edge "employments" on people is not admissible on employments/
+    );
+    expect(() => Node.registry([Person, employment({})])).toThrow(/not admissible/);
+  });
+});
+
 describe("Node identity attribute", () => {
   it("defaults to id, and names the declared attribute when given", () => {
     expect(Review.id).toBe("id");

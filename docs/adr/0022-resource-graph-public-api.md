@@ -265,3 +265,7 @@ The per-client reference topology has one exception, [ADR-0032](0032-shared-anon
 ## Amendment (2026-11-26, #742): per-module subpaths
 
 Each module a package's root entry re-exports as a PascalCase namespace also gets its own subpath, named after the namespace, as Effect v4's libraries do: `@thomasfosterau/legation/Node` is the same module as the root's `Node`. Engine seams don't: they stay reachable only through `./internal`, so the split between the app surface and the seams is unchanged. A deprecated alias (the root's `Mutator`) gets no subpath.
+
+## Amendment (2026-12-22, #946): edge conditions
+
+A `many` or `paginated` edge may carry a `where`: a static predicate from the filter grammar (ADR-0028) over the target's fields, ANDed into every window the edge registers. The edge is then `inverse = parent AND where`, still a view over one foreign key, and a JSON:API relationship that exposes only some of the dependent rows (statements not `deprecated`) has a declared edge that matches it. The graph refuses a `where` the target's filterable set does not admit, so the server accepts every window the edge registers. Reads resolve the edge from the rows that meet it; when two edges pin the same collection with different conditions, the synced window falls back to their unconditioned superset and each edge filters its own rows.
