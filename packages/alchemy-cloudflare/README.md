@@ -173,6 +173,23 @@ sets it) gets a 401. Changing `shards` moves most groups, whose next pull is
 then a reset. The room's policy sees these callers as anonymous, so it must
 allow only the public collections to the anonymous identity.
 
+### Shared pulls
+
+A client with the engine's `sharedPulls` option pulls a public subscription as
+a cacheable `GET` (`RoomTransport` sends it to `/sync/shared-pull`; ADR-0032).
+`routeSync` sends every such request to one room, `Worker.sharedRoomName`,
+whoever asks, and its `sharedCache` keeps the answers at the edge:
+
+```ts
+Worker.routeSync({ rooms, roomIdOf: resolveSession, sharedCache: caches.default });
+```
+
+The room's `shared` option sets how long an answer may be served
+(`maxAge`, default 1 second, also its `Cache-Control` `max-age`). The shared
+room hears no other room's writes, so `maxAge` bounds how stale a shared answer
+can be. Each client's own room still pokes it on a write to a collection it
+pulls shared.
+
 The room presents each push, pull and read request's headers to `identity` as
 its `Authorization.RequestCredentials` (ADR-0035), so a resolver can verify the
 session cookie or API key the request carried: `routeSync` forwards the request

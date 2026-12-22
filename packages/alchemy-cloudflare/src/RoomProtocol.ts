@@ -35,12 +35,20 @@ export const routes = {
   read: "/read",
   /** WebSocket upgrade: the poke channel. */
   socket: "/socket",
+  /**
+   * The cacheable `GET` of a shared anonymous pull (ADR-0032,
+   * `SharedPullHttp`). `Worker.routeSync` sends it to the one shared room,
+   * whoever asks.
+   */
+  sharedPull: "/shared-pull",
 } as const;
 
 /** One of the room's {@link routes}. */
 export type Route = (typeof routes)[keyof typeof routes];
 
-const isRoute = Schema.is(Schema.Literals([routes.push, routes.pull, routes.read, routes.socket]));
+const isRoute = Schema.is(
+  Schema.Literals([routes.push, routes.pull, routes.read, routes.socket, routes.sharedPull])
+);
 
 /**
  * The route a request path addresses: its last segment, when that names one of

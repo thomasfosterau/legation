@@ -28,6 +28,11 @@
  * {@link anonymousRoomPrefix}, which no identified caller is routed to, and
  * {@link shardByClientGroup} spreads them over a fixed number of rooms by
  * their client-group cookie, so one Durable Object is not their ceiling.
+ *
+ * A shared anonymous pull (ADR-0032, `routes.sharedPull`) goes to one room,
+ * {@link sharedRoomName}, whoever asks: its answer is the same for every
+ * anonymous reader, so it is cacheable, and {@link RouterConfig.sharedCache}
+ * keeps it at the edge.
  */
 
 import type * as Workers from "@alchemy.run/cloudflare/Workers";
@@ -37,9 +42,10 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as R from "effect/Record";
+import * as Schema from "effect/Schema";
 import { Hash } from "@thomasfosterau/legation/internal";
 import type * as Room from "./Room.js";
-import { routeOf } from "./RoomProtocol.js";
+import { routeOf, routes } from "./RoomProtocol.js";
 
 /** Configuration for {@link routeSync}. */
 export interface RouterConfig<R = never> {
@@ -65,6 +71,20 @@ export interface RouterConfig<R = never> {
   readonly anonymousRoomOf?: (
     request: HttpServerRequest.HttpServerRequest
   ) => Effect.Effect<Option.Option<string>, never, R>;
+  /**
+   * An edge cache for shared pulls, keyed by their URL: `caches.default` in a
+   * Worker. A cached answer is served without reaching the room; a fresh
+   * `200` is stored for its `Cache-Control` `max-age`. Unset, every shared
+   * pull reaches the room.
+   */
+  readonly sharedCache?: SharedPullCache;
+}
+
+/** The Cache API surface {@link RouterConfig.sharedCache} uses, which `caches.default` has. */
+export interface SharedPullCache {
+  /** The stored response, or nothing on a miss (`caches.default` resolves `undefined`). */
+  readonly match: (request: Request) => Promise<Response | void>;
+  readonly put: (request: Request, response: Response) => Promise<void>;
 }
 
 /**
@@ -73,6 +93,9 @@ export interface RouterConfig<R = never> {
  * rather than route an identified caller into a shared anonymous room.
  */
 export const anonymousRoomPrefix = "legation:anonymous:";
+
+/** The room every shared pull is routed to. It is an anonymous room, so `roomIdOf` cannot name it. */
+export const sharedRoomName = `${anonymousRoomPrefix}shared`;
 
 /** Options for {@link shardByClientGroup}. */
 export interface ClientGroupShardOptions {
@@ -104,6 +127,47 @@ export const shardByClientGroup = (
     );
 };
 
+/** The shared pull cache failed; logged where it is caught, never surfaced. */
+class SharedCacheFailed extends Schema.TaggedError<
+  SharedCacheFailed,
+  { readonly brand: unique symbol }
+>()("SharedCacheFailed", {
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+const cacheFailed = (message: string) => (error: SharedCacheFailed) =>
+  Effect.logWarning(`routeSync: the shared pull cache ${message}`, error.cause);
+
+/** Answer a shared pull from the cache, or from the shared room and store a fresh `200`. */
+const sharedPull = <R>(
+  config: RouterConfig<R>,
+  request: HttpServerRequest.HttpServerRequest
+): Effect.Effect<HttpServerResponse.HttpServerResponse, HttpServerError> => {
+  const room = config.rooms.getByName(sharedRoomName).fetch(request);
+  const cache = config.sharedCache;
+  if (cache === undefined || request.method !== "GET") return room;
+  const key = new Request(new URL(request.url, "https://worker").href);
+  return Effect.gen(function* () {
+    const hit = yield* Effect.tryPromise({
+      try: () => cache.match(key),
+      catch: (cause) => new SharedCacheFailed({ cause }),
+    }).pipe(
+      Effect.map((found) => (found instanceof Response ? Option.some(found) : Option.none())),
+      Effect.catch((cause) => Effect.as(cacheFailed("lookup failed")(cause), Option.none()))
+    );
+    if (Option.isSome(hit)) return HttpServerResponse.fromWeb(hit.value);
+    const answer = yield* room;
+    if (answer.status !== 200) return answer;
+    // One web response, cloned for the cache, so a streamed body is read once by each.
+    const web = HttpServerResponse.toWeb(answer);
+    yield* Effect.tryPromise({
+      try: () => cache.put(key, web.clone()),
+      catch: (cause) => new SharedCacheFailed({ cause }),
+    }).pipe(Effect.catch(cacheFailed("store failed")));
+    return HttpServerResponse.fromWeb(web);
+  });
+};
+
 /**
  * Route one request: `Option.none()` for a path outside the base, a 404 for an
  * unknown route under it, a 401 for an anonymous caller that
@@ -127,24 +191,38 @@ export const routeSync: <R = never>(
     return Option.some(HttpServerResponse.text("not found", { status: 404 }));
   }
 
-  const identified = yield* config.roomIdOf(request);
-  if (Option.isSome(identified)) {
-    if (identified.value.startsWith(anonymousRoomPrefix)) {
-      yield* Effect.logError(
-        `routeSync: roomIdOf answered "${identified.value}", which is reserved for anonymous rooms`
-      );
-      return Option.some(HttpServerResponse.text("internal error", { status: 500 }));
-    }
-    return Option.some(yield* config.rooms.getByName(identified.value).fetch(request));
+  if (routeOf(pathname) === routes.sharedPull) {
+    return Option.some(yield* sharedPull(config, request));
   }
-  const anonymous =
-    config.anonymousRoomOf === undefined
-      ? Option.none<string>()
-      : yield* config.anonymousRoomOf(request);
-  if (Option.isNone(anonymous)) {
-    return Option.some(HttpServerResponse.text("unauthorized", { status: 401 }));
-  }
-  return Option.some(
-    yield* config.rooms.getByName(`${anonymousRoomPrefix}${anonymous.value}`).fetch(request)
-  );
+
+  return Option.some(yield* callerRoom(config, request));
 });
+
+/**
+ * Forward a request to the caller's room: its own, or the anonymous room
+ * {@link RouterConfig.anonymousRoomOf} names, else a 401.
+ */
+const callerRoom = <R>(
+  config: RouterConfig<R>,
+  request: HttpServerRequest.HttpServerRequest
+): Effect.Effect<HttpServerResponse.HttpServerResponse, HttpServerError, R> =>
+  Effect.gen(function* () {
+    const identified = yield* config.roomIdOf(request);
+    if (Option.isSome(identified)) {
+      if (identified.value.startsWith(anonymousRoomPrefix)) {
+        yield* Effect.logError(
+          `routeSync: roomIdOf answered "${identified.value}", which is reserved for anonymous rooms`
+        );
+        return HttpServerResponse.text("internal error", { status: 500 });
+      }
+      return yield* config.rooms.getByName(identified.value).fetch(request);
+    }
+    const anonymous =
+      config.anonymousRoomOf === undefined
+        ? Option.none<string>()
+        : yield* config.anonymousRoomOf(request);
+    if (Option.isNone(anonymous)) {
+      return HttpServerResponse.text("unauthorized", { status: 401 });
+    }
+    return yield* config.rooms.getByName(`${anonymousRoomPrefix}${anonymous.value}`).fetch(request);
+  });
