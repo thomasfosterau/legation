@@ -60,6 +60,7 @@
 
 import { Defined } from "@thomasfosterau/legation/internal";
 import { type Filter, Handlers } from "@thomasfosterau/effect-jsonapi";
+import * as Formatter from "effect/Formatter";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
@@ -249,7 +250,12 @@ const relationshipOf = (
   if (P.isTagged(edge, "one")) {
     const key = Predicate.fieldValue(row.value, edge.via);
     return Option.some({
-      data: key === undefined || key === null ? null : { type: edge.target, id: String(key) },
+      data: P.isNullish(key)
+        ? null
+        : {
+            type: edge.target,
+            id: P.isString(key) ? key : P.isBigInt(key) ? key.toString() : Formatter.format(key),
+          },
     });
   }
   const data = Option.map(edgeRowsOf(env, node, row, name), (rows) => ({

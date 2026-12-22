@@ -88,6 +88,12 @@ export const indexById = <A>(rows: ReadonlyArray<Row<A>>): Map<string, Row<A>> =
   return map;
 };
 
+/** A {@link diff} result: the delta, and the new snapshot index to carry forward. */
+export interface Diffed<A> {
+  readonly delta: Delta<A>;
+  readonly index: Map<string, Row<A>>;
+}
+
 /**
  * Diff a new page against the previous snapshot (by id, value change detected
  * by content hash): a new id is an `added`, a vanished id a `removed`, a
@@ -97,7 +103,7 @@ export const indexById = <A>(rows: ReadonlyArray<Row<A>>): Map<string, Row<A>> =
 export const diff = <A>(
   previous: ReadonlyMap<string, Row<A>>,
   next: ReadonlyArray<Row<A>>
-): { readonly delta: Delta<A>; readonly index: Map<string, Row<A>> } => {
+): Diffed<A> => {
   const added: Array<Row<A>> = [];
   const removed: Array<Row<A>> = [];
   const index = new Map<string, Row<A>>();

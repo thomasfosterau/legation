@@ -432,6 +432,11 @@ export interface KeyedResults<S extends Query.AnyService> extends ReadonlyArray<
   readonly get: (args: Query.ArgsOf<S>) => Option.Option<KeyedEntry<S>>;
 }
 
+/** A {@link useQueryMany} read: its {@link KeyedResults}, kept current. */
+export interface QueryMany<S extends Query.AnyService> {
+  readonly current: KeyedResults<S>;
+}
+
 /** Options for {@link useQueryMany}. */
 export interface ManyOptions {
   /**
@@ -454,7 +459,7 @@ export const useQueryMany = <S extends Query.AnyService>(
   query: S,
   args: () => ReadonlyArray<Query.ArgsOf<S>>,
   options?: ManyOptions
-): { readonly current: KeyedResults<S> } => {
+): QueryMany<S> => {
   const runtime = getClientRuntime();
   const keyOf = (value: unknown): string => encodeJson(Schema.encodeUnknownSync(query.args)(value));
   const debounce =

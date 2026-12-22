@@ -276,17 +276,12 @@ export default defineConfig({
       "effect/imperative-loops": "warn", // per-row and per-change paths in src
       "effect/yield-in-for-loop": "warn", // per-row writes in src, the op-count-sensitive journal race tests
       "effect/avoid-direct-tag-checks": "warn", // the measured switches in internal/RowDispatch.ts and the devtools/activity-log dispatches
-      "effect/no-known-value-widening": "warn", // exported return types (public API)
 
       // ---- Type-aware rules (tsrs) ------------------------------------------
       // Effect 4 marks much of its HTTP surface `@stability unstable`.
       "effecttsgo/unstable-api-usage": "off",
       // `unknown` in an error channel; the public options that need it are scoped off below.
       "effecttsgo/any-unknown-in-error-context": "error",
-      // `String(value)` on an untyped row value (a foreign key, a SQL
-      // detector's COUNT/MAX column, the comparator's last-resort text form)
-      // is the intended string form at that boundary.
-      "typescript/no-base-to-string": "warn",
       // The public API spells `unknown | undefined` / `unknown | null` on
       // purpose: TypeScript collapses the union, but the reader learns the
       // value may be absent. The rule fires on exactly that spelling.
@@ -295,6 +290,7 @@ export default defineConfig({
       // ---- At `error` while their category is still at `warn` -------------
       // Promoted from `warn` once their last sites were fixed (#993).
       "typescript/no-unnecessary-type-conversion": "error",
+      "typescript/no-base-to-string": "error",
       "effecttsgo/flat-map-map-to-zip-with": "error",
       "typescript/no-extraneous-class": "error",
       "typescript/no-generated-empty-object-type": "error",

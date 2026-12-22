@@ -314,7 +314,9 @@ export const build = (api: SyncApi): SyncSpec => {
 // ─── Emitters ───────────────────────────────────────────────────────────────────
 
 /** A JSON-serializable document (object form), as emitted by the projectors. */
-export type Document = { readonly [key: string]: unknown };
+export interface Document {
+  readonly [key: string]: unknown;
+}
 
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const msgRef = (name: string) => ({ $ref: `#/components/messages/${name}` });
