@@ -1,7 +1,7 @@
 # ADR-0032: Shared anonymous CVRs: one conversation per public subscription, edge-cacheable pulls
 
 Date: 2026-10-23
-Status: Accepted (issue #208; designed now, built when an adopter needs it). Amends ADR-0009's per-client CVR bookkeeping and ADR-0022's per-user-room topology for the anonymous case. Shares its cookie definition with ADR-0015's #205 amendment.
+Status: Accepted (issue #208; being built in #520, 2026-12-22). Amends ADR-0009's per-client CVR bookkeeping and ADR-0022's per-user-room topology for the anonymous case. Shares its cookie definition with ADR-0015's #205 amendment.
 
 ## Context
 
@@ -126,11 +126,39 @@ then resets onto its per-client path.
   resolves sets for anonymous is never shareable.
 - The client tracks row membership per conversation for deletes. This is
   the one client-side change.
-- **Not built yet.** The implementation (the eligibility check, a
-  load-shaped test where N clients at one cookie cost one computation, and
-  a test that a shared CVR never holds a row the anonymous identity may
-  not read) is a follow-up issue, filed when an adopter needs the
-  count-night load shape.
+- **Built in parts** (#520). The server side comes first:
+  `ServerHandler.handleSharedPull`, `SharedPullRequest` /
+  `SharedPullResponse`, `Authorization.shareableCollections` and the
+  `shared` options of `SyncServer`. The client's per-conversation row
+  membership, the cacheable `GET` carrier and per-topic pokes follow.
+
+## Implementation notes (2026-12-22)
+
+- **Anonymous** means the identity the `IdentityResolver` returns for a
+  request without credentials, `undefined` unless
+  `SyncServerOptions.shared.anonymousIdentity` names another. A shared pull
+  whose request resolves to anything else is refused as `Forbidden`, and so
+  is one for a collection that is not shareable. `Forbidden` is the signal
+  for the client to fall back to its per-session pull; no new rejection
+  reason is needed.
+- **The eligibility check** runs each filter for the anonymous identity under
+  two client groups no client uses. The collection is shareable when both
+  answers are `AllowAll`, or the same `Filter` with no named set. It runs once
+  per server, on the first shared pull rather than when the policy is built,
+  because `Authorization.policy` is a pure constructor and a filter may need
+  the backend. A server that never serves a shared pull never runs it.
+- **Generation minting** (open point 1): a conversation is evaluated again
+  when a write the server hears of (its own pushes, and the invalidation
+  bus's hints) touched its collection or a collection one of its `Exists`
+  predicates joins, or when its generation is older than
+  `shared.maxAge` (default 1 second). It mints a new generation only when the
+  rows moved. Each presented cookie's patch to the current generation is
+  computed once and shared by every reader at that cookie. A conversation
+  keeps its eight newest generations in the CVR store, and a reader further
+  behind resets.
+- The client's middleware runs on a shared pull as it does on a per-session
+  one. It must answer with one subscription and no named ones, or the pull is
+  refused.
 
 ## Rejected
 

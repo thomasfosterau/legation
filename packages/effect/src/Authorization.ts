@@ -26,6 +26,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
@@ -40,7 +41,8 @@ import * as Predicates from "./Predicate.js";
 import type { PullRequest, PushRequest, ReadRequest } from "./Protocol.js";
 import type { Subset } from "./Subset.js";
 import * as Subsets from "./Subset.js";
-import type { ClientGroupId } from "./Protocol.js";
+import { ClientGroupId } from "./Protocol.js";
+import * as Hash from "./Hash.js";
 
 /**
  * A named, session-resolved set an auth filter's predicate refers to by name
@@ -270,6 +272,59 @@ export const policy = (
           ),
   }),
 });
+
+/**
+ * The collections whose subscriptions anonymous readers may share
+ * (ADR-0032, decision 1): those whose auth filter, for the anonymous identity,
+ * is a constant. That is `AllowAll`, or a `Filter` that names no named set and
+ * comes out the same for two different client groups. A filter that fails,
+ * denies, resolves a set or reads the client group is not shareable. The
+ * sync server runs this once, when it is built, never per request.
+ */
+export const shareableCollections = (
+  authPolicy: AuthPolicy,
+  anonymous: { readonly identity: SyncContext["identity"] }
+): Effect.Effect<HashSet.HashSet<string>> =>
+  Effect.forEach(
+    authPolicy.filters,
+    ([collection, authFilter]) =>
+      Effect.all(
+        Arr.map(SHAREABILITY_PROBES, (clientGroupId) =>
+          authFilter({ clientGroupId, identity: anonymous.identity }).pipe(Effect.map(scopeOf))
+        ),
+        { concurrency: 1 }
+      ).pipe(
+        Effect.map((scopes) => (constantScope(scopes) ? [collection] : [])),
+        Effect.orElseSucceed(() => [])
+      ),
+    { concurrency: 1 }
+  ).pipe(Effect.map((shareable) => HashSet.fromIterable(Arr.flatten(shareable))));
+
+/** Two client groups no real client uses, to see whether a filter reads the group. */
+const SHAREABILITY_PROBES = [
+  ClientGroupId.make("legation/shareability-probe-a"),
+  ClientGroupId.make("legation/shareability-probe-b"),
+];
+
+/** Whether every probe's scope is the same constant: `AllowAll`, or one set-free `Filter`. */
+const constantScope = (scopes: ReadonlyArray<ReadScope>): boolean => {
+  const keys = Arr.map(scopes, (scope) =>
+    Match.valueTags(scope, {
+      AllowAll: () => Option.some("AllowAll"),
+      Deny: () => Option.none<string>(),
+      Filter: (narrowed) =>
+        Arr.isReadonlyArrayEmpty(Predicates.setNames(narrowed.predicate))
+          ? Option.some(Hash.canonicalJson(narrowed.predicate))
+          : Option.none(),
+    })
+  );
+  const [first] = keys;
+  return (
+    first !== undefined &&
+    Option.isSome(first) &&
+    Arr.every(keys, (key) => Option.isSome(key) && key.value === first.value)
+  );
+};
 
 /**
  * Who authored a subset. A `"client"` subset came off the wire and is

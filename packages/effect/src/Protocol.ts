@@ -177,6 +177,37 @@ export const PullRequest = Schema.Struct({
 export type PullRequest = typeof PullRequest.Type;
 
 /**
+ * A shared pull (ADR-0032): one public subscription and the shared cookie the
+ * client holds for it. It names no client group, so its answer depends only on
+ * the subscription and the cookie, and readers at one cookie share it.
+ */
+export const SharedPullRequest = Schema.Struct({
+  subscription: Subset,
+  /** The shared cookie from the subscription's previous shared pull; absent on its first. */
+  cookie: Schema.optional(Schema.String),
+  /** {@inheritDoc PushRequest.schemaVersion} */
+  schemaVersion: Schema.optional(Schema.String),
+});
+
+/** The type {@link SharedPullRequest} decodes to. */
+export type SharedPullRequest = typeof SharedPullRequest.Type;
+
+/**
+ * A shared pull's answer: the patch to the conversation's generation and its
+ * shared cookie. No mutation acknowledgements: those are per client group, so
+ * a client with a journal pulls its windows per session instead.
+ */
+export const SharedPullResponse = Schema.Struct({
+  cookie: Schema.String,
+  patch: Schema.Array(PatchOp),
+  /** The subscription's total, as {@link PullResponse.totals} gives it; absent when the backend cannot count. */
+  total: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+
+/** The type {@link SharedPullResponse} decodes to. */
+export type SharedPullResponse = typeof SharedPullResponse.Type;
+
+/**
  * Pull response: patch to the new cookie, plus mutation acknowledgements.
  *
  * A pull acknowledges every id its `lastMutationIds` covers, and a permanently
@@ -297,6 +328,12 @@ export const decodePullRequest = decodeWith(PullRequest, "pull request");
  * Decode an untrusted read request; fails with `ProtocolError` when it doesn't match the schema.
  */
 export const decodeReadRequest = decodeWith(ReadRequest, "read request");
+/**
+ * Decode an untrusted shared pull request; fails with `ProtocolError` when it doesn't match the schema.
+ */
+export const decodeSharedPullRequest = decodeWith(SharedPullRequest, "shared pull request");
+/** Decode a shared pull response; fails with `ProtocolError` when it doesn't match the schema. */
+export const decodeSharedPullResponse = decodeWith(SharedPullResponse, "shared pull response");
 /** Decode a push response; fails with `ProtocolError` when it doesn't match the schema. */
 export const decodePushResponse = decodeWith(PushResponse, "push response");
 /** Decode a pull response; fails with `ProtocolError` when it doesn't match the schema. */
