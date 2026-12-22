@@ -1,0 +1,21 @@
+# ADR-0040: Change-log pulls re-evaluate only the subscriptions a write touched
+
+Date: 2026-12-22
+Status: Accepted.
+
+## Context
+
+Every pull evaluates every subscription against the backend, then diffs the result against the CVR the cookie names. For a client holding many subscriptions over collections that rarely change, almost every evaluation returns what the CVR already says. The cost grows with the number of subscriptions, not with the number of writes.
+
+## Decision
+
+- `Backend.changeLog` is an optional seam: `position(context)` returns an opaque position in the backend's write history, and `changedSince(context, position)` returns `Some` of the collections written since it, or `None` when the backend cannot say (a position from another process, a pruned history). Guarantee 5 of the backend contract, and contract rule 18, require that it never omits a written collection; reporting more is allowed. A backend whose rows change outside `applyMutations` offers no change log.
+- The sync server reads the position **before** it evaluates, and stores it in the new CVR with each subscription's answer (its entries and total), keyed by the subset's hash. The next pull asks `changedSince` for that position; a subscription whose collection and whose `Exists`-joined collections were not written reuses its stored answer, and the rest are evaluated as before. A write that lands between reading the position and evaluating is reported again on the next pull, so the race only re-evaluates.
+- The granularity is the collection. A finer one (rows, predicates) would need the backend to report what each write touched in a shape the subset can be tested against, which is what change hints already do for invalidation; this decision leaves that alone.
+- `MemoryBackend` keeps a change log (a commit counter and each collection's last written commit, under a per-instance epoch). The SQL backend has none yet: writes outside its push transaction would break it, so it will be opt-in.
+
+## Consequences
+
+- The stored CVR gains two optional fields, `position` and `subsets`. A CVR written before this change has neither and decodes as before; the pull that reads it evaluates everything and stores both. No migration is needed, and an older server reading a newer CVR ignores the fields.
+- A CVR roughly doubles in size when the backend has a change log, since each subscription's answer is stored beside the merged rows. A backend without one stores neither field.
+- A wrapper backend that does not forward `changeLog` (a per-request backend before it is acquired, an app's decorator) simply turns the optimisation off.

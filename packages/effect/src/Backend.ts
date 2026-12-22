@@ -52,6 +52,11 @@
  *    rather than applied. A rejection is remembered from the commit until a
  *    later push moves past it (guarantee 1), so it is listed for as long as a
  *    client could still need it.
+ * 5. An optional `changeLog` (ADR-0040) names the collections written since a
+ *    position it handed out. It must never leave out a collection a committed
+ *    write changed after that position, whoever wrote it: a backend whose rows
+ *    can change outside `applyMutations` offers no change log, or answers
+ *    `None` for a position it cannot vouch for.
  *
  * `MemoryBackend.ts` is the reference implementation;
  * `BackendContract.verifyBackendContract` checks these guarantees against
@@ -64,6 +69,7 @@
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import type * as Scope from "effect/Scope";
@@ -162,6 +168,31 @@ export interface Ledger {
 }
 
 /**
+ * A backend's change log, as a pull reads it (ADR-0040): a position after
+ * every committed write so far, and the collections written since an earlier
+ * position. The sync server records the position with each CVR, and on the
+ * next pull evaluates only the subscriptions that read a collection written
+ * since; the others keep the entries the CVR holds. A position is opaque text
+ * that only the backend that issued it compares.
+ */
+export interface ChangeLog {
+  /**
+   * The current position: every write committed before the call is at or
+   * before it.
+   */
+  readonly position: (context: SyncContext) => Effect.Effect<string, BackendError>;
+  /**
+   * The collections written after `position`, or `None` when the backend
+   * cannot say (a position from another instance or epoch, or one older than
+   * the log keeps). `None` makes the pull evaluate every subscription.
+   */
+  readonly changedSince: (
+    context: SyncContext,
+    position: string
+  ) => Effect.Effect<Option.Option<HashSet.HashSet<string>>, BackendError>;
+}
+
+/**
  * The BYO server storage contract: apply mutations transactionally, evaluate an authorized
  * subset, fetch rows by id. The guarantees are in the module header.
  */
@@ -240,6 +271,12 @@ export interface Backend {
         subsets: ReadonlyArray<Subset>
       ) => Effect.Effect<ReadonlyArray<CountedEntries>, BackendError>)
     | undefined;
+
+  /**
+   * Optional: the change log a pull uses to skip subscriptions over unwritten
+   * collections (guarantee 5). Without it every pull evaluates every subscription.
+   */
+  readonly changeLog?: ChangeLog;
 
   /** Fetch encoded row values for explicit ids. Missing ids are omitted. */
   readonly getRows: (

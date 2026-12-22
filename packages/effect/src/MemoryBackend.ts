@@ -46,10 +46,13 @@ import * as P from "effect/Predicate";
 import * as Arr from "effect/Array";
 import * as R from "effect/Record";
 import * as Effect from "effect/Effect";
+import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
 import {
   Backend,
   buildChangeHints,
@@ -156,6 +159,10 @@ interface MemoryState {
    * permanently rejected and not yet forgotten (see {@link forgetRejectionsBelow}).
    */
   readonly rejections: ReadonlyMap<string, ReadonlyMap<string, ReadonlyMap<MutationId, string>>>;
+  /** Commits that wrote at least one row: the change log's position (ADR-0040). */
+  readonly writeCommits: number;
+  /** collection → the `writeCommits` of the last commit that wrote it. */
+  readonly writtenAt: HashMap.HashMap<string, number>;
 }
 
 /**
@@ -182,6 +189,8 @@ const emptyState: MemoryState = {
   versionCounter: 0,
   lastMutationIds: new Map(),
   rejections: new Map(),
+  writeCommits: 0,
+  writtenAt: HashMap.empty(),
 };
 
 // A client group's watermark and remembered rejections in one state.
@@ -296,7 +305,11 @@ const commitMutation = (
     )
   );
   lastIds.set(context.clientGroupId, groupIds);
-  return { ...s, rows, versionCounter, lastMutationIds: lastIds };
+  const writeCommits = Arr.isReadonlyArrayEmpty(log) ? s.writeCommits : s.writeCommits + 1;
+  const writtenAt = Arr.reduce(log, s.writtenAt, (acc, { collection }) =>
+    HashMap.set(acc, collection, writeCommits)
+  );
+  return { ...s, rows, versionCounter, lastMutationIds: lastIds, writeCommits, writtenAt };
 };
 
 /** The reason a mutation was committed as rejected, while that rejection is remembered. */
@@ -416,6 +429,9 @@ interface MemoryBatch {
 export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effect.Effect<Backend> =
   Effect.fn("legation/MemoryBackend.make")(function* (handlers) {
     const state = yield* Ref.make(emptyState);
+    // Positions name this instance, so one a CVR carries from another
+    // instance (or from before a restart) is never read as this one's.
+    const epoch = crypto.randomUUID();
 
     // The writer a handler sees. Writes land in the mutation's stage, not in
     // `state`, so nothing is visible before the mutation commits. Reads check
@@ -562,6 +578,23 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
         Effect.flatMap(Ref.get(state), (s) =>
           Effect.forEach(subsets, (subset) => countedOver(s, subset), { concurrency: 1 })
         ),
+      changeLog: {
+        position: () => Ref.get(state).pipe(Effect.map((s) => `${epoch}:${s.writeCommits}`)),
+        changedSince: (_context, position) =>
+          Ref.get(state).pipe(
+            Effect.map((s) => {
+              const [issuedBy, at] = Str.split(position, ":");
+              const since = Number(at);
+              return issuedBy === epoch && Number.isSafeInteger(since)
+                ? Option.some(
+                    HashSet.fromIterable(
+                      HashMap.keys(HashMap.filter(s.writtenAt, (written) => written > since))
+                    )
+                  )
+                : Option.none();
+            })
+          ),
+      },
       getRows: (_context, collection, ids) =>
         Ref.get(state).pipe(
           Effect.map((s) => {

@@ -35,6 +35,24 @@ export interface Cvr {
    * lineage keeps only its two newest CVRs. Absent on CVRs stored before it existed.
    */
   readonly previous?: string;
+  /**
+   * The backend's change-log position the view was evaluated at, when the
+   * backend keeps a change log (ADR-0040). Absent otherwise, and on CVRs stored
+   * before it existed: the next pull then evaluates every subscription.
+   */
+  readonly position?: string;
+  /**
+   * Each evaluated subscription's own answer, by `Subset.hash` of the
+   * authorized subset, stored beside `position` so the next pull can keep the
+   * answer of a subscription over collections nobody wrote since.
+   */
+  readonly subsets?: HashMap.HashMap<string, SubsetAnswer>;
+}
+
+/** One subscription's answer as a CVR keeps it: its entries in order, and its total. */
+export interface SubsetAnswer {
+  readonly entries: ReadonlyArray<readonly [RowId, RowVersion]>;
+  readonly total?: number;
 }
 
 /** The CVR of a group that holds nothing yet. */
@@ -118,6 +136,21 @@ const WireCvr = Schema.fromJsonString(
     ),
     /** Added later; a CVR stored before it decodes without it. */
     previous: Schema.optional(Schema.String),
+    /** Added with ADR-0040; a CVR stored before it decodes without them. */
+    position: Schema.optional(Schema.String),
+    subsets: Schema.optional(
+      Schema.Array(
+        Schema.Tuple([
+          Schema.String,
+          Schema.Struct({
+            entries: Schema.Array(
+              Schema.Tuple([RowIdSchema, Schema.Union([Schema.String, Schema.Finite])])
+            ),
+            total: Schema.optionalKey(Schema.Finite),
+          }),
+        ])
+      )
+    ),
   })
 );
 
@@ -127,12 +160,20 @@ const decodeCvr = Schema.decodeUnknownEffect(WireCvr);
 
 const toWire = (cvr: Cvr): WireCvr => ({
   rows: [...cvr.rows].map(([collection, versions]) => [collection, [...versions]] as const),
-  ...Defined.fields({ previous: cvr.previous }),
+  ...Defined.fields({
+    previous: cvr.previous,
+    position: cvr.position,
+    subsets: cvr.subsets === undefined ? undefined : HashMap.toEntries(cvr.subsets),
+  }),
 });
 
 const fromWire = (wire: WireCvr): Cvr => ({
   rows: new Map(wire.rows.map(([collection, versions]) => [collection, new Map(versions)])),
-  ...Defined.fields({ previous: wire.previous }),
+  ...Defined.fields({
+    previous: wire.previous,
+    position: wire.position,
+    subsets: wire.subsets === undefined ? undefined : HashMap.fromIterable(wire.subsets),
+  }),
 });
 
 /**
