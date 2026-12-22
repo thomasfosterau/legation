@@ -391,6 +391,15 @@ export { fieldValue };
 export const isNullish = (value: unknown): value is null | undefined =>
   value === null || value === undefined;
 
+/**
+ * Whether a field value is a non-NULL {@link Literal}: a string, number or
+ * boolean (under ADR-0028 NULL is not a literal).
+ */
+export const isLiteral: P.Refinement<unknown, string | number | boolean> = P.or(
+  P.isString,
+  P.or(P.isNumber, P.isBoolean)
+);
+
 const TRUE: Option.Option<boolean> = Option.some(true);
 const FALSE: Option.Option<boolean> = Option.some(false);
 const UNKNOWN: Option.Option<boolean> = Option.none();
@@ -593,11 +602,7 @@ export const existsValues = (node: ExistsNode, rows: Iterable<unknown>): Readonl
   for (const row of rows) {
     if (!test(node.where, row)) continue;
     const value = fieldValue(row, node.foreignField);
-    if (!isNullish(value)) {
-      // SAFETY: a field of an encoded row is compared as a raw literal (ADR-0028);
-      // these values are only matched against another row's field values.
-      values.add(value as Literal);
-    }
+    if (isLiteral(value)) values.add(value);
   }
   return [...values];
 };
