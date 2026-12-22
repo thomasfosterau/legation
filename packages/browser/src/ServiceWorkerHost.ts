@@ -84,6 +84,14 @@ export interface ServiceWorkerHostOptions {
    */
   readonly backgroundSync?: BackgroundSync.Listener;
   /**
+   * Finish offline attachments (ADR-0039) under Background Sync: the engine's
+   * attachment queue and store, `{ queue, store }`. A `sync` event then uploads
+   * the queued files and pushes the mutations they held. It does nothing
+   * without `backgroundSync`; while the worker runs, `Client.make({ attachments })`
+   * does the same work on its interval.
+   */
+  readonly attachments?: BackgroundSync.AttachmentWork;
+  /**
    * Web Push as a poke carrier: install `PushPoke.listen({ identity })`
    * at the top level of the worker script and pass it here. The host attaches
    * its engine, so a recognised push registers the Background Sync (or pulls,
@@ -159,7 +167,9 @@ export const start: (
     ...Defined.fields({ registry, nodes, urls }),
   });
   yield* engine.runSync;
-  if (backgroundSync !== undefined) yield* backgroundSync.serve(engine);
+  if (backgroundSync !== undefined) {
+    yield* backgroundSync.serve(engine, Defined.fields({ attachments: options.attachments }));
+  }
   if (pushPoke !== undefined) yield* pushPoke.serve(engine);
   return { engine, registrations: host.registrations };
 });

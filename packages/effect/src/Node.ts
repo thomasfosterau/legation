@@ -50,7 +50,6 @@ import {
 import * as FilterPolicy from "./FilterPolicy.js";
 import type { NoEdges } from "./internal/NoEdges.js";
 import * as Ids from "./internal/Ids.js";
-import * as NodeRowCodec from "./internal/NodeRowCodec.js";
 import * as Subset from "./Subset.js";
 
 /**
@@ -170,6 +169,12 @@ export interface Node<
 }
 
 /**
+ * Struct fields whose schemas decode and encode without services: what a node's attributes must
+ * be, since the replica decodes rows with nothing to provide.
+ */
+export type ServiceFreeFields = { readonly [field: string]: Schema.Codec<unknown, unknown> };
+
+/**
  * A node definition with its type parameters erased.
  *
  * `Id` is bounded rather than erased to `Id<string>`: in Effect 4.0.0 brands
@@ -177,8 +182,10 @@ export interface Node<
  * to a template-literal brand. The bound keeps it a string-encoded branded id
  * schema, whose decoded type is `string & Brand<string>`.
  */
-export type AnyNode = Omit<Node, "Id"> & {
+export type AnyNode = Omit<Node, "Id" | "attributes" | "row"> & {
   readonly Id: Schema.Codec<string & Brand.Brand<string>, string>;
+  readonly attributes: ServiceFreeFields;
+  readonly row: Schema.Struct<ServiceFreeFields>;
 };
 
 /** The decoded row type of a node: what a read class's schema decodes a row to. */
@@ -486,7 +493,7 @@ const toCollection = (
   });
   return Collection.make({
     name: node.type,
-    schema: NodeRowCodec.rowCodec(node),
+    schema: node.row,
     // SAFETY: `value` is a decoded row of this node, whose identity field is a
     // string id: a branded `Node.Id`, or a natural key, which is a row id too.
     id: (value) => Ids.rowId((value as Record<string, string>)[node.id] ?? ""),

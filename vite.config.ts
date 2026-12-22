@@ -387,8 +387,8 @@ export default defineConfig({
       //   predicate grammar, the mirror protocol: changing the codec changes
       //   what older tabs may send);
       // - the spread of a distributed `Omit` back into its union (activity
-      //   log entries), and codecs asserted service-free (`NodeRowCodec`,
-      //   legation-domain's JSON codecs and declarations);
+      //   log entries), and codecs asserted service-free (legation-domain's
+      //   JSON codecs and declarations);
       // - values a schema has already decoded (derived CRUD args, JSON:API
       //   rows and error bodies), where decoding again would decode twice;
       // - Alchemy's Durable Object namespace binding.
@@ -402,7 +402,6 @@ export default defineConfig({
           "packages/effect/src/ActivityLog.ts",
           "packages/effect/src/MirrorProtocol.ts",
           "packages/effect/src/Predicate.ts",
-          "packages/effect/src/internal/NodeRowCodec.ts",
           "packages/domain/src/Commands.ts",
           "packages/domain/src/Reads.ts",
           "packages/domain/src/internal/JsonCodec.ts",
@@ -732,22 +731,11 @@ export default defineConfig({
           "effect/avoid-object-type": "off",
         },
       },
-      // A node's row codec asserted service-free for `Collection.make`.
-      // `AnyNode` could state it, but `NodeBridge` builds nodes from
-      // effect-jsonapi's open `Resource.Any`, so a bridged node is not
-      // service-free by its type; the fix is upstream.
       // legation-domain's JSON codecs of an app's declarations asserted
       // service-free: the kernel's erased `Schema.Top` says nothing of
       // services, though no declaration has one.
       {
         files: ["packages/domain/src/internal/JsonCodec.ts"],
-        rules: {
-          "effect/avoid-any": "off",
-          "effect/no-chained-type-assertions": "off",
-        },
-      },
-      {
-        files: ["packages/effect/src/internal/NodeRowCodec.ts"],
         rules: {
           "effect/avoid-any": "off",
           "effect/no-chained-type-assertions": "off",

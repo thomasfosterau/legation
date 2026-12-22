@@ -21,6 +21,7 @@
  * Chromium does online — to show online writes still coalesce.
  */
 import {
+  Attachment,
   Authorization,
   Backend,
   ClientStore,
@@ -189,7 +190,7 @@ type Failure = "none" | "transport" | "version";
 const makeEngine = (
   store: ClientStore.ClientStore,
   options: Partial<
-    Pick<ClientEngine.ClientEngineOptions, "syncLoop" | "retry" | "unpulledLimit">
+    Pick<ClientEngine.ClientEngineOptions, "syncLoop" | "retry" | "unpulledLimit" | "pushGate">
   > = {}
 ) =>
   Effect.gen(function* () {
@@ -683,6 +684,110 @@ describeWrapped("BackgroundSync", (it) => {
 });
 
 // A live clock (`excludeTestServices`): the flushes below race the host's real timers.
+// ─── Attachments ─────────────────────────────────────────────────────────────
+
+const Photo = Attachment.make("photos");
+const photo: Attachment.Blob = { bytes: new Uint8Array([1, 2, 3]), mediaType: "image/png" };
+
+// Real time: a held `sync` event settles through a promise.
+layer(KeyValueStore.layerMemory, { excludeTestServices: true })(
+  "BackgroundSync attachments",
+  (it) => {
+    /** A page's queue and a worker's over one store, with a remote that `online` switches. */
+    const harness = Effect.fnUntraced(function* () {
+      // The suite shares one memory store, so each test takes a prefix of its own.
+      const prefix = `test-${crypto.randomUUID()}/`;
+      const memory = yield* Attachment.memoryRemote;
+      const online = yield* Ref.make(true);
+      const remote: Attachment.RemoteBlobStore = {
+        ...memory,
+        upload: (id, blob) =>
+          Ref.get(online).pipe(
+            Effect.flatMap((up) =>
+              up
+                ? memory.upload(id, blob)
+                : Effect.fail(
+                    new Attachment.RemoteBlobError({
+                      transient: true,
+                      unreachable: true,
+                      message: "offline",
+                    })
+                  )
+            )
+          ),
+      };
+      const makeQueue = Attachment.makeQueue({ types: [Photo], remote, prefix });
+      const self = fakeScope();
+      const listener = listenOn(self);
+      const page = BackgroundSync.registerOnPut(yield* makeQueue, {
+        registration: Effect.succeed(self.scope.registration),
+      });
+      // Boot the worker: its queue is built now, over whatever the store holds.
+      const boot = Effect.fnUntraced(function* () {
+        const queue = yield* makeQueue;
+        const made = yield* makeEngine(yield* ClientStore.makeMemory, { pushGate: queue.gate });
+        yield* ServiceWorkerHost.start({
+          channelName: uniqueChannel(),
+          backgroundSync: listener,
+          attachments: { queue, store: made.store },
+        }).pipe(Effect.provideService(ClientEngine.ClientEngine, made.engine));
+        const sent = Ref.get(made.pushes).pipe(
+          Effect.map(Arr.flatMap((push) => push.mutations.map((m) => m.mutationId)))
+        );
+        return { ...made, queue, sent };
+      });
+      return { self, page, online, boot, objects: memory.objects };
+    });
+
+    it.effect(
+      "an upload queued by a page, online, finishes in the worker and frees its mutation",
+      () =>
+        Effect.gen(function* () {
+          const { self, page, boot, objects } = yield* harness();
+          const worker = yield* boot();
+          // The worker is already running, so its queue has not loaded this file.
+          const id = yield* page.put(Photo, photo);
+          expect(self.tags).toEqual([BackgroundSync.defaultTag]);
+          yield* worker.engine.mutate("todo/set", { id: "1", title: "free" });
+          yield* worker.engine.mutate("todo/set", { id: "2", title: "held", photo: id });
+          yield* worker.engine.push;
+          expect(yield* worker.sent).toEqual([1]);
+
+          const [held] = self.dispatch(BackgroundSync.defaultTag).held;
+          expect(yield* settle(held)).toEqual({ ok: true, value: "Flushed" });
+          expect(HashMap.has(yield* Ref.get(objects), id)).toBe(true);
+          expect(yield* worker.sent).toEqual([1, 2]);
+        }).pipe(Effect.scoped)
+    );
+
+    it.effect("while the upload cannot finish the event rejects, and nothing is dropped", () =>
+      Effect.gen(function* () {
+        const { self, page, online, boot } = yield* harness();
+        const id = yield* page.put(Photo, photo);
+        const worker = yield* boot();
+        yield* Ref.set(online, false);
+        yield* worker.engine.mutate("todo/set", { id: "1", title: "held", photo: id });
+
+        // More wakes than the queue's attempt limit.
+        const settled = yield* Effect.forEach(
+          Arr.range(1, 6),
+          () => settle(self.dispatch(BackgroundSync.defaultTag).held[0]),
+          { concurrency: 1 }
+        );
+        expect(Arr.map(settled, (one) => one.ok)).toEqual(Arr.makeBy(6, () => false));
+        expect(settled[0]).toMatchObject({ error: { _tag: "UploadsUnfinished", remaining: 1 } });
+        expect(yield* worker.sent).toEqual([]);
+        expect(yield* worker.store.pendingMutations).toHaveLength(1);
+
+        yield* Ref.set(online, true);
+        const [held] = self.dispatch(BackgroundSync.defaultTag).held;
+        expect(yield* settle(held)).toEqual({ ok: true, value: "Flushed" });
+        expect(yield* worker.sent).toEqual([1]);
+      }).pipe(Effect.scoped)
+    );
+  }
+);
+
 describe("BackgroundSync identity boundary", () => {
   layer(KeyValueStore.layerMemory, { excludeTestServices: true })((scoped) => {
     scoped.effect("a sync event does not push a quarantined journal", () =>
