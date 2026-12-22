@@ -1,4 +1,3 @@
 {
-  "effect/avoid-native-object-helpers": 377,
-  "effect/prefer-option-over-null": 314
+  "effect/avoid-native-object-helpers": 377
 }
