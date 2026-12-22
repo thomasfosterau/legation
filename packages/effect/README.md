@@ -312,6 +312,10 @@ export type Engine = ClientEngine.ClientEngine;
 export type Plan = Subset.Subset;
 ```
 
+## Testing: `@thomasfosterau/legation/testing`
+
+`Simulation` checks that an app's mutations converge. `Simulation.check(app, { clients, maxSteps, runs })` generates scenarios (mutations with args from their schemas, pushes, pulls, connectivity changes and restarts on several clients over one in-process server), runs each, and fails with a shrunk scenario, the broken invariant and a replay token. `Simulation.commands` and `Simulation.run` are its two halves. It builds on `effect/Arbitrary` and needs no other dependency; the root entry never loads it. See [docs/adoption.md](../../docs/adoption.md#testing-that-your-mutations-converge).
+
 ## SQL backend: `@thomasfosterau/legation/sql`
 
 A driver-agnostic SQL reference backend, on its own entry point so an app

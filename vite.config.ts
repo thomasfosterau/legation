@@ -44,6 +44,7 @@ const source = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const alias = {
   "@thomasfosterau/legation/internal": source("packages/effect/src/internal.ts"),
   "@thomasfosterau/legation/sql": source("packages/effect/src/sql/index.ts"),
+  "@thomasfosterau/legation/testing": source("packages/effect/src/testing/index.ts"),
   "@thomasfosterau/legation/Node": source("packages/effect/src/Node.ts"),
   "@thomasfosterau/legation/Edge": source("packages/effect/src/Edge.ts"),
   "@thomasfosterau/legation/Collection": source("packages/effect/src/Collection.ts"),

@@ -109,13 +109,13 @@ export interface World {
  * push delivers the same intents here. `validatedHandlers` schema-checks the
  * pushed args (untrusted input) before applying them.
  */
-const backendHandlers = MemoryBackend.validatedHandlers([
+export const backendHandlers = MemoryBackend.validatedHandlers([
   MemoryBackend.handler(SetTodo.definition, (todo, writer) => writer.put("todos", todo.id, todo)),
   MemoryBackend.handler(RemoveTodo.definition, (args, writer) => writer.del("todos", args.id)),
 ]);
 
 /** Public collection: read auth is allow-all (this demo has no identities). */
-const authPolicy = Authorization.policy(
+export const authPolicy = Authorization.policy(
   { todos: Authorization.allowAll },
   // The node's filterable set bounds what a client may filter or sort by.
   { collections: nodes.collections }
