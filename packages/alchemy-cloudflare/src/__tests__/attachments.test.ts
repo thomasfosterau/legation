@@ -140,6 +140,39 @@ describe("Attachments", () => {
     })
   );
 
+  it.effect("serves a file so that a browser opening its URL runs nothing in it", () =>
+    Effect.gen(function* () {
+      const { route } = yield* Attachments.make(bucket(false).client, {
+        types: [images],
+        authorize: () => Effect.succeed(true),
+      }).pipe(Effect.provideService(RuntimeContext, runtimeContext));
+      const answer = (init?: RequestInit) =>
+        route.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request(`https://worker/attachments/${id}`, init))
+          ),
+          Effect.map((response) =>
+            HttpServerResponse.toWeb(
+              Option.getOrElse(response, () => HttpServerResponse.empty({ status: 404 }))
+            )
+          )
+        );
+      const served = Effect.fnUntraced(function* (mediaType: string) {
+        yield* answer({ method: "PUT", body: "<svg/>", headers: { "content-type": mediaType } });
+        return (yield* answer()).headers;
+      });
+      // `image/*` admits SVG, which can carry script.
+      const svg = yield* served("image/svg+xml");
+      expect(svg.get("content-disposition")).toBe("attachment");
+      expect(svg.get("content-security-policy")).toContain("sandbox");
+      expect(svg.get("x-content-type-options")).toBe("nosniff");
+      const png = yield* served("image/png");
+      expect(png.get("content-disposition")).toBe("inline");
+      expect(png.get("x-content-type-options")).toBe("nosniff");
+    })
+  );
+
   it.effect("leaves other paths to the rest of the Worker", () =>
     Effect.gen(function* () {
       const { route } = yield* Attachments.make(bucket(false).client, {

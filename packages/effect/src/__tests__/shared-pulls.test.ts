@@ -6,8 +6,10 @@
  */
 import { describe, expect, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as P from "effect/Predicate";
@@ -19,6 +21,7 @@ import { Backend } from "../Backend.js";
 import * as Cvr from "../Cvr.js";
 import { AuthorizationError, SyncRejectedError } from "../Errors.js";
 import * as InvalidationBus from "../InvalidationBus.js";
+import * as SharedConversations from "../internal/SharedConversations.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
 import * as Predicate from "../Predicate.js";
@@ -128,6 +131,14 @@ describe("Authorization.shareableCollections", () => {
   );
 });
 
+const sharedOptions: SharedConversations.SharedOptions = {
+  namespace: "",
+  maxAge: Duration.minutes(1),
+  idleTtl: Duration.minutes(15),
+};
+
+const anonymousContext = { clientGroupId: ClientGroupId.make("anonymous") };
+
 describe("shared pulls", () => {
   layer(KeyValueStore.layerMemory)((scoped) => {
     scoped.effect("N readers at one cookie cost one evaluation and one patch computation", () =>
@@ -229,4 +240,44 @@ describe("shared pulls", () => {
       })
     );
   });
+
+  it.effect("keeps one answer for every made-up cookie", () =>
+    Effect.gen(function* () {
+      const backend = yield* MemoryBackend.make({});
+      const shared = yield* SharedConversations.make(yield* Cvr.makeMemoryStore, sharedOptions);
+      yield* Effect.forEach(
+        Arr.makeBy(20, (n) => (n % 2 === 0 ? `made-up-${n}` : `::shared::g-${n}`)),
+        (cookie) => shared.pull(backend, anonymousContext, posts, Option.some(cookie)),
+        { concurrency: 1 }
+      );
+      expect(yield* shared.computations).toBe(1);
+    })
+  );
+
+  it.effect("bounds the conversations distinct filters start, and what they store", () =>
+    Effect.gen(function* () {
+      const backend = yield* MemoryBackend.make({});
+      const memory = yield* Cvr.makeMemoryStore;
+      const stored = yield* Ref.make(HashSet.empty<string>());
+      const shared = yield* SharedConversations.make(
+        {
+          ...memory,
+          set: (key, cvr) =>
+            Effect.andThen(Ref.update(stored, HashSet.add(key)), memory.set(key, cvr)),
+          remove: (key) =>
+            Effect.andThen(Ref.update(stored, HashSet.remove(key)), memory.remove(key)),
+        },
+        sharedOptions
+      );
+      const pull = (n: number) =>
+        shared.pull(
+          backend,
+          anonymousContext,
+          Subset.make({ collection: "posts", where: Predicate.eq("id", `p${n}`) }),
+          Option.none()
+        );
+      yield* Effect.forEach(Arr.range(1, 1005), pull, { concurrency: 1, discard: true });
+      expect(HashSet.size(yield* Ref.get(stored))).toBe(1000);
+    })
+  );
 });

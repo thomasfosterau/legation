@@ -50,13 +50,23 @@ const allTodos = Subset.make({ collection: "todos" });
 const writer = ClientGroupId.make("group-writer");
 const reader = ClientGroupId.make("group-reader");
 
+/** A request whose resolver answers `identity`. */
+const signedInAs = (identity: string): Transport.HandleOptions => ({
+  credentials: Option.some(Authorization.credentialsFromHeaders({ authorization: identity })),
+});
+
 /** A sync server over a memory backend, with its CVR store and the resolver's calls. */
-const makeServer = Effect.fnUntraced(function* (options?: SyncServer.SyncServerOptions) {
+const makeServer = Effect.fnUntraced(function* (
+  options?: SyncServer.SyncServerOptions,
+  resolving?: Authorization.IdentityResolver
+) {
   const cvrs = yield* Cvr.makeMemoryStore;
   const resolved = yield* Ref.make<ReadonlyArray<Option.Option<string>>>([]);
   const resolver: Authorization.IdentityResolver = {
     resolve: ({ credentials }) =>
-      Ref.update(resolved, (all) => [...all, credentials.header("Authorization")]),
+      Ref.update(resolved, (all) => [...all, credentials.header("Authorization")]).pipe(
+        Effect.as(Option.getOrUndefined(credentials.header("Authorization")))
+      ),
   };
   // Built in the test's scope, so the bus outlives the server's construction.
   const context = yield* Layer.build(
@@ -67,7 +77,7 @@ const makeServer = Effect.fnUntraced(function* (options?: SyncServer.SyncServerO
       ),
       Layer.succeed(Cvr.CvrStore)(cvrs),
       InvalidationBus.layerInProcess,
-      Layer.succeed(Authorization.IdentityResolver)(resolver)
+      Layer.succeed(Authorization.IdentityResolver)(resolving ?? resolver)
     )
   );
   const handler = yield* SyncServer.makeWith(options).pipe(Effect.provideContext(context));
@@ -109,11 +119,12 @@ const advanceUntil = <A>(read: Effect.Effect<A>, until: (value: A) => boolean, m
 /** Start collecting a group's pokes; returns what has arrived so far. */
 const collectPokes = Effect.fnUntraced(function* (
   handler: Transport.ServerHandler,
-  clientGroupId: ClientGroupId
+  clientGroupId: ClientGroupId,
+  options?: Transport.HandleOptions
 ) {
   const seen = yield* Ref.make<ReadonlyArray<Poke>>([]);
   yield* Effect.forkScoped(
-    Stream.runForEach(handler.pokes(clientGroupId), (poke) =>
+    Stream.runForEach(handler.pokes(clientGroupId, options), (poke) =>
       Ref.update(seen, (all) => [...all, poke])
     )
   );
@@ -196,6 +207,28 @@ describe("streamed patches: the server", () => {
     )
   );
 
+  it.effect("answers another group's cookie with a reset, and keeps its CVRs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler, cvrs } = yield* makeServer();
+        yield* write(handler, "1", "one");
+        const pull = (clientGroupId: ClientGroupId, cookie: string) =>
+          handler.handlePull({ clientGroupId, subscriptions: [allTodos], cookie });
+        const first = yield* handler.handlePull({
+          clientGroupId: reader,
+          subscriptions: [allTodos],
+        });
+        yield* write(handler, "2", "two", 2);
+        const second = yield* pull(reader, first.cookie);
+        const other = yield* pull(ClientGroupId.make("group-other"), second.cookie);
+        // A diff would name the reader's rows; a reset names only the caller's own.
+        expect(other.patch[0]).toEqual({ _tag: "Clear" });
+        expect(titles(other)).toEqual(["one", "two"]);
+        expect(yield* cvrs.get(first.cookie)).toBeDefined();
+      })
+    )
+  );
+
   it.effect("a pull whose view is unchanged keeps its cookie and writes no CVR", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -263,19 +296,62 @@ describe("streamed patches: the server", () => {
     Effect.scoped(
       Effect.gen(function* () {
         const { handler, resolved } = yield* makeServer({ streamPatches: true });
-        const credentials = Option.some(
-          Authorization.credentialsFromHeaders({ authorization: "Bearer reader" })
-        );
-        yield* handler.handlePull(
-          { clientGroupId: reader, subscriptions: [allTodos] },
-          { credentials }
-        );
-        const { seen: pokes } = yield* collectPokes(handler, reader);
+        const presented = signedInAs("Bearer reader");
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] }, presented);
+        const { seen: pokes } = yield* collectPokes(handler, reader, presented);
         yield* write(handler, "1", "seen");
         yield* advanceUntil(pokes, (all) => all.some((poke) => poke.streamed !== undefined));
         const calls = yield* Ref.get(resolved);
-        // The reader's pull, the writer's push, then the streamed pull.
+        // The reader's pull and poke stream, the writer's push, then the streamed pull.
         expect(calls.at(-1)).toEqual(Option.some("Bearer reader"));
+      })
+    )
+  );
+
+  it.effect("streams a group's patch only to a listener with the identity that pulled", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler } = yield* makeServer({ streamPatches: true });
+        const ada = signedInAs("ada");
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] }, ada);
+        // Both know the group's id, which is no secret and proves nothing.
+        const anonymous = yield* collectPokes(handler, reader);
+        const mallory = yield* collectPokes(handler, reader, signedInAs("mallory"));
+        const own = yield* collectPokes(handler, reader, ada);
+        yield* write(handler, "1", "private");
+        yield* advanceUntil(own.seen, (all) => all.some((poke) => poke.streamed !== undefined));
+        const late = yield* collectPokes(handler, reader);
+        // They are still poked, without the patch, the replayed poke included.
+        const others = yield* Effect.forEach(
+          [anonymous, mallory, late],
+          (other) => advanceUntil(other.seen, Arr.isReadonlyArrayNonEmpty),
+          { concurrency: 1 }
+        );
+        expect(others.flat().every((poke) => poke.streamed === undefined)).toBe(true);
+      })
+    )
+  );
+
+  it.effect("streams nothing once the stored credentials resolve to someone else", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const revoked = yield* Ref.make(false);
+        const { handler } = yield* makeServer(
+          { streamPatches: true },
+          {
+            resolve: ({ credentials }) =>
+              Effect.map(Ref.get(revoked), (gone) =>
+                gone ? undefined : Option.getOrUndefined(credentials.header("Authorization"))
+              ),
+          }
+        );
+        const ada = signedInAs("ada");
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] }, ada);
+        const { seen } = yield* collectPokes(handler, reader, ada);
+        yield* Ref.set(revoked, true);
+        yield* write(handler, "1", "after the sign-out");
+        const pokes = yield* advanceUntil(seen, Arr.isReadonlyArrayNonEmpty);
+        expect(pokes.every((poke) => poke.streamed === undefined)).toBe(true);
       })
     )
   );

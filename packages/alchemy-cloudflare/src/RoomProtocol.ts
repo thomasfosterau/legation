@@ -125,6 +125,22 @@ export const groupOfTags = (tags: ReadonlyArray<string>): Option.Option<Protocol
     Option.map((tag) => Protocol.ClientGroupId.make(tag.slice(groupTagPrefix.length)))
   );
 
+/** The prefix of a hibernation tag naming who opened a socket. */
+const viewerTagPrefix = "viewer:";
+
+/**
+ * The hibernation tag for a socket opened by `viewer`, a key from
+ * `ServerHandler.pokeViewer`: what the room streams patches by after an
+ * eviction, when the socket's credentials are gone.
+ */
+export const viewerTag = (viewer: string): string => `${viewerTagPrefix}${viewer}`;
+
+/** The viewer a socket's hibernation tags name; none, and it gets no streamed patch. */
+export const viewerOfTags = (tags: ReadonlyArray<string>): Option.Option<string> =>
+  Arr.findFirst(tags, (tag) => tag.startsWith(viewerTagPrefix)).pipe(
+    Option.map((tag) => tag.slice(viewerTagPrefix.length))
+  );
+
 /**
  * The liveness frame a client writes on the poke socket. The room registers it
  * as its WebSocket auto-response, so the runtime answers {@link pongFrame}

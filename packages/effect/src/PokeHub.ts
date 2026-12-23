@@ -6,6 +6,7 @@
  * group's pokes through `ServerHandler.pokes`.
  */
 
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
@@ -27,12 +28,50 @@ const dropOne = <A>(set: HashSet.HashSet<A>): HashSet.HashSet<A> => {
   return first.done === true ? set : HashSet.remove(set, first.value);
 };
 
+/**
+ * Who a streamed patch is for, or who is listening: the key of a resolved
+ * identity. `None` is a listener whose identity is unknown, which never gets a
+ * streamed patch.
+ */
+export type Viewer = Option.Option<string>;
+
+/** A poke, and the viewer its streamed patch was pulled for. */
+interface Delivery {
+  readonly poke: Poke;
+  readonly viewer: Viewer;
+}
+
+const sameViewer = (a: Viewer, b: Viewer): boolean =>
+  Option.isSome(a) && Option.isSome(b) && a.value === b.value;
+
+/** A delivery as `viewer` may see it: without its streamed patch, unless that was pulled for them. */
+const seenBy =
+  (viewer: Viewer) =>
+  ({ poke, viewer: pulledFor }: Delivery): Poke =>
+    poke.streamed === undefined || sameViewer(viewer, pulledFor) ? poke : { reason: poke.reason };
+
 /** A poke hub: publish a poke to a client group, or subscribe to a group's pokes. */
 export interface PokeHub {
-  /** Publish `poke` to every current and next subscriber of `clientGroupId`. */
-  readonly publish: (clientGroupId: ClientGroupId, poke: Poke) => Effect.Effect<void>;
-  /** The pokes of `clientGroupId`: the latest one first, if any, then each new one. */
-  readonly subscribe: (clientGroupId: ClientGroupId) => Stream.Stream<Poke>;
+  /**
+   * Publish `poke` to every current and next subscriber of `clientGroupId`. A
+   * streamed patch reaches only the subscribers that are `viewer`; the others
+   * get the poke without it.
+   */
+  readonly publish: (
+    clientGroupId: ClientGroupId,
+    poke: Poke,
+    viewer?: Viewer
+  ) => Effect.Effect<void>;
+  /**
+   * The pokes of `clientGroupId` as `viewer` may see them: the latest one first,
+   * if any, then each new one.
+   */
+  readonly subscribe: (clientGroupId: ClientGroupId, viewer?: Viewer) => Stream.Stream<Poke>;
+  /**
+   * Whether `viewer` has a stream from {@link PokeHub.subscribe} for
+   * `clientGroupId` running now, so a patch streamed to them would be read.
+   */
+  readonly listening: (clientGroupId: ClientGroupId, viewer: Viewer) => Effect.Effect<boolean>;
   /**
    * Whether a stream from {@link PokeHub.subscribe} for `clientGroupId` is
    * running now: someone is listening for the group's pokes.
@@ -73,16 +112,28 @@ export interface PokeHub {
  * that poke's latency (a pull still converges).
  */
 export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(function* () {
-  const hubs = yield* Ref.make(HashMap.empty<ClientGroupId, PubSub.PubSub<Poke>>());
+  const hubs = yield* Ref.make(HashMap.empty<ClientGroupId, PubSub.PubSub<Delivery>>());
   const lock = yield* Semaphore.make(1);
   // Evicted groups whose next hub starts with a poke.
   const evicted = yield* Ref.make(HashSet.empty<ClientGroupId>());
-  // How many subscriptions each group has running.
-  const listeners = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
-  const count = (clientGroupId: ClientGroupId, delta: number) =>
+  // The viewer of each subscription a group has running.
+  const listeners = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<Viewer>>());
+  const viewersOf = (
+    all: HashMap.HashMap<ClientGroupId, ReadonlyArray<Viewer>>,
+    id: ClientGroupId
+  ) => Option.getOrElse(HashMap.get(all, id), () => Arr.empty<Viewer>());
+  const join = (clientGroupId: ClientGroupId, viewer: Viewer) =>
+    Ref.update(listeners, (all) =>
+      HashMap.set(all, clientGroupId, [...viewersOf(all, clientGroupId), viewer])
+    );
+  const leave = (clientGroupId: ClientGroupId, viewer: Viewer) =>
     Ref.update(listeners, (all) => {
-      const next = Option.getOrElse(HashMap.get(all, clientGroupId), () => 0) + delta;
-      return next > 0 ? HashMap.set(all, clientGroupId, next) : HashMap.remove(all, clientGroupId);
+      const current = viewersOf(all, clientGroupId);
+      const at = current.indexOf(viewer);
+      const next = current.filter((_, index) => index !== at);
+      return Arr.isReadonlyArrayNonEmpty(next)
+        ? HashMap.set(all, clientGroupId, next)
+        : HashMap.remove(all, clientGroupId);
     });
   // One finalizer shuts every group's hub down when the scope closes.
   yield* Effect.addFinalizer(() =>
@@ -97,14 +148,14 @@ export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(funct
   // single-flight so concurrent publish/subscribe for a new group share one hub.
   const hubFor = (
     clientGroupId: ClientGroupId,
-    first: Option.Option<Poke>
-  ): Effect.Effect<PubSub.PubSub<Poke>> =>
+    first: Option.Option<Delivery>
+  ): Effect.Effect<PubSub.PubSub<Delivery>> =>
     Semaphore.withPermit(
       lock,
       Effect.gen(function* () {
         const existing = HashMap.get(yield* Ref.get(hubs), clientGroupId);
         if (Option.isSome(existing)) return existing.value;
-        const hub = yield* PubSub.sliding<Poke>({ capacity: 1, replay: 1 });
+        const hub = yield* PubSub.sliding<Delivery>({ capacity: 1, replay: 1 });
         const wasEvicted = HashSet.has(yield* Ref.get(evicted), clientGroupId);
         if (wasEvicted && Option.isSome(first)) {
           yield* Ref.update(evicted, HashSet.remove(clientGroupId));
@@ -115,16 +166,25 @@ export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(funct
       })
     );
   return {
-    publish: (clientGroupId, poke) =>
+    publish: (clientGroupId, poke, viewer = Option.none()) =>
       hubFor(clientGroupId, Option.none()).pipe(
-        Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, poke)))
+        Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, { poke, viewer })))
       ),
-    subscribe: (clientGroupId) =>
+    subscribe: (clientGroupId, viewer = Option.none()) =>
       Stream.unwrap(
-        Effect.acquireRelease(count(clientGroupId, 1), () => count(clientGroupId, -1)).pipe(
-          Effect.andThen(hubFor(clientGroupId, Option.some({ reason: undefined }))),
-          Effect.map((hub) => Stream.fromPubSub(hub))
+        Effect.acquireRelease(join(clientGroupId, viewer), () => leave(clientGroupId, viewer)).pipe(
+          Effect.andThen(
+            hubFor(
+              clientGroupId,
+              Option.some({ poke: { reason: undefined }, viewer: Option.none() })
+            )
+          ),
+          Effect.map((hub) => Stream.map(Stream.fromPubSub(hub), seenBy(viewer)))
         )
+      ),
+    listening: (clientGroupId, viewer) =>
+      Effect.map(Ref.get(listeners), (all) =>
+        Arr.some(viewersOf(all, clientGroupId), (listener) => sameViewer(listener, viewer))
       ),
     subscribed: (clientGroupId) =>
       Effect.map(Ref.get(listeners), (all) => HashMap.has(all, clientGroupId)),

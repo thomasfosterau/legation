@@ -130,7 +130,10 @@ const admit = (
     seenAt: now,
   });
   const known = HashMap.get(instance.peers, request.peer);
-  if (Option.exists(known, (entry) => entry.clock >= request.clock)) {
+  // A peer belongs to the group that set it; the other members know its id but cannot move it.
+  if (
+    Option.exists(known, (entry) => entry.clock >= request.clock || entry.clientGroupId !== group)
+  ) {
     return { instance: { peers: instance.peers, members }, changed: Option.none(), admitted: true };
   }
   const { peer, clock } = request;

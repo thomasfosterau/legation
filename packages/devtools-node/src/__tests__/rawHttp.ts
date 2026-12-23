@@ -128,3 +128,13 @@ export const upgradeStatusFrom = (server: string, path: string, origin: string) 
     request.on("error", (error) => resume(Effect.die(error)));
     request.end();
   });
+
+/** The status of `GET <server>/` sent with the given `Host`, which `fetch` would not let through. */
+export const homeStatus = (server: string, host: string): Effect.Effect<number | undefined> =>
+  Effect.callback((resume) => {
+    const request = Http.get(`${server}/`, { headers: { host } }, (response) => {
+      response.resume();
+      resume(Effect.succeed(response.statusCode));
+    });
+    request.on("error", (cause) => resume(Effect.die(cause)));
+  });

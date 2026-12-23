@@ -20,8 +20,10 @@
 import * as ActivityLog from "./ActivityLog.js";
 import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
+import * as Cache from "effect/Cache";
 import * as Order from "effect/Order";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
@@ -37,6 +39,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Digest from "effect/crypto/Digest";
 import {
   Backend,
   type ChangeHint,
@@ -98,7 +101,7 @@ import * as PokeHub from "./PokeHub.js";
 import type * as Presence from "./Presence.js";
 import * as PresenceHub from "./internal/PresenceHub.js";
 import * as UnknownMutator from "./UnknownMutator.js";
-import { type HandleOptions, ServerHandler } from "./Transport.js";
+import { type HandleOptions, type PokeOptions, ServerHandler } from "./Transport.js";
 import type { Subset } from "./Subset.js";
 import * as Subsets from "./Subset.js";
 
@@ -603,6 +606,9 @@ const DEFAULT_GROUP_IDLE_TTL = Duration.minutes(15);
 /** The default {@link StreamPatchesOptions.maxOps}. */
 const DEFAULT_STREAMED_MAX_OPS = 1000;
 
+/** How many identities' keys a server remembers. */
+const VIEWER_CACHE_CAPACITY = 1000;
+
 /**
  * How many cookies a client group may hold unconfirmed: a streamed patch
  * mints one the client may or may not have applied, and they are dropped
@@ -628,13 +634,21 @@ interface PullSession {
    * that changes no row and none of these sends nothing.
    */
   readonly sent: string;
+  /** The key of the identity the pull resolved to: the only listener its streamed patches reach. */
+  readonly viewer: PokeHub.Viewer;
+}
+
+/** A pull's answer, and the key of the identity it was answered for (while streaming is on). */
+interface ServedPull {
+  readonly response: PullResponse;
+  readonly viewer: PokeHub.Viewer;
 }
 
 /** A pull response's non-row content, as one comparable key. */
 const sentOf = (response: PullResponse): string =>
   Hash.canonicalJson([response.lastMutationIds, response.rejected ?? [], response.totals ?? []]);
 
-/** Separator between a cookie's fleet namespace and its monotonic body. */
+/** Separator between a cookie's fleet namespace and its random body. */
 const COOKIE_NAMESPACE_SEP = "::";
 
 /** The fleet namespace a cookie was minted under (`""` for a bare cookie). */
@@ -887,6 +901,22 @@ export const makeWithIntrospectionWith: (
       ),
     }).pipe(Effect.mapError(refused("Unauthorized")));
 
+  // The key of a request's identity, which a streamed patch and its listener must
+  // share. A digest, so a carrier can keep it without keeping the identity; cached,
+  // since every pull and poke stream asks for its own.
+  const digest = Context.get(yield* Layer.build(Digest.layerWebCrypto), Digest.Digest);
+  const viewers = yield* Cache.make({
+    capacity: VIEWER_CACHE_CAPACITY,
+    lookup: (identity: string) =>
+      digest.digestHex(Digest.sha256, new TextEncoder().encode(identity)),
+  });
+  const viewerOf = (context: SyncContext): Effect.Effect<PokeHub.Viewer> =>
+    Option.isNone(streamedMaxOps)
+      ? Effect.succeedNone
+      : Effect.asSome(Cache.get(viewers, Hash.canonicalJson(context.identity ?? null)));
+  // Every server without a resolver, and every signed-out reader, asks for this one.
+  yield* viewerOf({ clientGroupId: ClientGroupId.make("anonymous") });
+
   // Shared anonymous pulls (ADR-0032): which collections may share, and the
   // conversations.
   const anonymousIdentity = options?.shared?.anonymousIdentity;
@@ -1082,13 +1112,10 @@ export const makeWithIntrospectionWith: (
   // When each group last pulled, for idle eviction.
   const lastPulled = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
 
-  // Monotonic cookie minting, scoped to this handler instead of a module
-  // global. The Clock makes the timestamp injectable (TestClock in tests).
-  const cookieCounter = yield* Ref.make(0);
-  const freshCookie = Effect.fnUntraced(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    const seq = yield* Ref.updateAndGet(cookieCounter, (n) => n + 1);
-    const body = `cvr-${now}-${seq}`;
+  // A cookie names what its holder has read, so it is random: no other client
+  // can guess one and learn the row ids in its CVR.
+  const freshCookie = Effect.sync(() => {
+    const body = `cvr-${crypto.randomUUID()}`;
     // Tag the cookie with the fleet namespace so a later namespace bump makes
     // every pre-bump cookie unknown → a reset patch on its next pull.
     return cookieNamespace === "" ? body : `${cookieNamespace}${COOKIE_NAMESPACE_SEP}${body}`;
@@ -1254,12 +1281,24 @@ export const makeWithIntrospectionWith: (
   // the row versions the client holds, whatever scope they were evaluated
   // under, so the diff against it deletes every row the new scope no longer
   // admits and puts only the rows it newly admits (ADR-0015, decision 4).
+  // A cookie minted for another client group is unknown too, as is one whose CVR
+  // names no group (stored before CVRs did, when cookies could be guessed).
   const resolvePrevious = (
+    clientGroupId: ClientGroupId,
     cookie: Option.Option<string>
   ): Effect.Effect<Option.Option<Cvr.Cvr>, StoreError> => {
     if (Option.isNone(cookie)) return Effect.succeedNone;
     if (cookieNamespaceOf(cookie.value) !== cookieNamespace) return Effect.succeedNone;
-    return cvrStore.get(cookie.value).pipe(Effect.map(Option.fromUndefinedOr));
+    return cvrStore
+      .get(cookie.value)
+      .pipe(
+        Effect.map((stored) =>
+          Option.filter(
+            Option.fromUndefinedOr(stored),
+            (cvr) => cvr.clientGroupId === clientGroupId
+          )
+        )
+      );
   };
 
   // How many passes a pull makes over its view before it stops retrying a
@@ -1299,7 +1338,7 @@ export const makeWithIntrospectionWith: (
     const log = backend.changeLog;
     const position =
       log === undefined ? Option.none<string>() : Option.some(yield* log.position(context));
-    const previous = yield* resolvePrevious(cookie);
+    const previous = yield* resolvePrevious(context.clientGroupId, cookie);
     const reused = yield* reusableAnswers(backend, context, authorized, previous);
     const {
       view: next,
@@ -1387,9 +1426,8 @@ export const makeWithIntrospectionWith: (
     handleOptions?: HandleOptions
   ): Effect.Effect<PullResponse, SyncRejectedError | VersionNotSupportedError> =>
     servePull(request, false, handleOptions).pipe(
-      Effect.tap((response) =>
-        recordSession(request, Option.fromUndefinedOr(handleOptions), response)
-      ),
+      Effect.tap((served) => recordSession(request, Option.fromUndefinedOr(handleOptions), served)),
+      Effect.map((served) => served.response),
       Effect.tap(() => evictIdle()),
       Effect.tapError(failedWith(request.clientGroupId, "pull")),
       asServer(Option.none()),
@@ -1403,7 +1441,7 @@ export const makeWithIntrospectionWith: (
     request: PullRequest,
     streamed: boolean,
     handleOptions?: HandleOptions
-  ): Effect.Effect<PullResponse, SyncRejectedError | VersionNotSupportedError> =>
+  ): Effect.Effect<ServedPull, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
       Effect.andThen(
         Effect.gen(function* () {
@@ -1481,7 +1519,7 @@ export const makeWithIntrospectionWith: (
           if (Option.isSome(kept)) {
             cookie = kept.value;
           } else {
-            const minted = yield* freshCookie();
+            const minted = yield* freshCookie;
             cookie = epoch === "" ? minted : `${minted}${COOKIE_EPOCH_SEP}${epoch}`;
             // The new CVR names the cookie this pull diffed against, so the next pull
             // can drop that one's own predecessor: each lineage keeps its two newest
@@ -1489,6 +1527,7 @@ export const makeWithIntrospectionWith: (
             const presented = Option.isSome(previous) ? checked.cookie : undefined;
             yield* cvrStore.set(cookie, {
               rows: next.rows,
+              clientGroupId: request.clientGroupId,
               ...Defined.fields({ previous: presented }),
               // The answers ride only with a position, which is what makes them reusable.
               ...Defined.fields({
@@ -1532,7 +1571,10 @@ export const makeWithIntrospectionWith: (
               rejected: Arr.isReadonlyArrayNonEmpty(rejected) ? rejected : undefined,
             }),
           };
-          return placed === undefined ? response : { ...response, totals: placed };
+          return {
+            response: placed === undefined ? response : { ...response, totals: placed },
+            viewer: yield* viewerOf(context),
+          };
         }).pipe(Effect.scoped, Effect.mapError(asRejection))
       )
     );
@@ -1565,7 +1607,7 @@ export const makeWithIntrospectionWith: (
   const recordSession = (
     request: PullRequest,
     handleOptions: Option.Option<HandleOptions>,
-    response: PullResponse
+    { response, viewer }: ServedPull
   ): Effect.Effect<void> =>
     Option.isNone(streamedMaxOps)
       ? Effect.void
@@ -1591,13 +1633,18 @@ export const makeWithIntrospectionWith: (
               }
             ),
             sent: sentOf(response),
+            viewer,
           };
           return [unheld, HashMap.set(all, request.clientGroupId, session)] as const;
         }).pipe(Effect.flatMap(removeCvrs));
 
-  const pokeStreamed = (clientGroupId: ClientGroupId, streamed: StreamedPatch) =>
+  const pokeStreamed = (
+    clientGroupId: ClientGroupId,
+    streamed: StreamedPatch,
+    viewer: PokeHub.Viewer
+  ) =>
     pokeHub
-      .publish(clientGroupId, { reason: undefined, streamed })
+      .publish(clientGroupId, { reason: undefined, streamed }, viewer)
       .pipe(
         Effect.andThen(Metric.update(Telemetry.pokesTotal, 1)),
         Effect.andThen(Metric.update(Telemetry.streamedPatchesTotal, 1)),
@@ -1635,17 +1682,20 @@ export const makeWithIntrospectionWith: (
     );
 
   // One streamed pull for a group, or a contentless poke when there is nothing
-  // to stream from (no session, nobody listening, too many unconfirmed cookies),
-  // the pull fails, its patch is over `maxOps`, or a client pull overtook it.
+  // to stream from (no session, nobody listening as the identity that pulled, too
+  // many unconfirmed cookies), the pull fails, its patch is over `maxOps`, or a
+  // client pull overtook it.
   const streamOnce = (clientGroupId: ClientGroupId, maxOps: number): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const listening = yield* pokeHub.subscribed(clientGroupId);
       const found = Option.filter(
         HashMap.get(yield* Ref.get(sessions), clientGroupId),
-        (session) => listening && session.held.length < MAX_HELD_COOKIES
+        (session) => session.held.length < MAX_HELD_COOKIES
       );
       if (Option.isNone(found)) return yield* poke(clientGroupId);
       const session = found.value;
+      if (!(yield* pokeHub.listening(clientGroupId, session.viewer))) {
+        return yield* poke(clientGroupId);
+      }
       const baseCookie = session.cookie;
       const outcome = yield* Effect.result(
         servePull(
@@ -1661,7 +1711,9 @@ export const makeWithIntrospectionWith: (
         );
         return yield* poke(clientGroupId);
       }
-      const response = outcome.success;
+      // The identity this pull resolved to, not the session's: the stored
+      // credentials may have been revoked since.
+      const { response, viewer } = outcome.success;
       // A kept cookie with nothing new beside it: the client would apply nothing.
       if (response.cookie === baseCookie && sentOf(response) === session.sent) {
         return yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
@@ -1674,7 +1726,7 @@ export const makeWithIntrospectionWith: (
         if (response.cookie !== baseCookie) yield* removeCvrs([response.cookie]);
         return yield* poke(clientGroupId);
       }
-      return yield* pokeStreamed(clientGroupId, { baseCookie, response });
+      return yield* pokeStreamed(clientGroupId, { baseCookie, response }, viewer);
     }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("SyncServer: a streamed pull died; poking instead", cause).pipe(
@@ -1914,13 +1966,42 @@ export const makeWithIntrospectionWith: (
       )
   );
 
+  // Who a request is, for its poke stream: a streamed patch is one identity's
+  // rows, so the stream resolves an identity as a pull does (ADR-0035 amendment).
+  // Off, no poke carries data and no resolver runs. A failing resolver leaves the
+  // listener unknown: it still gets contentless pokes.
+  const pokeViewer = (
+    clientGroupId: ClientGroupId,
+    handleOptions?: HandleOptions
+  ): Effect.Effect<PokeHub.Viewer> =>
+    Option.isNone(streamedMaxOps)
+      ? Effect.succeedNone
+      : contextFor(clientGroupId, handleOptions).pipe(
+          Effect.flatMap(viewerOf),
+          Effect.catchCause((cause) =>
+            Effect.as(
+              Effect.logWarning("SyncServer: a poke stream's identity did not resolve", cause),
+              Option.none()
+            )
+          )
+        );
+  const pokes = (clientGroupId: ClientGroupId, pokeOptions?: PokeOptions) =>
+    pokeOptions?.viewer === undefined
+      ? Stream.unwrap(
+          Effect.map(pokeViewer(clientGroupId, pokeOptions), (viewer) =>
+            pokeHub.subscribe(clientGroupId, viewer)
+          )
+        )
+      : pokeHub.subscribe(clientGroupId, pokeOptions.viewer);
+
   const handler = ServerHandler.of({
     handlePush,
     handlePull,
     handleRead,
     handleSharedPull,
     ...presence,
-    pokes: (clientGroupId) => pokeHub.subscribe(clientGroupId),
+    pokes,
+    pokeViewer,
   });
 
   const introspection: ServerIntrospection = {

@@ -162,8 +162,23 @@ export interface ServerHandler {
   ) => Effect.Effect<PresenceResponse, CallError>;
   /** Presence frames addressed to one client group; absent with {@link ServerHandler.handlePresence}. */
   readonly presenceFrames?: (clientGroupId: ClientGroupId) => Stream.Stream<PresenceFrame>;
-  /** Pokes addressed to one client group. */
-  readonly pokes: (clientGroupId: ClientGroupId) => Stream.Stream<Poke>;
+  /**
+   * Pokes addressed to one client group. A poke carries a streamed patch only for a listener that
+   * resolves to the identity the patch was pulled for, so a carrier passes the credentials of the
+   * request that opened the stream (or the {@link PokeOptions.viewer} they resolved to); any other
+   * listener gets the poke without its patch, and pulls.
+   */
+  readonly pokes: (clientGroupId: ClientGroupId, options?: PokeOptions) => Stream.Stream<Poke>;
+  /**
+   * The key of the identity `options`' credentials resolve to, for a carrier that outlives the
+   * request that opened its poke stream (a hibernating socket) to keep instead of the credentials,
+   * and pass to {@link ServerHandler.pokes} later. `None` when they resolve to no identity it can
+   * stream to, or the server streams no patches. Absent on a handler that streams none.
+   */
+  readonly pokeViewer?: (
+    clientGroupId: ClientGroupId,
+    options?: HandleOptions
+  ) => Effect.Effect<Option.Option<string>>;
 }
 
 /**
@@ -180,13 +195,19 @@ export interface HandleOptions {
   readonly credentials?: Option.Option<RequestCredentials>;
 }
 
+/** What a carrier hands {@link ServerHandler.pokes}: who is listening. */
+export interface PokeOptions extends HandleOptions {
+  /** A key {@link ServerHandler.pokeViewer} gave, used instead of resolving `credentials`. */
+  readonly viewer?: Option.Option<string>;
+}
+
 /** Options for {@link makeInMemory}. */
 export interface InMemoryOptions {
   /**
    * The credentials each call presents to the handler, for a same-process
    * carrier acting for a real request (an SSR render under the browser's
    * session). Either fixed when the transport is built, or an effect evaluated
-   * on every push, pull and read, for a client whose session changes (a cookie
+   * on every push, pull and read and when its pokes are subscribed, for a client whose session changes (a cookie
    * jar a sign-in or sign-out writes). Absent or `None` means none
    * (`Authorization.noCredentials`).
    */
@@ -273,7 +294,9 @@ export const makeInMemory: (
           ? undefined
           : presenceFrames(clientGroupId),
     }),
-    pokes: handler.pokes(clientGroupId),
+    pokes: Stream.unwrap(
+      Effect.map(credentials, (current) => handler.pokes(clientGroupId, { credentials: current }))
+    ),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status),
     setStatus: (next) => SubscriptionRef.set(status, next),

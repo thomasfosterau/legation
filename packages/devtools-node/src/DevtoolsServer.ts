@@ -275,8 +275,15 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
   const home = HttpRouter.add(
     "GET",
     "/",
-    Effect.map(sessions.list, (list) =>
-      HttpServerResponse.text(
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      // A page whose own domain resolves to loopback (DNS rebinding) sends no `Origin`
+      // here, but its `Host` is that domain.
+      if (!isLoopbackOrigin(`http://${request.headers["host"] ?? "localhost"}`)) {
+        return HttpServerResponse.empty({ status: 403 });
+      }
+      const list = yield* sessions.list;
+      return HttpServerResponse.text(
         [
           "Legation devtools server.",
           "MCP (Streamable HTTP): /mcp",
@@ -291,8 +298,8 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
           })}`,
           "",
         ].join("\n")
-      )
-    )
+      );
+    })
   );
 
   return { sessions, backend, routes: Layer.mergeAll(log, control, home, mcp) };

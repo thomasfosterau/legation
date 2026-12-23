@@ -228,6 +228,9 @@ describe("FilterPolicy: authorize", () => {
       const error = yield* denied(products({ where: Predicate.eq("rating", 5) }));
       expect(error.collection).toBe("products");
       expect(error.message).toMatch(/Collection "products": field "rating" is not filterable/);
+      // A name every object inherits is not a declared field either.
+      const inherited = yield* denied(products({ where: Predicate.eq("constructor", 5) }));
+      expect(inherited.message).toMatch(/field "constructor" is not filterable/);
     })
   );
 

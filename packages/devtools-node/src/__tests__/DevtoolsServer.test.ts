@@ -267,6 +267,14 @@ describe("DevtoolsServer", () => {
       expect(DevtoolsServer.isLoopbackOrigin("not a url")).toBe(false);
     }).pipe(Effect.scoped)
   );
+
+  it.live("tells its sessions to no page whose name resolves to loopback", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer();
+      expect(yield* RawHttp.homeStatus(server, "rebound.example:4400")).toBe(403);
+      expect(yield* RawHttp.homeStatus(server, "localhost:4400")).toBe(200);
+    }).pipe(Effect.scoped)
+  );
 });
 
 describe("Agent.registerWebMcp", () => {

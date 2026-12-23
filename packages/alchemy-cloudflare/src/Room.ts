@@ -100,6 +100,8 @@ import {
   pongFrame,
   routeOf,
   routes,
+  viewerOfTags,
+  viewerTag,
 } from "./RoomProtocol.js";
 
 /** What the room's per-instance phase runs with: the object's state and runtime context. */
@@ -342,6 +344,27 @@ const bestEffort = <A>(what: string, call: Effect.Effect<A>, fallback: A): Effec
 const groupOfSocket = (state: Workers.DurableObjectState["Service"], socket: Workers.WebSocket) =>
   Effect.map(state.getTags(socket.ws), groupOfTags);
 
+/** A client group's pokes as one viewer may see them, which one forwarder carries. */
+interface Feed {
+  readonly clientGroupId: Protocol.ClientGroupId;
+  readonly viewer: Option.Option<string>;
+}
+
+const feedKey = ({ clientGroupId, viewer }: Feed): string =>
+  `${Option.getOrElse(viewer, () => "")}:${clientGroupId}`;
+
+/** The feed a socket is served, from its hibernation tags; none when it names no client group. */
+const feedOfSocket = (
+  state: Workers.DurableObjectState["Service"],
+  socket: Workers.WebSocket
+): Effect.Effect<Option.Option<Feed>, never, RuntimeContext> =>
+  Effect.map(state.getTags(socket.ws), (tags) =>
+    Option.map(groupOfTags(tags), (clientGroupId) => ({
+      clientGroupId,
+      viewer: viewerOfTags(tags),
+    }))
+  );
+
 /**
  * The room's Durable Object implementation, for `LegationRoom.make(...)`. Init
  * resolves the object's state, its own namespace (to poke sibling rooms) and
@@ -525,55 +548,61 @@ export const make = <R>(
               )
             );
 
-            // A forwarder per client group with a socket: it carries the sync
-            // server's pokes for the group, streamed patches included, to every
-            // socket tagged with it, and ends once none is left. Forwarders live
-            // in memory only: after an eviction, the next delivery starts them
-            // again from the sockets' tags.
-            const forwarders = yield* Ref.make(
-              HashMap.empty<Protocol.ClientGroupId, Fiber.Fiber<void>>()
-            );
-            const forward = (clientGroupId: Protocol.ClientGroupId, tag: string) =>
-              Stream.runForEach(handler.pokes(clientGroupId), (poke) =>
-                Effect.flatMap(state.getWebSockets(tag), (sockets) => {
-                  const frame = encodePokeFrame(pokeFrameOf(poke));
-                  return Effect.forEach(sockets, (socket) => sendFrame(socket, frame), {
-                    concurrency: "unbounded",
-                    discard: true,
-                  });
-                })
+            // A forwarder per client group and viewer with a socket: it carries the
+            // sync server's pokes for the group, with the patches streamed for that
+            // viewer, to every socket tagged with both, and ends once none is left.
+            // Forwarders live in memory only: after an eviction, the next delivery
+            // starts them again from the sockets' tags.
+            const forwarders = yield* Ref.make(HashMap.empty<string, Fiber.Fiber<void>>());
+            const socketsOf = (feed: Feed, tag: string) =>
+              Effect.flatMap(state.getWebSockets(tag), (sockets) =>
+                Effect.filter(sockets, (socket) =>
+                  Effect.map(
+                    feedOfSocket(state, socket),
+                    Option.exists((other) => feedKey(other) === feedKey(feed))
+                  )
+                )
+              );
+            const forward = (feed: Feed, tag: string) =>
+              Stream.runForEach(
+                handler.pokes(feed.clientGroupId, { viewer: feed.viewer }),
+                (poke) =>
+                  Effect.flatMap(socketsOf(feed, tag), (sockets) => {
+                    const frame = encodePokeFrame(pokeFrameOf(poke));
+                    return Effect.forEach(sockets, (socket) => sendFrame(socket, frame), {
+                      concurrency: "unbounded",
+                      discard: true,
+                    });
+                  })
               ).pipe(
                 Effect.provideService(RuntimeContext, runtime),
-                Effect.ensuring(Ref.update(forwarders, HashMap.remove(clientGroupId)))
+                Effect.ensuring(Ref.update(forwarders, HashMap.remove(feedKey(feed))))
               );
-            const ensureForwarder = (clientGroupId: Protocol.ClientGroupId) =>
-              Option.match(groupTag(clientGroupId), {
+            const ensureForwarder = (feed: Feed) =>
+              Option.match(groupTag(feed.clientGroupId), {
                 onNone: () => Effect.void,
                 onSome: (tag) =>
                   Effect.gen(function* () {
-                    if (HashMap.has(yield* Ref.get(forwarders), clientGroupId)) return;
+                    if (HashMap.has(yield* Ref.get(forwarders), feedKey(feed))) return;
                     // Started at once, so the group is listening before this returns.
-                    const fiber = yield* forward(clientGroupId, tag).pipe(
+                    const fiber = yield* forward(feed, tag).pipe(
                       Effect.forkIn(instanceScope, { startImmediately: true })
                     );
-                    yield* Ref.update(forwarders, HashMap.set(clientGroupId, fiber));
+                    yield* Ref.update(forwarders, HashMap.set(feedKey(feed), fiber));
                   }),
               });
-            /** Stop a group's forwarder once `closing` was its last socket. */
-            const releaseForwarder = (
-              clientGroupId: Protocol.ClientGroupId,
-              closing: Workers.WebSocket
-            ) =>
-              Option.match(groupTag(clientGroupId), {
+            /** Stop a feed's forwarder once `closing` was its last socket. */
+            const releaseForwarder = (feed: Feed, closing: Workers.WebSocket) =>
+              Option.match(groupTag(feed.clientGroupId), {
                 onNone: () => Effect.void,
                 onSome: (tag) =>
                   Effect.gen(function* () {
-                    const open = (yield* state.getWebSockets(tag)).filter(
+                    const open = (yield* socketsOf(feed, tag)).filter(
                       (socket) => socket.ws !== closing.ws
                     );
                     if (Arr.isReadonlyArrayNonEmpty(open)) return;
-                    const running = HashMap.get(yield* Ref.get(forwarders), clientGroupId);
-                    yield* Ref.update(forwarders, HashMap.remove(clientGroupId));
+                    const running = HashMap.get(yield* Ref.get(forwarders), feedKey(feed));
+                    yield* Ref.update(forwarders, HashMap.remove(feedKey(feed)));
                     if (Option.isSome(running)) yield* Fiber.interrupt(running.value);
                   }),
               });
@@ -595,11 +624,14 @@ export const make = <R>(
                   sockets,
                   (socket) =>
                     Effect.gen(function* () {
-                      const group = yield* groupOfSocket(state, socket);
-                      if (Option.isSome(group)) {
-                        const forwarded = HashMap.has(yield* Ref.get(forwarders), group.value);
-                        yield* ensureForwarder(group.value);
-                        if (forwarded && HashSet.has(known, group.value)) return;
+                      const feed = yield* feedOfSocket(state, socket);
+                      if (Option.isSome(feed)) {
+                        const forwarded = HashMap.has(
+                          yield* Ref.get(forwarders),
+                          feedKey(feed.value)
+                        );
+                        yield* ensureForwarder(feed.value);
+                        if (forwarded && HashSet.has(known, feed.value.clientGroupId)) return;
                       }
                       yield* sendFrame(socket, contentlessFrame);
                     }),
@@ -621,23 +653,31 @@ export const make = <R>(
                 };
                 if (route === routes.socket) {
                   // The poke channel: accept under the hibernation API, tagged
-                  // with the client group it serves, if it names one, and hold
-                  // no per-socket state, so eviction costs nothing.
+                  // with the client group it serves, if it names one, and who opened
+                  // it, and hold no per-socket state, so eviction costs nothing.
                   const group = Option.flatMap(
                     Option.fromNullishOr(
                       new URL(request.url, "https://room").searchParams.get(clientGroupParam)
                     ),
                     (id) => Option.map(groupTag(id), (tag) => ({ id, tag }))
                   );
-                  const [response] = yield* Workers.upgrade(
-                    Option.match(group, {
-                      onNone: () => ({}),
-                      onSome: ({ tag }) => ({ tags: [tag] }),
+                  const feed = yield* Effect.transposeOption(
+                    Option.map(group, ({ id, tag }) => {
+                      const clientGroupId = Protocol.ClientGroupId.make(id);
+                      const resolved =
+                        handler.pokeViewer?.(clientGroupId, presented) ?? Effect.succeedNone;
+                      return Effect.map(resolved, (viewer) => ({ tag, clientGroupId, viewer }));
                     })
                   );
-                  if (Option.isSome(group)) {
-                    yield* ensureForwarder(Protocol.ClientGroupId.make(group.value.id));
-                  }
+                  const [response] = yield* Workers.upgrade(
+                    Option.match(feed, {
+                      onNone: () => ({}),
+                      onSome: ({ tag, viewer }) => ({
+                        tags: [tag, ...Arr.fromOption(Option.map(viewer, viewerTag))],
+                      }),
+                    })
+                  );
+                  if (Option.isSome(feed)) yield* ensureForwarder(feed.value);
                   yield* armAlarm;
                   return response;
                 }
@@ -700,11 +740,11 @@ export const make = <R>(
               webSocketClose: (socket, code, reason) =>
                 reciprocateClose(socket, code, reason).pipe(
                   Effect.andThen(
-                    groupOfSocket(state, socket).pipe(
+                    feedOfSocket(state, socket).pipe(
                       Effect.flatMap(
                         Option.match({
                           onNone: () => Effect.void,
-                          onSome: (group) => releaseForwarder(group, socket),
+                          onSome: (feed) => releaseForwarder(feed, socket),
                         })
                       ),
                       Effect.provideService(RuntimeContext, runtime)
