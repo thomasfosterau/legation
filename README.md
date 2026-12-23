@@ -8,10 +8,10 @@ A modular sync engine built on [Effect](https://effect.website): named mutations
 ## Install
 
 ```sh
-pnpm add @thomasfosterau/legation effect
+pnpm add @thomasfosterau/legation @thomasfosterau/effect-ext effect
 ```
 
-Add the adapter packages your runtime needs; each package README lists its peers. `effect` is a peer: install one copy.
+Add the adapter packages your runtime needs; each package README lists its peers. `effect` and `@thomasfosterau/effect-ext` are peers: install one copy of each.
 
 ## Usage
 
@@ -34,7 +34,6 @@ A complete in-process example (server, client and loopback transport) is in [doc
 | [`@thomasfosterau/legation-alchemy-cloudflare`](packages/alchemy-cloudflare) | Cloudflare deployment on Alchemy: Durable Object rooms, fan-out, D1                                                                                             |
 | [`@thomasfosterau/legation-auth`](packages/auth) (unpublished)               | effect-auth identities and read scopes for the sync tier                                                                                                        |
 | [`@thomasfosterau/legation-domain`](packages/domain) (unpublished)           | effect-domain types, reads and commands as collections, subsets and mutations                                                                                   |
-| [`@thomasfosterau/legation-query`](packages/query) (unpublished)             | effect-ext's LINQ-style `Query` as synced reads, and its differential `Dataflow` over live ones                                                                 |
 | [`@thomasfosterau/legation-svelte`](packages/svelte)                         | Svelte 5 hooks and the SvelteKit surface (`./kit`)                                                                                                              |
 | [`@thomasfosterau/legation-devtools`](packages/devtools)                     | Headless devtools core and an Effect UI overlay                                                                                                                 |
 | [`@thomasfosterau/legation-devtools-node`](packages/devtools-node)           | The devtools MCP server for coding agents, and its Vite plugin                                                                                                  |

@@ -175,7 +175,7 @@ export interface RowsOptions<A> {
  *
  * @example
  * ```ts
- * import { Live } from "@thomasfosterau/legation-query";
+ * import { Live } from "@thomasfosterau/legation";
  * import * as Dataflow from "@thomasfosterau/effect-ext/Dataflow";
  * import { pipe } from "effect/Function";
  * import * as Stream from "effect/Stream";

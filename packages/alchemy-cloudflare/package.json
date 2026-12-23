@@ -108,6 +108,7 @@
   },
   "peerDependencies": {
     "@alchemy.run/cloudflare": "catalog:alchemy-peers",
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "alchemy": "catalog:alchemy-peers",
     "effect": "catalog:alchemy-peers"
   }

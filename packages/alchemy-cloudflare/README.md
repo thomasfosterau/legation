@@ -79,7 +79,7 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
 ## Install
 
 ```sh
-npm install @thomasfosterau/legation-alchemy-cloudflare @thomasfosterau/legation effect \
+npm install @thomasfosterau/legation-alchemy-cloudflare @thomasfosterau/legation @thomasfosterau/effect-ext effect \
   alchemy@2.0.0-beta.87 @alchemy.run/cloudflare@2.0.0-beta.87
 npm install --save-dev @cloudflare/workers-types
 ```

@@ -9,8 +9,8 @@
  *
  * - `Query` is two-valued (an absent or `None` field matches no comparison,
  *   and `Not` is plain negation) where `Predicate` is three-valued, so each
- *   atom under a `Not` is guarded by `IS NOT NULL` (`Filter` in
- *   legation-query) and the translated predicate admits exactly the rows
+ *   atom under a `Not` is guarded by `IS NOT NULL` (`QueryFilter`
+ *   in the core) and the translated predicate admits exactly the rows
  *   `Read.evaluate` admits.
  * - `Exists` over a to-one relationship or its inverse becomes a correlated
  *   `Predicate.exists` between the two types' collections.
@@ -32,10 +32,9 @@ import * as P from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Predicate, Query } from "@thomasfosterau/legation";
-import type { Subset } from "@thomasfosterau/legation/internal";
+import { QueryFilter as Filter, type Subset } from "@thomasfosterau/legation/internal";
 import type { Read, Type } from "@thomasfosterau/effect-domain";
 import type * as DomainQuery from "@thomasfosterau/effect-ext/Query";
-import { Filter } from "@thomasfosterau/legation-query";
 import type { Collections } from "./Collections.js";
 import * as JsonCodec from "./internal/JsonCodec.js";
 

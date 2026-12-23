@@ -12,7 +12,7 @@ Read [README.md](README.md) and [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) fir
 
 ## Pitfalls
 
-- **Package boundaries are by dependency.** Code that needs only `effect` goes in `packages/effect`, which imports no runtime (`node:*`, DOM) so it runs everywhere; anything needing another library or a framework is its own package. `.fallowrc.json` enforces the graph.
+- **Package boundaries are by dependency.** Code that needs only `effect` (and effect-ext's `Query` and `Dataflow`, ADR-0044) goes in `packages/effect`, which imports no runtime (`node:*`, DOM) so it runs everywhere; anything needing another library or a framework is its own package. `.fallowrc.json` enforces the graph.
 - **`.` vs `./internal`.** Engine seams (`ClientEngine`, `Subset`, `SyncServer`, `Cvr`, …) are not on the root entry, so docs and examples must import them from `@thomasfosterau/legation/internal`.
 - **`effect` is a peer, never a dependency**: two copies break `Context` identity. Never edit a version in a `package.json`.
 - **`dist/` is the product**: the example apps and the browser test consume it, while tests and `vp run check` resolve the packages to `src/`.

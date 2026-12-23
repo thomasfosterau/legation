@@ -3,8 +3,8 @@
  *
  * The engine's tag dispatches that stay `switch` statements because a `Match`
  * measured slower where they run. Each runs per row, or per emission and
- * group, on a hot path. This module is private: `Aggregate`, `Incremental`
- * and `Predicate` call into it, and its functions keep their public names
+ * group, on a hot path. This module is private: `Aggregate` and
+ * `Predicate` call into it, and its functions keep their public names
  * there. `effect/prefer-match-over-switch` and `effect/avoid-direct-tag-checks` are off for this module alone, in
  * the root `vite.config.ts`, which records the measurements. Re-measured on
  * Effect 4.1.4 against matchers built once at module scope (Node, 100k rows):
@@ -15,9 +15,7 @@
 import * as Arr from "effect/Array";
 import { absurd } from "effect/Function";
 import type { Aggregate, AggregateValue } from "../Aggregate.js";
-import type { Delta, Row } from "../Incremental.js";
 import type { Comparison } from "../Predicate.js";
-import type { RowChange } from "../RowChange.js";
 
 // ─── Aggregate ───────────────────────────────────────────────────────────────
 
@@ -139,41 +137,6 @@ export const removeNumber = (
       return;
     }
   }
-};
-
-// ─── Incremental ─────────────────────────────────────────────────────────────
-
-/** `Incremental.deltaFromChanges`: per row change, on every batch. */
-export const deltaFromChanges = <A>(
-  known: Map<string, Row<A>>,
-  batch: ReadonlyArray<RowChange<Row<A>>>
-): Delta<A> => {
-  const added: Array<Row<A>> = [];
-  const removed: Array<Row<A>> = [];
-  for (const change of batch) {
-    switch (change._tag) {
-      case "reset":
-        for (const row of known.values()) removed.push(row);
-        known.clear();
-        break;
-      case "enter":
-        added.push(change.row);
-        known.set(change.row.id, change.row);
-        break;
-      case "update":
-        removed.push(change.previous);
-        added.push(change.row);
-        known.set(change.row.id, change.row);
-        break;
-      case "exit":
-        removed.push(change.previous);
-        known.delete(change.id);
-        break;
-      case "move":
-        break;
-    }
-  }
-  return { added, removed };
 };
 
 // ─── Predicate ───────────────────────────────────────────────────────────────

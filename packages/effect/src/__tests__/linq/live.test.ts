@@ -17,10 +17,9 @@ import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Client, Mutation, Transport } from "@thomasfosterau/legation";
+import { Client, Live, Mutation, Reads, Transport } from "../../index.js";
 import * as Dataflow from "@thomasfosterau/effect-ext/Dataflow";
 import * as Query from "@thomasfosterau/effect-ext/Query";
-import { Live, Reads } from "@thomasfosterau/legation-query";
 import {
   List,
   listIds,
@@ -76,6 +75,8 @@ const recompute = (tasks: ReadonlyArray<TaskRow>, lists: ReadonlyArray<ListRow>)
   ),
 });
 
+const memberRow = (id: string, listId: string) => ({ id, value: { id, listId } });
+const listRow = (id: string) => ({ id, value: { id } });
 const sameRow = (id: string) => ({ id, value: { name: "same" } });
 
 /** One random edit of the two tables: a task put or removed, or a list renamed or dropped. */
@@ -139,7 +140,7 @@ describe("rows", () => {
           perList: Option.some(expected.perList),
         }))
       );
-    }).pipe(Effect.scoped, Random.withSeed("legation-query live"))
+    }).pipe(Effect.scoped, Random.withSeed("linq live"))
   );
 
   it.effect("waits for every source, then emits even an empty page", () =>
@@ -159,7 +160,48 @@ describe("rows", () => {
       yield* Deferred.succeed(loaded, undefined);
       yield* settle;
       expect(yield* Ref.get(counts)).toEqual(Option.some([]));
-    }).pipe(Effect.scoped, Random.withSeed("legation-query gate"))
+    }).pipe(Effect.scoped, Random.withSeed("linq gate"))
+  );
+
+  it.effect("a left join of join and antijoin moves a row between its two sides", () =>
+    Effect.gen(function* () {
+      const lists = yield* Queue.unbounded<ReadonlyArray<Live.Row<{ readonly id: string }>>>();
+      const seen = yield* latest(
+        Live.rows(
+          {
+            tasks: Stream.make([memberRow("t1", "l1"), memberRow("t2", "l2")]),
+            lists: Stream.fromQueue(lists),
+          },
+          (from) =>
+            Dataflow.concat(
+              pipe(
+                from.tasks,
+                Dataflow.join(
+                  from.lists,
+                  (each) => each.listId,
+                  (each) => each.id
+                ),
+                Dataflow.map(([each, of]) => `${each.id} in ${of.id}`)
+              ),
+              pipe(
+                from.tasks,
+                Dataflow.antijoin(
+                  Dataflow.map(from.lists, (each) => each.id),
+                  (each) => each.listId
+                ),
+                Dataflow.map((each) => `${each.id} alone`)
+              )
+            ),
+          { order: Order.String }
+        )
+      );
+      yield* Queue.offer(lists, [listRow("l1")]);
+      yield* settle;
+      expect(yield* Ref.get(seen)).toEqual(Option.some(["t1 in l1", "t2 alone"]));
+      yield* Queue.offer(lists, [listRow("l2")]);
+      yield* settle;
+      expect(yield* Ref.get(seen)).toEqual(Option.some(["t1 alone", "t2 in l2"]));
+    }).pipe(Effect.scoped)
   );
 
   it.effect("keeps one copy of a record two rows share when one row leaves", () =>

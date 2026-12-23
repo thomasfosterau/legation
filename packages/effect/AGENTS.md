@@ -4,8 +4,8 @@ The engine core. Read the root [AGENTS.md](../../AGENTS.md) first; this file car
 
 ## Boundary
 
-- **Peer: `effect` only.** Nothing here imports a runtime (`node:*`, DOM globals beyond the `WebWorker` lib), a protocol library or a framework (ADR-0006, ADR-0033). Code that needs one goes in its own package; `.fallowrc.json` gives this zone no allowed imports.
-- **Four entries** (ADR-0022, ADR-0033): `src/index.ts` (`.`) is the app surface — `Node`, `Edge`, `Collection`, `Query`, `Mutation`, `Client`, `Server`, `Backend`, `Authorization`, the errors. `src/internal.ts` (`./internal`) is the engine seams for adapter authors — `ClientEngine`, `ClientStore`, `Subset`, `SyncServer`, `Cvr`, `InvalidationBus`, `HintSource`, `Undo`, `Mirror*`, `Transport`, …. `src/sql/index.ts` (`./sql`) is the SQL reference backend — `Sql`, `SqlBackend`, `PgExecutor`, `PollingHintSource`. `src/testing/index.ts` (`./testing`) is the test harnesses (`Simulation`), which the root and `./internal` never import. A new export goes on exactly one of them; moving one between them is a breaking change. Nothing outside `src/sql/` imports `src/sql/`, and the root and `./internal` barrels never re-export it, so an app without a database never loads it.
+- **Peers: `effect` and `@thomasfosterau/effect-ext`** (ADR-0044), the second only for its `Query` and `Dataflow` submodules, never its root. The dev pin is the minor effect-domain 0.1.x depends on; before widening the range, compare the two modules between the versions and run `src/__tests__/linq/` and legation-domain's tests on the new one. Nothing here imports a runtime (`node:*`, DOM globals beyond the `WebWorker` lib), a protocol library or a framework (ADR-0006, ADR-0033). Code that needs one goes in its own package; `.fallowrc.json` gives this zone no allowed imports.
+- **Four entries** (ADR-0022, ADR-0033): `src/index.ts` (`.`) is the app surface — `Node`, `Edge`, `Collection`, `Query`, `Reads`, `Live`, `Mutation`, `Client`, `Server`, `Backend`, `Authorization`, the errors. `src/internal.ts` (`./internal`) is the engine seams for adapter authors — `ClientEngine`, `ClientStore`, `Subset`, `SyncServer`, `Cvr`, `InvalidationBus`, `HintSource`, `Undo`, `Mirror*`, `Transport`, …. `src/sql/index.ts` (`./sql`) is the SQL reference backend — `Sql`, `SqlBackend`, `PgExecutor`, `PollingHintSource`. `src/testing/index.ts` (`./testing`) is the test harnesses (`Simulation`), which the root and `./internal` never import. A new export goes on exactly one of them; moving one between them is a breaking change. Nothing outside `src/sql/` imports `src/sql/`, and the root and `./internal` barrels never re-export it, so an app without a database never loads it.
 - The entries share their modules (`vp pack` emits one module per source module), so a value reached through more than one is the same instance. `src/sql/` imports the rest of the core through `../index.js` and `../internal.js`.
 
 ## Invariants
@@ -14,6 +14,9 @@ The engine core. Read the root [AGENTS.md](../../AGENTS.md) first; this file car
 - **The wire and storage formats are protocol.** `Protocol.ts`, `MirrorProtocol.ts`, the `ClientStore` key layout and journal records are read by other versions of the engine (other tabs, a persisted store); a field rename or shape change needs a migration and a changeset that says so.
 - **`Predicate` here is the filter grammar** (ADR-0028), not `effect/Predicate`; import effect's as `P` where both are needed.
 - **The `BackendContract` suite** (`BackendContract.ts`) is the normative backend behaviour: every `Backend` (memory, SQL, JSON:API) runs it in its tests.
+
+- **A `Query` filter is translated exactly or refused** (`QueryFilter`). It admits the rows effect-ext's `Query.toPredicate` does, or fails with `Untranslatable`. `Query` is two-valued and `Predicate` three-valued (ADR-0028), so an atom that can be unknown gets `field IS NOT NULL` under a `Not` only: elsewhere a plain atom is what indexes, coverage, topics and the server's `filterable` check read. `Query` tells a `null` from a missing key and `Predicate` cannot, so a field that may be either refuses the tests that depend on it.
+- **`Live` never widens what syncs** (ADR-0027 §3). It holds its first batch until every source has emitted, emits that batch even when empty, and compares rows by reference.
 
 ## SQL backend (`./sql`)
 
@@ -26,5 +29,7 @@ The engine core. Read the root [AGENTS.md](../../AGENTS.md) first; this file car
 - `sql-backend-postgres.test.ts` runs the READ COMMITTED overlap test against a real server; it skips locally without `DATABASE_URL` and fails in CI without it.
 
 ## Tests
+
+`src/__tests__/linq/` checks random `Query` filters and synced reads against `Query` itself, and random edits through `Live` against a recompute; its random tests are seeded.
 
 `src/__tests__/*.test.ts` (Vitest project `node`); the SQL backend's suites are `src/__tests__/sql/` (SQLite through `@effect/sql-sqlite-node`, PGlite in the differential suite, PostgreSQL via `DATABASE_URL`). Benchmarks are `*.bench.ts` (`vp run bench`, not a gate). `vp test run packages/effect` needs no build.

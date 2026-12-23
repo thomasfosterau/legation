@@ -11,10 +11,17 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as SchemaAST from "effect/SchemaAST";
-import { FilterPolicy, type Node, Predicate } from "@thomasfosterau/legation";
-import type { Subset } from "@thomasfosterau/legation/internal";
 import * as Query from "@thomasfosterau/effect-ext/Query";
-import * as Filter from "./Filter.js";
+import * as FilterPolicy from "./FilterPolicy.js";
+import type * as Node from "./Node.js";
+import * as Predicate from "./Predicate.js";
+import * as Filter from "./QueryFilter.js";
+import type * as Subset from "./Subset.js";
+
+export {
+  /** A query with no exact predicate; see `readResult` and `subsetResult`. */
+  Untranslatable,
+} from "./QueryFilter.js";
 
 /** The typed filter and sort constructors of `node`'s stored rows: `Query.fields` for a node. */
 export const fields = <N extends Node.AnyNode>(_node: N): Query.Fields<Node.StoredOf<N>> =>
@@ -130,7 +137,7 @@ export interface Translated<Type extends string> {
 
 /**
  * The declarative read that syncs and answers `query` over `node`, or
- * `Filter.Untranslatable`. Its fields must be declared `filterable` or
+ * {@link Untranslatable}. Its fields must be declared `filterable` or
  * `sortable` on the node, as any client read's must. Rows that tie on every
  * sort key come in row id order. An offset is refused: `Client.query` and
  * `Client.observe` answer the window from its first row, so take up to the
@@ -161,13 +168,12 @@ export const readResult = <N extends Node.AnyNode>(
   });
 
 /**
- * {@link readResult}, throwing `Filter.Untranslatable`: for a query written
+ * {@link readResult}, throwing {@link Untranslatable}: for a query written
  * in the app, not one a user composed.
  *
  * @example
  * ```ts
- * import { Node } from "@thomasfosterau/legation";
- * import { Reads } from "@thomasfosterau/legation-query";
+ * import { Node, Reads } from "@thomasfosterau/legation";
  * import * as Query from "@thomasfosterau/effect-ext/Query";
  * import { pipe } from "effect/Function";
  * import * as Schema from "effect/Schema";
@@ -222,7 +228,7 @@ export const subsetResult = <N extends Node.AnyNode>(
     };
   });
 
-/** {@link subsetResult}, throwing `Filter.Untranslatable`. */
+/** {@link subsetResult}, throwing {@link Untranslatable}. */
 export const subset = <N extends Node.AnyNode>(
   nodes: Node.NodeRegistry,
   node: N,

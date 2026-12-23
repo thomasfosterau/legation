@@ -9,7 +9,7 @@ Effect UI's devtools MCP server does for Effect apps.
 ## Install
 
 ```sh
-npm install -D @thomasfosterau/legation-devtools-node @effect/platform-node
+npm install -D @thomasfosterau/legation-devtools-node @thomasfosterau/effect-ext @effect/platform-node
 ```
 
 It peers `effect ^4.2.0` and `@effect/platform-node ^4.2.0`; install one copy of `effect` in your app.

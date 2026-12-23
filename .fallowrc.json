@@ -6,6 +6,8 @@
     "packages/effect/src/Edge.ts",
     "packages/effect/src/Collection.ts",
     "packages/effect/src/Query.ts",
+    "packages/effect/src/Reads.ts",
+    "packages/effect/src/Live.ts",
     "packages/effect/src/Aggregate.ts",
     "packages/effect/src/Mutator.ts",
     "packages/effect/src/Attachment.ts",
@@ -65,10 +67,6 @@
     "packages/domain/src/Collections.ts",
     "packages/domain/src/Commands.ts",
     "packages/domain/src/Reads.ts",
-    "packages/query/src/index.ts",
-    "packages/query/src/Filter.ts",
-    "packages/query/src/Live.ts",
-    "packages/query/src/Reads.ts",
     "packages/devtools/src/index.ts",
     "packages/devtools/src/Sessions.ts",
     "packages/devtools/src/Agent.ts",
@@ -170,10 +168,6 @@
         "patterns": ["packages/jsonapi/**"]
       },
       {
-        "name": "query",
-        "patterns": ["packages/query/**"]
-      },
-      {
         "name": "svelte",
         "patterns": ["packages/svelte/**"]
       }
@@ -205,10 +199,6 @@
       },
       {
         "from": "domain",
-        "allow": ["effect", "query"]
-      },
-      {
-        "from": "query",
         "allow": ["effect"]
       },
       {

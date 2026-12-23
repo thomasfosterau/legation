@@ -53,8 +53,7 @@
     "docgen": "docgen"
   },
   "dependencies": {
-    "@thomasfosterau/legation": "workspace:^",
-    "@thomasfosterau/legation-query": "workspace:^"
+    "@thomasfosterau/legation": "workspace:^"
   },
   "devDependencies": {
     "@effect/docgen": "catalog:",
@@ -67,7 +66,7 @@
   },
   "peerDependencies": {
     "@thomasfosterau/effect-domain": "catalog:domain-peers",
-    "@thomasfosterau/effect-ext": "catalog:domain-peers",
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "effect": "catalog:domain-peers"
   }
 }

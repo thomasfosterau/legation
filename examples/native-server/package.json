@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
+    "@thomasfosterau/effect-ext": "catalog:",
     "@thomasfosterau/legation": "workspace:*",
     "effect": "catalog:"
   },

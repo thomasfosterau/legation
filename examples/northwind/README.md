@@ -23,7 +23,7 @@ app is a SvelteKit **SPA**: `ssr = false` in the root layout and
   read: `allOrders` `include`s `customer`, `employee` and `lines`;
   `allProducts` `include`s `category` and `supplier`; a category's product
   count and a customer's order count *are* the `include`d edge. There is no
-  client-side join layer at all — no `Map` lookups, no `Derive` pipelines, just
+  client-side join layer at all — no `Map` lookups, no `Live` dataflows, just
   `row.related`.
 - **A reactive read.** Expanding an order reads that order's line items — with
   each line's `product` resolved — through a `useQuery` whose thunk closes over

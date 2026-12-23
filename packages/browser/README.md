@@ -9,7 +9,7 @@ The recommended topology runs the engine in the per-origin service worker, and e
 ## Install
 
 ```sh
-npm install @thomasfosterau/legation-browser @thomasfosterau/legation effect @effect/platform-browser
+npm install @thomasfosterau/legation-browser @thomasfosterau/legation @thomasfosterau/effect-ext effect @effect/platform-browser
 ```
 
 ## Effect version

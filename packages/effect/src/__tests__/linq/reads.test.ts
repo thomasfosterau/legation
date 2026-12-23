@@ -20,11 +20,12 @@ import {
   type Node,
   Predicate,
   Query as LegationQuery,
+  Reads,
   Server,
   Transport,
-} from "@thomasfosterau/legation";
+} from "../../index.js";
 import * as Query from "@thomasfosterau/effect-ext/Query";
-import { Filter, Reads } from "@thomasfosterau/legation-query";
+import * as Filter from "../../QueryFilter.js";
 import {
   Label,
   List,
@@ -89,7 +90,7 @@ describe("readResult", () => {
         return Arr.some(rows, (row) => Predicate.test(where, row) !== matches(row));
       });
       expect(disagreements).toEqual([]);
-    }).pipe(Random.withSeed("legation-query filters"))
+    }).pipe(Random.withSeed("linq filters"))
   );
 
   it("keeps a plain comparison plain, so coverage and topics still read it", () => {
@@ -226,7 +227,7 @@ layer(Put.layer)("over a server", (provided) => {
         expect(answer.completeness).toBe("complete");
         expect(answer.rows.length).toBe(8);
         expect(idsOf(answer.rows)).toEqual(idsOf(Query.run(query, rows)));
-      }).pipe(Effect.scoped, Random.withSeed("legation-query read"))
+      }).pipe(Effect.scoped, Random.withSeed("linq read"))
   );
 
   provided.effect("a named query's Exists crosses each edge kind as Query's resolver does", () =>
@@ -280,7 +281,7 @@ layer(Put.layer)("over a server", (provided) => {
         { concurrency: 1 }
       );
       expect(onClient).toEqual(Arr.map(clientSide, (index) => expected[index]));
-    }).pipe(Effect.scoped, Random.withSeed("legation-query exists"))
+    }).pipe(Effect.scoped, Random.withSeed("linq exists"))
   );
 
   provided.effect("a row whose edge field is NULL has no related row, under a Not too", () =>

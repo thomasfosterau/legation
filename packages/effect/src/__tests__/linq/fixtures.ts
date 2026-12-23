@@ -3,7 +3,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
-import { Edge, Node, Predicate } from "@thomasfosterau/legation";
+import { Edge, Node, Predicate } from "../../index.js";
 
 const every = ["eq", "ne", "lt", "lte", "gt", "gte", "in", "nin", "isnull"] as const;
 

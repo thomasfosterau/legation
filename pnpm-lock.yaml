@@ -329,6 +329,10 @@ catalogs:
     vite-plus:
       specifier: 1.8.0
       version: 1.8.0
+  peers:
+    '@thomasfosterau/effect-ext':
+      specifier: '>=0.6.0 <0.15.0'
+      version: 0.6.0
 
 overrides:
   effect: 4.2.0
@@ -434,6 +438,9 @@ importers:
       '@thomasfosterau/effect-auth':
         specifier: 'catalog:'
         version: 0.8.0(@thomasfosterau/effect-jsonapi@0.32.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0))(effect@4.2.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/effect-jsonapi':
         specifier: 'catalog:'
         version: 0.32.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
@@ -468,6 +475,9 @@ importers:
       '@effect/sql-sqlite-node':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/effect-jsonapi':
         specifier: 'catalog:'
         version: 0.32.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
@@ -532,6 +542,9 @@ importers:
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)(redis@6.3.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:*
         version: link:../../packages/effect
@@ -551,6 +564,9 @@ importers:
       '@effect/platform-browser':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:*
         version: link:../../packages/effect
@@ -591,6 +607,9 @@ importers:
       '@effect/atom-react':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)(react@19.3.1)(scheduler@0.28.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:*
         version: link:../../packages/effect
@@ -625,6 +644,9 @@ importers:
       '@effect/platform-browser':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:*
         version: link:../../packages/effect
@@ -668,6 +690,9 @@ importers:
       '@effect/platform-browser':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:*
         version: link:../../packages/effect
@@ -702,6 +727,9 @@ importers:
 
   packages/alchemy-cloudflare:
     dependencies:
+      '@thomasfosterau/effect-ext':
+        specifier: catalog:peers
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:^
         version: link:../effect
@@ -733,6 +761,9 @@ importers:
 
   packages/auth:
     dependencies:
+      '@thomasfosterau/effect-ext':
+        specifier: catalog:peers
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:^
         version: link:../effect
@@ -755,6 +786,9 @@ importers:
 
   packages/browser:
     dependencies:
+      '@thomasfosterau/effect-ext':
+        specifier: catalog:peers
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:^
         version: link:../effect
@@ -792,6 +826,9 @@ importers:
 
   packages/devtools:
     dependencies:
+      '@thomasfosterau/effect-ext':
+        specifier: catalog:peers
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:^
         version: link:../effect
@@ -811,6 +848,9 @@ importers:
 
   packages/devtools-node:
     dependencies:
+      '@thomasfosterau/effect-ext':
+        specifier: catalog:peers
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:^
         version: link:../effect
@@ -842,9 +882,6 @@ importers:
       '@thomasfosterau/legation':
         specifier: workspace:^
         version: link:../effect
-      '@thomasfosterau/legation-query':
-        specifier: workspace:^
-        version: link:../query
     devDependencies:
       '@effect/docgen':
         specifier: 'catalog:'
@@ -885,6 +922,9 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
+      '@thomasfosterau/effect-ext':
+        specifier: 'catalog:'
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       effect:
         specifier: 4.2.0
         version: 4.2.0
@@ -894,6 +934,9 @@ importers:
 
   packages/jsonapi:
     dependencies:
+      '@thomasfosterau/effect-ext':
+        specifier: catalog:peers
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/legation':
         specifier: workspace:^
         version: link:../effect
@@ -914,30 +957,11 @@ importers:
         specifier: 5.1.1
         version: 5.1.1(@types/node@26.6.11)(@vitest/browser-preview@5.1.1)(@vitest/coverage-v8@5.1.1)(@vitest/ui@5.1.1)(@voidzero-dev/vite-plus-core@8.3.8001(@arethetypeswrong/core@0.18.5)(@types/node@26.6.11)(@typescript/typescript6@6.0.2)(esbuild@0.28.2)(publint@0.3.25)(tsx@4.23.15)(yaml@2.9.1))(jsdom@31.0.1(@noble/hashes@2.4.0))
 
-  packages/query:
-    dependencies:
-      '@thomasfosterau/legation':
-        specifier: workspace:^
-        version: link:../effect
-    devDependencies:
-      '@effect/docgen':
-        specifier: 'catalog:'
-        version: 4.1.5(@typescript/typescript6@6.0.2)(redis@6.3.0)(tsx@4.23.15)
-      '@effect/vitest':
-        specifier: 'catalog:'
-        version: 4.2.0(effect@4.2.0)(vitest@5.1.1)
-      '@thomasfosterau/effect-ext':
-        specifier: 'catalog:'
-        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
-      effect:
-        specifier: 4.2.0
-        version: 4.2.0
-      vitest:
-        specifier: 5.1.1
-        version: 5.1.1(@types/node@26.6.11)(@vitest/browser-preview@5.1.1)(@vitest/coverage-v8@5.1.1)(@vitest/ui@5.1.1)(@voidzero-dev/vite-plus-core@8.3.8001(@arethetypeswrong/core@0.18.5)(@types/node@26.6.11)(@typescript/typescript6@6.0.2)(esbuild@0.28.2)(publint@0.3.25)(tsx@4.23.15)(yaml@2.9.1))(jsdom@31.0.1(@noble/hashes@2.4.0))
-
   packages/svelte:
     dependencies:
+      '@thomasfosterau/effect-ext':
+        specifier: catalog:peers
+        version: 0.6.0(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.0))(effect@4.2.0)
       '@thomasfosterau/effect-svelte':
         specifier: 'catalog:'
         version: 0.8.0(effect@4.2.0)(svelte@5.59.2(@typescript-eslint/types@8.76.0))

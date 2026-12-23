@@ -26,7 +26,7 @@ resource-agnostic loaders on top (ADR-0016).
 ## Install
 
 ```sh
-npm install @thomasfosterau/legation-jsonapi @thomasfosterau/legation @thomasfosterau/effect-jsonapi effect
+npm install @thomasfosterau/legation-jsonapi @thomasfosterau/legation @thomasfosterau/effect-ext @thomasfosterau/effect-jsonapi effect
 ```
 
 `effect`, `@thomasfosterau/effect-jsonapi` (`^0.32.0`) and

@@ -13,8 +13,8 @@ import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { Predicate } from "@thomasfosterau/legation";
 import type * as Query from "@thomasfosterau/effect-ext/Query";
+import * as Predicate from "./Predicate.js";
 
 /** A filter or sort key with no exact translation: `reason` says which part, on which `type`. */
 export class Untranslatable extends Schema.TaggedError<

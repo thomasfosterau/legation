@@ -18,7 +18,7 @@ out of scope — a human design pass comes later.
 ## Install
 
 ```sh
-npm install @thomasfosterau/legation-devtools @thomasfosterau/legation effect
+npm install @thomasfosterau/legation-devtools @thomasfosterau/legation @thomasfosterau/effect-ext effect
 ```
 
 ## Effect version

@@ -73,6 +73,14 @@
       "types": "./dist/Query.d.ts",
       "import": "./dist/Query.js"
     },
+    "./Reads": {
+      "types": "./dist/Reads.d.ts",
+      "import": "./dist/Reads.js"
+    },
+    "./Live": {
+      "types": "./dist/Live.d.ts",
+      "import": "./dist/Live.js"
+    },
     "./Aggregate": {
       "types": "./dist/Aggregate.d.ts",
       "import": "./dist/Aggregate.js"
@@ -171,10 +179,12 @@
     "@effect/sql-pg": "catalog:",
     "@effect/sql-sqlite-node": "catalog:",
     "@effect/vitest": "catalog:",
+    "@thomasfosterau/effect-ext": "catalog:",
     "effect": "catalog:",
     "vitest": "catalog:"
   },
   "peerDependencies": {
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "effect": "catalog:peers"
   }
 }

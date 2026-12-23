@@ -112,6 +112,7 @@
   "peerDependencies": {
     "@effect/platform-browser": "catalog:peers",
     "@journeyapps/wa-sqlite": "catalog:peers",
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "effect": "catalog:peers"
   },
   "peerDependenciesMeta": {
