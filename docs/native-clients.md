@@ -2,7 +2,7 @@
 
 What a client outside JavaScript (Kotlin, Swift, C#) must implement to sync with a legation server, and the wire facts the ports share. The prototypes are:
 
-- Kotlin / Compose, on the [`feat/kotlin-client`](https://github.com/thomasfosterau/legation/tree/feat/kotlin-client) branch: `clients/kotlin` (the client and its Compose bindings) and `examples/compose-todo`.
+- Kotlin / Compose: [`clients/kotlin`](../clients/kotlin) (the client and its Compose bindings) and [`examples/compose-todo`](../examples/compose-todo).
 - C# / WinUI 3: [`clients/dotnet`](../clients/dotnet): the .NET client, a WinUI 3 todo app and a CLI twin.
 - Swift / SwiftUI, on the [`feat/swift-client`](https://github.com/thomasfosterau/legation/tree/feat/swift-client) branch: `clients/swift` (the client and its SwiftUI bindings) and `examples/swiftui-todo` (a SwiftUI app and `todo-cli`, which also runs on Linux).
 - The server they all sync against: [`examples/native-server`](../examples/native-server), the todo domain over the stock carriers (`vp install`, then `pnpm --filter legation-native-server start`; port `8787`, or `PORT`).
