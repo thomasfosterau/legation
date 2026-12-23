@@ -27,7 +27,7 @@ const DDL = [
   `CREATE TABLE "Note" (id TEXT PRIMARY KEY, type TEXT, title TEXT, status TEXT, words REAL, author TEXT, about TEXT)`,
   `CREATE TABLE sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
 ];

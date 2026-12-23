@@ -210,6 +210,9 @@ export const make = (planes: Planes, options?: ResolverOptions): Authorization.I
       Effect.suspend(() => resolveCredentials(credentials)).pipe(
         Effect.catchCause(failClosed("request"))
       ),
+    // A user's sessions and API keys are one principal: they share the user's clients.
+    principal: (identity) =>
+      Principal.isPrincipal(identity) ? Principal.userId(identity) : Option.none(),
   };
 };
 

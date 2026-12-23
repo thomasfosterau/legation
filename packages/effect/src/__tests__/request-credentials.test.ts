@@ -314,9 +314,13 @@ describe("credentials reach the resolver alone", () => {
         const { contexts } = yield* seen;
         // onPush, onPull + filter, onRead + filter.
         expect(contexts.length).toBeGreaterThanOrEqual(5);
-        // Strict: no key beyond the group and the identity, credentials or otherwise.
+        // Strict: no key beyond the group, the identity and who it is, credentials or otherwise.
         expect(contexts).toStrictEqual(
-          contexts.map(() => ({ clientGroupId: ClientGroupId.make("group-a"), identity: "alice" }))
+          contexts.map(() => ({
+            clientGroupId: ClientGroupId.make("group-a"),
+            identity: "alice",
+            principal: "alice",
+          }))
         );
       }).pipe(Effect.scoped)
   );

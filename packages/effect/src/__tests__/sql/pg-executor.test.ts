@@ -38,7 +38,7 @@ const DDL: ReadonlyArray<string> = [
   `CREATE TABLE pgx_todos (id TEXT COLLATE "C" PRIMARY KEY, project_id TEXT COLLATE "C" NOT NULL, done BOOLEAN NOT NULL)`,
   `CREATE TABLE pgx_sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
   `INSERT INTO pgx_projects (id, archived) VALUES ('p1', false), ('p2', true)`,

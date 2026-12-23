@@ -90,7 +90,10 @@ const readSeeded = (
 const decodeCas = Schema.decodeUnknownSync(
   Schema.Tuple([Schema.Finite, Schema.String, Schema.String, Schema.Finite])
 );
-const decodeLedgerKey = Schema.decodeUnknownSync(Schema.Tuple([Schema.String, Schema.String]));
+const decodeBind = Schema.decodeUnknownSync(
+  Schema.Tuple([Schema.String, Schema.String, Schema.NullOr(Schema.String)])
+);
+const BIND_OWNER = /^INSERT INTO "sync_mutations" .* DO UPDATE SET "owner" = .* RETURNING "owner"$/;
 const decodeRejectionsWrite = Schema.decodeUnknownSync(
   Schema.Tuple([Schema.NullOr(Schema.String), Schema.String, Schema.String])
 );
@@ -108,12 +111,10 @@ const decodeBump = Schema.decodeUnknownSync(
  * statement (say, an unconditional bump after the handler on the claim-first
  * path) fails the tests instead of passing silently:
  * - `transactional` (the default; its transaction does not serialise): the
- *   reads, insert-if-absent at 0, the conditional claim (`UPDATE ... RETURNING`)
+ *   reads, the owner's bind (which creates the row at 0), the conditional claim (`UPDATE ... RETURNING`)
  *   and the claim's release (a conditional `UPDATE`).
- * - `transactional: false` (D1's order): the reads, the bump after the
- *   handler (an upsert to the larger of the stored and the new id), and, for a
- *   rejection, the insert-if-absent that creates the row before the rejection
- *   is stored.
+ * - `transactional: false` (D1's order): the reads, the same bind, and the bump
+ *   after the handler (an upsert to the larger of the stored and the new id).
  */
 const makeMock = (options: { readonly transactional?: boolean } = {}): Mock => {
   const transactional = options.transactional ?? true;
@@ -121,6 +122,7 @@ const makeMock = (options: { readonly transactional?: boolean } = {}): Mock => {
   const ledger = MutableHashMap.empty<string, number>(); // `${group}:${client}` → lastId
   // `${group}:${client}` → the `rejections` column's JSON text, or null.
   const rejections = MutableHashMap.empty<string, string | null>();
+  const owners = MutableHashMap.empty<string, string | null>();
   const queries: Array<Sql.SqlFragment> = [];
 
   // The claim and its release: `UPDATE "sync_mutations"` with params
@@ -135,11 +137,14 @@ const makeMock = (options: { readonly transactional?: boolean } = {}): Mock => {
   };
 
   // The ledger writes each ordering issues, matched by statement text.
-  const insertIfAbsent = (fragment: Sql.SqlFragment): void => {
-    // `ON CONFLICT DO NOTHING` at 0.
-    const [group, client] = decodeLedgerKey(fragment.params);
+  const bindOwner = (fragment: Sql.SqlFragment): ReadonlyArray<SqlBackend.SqlRow> => {
+    // The row at 0 when absent, and its owner when it has none.
+    const [group, client, principal] = decodeBind(fragment.params);
     const key = `${group}:${client}`;
     if (!MutableHashMap.has(ledger, key)) MutableHashMap.set(ledger, key, 0);
+    const owner = Option.getOrElse(MutableHashMap.get(owners, key), () => null) ?? principal;
+    MutableHashMap.set(owners, key, owner);
+    return [{ owner }];
   };
   const giveBackClaim = (fragment: Sql.SqlFragment): void => {
     // The release of a claim: a conditional UPDATE.
@@ -167,12 +172,10 @@ const makeMock = (options: { readonly transactional?: boolean } = {}): Mock => {
   const ledgerWrites: ReadonlyArray<readonly [RegExp, (fragment: Sql.SqlFragment) => void]> =
     transactional
       ? [
-          [/DO NOTHING$/, insertIfAbsent],
           [/^UPDATE "sync_mutations" SET "last_mutation_id"/, giveBackClaim],
           [rejectionWrite, storeRejections],
         ]
       : [
-          [/DO NOTHING$/, insertIfAbsent],
           [MONOTONIC_BUMP, bumpMonotonic],
           [rejectionWrite, storeRejections],
         ];
@@ -182,6 +185,7 @@ const makeMock = (options: { readonly transactional?: boolean } = {}): Mock => {
       Effect.sync(() => {
         queries.push(fragment);
         if (isLedger(fragment.text)) {
+          if (BIND_OWNER.test(fragment.text)) return bindOwner(fragment);
           if (transactional && /^UPDATE "sync_mutations" .* RETURNING /.test(fragment.text)) {
             return casLedger(fragment) ? [{ last_mutation_id: fragment.params[0] }] : [];
           }
@@ -926,7 +930,7 @@ const observeOrder = (transactional: boolean) =>
       seen: yield* Ref.get(seen),
       watermark: result.lastMutationIds,
       after: mock.ledgerOf("g", "c1"),
-      claimIssued: mock.queries.some((fragment) => fragment.text.includes("RETURNING")),
+      claimIssued: mock.queries.some((fragment) => /^UPDATE .* RETURNING/.test(fragment.text)),
     };
   });
 
@@ -1042,7 +1046,7 @@ describe("SqlBackend ledger row", () => {
   it.effect("ensures a client's ledger row once per push, however many mutations it has", () =>
     Effect.gen(function* () {
       const statements = yield* applyOnce(Sql.sqlite, true, undefined, 3);
-      expect(statements.filter((text) => text.endsWith("DO NOTHING"))).toHaveLength(1);
+      expect(statements.filter((text) => BIND_OWNER.test(text))).toHaveLength(1);
       expect(statements.filter((text) => /^UPDATE .* RETURNING/.test(text))).toHaveLength(3);
     })
   );

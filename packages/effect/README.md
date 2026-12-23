@@ -258,6 +258,8 @@ const identity: Authorization.IdentityResolver = {
       onNone: () => Effect.succeed(undefined),
       onSome: (header) => verifyApiKey(header), // your own check: Effect<User | undefined>
     }),
+  // Who that is, by an id that outlives their session and roles: it owns the client ids it pushes under.
+  principal: (user) => Option.map(Option.fromUndefinedOr(user as User | undefined), (u) => u.id),
 };
 
 const server = yield * Server.make({ backend, auth: { policy, identity } });
@@ -265,6 +267,7 @@ const server = yield * Server.make({ backend, auth: { policy, identity } });
 
 - **Only the resolver sees the credentials.** `SyncContext`, middleware, auth filters, logs, spans and errors get the client group and the identity `resolve` returned, never a header. `RequestCredentials` offers no way to list its headers, and prints as `RequestCredentials(<redacted>)`. Don't put a credential's value in the identity you return or in an `AuthorizationError`'s message: a failing `resolve` fails the request as a `SyncRejectedError` whose `reason` is `Unauthorized`, and a carrier configured to expose messages sends the message to the client.
 - **The client group is client-chosen.** Never treat `clientGroupId` alone as proof of who is asking. Resolve from a verified credential, or from a binding your own sign-in wrote (as `examples/commerce` does).
+- **A client id belongs to the first signed-in user who pushes with it.** A push under it from anyone else is refused as `Forbidden`, so learning a client's ids is not enough to push as it. `principal` says who the identity is. A string or number identity needs none; an identity object without it is not protected, and the server warns once. A client that several people use must have an `identity` (`Client.make({ identity })`), so that each of them pushes under an id of their own (ADR-0045).
 - **Carriers present the credentials.** `RpcTransport.layerHandlers` (on `./internal`) passes each RPC call's headers: the HTTP request's over `RpcServer.layerProtocolHttp`, the upgrade request's over `layerProtocolWebsocket`. Headers the RPC client attaches to a call (`RpcClient.withHeaders`) are merged in and win on a clash, so never trust a header an upstream proxy sets to vouch for a user. The Cloudflare room passes the room request's headers, and the SvelteKit helpers take `credentials: requestCredentials(event)`. A carrier you write passes `{ credentials: Option.some(Authorization.credentialsFromHeaders(request.headers)) }` as the second argument of `handler.handlePush`, `handlePull`, `handleRead` and `pokes`. `credentialsFromHeaders` accepts a WHATWG `Headers`, any iterable of `[name, value]` pairs, or a plain record. A handler outside the sync protocol builds its request's `SyncContext` the same way, with `Authorization.resolveContext(Option.some(resolver), { clientGroupId, credentials })` (legation-jsonapi's `RestHandlers` does).
 - **Rows are streamed only to the identity that pulled.** With `streamPatches`, a poke can carry the group's next patch. A client group's id is not a secret, so a poke stream gets that patch only when its own credentials resolve to the identity the pull resolved to. Otherwise, as when a WebSocket can't send the `Authorization` header the pulls use, its pokes are contentless and the client pulls.
 - **A dying handler stays on the server.** `RpcTransport.layerHandlers` logs a handler's defect and answers its call with a generic `SyncRpcError`, so neither the defect's message nor its stack reaches a client, and the client's other calls and poke stream carry on. Serve the group with `RpcServer.layer(RpcTransport.SyncRpcs, { disableFatalDefects: true })` so a defect raised outside the handlers (in your middleware, say) also fails only its own call. A typed failure is logged there too and reaches the client redacted.
@@ -605,7 +608,7 @@ yield *
 ```
 
 Each step is idempotent: it creates the ledger if it is missing and adds the
-`rejections` column if a ledger created by hand lacks it, so a database set up
+`rejections` and `owner` columns if a ledger created by hand lacks them, so a database set up
 from the DDL below adopts the migrations without error. An app that doesn't use
 the migrator runs the DDL below instead. D1 has no transactions for the migrator,
 so create its ledger from the DDL.
@@ -629,16 +632,17 @@ INSERT INTO legation_change_log (collection, version) VALUES ('', 48211);
 The row keyed `''` is the log's epoch. Recreating the table with a new one makes
 clients holding an old position pull in full.
 
-### Ledger without the `rejections` column
+### Ledger without the `rejections` or `owner` column
 
 **Action required before upgrading**, unless you run the ledger's migrations
 (above). `SqlBackend` remembers each permanent
 rejection in the client's ledger row, in a `rejections` column, so a replayed
-copy of a rejected mutation reports the committed rejection and its reason. A
-ledger created without that column fails each push with a `BackendError` that
-names this migration, and that push writes nothing. Whatever version created your
-ledger table (`sync_mutations`, or the `mutationsTable` you configured), check
-whether it has the column, and add it only if it does not:
+copy of a rejected mutation reports the committed rejection and its reason. It
+keeps the signed-in user each client id belongs to in `owner`. A ledger created
+without either column fails each push with a `BackendError` that names this
+migration, and that push writes nothing. Whatever version created your ledger
+table (`sync_mutations`, or the `mutationsTable` you configured), check whether it
+has each column (the same check with `'owner'`), and add it only if it does not:
 
 ```sql
 -- PostgreSQL: returns a row only when the column is already there
@@ -654,6 +658,7 @@ If the check returns no row, add the column:
 
 ```sql
 ALTER TABLE sync_mutations ADD COLUMN rejections TEXT;
+ALTER TABLE sync_mutations ADD COLUMN owner TEXT;
 ```
 
 On PostgreSQL, `ALTER TABLE sync_mutations ADD COLUMN IF NOT EXISTS rejections TEXT;`
@@ -661,15 +666,16 @@ does the check and the change in one statement, and is safe to repeat. SQLite ha
 no `IF NOT EXISTS` for columns, so run the check first: the plain `ALTER TABLE`
 fails with "duplicate column" on a ledger that already has the column.
 
-The column is nullable and has no default, so existing rows are unchanged. It is
-a metadata-only change on both databases, with a brief lock on the ledger table.
+The columns are nullable and have no default, so existing rows are unchanged: a
+client that pushed before the upgrade belongs to the first signed-in user who
+pushes with it after. Each is a metadata-only change on both databases, with a brief lock on the ledger table.
 
-A new install creates the ledger with the column:
+A new install creates the ledger with both:
 
 ```sql
 CREATE TABLE sync_mutations (
   client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-  rejections TEXT,
+  rejections TEXT, owner TEXT,
   PRIMARY KEY (client_group_id, client_id)
 );
 ```

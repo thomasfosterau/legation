@@ -78,7 +78,7 @@ const rejectTodo = Mutation.make("todo/reject", TodoArgs);
 
 const DDL = [
   `CREATE TABLE todos (id TEXT PRIMARY KEY, title TEXT)`,
-  `CREATE TABLE sync_mutations (client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL, rejections TEXT, PRIMARY KEY (client_group_id, client_id))`,
+  `CREATE TABLE sync_mutations (client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL, rejections TEXT, owner TEXT, PRIMARY KEY (client_group_id, client_id))`,
 ];
 
 const write: SqlBackend.SqlHandler = (raw, tx) => {

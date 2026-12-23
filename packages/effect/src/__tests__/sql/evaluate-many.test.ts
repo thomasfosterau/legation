@@ -30,10 +30,10 @@ const DDL: ReadonlyArray<string> = [
     ('t1', 'p1', 0, 1.5, 'a 𝄞'), ('t2', 'p1', 1, 2, NULL), ('t3', 'p2', 0, NULL, '{"x":1}')`,
   `CREATE TABLE sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
-  `INSERT INTO sync_mutations VALUES ('g', 'c1', 3, '{"2":"rejected"}'), ('g', 'c2', 1, NULL)`,
+  `INSERT INTO sync_mutations VALUES ('g', 'c1', 3, '{"2":"rejected"}', NULL), ('g', 'c2', 1, NULL, NULL)`,
 ];
 
 /** A counted `SqlExecutor` over the Effect SQL sqlite client: one count per statement. */

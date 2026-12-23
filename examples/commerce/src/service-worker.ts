@@ -11,7 +11,8 @@
  *
  * The engine boots on a config handshake: tabs broadcast their client-group
  * id (from the `legation-client-group` cookie, which this worker cannot
- * read) on `legation-config`, and the first message starts the host.
+ * read) and who is signed in on `legation-config`. The first message starts the
+ * host, and a change of user restarts it over a replica of their own.
  *
  * The `fetch` listener composes three fronts in ADR-0029 §1's order:
  *
@@ -38,10 +39,11 @@ import { version } from "$app/env";
 import { assets, immutable } from "$app/manifest";
 import { asset, type AssetPath } from "$app/paths";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { IndexedDb } from "@effect/platform-browser";
-import { Client } from "@thomasfosterau/legation";
+import { Client, type StoreError } from "@thomasfosterau/legation";
 import { ClientView, Coverage } from "@thomasfosterau/legation/internal";
 import { CacheApiHttpCache, type HttpCache } from "@thomasfosterau/legation-browser/http-cache";
 import type { JsonApiFacade } from "@thomasfosterau/legation-jsonapi";
@@ -113,6 +115,21 @@ const network = (event: FetchEvent, candidate: Request | undefined): Promise<Res
     }
   );
 
+/**
+ * A sign-in, sign-up or sign-out (the account page's form posts). The cached pages were rendered for
+ * whoever was signed in before, so they go before the browser follows the redirect to one of them.
+ */
+const accountPost = async (request: Request): Promise<Response> => {
+  const response = await fetch(request);
+  await Effect.runPromise(
+    CacheApiHttpCache.open(CACHE_NAME).pipe(
+      Effect.flatMap((store) => store.invalidateTags(["pages"])),
+      Effect.ignore
+    )
+  );
+  return response;
+};
+
 /** Façade, then cache, then network (ADR-0029 §1). */
 const respond = async (event: FetchEvent, candidate: Request | undefined): Promise<Response> => {
   const { request } = event;
@@ -136,6 +153,10 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
+  if (request.method === "POST" && new URL(request.url).pathname === "/account") {
+    event.respondWith(accountPost(request));
+    return;
+  }
   // Every method: the façade's writes are `POST` / `PATCH` / `DELETE` (ADR-0030 §5). A candidate is
   // cloned before anything reads or forwards it, so its body is still there for `offline`.
   const candidate = facade?.matches(request) === true ? request.clone() : undefined;
@@ -165,45 +186,83 @@ const toClients = (message: unknown) =>
 /** A dead engine in a worker is undebuggable — relay failures to the tabs. */
 const reportToClients = (message: string) => toClients({ legationInfo: message });
 
-// Boot on the first tab's config handshake; ignore repeats.
-let started = false;
-const config = new BroadcastChannel("legation-config");
-config.addEventListener("message", (event) => {
-  const clientGroupId = (event.data as { clientGroupId?: string } | undefined)?.clientGroupId;
-  if (started || typeof clientGroupId !== "string" || clientGroupId.length === 0) return;
-  started = true;
-  void reportToClients(`engine host starting (group ${clientGroupId})`);
-  void Effect.runPromise(
-    runHost({
-      clientGroupId: Client.ClientGroupId.make(clientGroupId),
-      clientId: `sw-${clientGroupId}`,
-      syncOrigin: self.location.origin,
-      indexedDb: indexedDbLayer,
-      // Each completed pull, journaled write and acknowledged push, as a `legation:*` message to the
-      // tabs (`PageSignal`): the browser test waits on these rather than polling the replica.
-      onSignal: (signal) => void toClients(signal),
-      // The façade reads the served engine through the host's own
-      // registrations: the tabs' pins, refcounted per mirror, are the ledger.
-      onStart: (host) => {
-        const view = ClientView.fromEngine(host.engine);
-        facade = makeFacade({
-          view,
-          coverageOf: Coverage.coverageOf(nodes, view.query, host.registrations),
-          // A windowed pin's total for `meta.total`, from the engine's last pull.
-          totalOf: host.engine.totalOf,
-          cookie: host.cookie,
-          // Façade writes journal into this worker's engine, never over the mirror channel.
-          mutate: host.engine.mutateWithAck,
-          pull: host.engine.pull,
-          // The receipts' status URLs, answered from the engine's mutation-state map.
-          mutationStates: host.engine.mutationStates,
-        });
-        void reportToClients("jsonapi façade serving covered GETs and journaling writes");
-      },
-    })
-  ).catch((error) => {
-    started = false; // a failed boot may retry on the next handshake
-    facade = undefined;
-    void reportToClients(`engine host failed: ${String(error)}`);
+/** What a tab announces on `legation-config` (`lib/engine.ts`). */
+interface Handshake {
+  readonly clientGroupId: string;
+  readonly identity: string;
+  readonly loadedAt: number;
+}
+
+const isHandshake = (data: unknown): data is Handshake =>
+  typeof data === "object" &&
+  data !== null &&
+  "clientGroupId" in data &&
+  typeof data.clientGroupId === "string" &&
+  data.clientGroupId.length > 0 &&
+  "identity" in data &&
+  typeof data.identity === "string" &&
+  "loadedAt" in data &&
+  typeof data.loadedAt === "number";
+
+const serve = ({ clientGroupId, identity }: Handshake) =>
+  runHost({
+    clientGroupId: Client.ClientGroupId.make(clientGroupId),
+    clientId: `sw-${clientGroupId}`,
+    identity,
+    syncOrigin: self.location.origin,
+    indexedDb: indexedDbLayer,
+    // Each completed pull, journaled write and acknowledged push, as a `legation:*` message to the
+    // tabs (`PageSignal`): the browser test waits on these rather than polling the replica.
+    onSignal: (signal) => void toClients(signal),
+    // The façade reads the served engine through the host's own
+    // registrations: the tabs' pins, refcounted per mirror, are the ledger.
+    onStart: (host) => {
+      const view = ClientView.fromEngine(host.engine);
+      facade = makeFacade({
+        view,
+        coverageOf: Coverage.coverageOf(nodes, view.query, host.registrations),
+        // A windowed pin's total for `meta.total`, from the engine's last pull.
+        totalOf: host.engine.totalOf,
+        cookie: host.cookie,
+        // Façade writes journal into this worker's engine, never over the mirror channel.
+        mutate: host.engine.mutateWithAck,
+        pull: host.engine.pull,
+        // The receipts' status URLs, answered from the engine's mutation-state map.
+        mutationStates: host.engine.mutationStates,
+      });
+      void reportToClients("jsonapi façade serving covered GETs and journaling writes");
+    },
   });
+
+// Boot on the first tab's config handshake and ignore repeats, until a page loaded later says that
+// someone else is signed in. The host then restarts over the same store, which sees the new
+// identity as it opens: it drops the last user's rows and holds their unsent writes for them.
+let serving: { readonly handshake: Handshake; readonly fiber: Fiber.Fiber<never, StoreError> } | undefined;
+
+const start = (handshake: Handshake): void => {
+  const previous = serving?.fiber;
+  facade = undefined;
+  void reportToClients(`engine host starting (group ${handshake.clientGroupId})`);
+  const fiber = Effect.runFork(
+    (previous === undefined ? Effect.void : Fiber.interrupt(previous)).pipe(
+      Effect.andThen(serve(handshake))
+    )
+  );
+  serving = { handshake, fiber };
+  fiber.addObserver((exit) => {
+    if (serving?.fiber !== fiber) return; // replaced by a later sign-in
+    serving = undefined; // a failed boot may retry on the next handshake
+    facade = undefined;
+    void reportToClients(`engine host failed: ${String(exit)}`);
+  });
+};
+
+const config = new BroadcastChannel("legation-config");
+config.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+  if (!isHandshake(data)) return;
+  if (serving !== undefined) {
+    const { handshake } = serving;
+    if (handshake.identity === data.identity || data.loadedAt <= handshake.loadedAt) return;
+  }
+  start(data);
 });

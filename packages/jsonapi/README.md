@@ -270,7 +270,9 @@ where `identity` is the identity's `Identity.Fingerprint` (the string
 `IndexedDbClientStore`'s `identity` option takes), `Identity` comes from
 `@thomasfosterau/legation` and `KeyValueStore` from `effect/persistence`.
 Otherwise identities that share a `clientId` and `clientGroupId` share one
-ledger, and one identity's mutations can be skipped as already applied.
+ledger, and one identity's mutations can be skipped as already applied, or
+refused when the backend's `SyncContext` names a `principal`: the ledger records
+who each client id belongs to (`GroupLedger.owners`).
 
 Each ledger change is written after the server has applied the writes it
 acknowledges and before the ids are acknowledged. If that ledger write fails

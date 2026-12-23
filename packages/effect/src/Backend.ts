@@ -23,7 +23,9 @@
  *    reason. So a client's outcome does not depend on which response reaches
  *    it first. A backend may forget a committed rejection once the client's
  *    next push starts past it, since a client resends only ids it has not had
- *    acknowledged.
+ *    acknowledged. A client id belongs to the first principal
+ *    (`SyncContext.principal`) that pushes with it: a push under it from
+ *    anyone else fails with `ClientOwner.make` and stores nothing.
  *
  *    Mutations from different client groups are serialisable: the
  *    effects of all committed mutations are equivalent to some serial order,
@@ -74,6 +76,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import type * as Scope from "effect/Scope";
 import type { RowId, RowVersion } from "./Collection.js";
+import * as ClientOwner from "./ClientOwner.js";
 import { BackendError, type MutationRejected } from "./Errors.js";
 import { ClientGroupId, type Mutation, MutationId } from "./Protocol.js";
 import * as RejectionMemory from "./RejectionMemory.js";
@@ -93,6 +96,13 @@ export interface SyncContext {
   readonly clientGroupId: ClientGroupId;
   /** App-defined identity (e.g. decoded token); never client-forgeable. */
   readonly identity?: unknown;
+  /**
+   * The id of who {@link identity} is (a user id), stable while their roles or
+   * session change; unset for an anonymous request. The ledger binds each
+   * client id to the first principal that pushes with it. The sync server takes
+   * it from `IdentityResolver.principal`.
+   */
+  readonly principal?: string | undefined;
 }
 
 /** A change hint emitted after a committed push, for fan-out matching. */
@@ -480,6 +490,17 @@ export interface TransactionSteps<Handler, Batch, Unit, Staged> {
     effect: Effect.Effect<A, BackendError>
   ) => Effect.Effect<A, BackendError>;
   /**
+   * Record `principal` as the client's owner unless it already has one, in one
+   * atomic step, and return the owner it then has. It runs for each client a push
+   * names, before `begin`; the combinator refuses a client someone else owns.
+   * Without it, anyone who knows a client's ids can push as that client.
+   */
+  readonly bind?: (
+    context: SyncContext,
+    clientId: string,
+    principal: Option.Option<string>
+  ) => Effect.Effect<Option.Option<string>, BackendError>;
+  /**
    * Start a push: forget the remembered rejections below `floors` (the push's
    * lowest id per client, `RejectionMemory.floorsOf`) and take whatever per-push
    * state the store needs (a snapshot for hint old values, a savepoint counter).
@@ -569,6 +590,9 @@ const fromWatermark = <Staged>(
  *   failure commits nothing and releases the unit.
  * - **Every copy reports the committed outcome**: a replay or a copy a
  *   concurrent call committed first lists the committed rejection.
+ * - **A client has one owner** (rule 19), when the store has a `bind` step: a
+ *   push under a client id bound to another principal is refused before
+ *   anything of it is stored.
  *
  * What stays with the store, and with the runtime `BackendContract` suite: that
  * `commit` (or `atomically`) is really atomic and isolated, and everything
@@ -684,7 +708,13 @@ export const transaction =
       return yield* afterCommit(batch, mutation, attempt, outcome, committed);
     });
 
+    const { bind } = steps;
     const push = Effect.fnUntraced(function* () {
+      if (bind !== undefined) {
+        yield* ClientOwner.bindAll(context, mutations, (clientId, principal) =>
+          bind(context, clientId, principal)
+        );
+      }
       const batch = yield* steps.begin(context, RejectionMemory.floorsOf(mutations));
       // Ids start at 1 and a watermark at 0, so a non-positive id is never new:
       // it opens nothing.

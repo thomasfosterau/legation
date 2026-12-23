@@ -12,6 +12,7 @@
  * does not serialise.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as ClientOwner from "../../ClientOwner.js";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -38,7 +39,7 @@ const DDL: ReadonlyArray<string> = [
   `CREATE TABLE effects (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL)`,
   `CREATE TABLE sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
 ];
@@ -52,6 +53,11 @@ const DDL_WITHOUT_REJECTIONS: ReadonlyArray<string> = [
     PRIMARY KEY (client_group_id, client_id)
   )`,
 ];
+
+/** The schema before the `owner` column. */
+const DDL_WITHOUT_OWNER = DDL.map((statement) =>
+  statement.replace("rejections TEXT, owner TEXT,", "rejections TEXT,")
+);
 
 /** Run `use` against a fresh in-memory SQLite database with the given schema (default: `DDL`). */
 const withDatabase = <A, E>(
@@ -569,11 +575,41 @@ describe("SqlBackend rejection memory on SQLite", () => {
             const error = yield* backend.applyMutations(context, [mutation(1)]).pipe(Effect.flip);
             expect(error).toBeInstanceOf(BackendError);
             expect(error.message).toContain("ALTER TABLE sync_mutations ADD COLUMN rejections");
-            expect(error.message).toContain("Ledger without the `rejections` column");
+            expect(error.message).toContain("Ledger without the `rejections` or `owner` column");
             expect(yield* countOf(sql, "effects")).toBe(0);
             expect(yield* ledgerOf(sql)).toBe(0);
           }),
         DDL_WITHOUT_REJECTIONS
+      )
+  );
+
+  it.effect("a database without the owner column fails naming its migration", () =>
+    withDatabase(
+      (sql) =>
+        Effect.gen(function* () {
+          const backend = backendWith(sql, rejectingHandlers);
+          const error = yield* backend.applyMutations(context, [mutation(1)]).pipe(Effect.flip);
+          expect(error.message).toContain("ALTER TABLE sync_mutations ADD COLUMN owner");
+          expect(yield* countOf(sql, "effects")).toBe(0);
+        }),
+      DDL_WITHOUT_OWNER
+    )
+  );
+
+  it.effect(
+    "a client that pushed before the upgrade belongs to the first user who pushes after",
+    () =>
+      withDatabase((sql) =>
+        Effect.gen(function* () {
+          const backend = backendWith(sql, rejectingHandlers);
+          yield* backend.applyMutations(context, [mutation(1)]);
+          yield* backend.applyMutations({ ...context, principal: "alice" }, [mutation(2)]);
+          const refused = yield* backend
+            .applyMutations({ ...context, principal: "bob" }, [mutation(3)])
+            .pipe(Effect.flip);
+          expect(ClientOwner.isError(refused)).toBe(true);
+          expect(yield* ledgerOf(sql)).toBe(2);
+        })
       )
   );
 
@@ -582,6 +618,7 @@ describe("SqlBackend rejection memory on SQLite", () => {
       (sql) =>
         Effect.gen(function* () {
           yield* sql.unsafe(`ALTER TABLE sync_mutations ADD COLUMN rejections TEXT`).unprepared;
+          yield* sql.unsafe(`ALTER TABLE sync_mutations ADD COLUMN owner TEXT`).unprepared;
           const backend = backendWith(sql, rejectingHandlers);
           yield* backend.applyMutations(context, [mutation(1, "todo/reject")]);
 
@@ -593,9 +630,9 @@ describe("SqlBackend rejection memory on SQLite", () => {
   );
 });
 
-const migrateLedger = (sql: SqlClient) =>
+const migrateLedger = (sql: SqlClient, changeLogTable?: string) =>
   Migrator.make({})({
-    loader: SqlBackend.ledgerMigrations(),
+    loader: SqlBackend.ledgerMigrations(changeLogTable === undefined ? {} : { changeLogTable }),
     table: "legation_migrations",
   }).pipe(Effect.provideService(SqlClient, sql));
 const ledgerColumns = (sql: SqlClient) =>
@@ -607,11 +644,24 @@ const ledgerColumns = (sql: SqlClient) =>
   }>`SELECT name, type, "notnull", pk FROM pragma_table_info('sync_mutations') ORDER BY cid`;
 
 describe("SqlBackend.ledgerMigrations on SQLite", () => {
+  it.effect("creates a change log asked for after the ledger's own steps have run", () =>
+    withDatabase(
+      (sql) =>
+        Effect.gen(function* () {
+          yield* migrateLedger(sql);
+          yield* migrateLedger(sql, "legation_change_log");
+          expect(yield* sql`SELECT version FROM legation_change_log`).toHaveLength(1);
+        }),
+      DDL.slice(0, 2)
+    )
+  );
+
   const APP_TABLES = DDL.slice(0, 2);
   it.effect.each([
     ["an empty database", APP_TABLES],
     ["a ledger created from the README", DDL],
-    ["a README ledger without the rejections column", DDL_WITHOUT_REJECTIONS],
+    ["a README ledger without the rejections and owner columns", DDL_WITHOUT_REJECTIONS],
+    ["a README ledger without the owner column", DDL_WITHOUT_OWNER],
   ] as const)("adopts %s and ends with the README's schema", ([, schema]) =>
     Effect.gen(function* () {
       const expected = yield* withDatabase(ledgerColumns);

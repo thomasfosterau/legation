@@ -56,6 +56,9 @@ passes its headers to the resolver (ADR-0035). The resolver reads only the
   alone: a key that does not verify makes it anonymous even beside a valid
   cookie. Each verify counts against the key's remaining uses, as effect-auth's
   own `verify` does.
+- **Owns client ids by user**: a user's sessions and API keys are one
+  `SyncContext.principal`, the user id, so each can push under the user's client
+  ids and nobody else can (ADR-0045).
 - **Fails closed**: no credential, an unknown, expired, revoked or disabled
   credential, a store or transport fault and a defect all resolve to
   `Principal.anonymous`. The request is never failed. Each fail-closed

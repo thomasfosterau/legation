@@ -25,7 +25,7 @@ Not needed for a first port: the mirror protocol (tabs sharing a host), the JSON
 ## Ids
 
 - `clientGroupId`: one per installation (the browser uses one per profile). The server keys CVRs and ledgers by it.
-- `clientId`: one per journal. A native app has one journal, so one `clientId`, persisted with it.
+- `clientId`: one per journal. A native app has one journal, so one `clientId`, persisted with it. It belongs to the first signed-in user who pushes with it, and the server refuses anyone else's push under it as `Forbidden`: when another user signs in, start a new journal with a new `clientId`.
 - Both are opaque strings; the prototypes use UUIDs.
 
 ## Carrier: effect/rpc, NDJSON

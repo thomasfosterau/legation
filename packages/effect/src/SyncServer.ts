@@ -96,6 +96,7 @@ import * as Query from "./Query.js";
 import * as Telemetry from "./Telemetry.js";
 import * as Background from "./internal/Background.js";
 import * as SharedConversations from "./internal/SharedConversations.js";
+import * as ClientOwner from "./ClientOwner.js";
 import * as InvalidArgs from "./InvalidArgs.js";
 import * as PokeHub from "./PokeHub.js";
 import type * as Presence from "./Presence.js";
@@ -127,9 +128,11 @@ const asRejection = (
     QueryError: refused("Invalid"),
     BackendError: (backendError) =>
       refused(
-        UnknownMutator.isError(backendError) || InvalidArgs.isError(backendError)
-          ? "Invalid"
-          : "Unavailable"
+        ClientOwner.isError(backendError)
+          ? "Forbidden"
+          : UnknownMutator.isError(backendError) || InvalidArgs.isError(backendError)
+            ? "Invalid"
+            : "Unavailable"
       )(backendError),
     StoreError: refused("Unavailable"),
     SyncRejectedError: (rejection) => rejection,
@@ -901,6 +904,21 @@ export const makeWithIntrospectionWith: (
       ),
     }).pipe(Effect.mapError(refused("Unauthorized")));
 
+  // An identity object with no `principal` leaves its clients' ids unprotected
+  // (`ClientOwner`); said once, since every push would say it.
+  const warned = yield* Ref.make(false);
+  const warnUnbound = (context: SyncContext): Effect.Effect<void> =>
+    P.isObjectOrArray(context.identity) &&
+    Option.exists(identityOption, (resolver) => resolver.principal === undefined)
+      ? Effect.flatMap(Ref.getAndSet(warned, true), (already) =>
+          already
+            ? Effect.void
+            : Effect.logWarning(
+                "SyncServer: the IdentityResolver has no `principal`, so client ids are not bound to who pushes with them. Return the user's id from it."
+              )
+        )
+      : Effect.void;
+
   // The key of a request's identity, which a streamed patch and its listener must
   // share. A digest, so a carrier can keep it without keeping the identity; cached,
   // since every pull and poke stream asks for its own.
@@ -1163,6 +1181,7 @@ export const makeWithIntrospectionWith: (
       Effect.andThen(
         Effect.gen(function* () {
           const context = yield* contextFor(request.clientGroupId, handleOptions);
+          yield* warnUnbound(context);
           const checked = yield* middleware.onPush(context, request);
           // The push's one acquisition, opened after the middleware so a
           // refused push opens none: `applyMutations` is one transaction, so its

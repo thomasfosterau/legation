@@ -495,6 +495,7 @@ export default defineConfig({
           "packages/domain/src/Reads.ts",
           "packages/effect/src/Aggregate.ts",
           "packages/effect/src/Attachment.ts",
+          "packages/effect/src/Authorization.ts",
           "packages/effect/src/BackendContract.ts",
           "packages/effect/src/Client.ts",
           "packages/effect/src/ClientEngine.ts",

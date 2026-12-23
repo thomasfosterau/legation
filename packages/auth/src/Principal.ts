@@ -77,7 +77,7 @@ export const userId: (principal: Principal) => Option.Option<string> = Principal
 });
 
 /** Whether a value is a principal this package's resolver produced. */
-const isPrincipal = (value: unknown): value is Principal =>
+export const isPrincipal = (value: unknown): value is Principal =>
   P.isTagged(value, "Anonymous") ||
   (P.isTagged(value, "Session") && P.hasProperty(value, "userId") && P.isString(value.userId)) ||
   (P.isTagged(value, "ApiKey") && P.hasProperty(value, "userId") && P.isString(value.userId));

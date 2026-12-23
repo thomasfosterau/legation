@@ -14,6 +14,7 @@ import * as BackendContract from "../BackendContract.js";
 import { BackendError } from "../Errors.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Subset from "../Subset.js";
+import * as ClientOwner from "../ClientOwner.js";
 import * as UnknownMutator from "../UnknownMutator.js";
 import * as InvalidArgs from "../InvalidArgs.js";
 import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
@@ -151,8 +152,8 @@ layer(BackendContract.layerParkGates)("verifyBackendContract", (it) => {
   it.effect("does not mistake a registered handler's error that mentions an unknown mutator", () =>
     Effect.gen(function* () {
       const inner = yield* MemoryBackend.make(yield* BackendContract.makeMemoryHandlers);
-      // Rewords every handler failure except the typed unknown-mutator and
-      // invalid-args ones, so a registered failAlways fails with text that
+      // Rewords every handler failure except the typed unknown-mutator,
+      // invalid-args and foreign-client ones, so a registered failAlways fails with text that
       // contains "Unknown mutator".
       const wordy: Backend = {
         ...inner,
@@ -161,7 +162,9 @@ layer(BackendContract.layerParkGates)("verifyBackendContract", (it) => {
             .applyMutations(context, mutations)
             .pipe(
               Effect.mapError((error) =>
-                UnknownMutator.isError(error) || InvalidArgs.isError(error)
+                UnknownMutator.isError(error) ||
+                InvalidArgs.isError(error) ||
+                ClientOwner.isError(error)
                   ? error
                   : new BackendError({ message: `Unknown mutator: none here (${error.message})` })
               )

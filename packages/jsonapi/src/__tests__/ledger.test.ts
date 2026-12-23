@@ -27,6 +27,7 @@ const group: Ledger.GroupLedger = {
   rejections: [
     { clientId: "client-1", mutationId: Protocol.MutationId.make(2), reason: "title taken" },
   ],
+  owners: { "client-1": "user-1" },
 };
 
 describeWrapped("Ledger.memory", (it) => {
@@ -58,6 +59,17 @@ describe("Ledger.keyValue", () => {
         expect(yield* store.read("g")).toEqual(group);
         expect(yield* store.read("other")).toEqual(Ledger.emptyGroup);
         expect(yield* kv.has("legation-jsonapi:ledger:g")).toBe(true);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((scoped) => {
+    scoped.effect("reads a ledger stored before clients had owners", () =>
+      Effect.gen(function* () {
+        const kv = yield* KeyValueStore.KeyValueStore;
+        const stored = { lastMutationIds: group.lastMutationIds, rejections: group.rejections };
+        yield* kv.set("legation-jsonapi:ledger:g", encodeJson(stored));
+        expect(yield* Ledger.keyValue(kv).read("g")).toEqual(stored);
       })
     );
   });

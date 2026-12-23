@@ -90,6 +90,7 @@ import * as Subset from "./Subset.js";
 import * as Json from "./internal/Json.js";
 import * as InvalidArgs from "./InvalidArgs.js";
 import * as Hash from "./Hash.js";
+import * as ClientOwner from "./ClientOwner.js";
 import * as UnknownMutator from "./UnknownMutator.js";
 
 /** A backend broke one of the contract's guarantees. */
@@ -1588,6 +1589,52 @@ const rule18ChangeLogReportsWrites: Rule = Effect.fn(
   );
 });
 
+/** The client {@link rule19ClientHasOneOwner} binds, and who it binds it to. */
+const OWNED_CLIENT = "contract-owned-client";
+const OWNER = "contract/owner";
+
+/**
+ * 19. A client id belongs to the first principal that pushes with it
+ *     (`SyncContext.principal`): a push under it from another principal, or from
+ *     nobody, fails with `ClientOwner.make` and changes nothing, so it cannot use
+ *     up the ids of the owner's own writes. The owner keeps pushing.
+ */
+const rule19ClientHasOneOwner: Rule = Effect.fn("legation/BackendContract.rule19ClientHasOneOwner")(
+  function* (h) {
+    const rule = "refuses a push under a client id that belongs to another principal";
+    const collection = h.evalRows;
+    const lastId = Effect.map(
+      h.expectOk(rule, h.backend.lastMutationIds(h.context)),
+      (ids) => ids[OWNED_CLIENT] ?? 0
+    );
+    const push = (principal: string | undefined, id: number) =>
+      h.backend.applyMutations({ ...h.context, principal }, [
+        { ...h.put(id, collection, "owned", { n: id }), clientId: OWNED_CLIENT },
+      ]);
+    const start = yield* lastId;
+    yield* h.expectOk(rule, push(OWNER, start + 1));
+    yield* Effect.forEach(
+      ["contract/other", undefined],
+      (principal) =>
+        Effect.flatMap(Effect.exit(push(principal, start + 2)), (exit) =>
+          h.check(
+            rule,
+            Option.exists(Exit.findErrorOption(exit), ClientOwner.isError),
+            `A push as ${principal ?? "an anonymous caller"} must fail with ClientOwner.make`
+          )
+        ),
+      { concurrency: 1, discard: true }
+    );
+    const after = yield* lastId;
+    yield* h.check(
+      rule,
+      after === start + 1,
+      `A refused push must not move the client's ledger: expected ${start + 1}, got ${after}`
+    );
+    yield* h.expectOk(rule, push(OWNER, start + 2));
+  }
+);
+
 const rules: ReadonlyArray<Rule> = [
   rule1InOrderApplication,
   rule2IdempotentSkip,
@@ -1609,6 +1656,7 @@ const rules: ReadonlyArray<Rule> = [
   rule14EvaluateManyEquivalence,
   rule15EvaluateCountedTotals,
   rule18ChangeLogReportsWrites,
+  rule19ClientHasOneOwner,
 ];
 
 // ─── Verification ────────────────────────────────────────────────────────────

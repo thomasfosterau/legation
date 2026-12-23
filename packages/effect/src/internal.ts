@@ -14,6 +14,7 @@ export * as Subset from "./Subset.js";
 export * as Related from "./Related.js";
 export * as Coverage from "./Coverage.js";
 export * as Hash from "./Hash.js";
+export * as ClientOwner from "./ClientOwner.js";
 export * as UnknownMutator from "./UnknownMutator.js";
 export * as InvalidArgs from "./InvalidArgs.js";
 // Forwards optional values into an option bag without `undefined` members.

@@ -39,7 +39,7 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Stream from "effect/Stream";
 import type { IndexedDb } from "@effect/platform-browser";
-import { Client, ClientStore, type StoreError, Transport } from "@thomasfosterau/legation";
+import { Client, ClientStore, type Identity, type StoreError, Transport } from "@thomasfosterau/legation";
 import { ClientEngine, Paced, RpcTransport } from "@thomasfosterau/legation/internal";
 import {
   BrowserConnectivity,
@@ -78,6 +78,8 @@ export interface HostOptions {
   /** e.g. `https://sync.example.com` — defaults to the page's own origin. */
   readonly syncOrigin: string;
   readonly clientId: string;
+  /** Who is signed in: the replica is theirs, and so are the client ids it pushes under. */
+  readonly identity: Identity.Fingerprint;
   readonly indexedDb: Layer.Layer<IndexedDb.IndexedDb>;
   /** Called once the host serves: the worker installs the façade here. */
   readonly onStart?: (host: StartedHost) => void;
@@ -176,7 +178,7 @@ const pacedEngineLayer = (
 
 /** The durable store, kept in context beside the engine: the façade reads its cookie. */
 const storeLayer = (options: HostOptions): Layer.Layer<ClientStore.ClientStore, StoreError> =>
-  IndexedDbClientStore.layer().pipe(Layer.provide(options.indexedDb));
+  IndexedDbClientStore.layer({ identity: options.identity }).pipe(Layer.provide(options.indexedDb));
 
 /**
  * Serve mirrors + run the sync loop until the scope closes, telling `onStart` what the façade needs.
@@ -240,6 +242,7 @@ export interface ElectedBootOptions {
   readonly clientGroupId: Client.ClientGroupId;
   readonly syncOrigin: string;
   readonly userId: string | undefined;
+  readonly identity: Identity.Fingerprint;
 }
 
 /**
@@ -273,7 +276,10 @@ export const bootElected = (
           nodes,
           mutations: mutators,
           registry,
-          dependencies: Layer.merge(transportLayer(options), IndexedDbClientStore.layerWindow()),
+          dependencies: Layer.merge(
+            transportLayer(options),
+            IndexedDbClientStore.layerWindow({ identity: options.identity })
+          ),
         }).pipe(Effect.orDie);
         resolveRole(elected.role);
         yield* Effect.forEach(
