@@ -5,7 +5,7 @@ The effect-domain adapter: an ontology's types as collections, its declared read
 ## Boundary
 
 - Imports from the workspace: `@thomasfosterau/legation` only (its `./internal` entry for `QueryFilter`, `Subset`, `Backend` and `MemoryBackend`, and `./sql` for types only). Core never imports effect-domain.
-- **Peers** (`catalogs.domain-peers`): `@thomasfosterau/effect-domain ^0.1.0` (the first release with `Read`, `Aggregate.forRoot` and `Aggregate.decide`), `@thomasfosterau/effect-ext >=0.6.0 <0.15.0` (its `Query`; the core's range, `catalogs.peers`) and `effect ^4.2.0`. Never guess their API: read `node_modules/@thomasfosterau/effect-domain/dist/*.d.ts`.
+- **Peers** (`catalogs.domain-peers`): `@thomasfosterau/effect-domain ^0.2.0`, `@thomasfosterau/effect-ext >=0.6.0 <0.15.0` (its `Query`; the core's range, `catalogs.peers`) and `effect ^4.2.0`. Never guess their API: read `node_modules/@thomasfosterau/effect-domain/dist/*.d.ts`.
 - Three entries: `Collections` (a collection per type, rows from instances and back), `Reads` (`Query` to `Predicate`, reads as subsets and named queries), `Commands` (commands as mutations, and their server handlers). `src/internal/JsonCodec.ts` holds every service-erasing cast; keep casts there.
 
 ## Invariants
