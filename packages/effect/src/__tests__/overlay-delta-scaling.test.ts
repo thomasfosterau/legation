@@ -10,6 +10,7 @@
  * warm, which `bun run test:run` (unlike `bun run bench`) actually checks.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -21,7 +22,7 @@ import { ClientStore } from "../ClientStore.js";
 import * as Mutator from "../Mutator.js";
 import * as Subset from "../Subset.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
-import { ClientGroupId, RowId } from "../Protocol.js";
+import { ClientGroupId, type MutationId, type PatchOp, RowId } from "../Protocol.js";
 
 const ROWS = 10_000;
 const MUTATIONS = 30;
@@ -49,16 +50,19 @@ const noopHandler: ServerHandler = {
 
 // A client whose `listRows` calls are counted, so a test can prove a burst of
 // mutates never re-scans the collection (mirrors `write-ivm.test.ts`).
-const makeCountedClient = () =>
+const makeCountedClient = (
+  handler: ServerHandler = noopHandler,
+  makeStore: Effect.Effect<ClientStore> = ClientStoreModule.makeMemory
+) =>
   Effect.gen(function* () {
-    const base = yield* ClientStoreModule.makeMemory;
+    const base = yield* makeStore;
     const listRowsCount = yield* Ref.make(0);
     const store: ClientStore = {
       ...base,
       listRows: (collection) =>
         Ref.update(listRowsCount, (n) => n + 1).pipe(Effect.andThen(base.listRows(collection))),
     };
-    const transport = yield* makeInMemory(noopHandler, ClientGroupId.make("scaling"));
+    const transport = yield* makeInMemory(handler, ClientGroupId.make("scaling"));
     const engine = yield* ClientEngineModule.make({
       clientId: "scaling",
       clientGroupId: ClientGroupId.make("scaling"),
@@ -67,8 +71,128 @@ const makeCountedClient = () =>
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
-    return { engine, listRowsCount };
+    return { engine, store: base, listRowsCount };
   });
+
+const todo = (id: string, rank: number): PatchOp => ({
+  _tag: "Put",
+  collection: "todos",
+  id: RowId.make(id),
+  version: rank,
+  value: { id, rank },
+});
+
+/** A server whose nth pull answers the nth patch, and which acknowledges every push. */
+const scriptedHandler = Effect.fnUntraced(function* (
+  patches: ReadonlyArray<ReadonlyArray<PatchOp>>
+) {
+  const pulls = yield* Ref.make(0);
+  const lastMutationIds = yield* Ref.make<Readonly<Record<string, MutationId>>>({});
+  const handler: ServerHandler = {
+    ...noopHandler,
+    handlePush: (request) =>
+      Ref.updateAndGet(lastMutationIds, (ids) =>
+        Arr.reduce(request.mutations, ids, (next, { clientId, mutationId }) => ({
+          ...next,
+          [clientId]: mutationId,
+        }))
+      ).pipe(Effect.map((ids) => ({ lastMutationIds: ids }))),
+    handlePull: () =>
+      Effect.gen(function* () {
+        const n = yield* Ref.getAndUpdate(pulls, (count) => count + 1);
+        return {
+          patch: patches[n] ?? [],
+          cookie: `c${n}`,
+          lastMutationIds: yield* Ref.get(lastMutationIds),
+        };
+      }),
+  };
+  return handler;
+});
+
+const ranks = (rows: ReadonlyArray<{ readonly id: string; readonly value: unknown }>) =>
+  rows.map((row) => row.value);
+
+describe("confirmed rows across pulls", () => {
+  it.effect("a mutate, a push and a query after a pull do not re-read the collection", () =>
+    Effect.gen(function* () {
+      const handler = yield* scriptedHandler([
+        [todo("a", 1), todo("b", 2), todo("c", 3)],
+        [todo("a", 10), { _tag: "Del", collection: "todos", id: RowId.make("b") }],
+        [todo("c", 5)],
+      ]);
+      const { engine, listRowsCount } = yield* makeCountedClient(handler);
+      yield* engine.pull;
+      yield* engine.query(top);
+      yield* Ref.set(listRowsCount, 0);
+
+      yield* engine.pull;
+      expect(ranks(yield* engine.query(top))).toEqual([
+        { id: "c", rank: 3 },
+        { id: "a", rank: 10 },
+      ]);
+      yield* engine.mutate("todo/set", { id: "c", rank: 4 });
+      yield* engine.push;
+      yield* engine.pull; // releases the mutation; the server's `c` wins
+      expect(ranks(yield* engine.query(top))).toEqual([
+        { id: "c", rank: 5 },
+        { id: "a", rank: 10 },
+      ]);
+      expect(yield* Ref.get(listRowsCount)).toBe(0);
+    })
+  );
+
+  it.effect("a reset patch leaves only the rows after its Clear", () =>
+    Effect.gen(function* () {
+      const handler = yield* scriptedHandler([
+        [todo("a", 1), todo("b", 2)],
+        [{ _tag: "Clear" }, todo("c", 3)],
+      ]);
+      const { engine } = yield* makeCountedClient(handler);
+      yield* engine.pull;
+      yield* engine.query(top);
+      yield* engine.pull;
+      expect(ranks(yield* engine.query(top))).toEqual([{ id: "c", rank: 3 }]);
+    })
+  );
+
+  it.effect("rows read from a persisted replica before the first pull are not read again", () =>
+    Effect.gen(function* () {
+      const persisted = yield* ClientStoreModule.makeMemory;
+      yield* persisted.applyRowOps([todo("a", 1)]);
+      yield* persisted.setCookie("last-session");
+      const handler = yield* scriptedHandler([[todo("b", 2)]]);
+      const { engine, listRowsCount } = yield* makeCountedClient(
+        handler,
+        Effect.succeed(persisted)
+      );
+      yield* engine.query(top);
+      yield* engine.pull;
+      expect(ranks(yield* engine.query(top))).toEqual([
+        { id: "a", rank: 1 },
+        { id: "b", rank: 2 },
+      ]);
+      expect(yield* Ref.get(listRowsCount)).toBe(1);
+    })
+  );
+
+  it.effect("rows another engine wrote to the store are re-read after the next pull", () =>
+    Effect.gen(function* () {
+      const handler = yield* scriptedHandler([[todo("a", 1)], [todo("c", 3)]]);
+      const { engine, store } = yield* makeCountedClient(handler);
+      yield* engine.pull;
+      yield* engine.query(top);
+      yield* store.applyRowOps([todo("b", 2)]);
+      yield* store.setCookie("written-elsewhere");
+      yield* engine.pull;
+      expect(ranks(yield* engine.query(top))).toEqual([
+        { id: "a", rank: 1 },
+        { id: "b", rank: 2 },
+        { id: "c", rank: 3 },
+      ]);
+    })
+  );
+});
 
 describe("overlay delta-maintenance scaling", () => {
   it.live(

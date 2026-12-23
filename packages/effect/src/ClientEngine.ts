@@ -1844,6 +1844,7 @@ export const make: (
     const section = yield* Semaphore.withPermit(
       overlayLock,
       Effect.gen(function* () {
+        yield* overlay.checkConfirmedLocked;
         const before = yield* overlayJournalLocked;
         // The rows the overlay before this pull wrote, when it is materialized:
         // with the pull's rows and the next overlay's, every row the rebase can move.
@@ -1868,6 +1869,7 @@ export const make: (
               windows,
               patch: response.patch,
             });
+            yield* overlay.foldPullLocked(response.patch, response.cookie);
             yield* indexes.update(response.patch);
             yield* settleOwnApplied(response.lastMutationIds);
             yield* Ref.update(unpulled, (tail) =>
@@ -1897,6 +1899,7 @@ export const make: (
           // The cookie goes down before the release removes the record, so a crash between the
           // two leaves the next open to write it again, not an old cookie over new rows.
           yield* store.setCookie(response.cookie, windows);
+          yield* overlay.foldPullLocked(response.patch, response.cookie);
           yield* acknowledgeLocked(response.lastMutationIds);
         }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
         return { before, beforeWrites };
@@ -1964,9 +1967,10 @@ export const make: (
             Effect.gen(function* () {
               const before = yield* overlayJournalLocked;
               yield* applyPatch(ops);
+              yield* overlay.foldConfirmedLocked(ops);
               yield* Ref.set(overlayCache, Option.none());
               return before;
-            })
+            }).pipe(Effect.onError(() => overlay.discardLocked))
           );
           // Over a pending overlay the rows' effective values need the replay: rebuild.
           yield* publishChange(
@@ -2792,7 +2796,8 @@ export const make: (
               localCollections
             );
             if (Arr.isReadonlyArrayNonEmpty(ops)) {
-              yield* store.applyLocalOps(ops);
+              yield* store.applyLocalOps(ops).pipe(Effect.onError(() => overlay.discardLocked));
+              yield* overlay.foldConfirmedLocked(ops);
               yield* indexes.update(ops);
               const cached = yield* Ref.get(overlayCache);
               if (Option.isSome(cached)) LocalRows.applyToView(cached.value, ops);

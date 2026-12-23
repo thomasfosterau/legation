@@ -393,6 +393,11 @@ describe("optimistic overlay delta-maintenance property", () => {
                   expect(sortRows(yield* Ref.get(latest)), `seed ${seed}, step ${step}`).toEqual(
                     reference
                   );
+                  // The remote writes reach the view through the pull's patch, not a re-read.
+                  expect(
+                    sortRows(yield* engine.query(allTodos)),
+                    `seed ${seed}, step ${step}`
+                  ).toEqual(reference);
                   expect(
                     (yield* Ref.get(latestTop)).map((row) => row.id),
                     `seed ${seed}, step ${step}`

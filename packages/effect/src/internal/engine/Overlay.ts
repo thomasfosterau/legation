@@ -186,6 +186,12 @@ export interface OverlayDeps {
 export interface OverlayState {
   /** The cached materialized overlay; `none` means cold. */
   readonly cache: Ref.Ref<Option.Option<OverlayView>>;
+  /**
+   * The confirmed rows of every collection a view has loaded, kept current by
+   * {@link Overlay.foldConfirmedLocked} so a new view starts from memory, not
+   * from the store. Never handed out: a view gets its own copy.
+   */
+  readonly confirmed: Ref.Ref<OverlayView>;
   /** Guards every piece of overlay state below. */
   readonly lock: Semaphore.Semaphore;
   /**
@@ -224,6 +230,9 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
   // --- State ---
 
   const cache = yield* Ref.make(Option.none<OverlayView>());
+  const confirmed = yield* Ref.make<OverlayView>(new Map());
+  // The store's cookie when `confirmed` was first loaded, then that of each pull folded into it.
+  const confirmedCookie = yield* Ref.make(Option.none<string>());
   const lock = yield* Semaphore.make(1);
   const writes = new WeakMap<OverlayView, Map<string, RowRef>>();
 
@@ -251,6 +260,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
 
   const state: OverlayState = {
     cache,
+    confirmed,
     lock,
     writes,
     unpulled,
@@ -272,18 +282,37 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     return created;
   };
 
+  // A collection's confirmed rows, read from the store only the first time. The caller holds
+  // the lock, so no confirmed-row write lands between the read and its place in `confirmed`.
+  const confirmedRows = Effect.fnUntraced(function* (
+    collection: string
+  ): Effect.fn.Return<ReadonlyMap<RowId, LocalRow>, StoreError> {
+    const held = yield* Ref.get(confirmed);
+    const existing = held.get(collection);
+    if (existing !== undefined) return existing;
+    if (held.size === 0)
+      yield* Ref.set(confirmedCookie, Option.fromUndefinedOr(yield* store.getCookie));
+    const loaded = new Map<RowId, LocalRow>(
+      Arr.map(
+        yield* store.listRows(collection),
+        (row) => [row.id, { id: row.id, value: row.value }] as const
+      )
+    );
+    held.set(collection, loaded);
+    return loaded;
+  });
+
   const ensureCollectionMap = Effect.fnUntraced(function* (
     view: OverlayView,
     collection: string
   ): Effect.fn.Return<Map<RowId, LocalRow>, StoreError> {
     const existing = view.get(collection);
     if (existing !== undefined) return existing;
-    const created = new Map<RowId, LocalRow>(
-      Arr.map(
-        yield* store.listRows(collection),
-        (row) => [row.id, { id: row.id, value: row.value }] as const
-      )
-    );
+    const rows = yield* confirmedRows(collection);
+    // A handler that touches one collection concurrently must not replace the map the other filled.
+    const raced = view.get(collection);
+    if (raced !== undefined) return raced;
+    const created = new Map(rows);
     view.set(collection, created);
     return created;
   });
@@ -416,11 +445,46 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
 
   // --- Locked operations (caller holds the permit) ---
 
+  // Forget the view and the confirmed rows: the store's rows changed in a way no patch describes,
+  // or a write to them failed part-way.
+  const discardLocked: Effect.Effect<void> = Effect.suspend(() =>
+    Ref.set(confirmed, new Map())
+  ).pipe(Effect.andThen(Ref.set(cache, Option.none())));
+
+  // Another engine writing the same store (two hosts overlapping in a handover) moves the cookie
+  // with the rows, so a cookie `confirmed` does not account for means the rows are re-read.
+  const checkConfirmedLocked: Effect.Effect<void, StoreError> = Effect.gen(function* () {
+    if ((yield* Ref.get(confirmed)).size === 0) return;
+    const stored = yield* store.getCookie;
+    if (stored !== Option.getOrUndefined(yield* Ref.get(confirmedCookie))) yield* discardLocked;
+  });
+
+  // Apply confirmed-row ops the store has committed to the loaded collections. A collection not
+  // loaded is left alone: its first read sees the ops in the store. A `Clear` forgets every
+  // collection, since the store keeps the local ones (ADR-0038).
+  const foldConfirmedLocked = (ops: ReadonlyArray<PatchOp>): Effect.Effect<void> =>
+    Ref.update(confirmed, (held) => {
+      const start = Arr.findLastIndex(ops, isClear);
+      const next: OverlayView = Option.isSome(start) ? new Map() : held;
+      Arr.forEach(ops.slice(Option.isSome(start) ? start.value + 1 : 0), (op) => {
+        if (isClear(op)) return;
+        const rows = next.get(op.collection);
+        if (rows === undefined) return;
+        if (P.isTagged(op, "Put")) rows.set(op.id, { id: op.id, value: op.value });
+        else rows.delete(op.id);
+      });
+      return next;
+    });
+
+  // Apply a committed pull's patch, and account for the cookie stored with it.
+  const foldPullLocked = (patch: ReadonlyArray<PatchOp>, cookie: string): Effect.Effect<void> =>
+    foldConfirmedLocked(patch).pipe(Effect.andThen(Ref.set(confirmedCookie, Option.some(cookie))));
+
   const tailLocked: Effect.Effect<ReadonlyArray<Mutation>, StoreError> = Effect.gen(function* () {
     if (yield* Ref.get(unpulledStale)) {
       yield* Ref.set(unpulled, yield* store.unpulled);
       yield* Ref.set(unpulledStale, false);
-      yield* Ref.set(cache, Option.none());
+      yield* discardLocked;
     }
     return yield* Ref.get(unpulled);
   });
@@ -614,7 +678,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
   });
 
   const settleFailedTail: Effect.Effect<void> = Ref.set(unpulledStale, true).pipe(
-    Effect.andThen(Ref.set(cache, Option.none())),
+    Effect.andThen(discardLocked),
     Effect.andThen(store.finishRelease.pipe(Effect.ignore))
   );
 
@@ -622,7 +686,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     lastMutationIds: Readonly<Record<string, number>>
   ): Effect.Effect<void> =>
     Ref.set(unpulledStale, true).pipe(
-      Effect.andThen(Ref.set(cache, Option.none())),
+      Effect.andThen(discardLocked),
       Effect.andThen(store.finishRelease),
       Effect.andThen(deps.settleOwnApplied()(lastMutationIds)),
       Effect.catch((error) =>
@@ -635,20 +699,21 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
 
   // --- Public operations (each acquires the permit) ---
 
-  const materialize: Effect.Effect<OverlayView, StoreError | MutatorError> = Semaphore.withPermit(
-    lock,
-    Ref.get(cache).pipe(
-      Effect.flatMap(
-        Option.match({
-          onSome: Effect.succeed,
-          onNone: () =>
-            timedRebase(computeOverlay()).pipe(
-              Effect.tap((view) => Ref.set(cache, Option.some(view)))
-            ),
-        })
-      )
+  const materializeLocked: Effect.Effect<OverlayView, StoreError | MutatorError> = Ref.get(
+    cache
+  ).pipe(
+    Effect.flatMap(
+      Option.match({
+        onSome: Effect.succeed,
+        onNone: () =>
+          timedRebase(computeOverlay()).pipe(
+            Effect.tap((view) => Ref.set(cache, Option.some(view)))
+          ),
+      })
     )
   );
+
+  const materialize = Semaphore.withPermit(lock, materializeLocked);
 
   const journal: Effect.Effect<ReadonlyArray<Mutation>, StoreError> = Semaphore.withPermit(
     lock,
@@ -661,12 +726,17 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
   );
 
   const collectionRows = (collection: string) =>
-    materialize.pipe(Effect.flatMap((view) => ensureCollectionMap(view, collection)));
+    // The load runs under the lock too, so a pull cannot commit between the store's read and the
+    // place it takes in `confirmed`.
+    Semaphore.withPermit(
+      lock,
+      Effect.flatMap(materializeLocked, (view) => ensureCollectionMap(view, collection))
+    );
 
   const collectionRowsArray = (collection: string) =>
     collectionRows(collection).pipe(Effect.map((rows) => [...rows.values()]));
 
-  const invalidate: Effect.Effect<void> = Semaphore.withPermit(lock, Ref.set(cache, Option.none()));
+  const invalidate: Effect.Effect<void> = Semaphore.withPermit(lock, discardLocked);
 
   const acknowledgePushed = (
     response: PushResponse
@@ -781,6 +851,10 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     tailLocked,
     applyMutationLocked,
     acknowledgeLocked,
+    discardLocked,
+    checkConfirmedLocked,
+    foldConfirmedLocked,
+    foldPullLocked,
     rollForwardLocked,
     settleFailedTail,
   };
