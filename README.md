@@ -37,7 +37,6 @@ A complete in-process example (server, client and loopback transport) is in [doc
 | [`@thomasfosterau/legation-svelte`](packages/svelte)                         | Svelte 5 hooks and the SvelteKit surface (`./kit`)                                                                                                              |
 | [`@thomasfosterau/legation-devtools`](packages/devtools)                     | Headless devtools core and an Effect UI overlay                                                                                                                 |
 | [`@thomasfosterau/legation-devtools-node`](packages/devtools-node)           | The devtools MCP server for coding agents, and its Vite plugin                                                                                                  |
-| [Legation for Swift](clients/swift) (prototype, SwiftPM)                     | A native Swift client: replica, journal, optimistic writes and sync over the stock carriers; SwiftUI bindings                                                   |
 
 ## Docs
 
@@ -45,7 +44,7 @@ A complete in-process example (server, client and loopback transport) is in [doc
 - [docs/bindings.md](docs/bindings.md): React, Vue and Solid over `EngineAtoms` and `@effect/atom-*`.
 - [CONTEXT.md](CONTEXT.md): the glossary. [docs/adr/](docs/adr/): design decisions.
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md): workflow, toolchain and gates.
-- [docs/native-clients.md](docs/native-clients.md): the wire a native (Kotlin, Swift, C#) client speaks, and the prototypes.
+- [docs/native-clients.md](docs/native-clients.md): the wire a native (Kotlin, Swift, C#) client speaks, and where the prototypes live.
 - [docs/PUBLISHING.md](docs/PUBLISHING.md), [docs/SECURITY.md](docs/SECURITY.md).
 
 ## License
