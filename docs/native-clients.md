@@ -4,7 +4,7 @@ What a client outside JavaScript (Kotlin, Swift, C#) must implement to sync with
 
 - Kotlin / Compose, on the [`feat/kotlin-client`](https://github.com/thomasfosterau/legation/tree/feat/kotlin-client) branch: `clients/kotlin` (the client and its Compose bindings) and `examples/compose-todo`.
 - C# / WinUI 3: [`clients/dotnet`](../clients/dotnet): the .NET client, a WinUI 3 todo app and a CLI twin.
-- Swift / SwiftUI, on the [`feat/swift-client`](https://github.com/thomasfosterau/legation/tree/feat/swift-client) branch: `clients/swift` (the client and its SwiftUI bindings) and `examples/swiftui-todo` (a SwiftUI app and `todo-cli`, which also runs on Linux).
+- Swift / SwiftUI: [`clients/swift`](../clients/swift) (the client and its SwiftUI bindings) and [`examples/swiftui-todo`](../examples/swiftui-todo) (a SwiftUI app and `todo-cli`, which also runs on Linux).
 - The server they all sync against: [`examples/native-server`](../examples/native-server), the todo domain over the stock carriers (`vp install`, then `pnpm --filter legation-native-server start`; port `8787`, or `PORT`).
 
 The decision to prototype them is [ADR-0036](adr/0036-native-client-prototypes.md), which revisits the withdrawn ports of ADR-0012 and ADR-0013. Terms are [CONTEXT.md](../CONTEXT.md)'s. The protocol is [`Protocol.ts`](../packages/effect/src/Protocol.ts) (ADR-0008); this page is its JSON, captured from the server.
