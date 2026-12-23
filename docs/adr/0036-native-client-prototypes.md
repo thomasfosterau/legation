@@ -3,6 +3,8 @@
 Date: 2026-12-04
 Status: Proposed. Revisits the withdrawals of [ADR-0012](0012-swift-native-client-port.md) (Swift) and [ADR-0013](0013-kotlin-native-client-port.md) (Kotlin), which kept the project web-only.
 
+> **Amended 2026-12-23.** The Swift and Kotlin clients and their example apps moved off `trunk` to the `feat/swift-client` and `feat/kotlin-client` branches. The .NET client, `examples/native-server` and docs/native-clients.md stay on `trunk`.
+
 ## Context
 
 The owner asked (2026-12-04) for Swift(UI), Kotlin (Compose) and C# (Windows) clients that work like the browser client, to test whether legation can go cross-platform. ADR-0012 and ADR-0013 shipped native ports of the client engine in June and withdrew them five days later to keep the project web-only. Since then the server side has settled on `effect/rpc` carriers (ADR-0007) and the wire is unchanged in shape (ADR-0008), so a native client can talk to any app's stock carrier without a server-side adapter.
