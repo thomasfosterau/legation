@@ -16,8 +16,9 @@
   },
   "dependencies": {
     "@effect/platform-browser": "catalog:",
-    "@thomasfosterau/legation-devtools": "workspace:*",
+    "@thomasfosterau/effect-ext": "catalog:",
     "@thomasfosterau/legation": "workspace:*",
+    "@thomasfosterau/legation-devtools": "workspace:*",
     "@thomasfosterau/legation-svelte": "workspace:*",
     "effect": "catalog:",
     "svelte": "catalog:"

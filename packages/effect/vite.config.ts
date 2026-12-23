@@ -14,6 +14,8 @@ export default packageConfig({
     Edge: "src/Edge.ts",
     Collection: "src/Collection.ts",
     Query: "src/Query.ts",
+    Reads: "src/Reads.ts",
+    Live: "src/Live.ts",
     Aggregate: "src/Aggregate.ts",
     Mutator: "src/Mutator.ts",
     Attachment: "src/Attachment.ts",

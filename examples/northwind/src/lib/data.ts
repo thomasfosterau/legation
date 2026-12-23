@@ -3,7 +3,7 @@
  *
  * The dashboard's joins live in its **reads** (`domain.ts`): an `include`d edge
  * resolves onto every row's `related`, so what used to be a client-side join
- * layer — `Derive.join`/`groupBy` pipelines, or hand-rolled `Map` lookups — is
+ * layer — `Live` dataflows, or hand-rolled `Map` lookups — is
  * now nothing but reading the edge the read already asked for.
  *
  * The reads are declared `as const satisfies Query.Read`, so each one's rows

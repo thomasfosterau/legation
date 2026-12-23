@@ -66,6 +66,7 @@
   },
   "peerDependencies": {
     "@effect/platform-node": "catalog:peers",
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "effect": "catalog:peers"
   }
 }

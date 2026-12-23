@@ -52,7 +52,8 @@ catalog:
   # legation-domain's kernel; 0.1.0 is the first release with reads,
   # rooted aggregates and `Aggregate.decide`.
   "@thomasfosterau/effect-domain": ^0.1.0
-  # The kernel's `Query`, whose filter tree legation-domain translates.
+  # `Query` and `Dataflow`, which the core runs over the replica. Held at
+  # the minor effect-domain 0.1.x depends on, so one copy is installed.
   "@thomasfosterau/effect-ext": ^0.6.0
   "@thomasfosterau/effect-svelte": ^0.8.0
   "@types/better-sqlite3": ^9.6.0
@@ -100,6 +101,9 @@ catalogs:
   # `BrowserConnectivity`, use `effect/ui`, which first ships in effect 4.2.0.
   peers:
     effect: ^4.2.0
+    # The core's `Reads` and `Live`; every package on the core peers it too.
+    # `Query` and `Dataflow` are the same in every minor of the range.
+    "@thomasfosterau/effect-ext": ">=0.6.0 <0.15.0"
     "@effect/platform-browser": ^4.0.0
     # legation-browser's `./OpfsSqliteClientStore`, an optional peer.
     "@journeyapps/wa-sqlite": ^2.0.0
@@ -119,12 +123,11 @@ catalogs:
   auth-peers:
     effect: ^4.2.0
     "@thomasfosterau/effect-auth": ^0.8.0
-  # legation-domain: effect-domain 0.1.x and effect-ext 0.6.x peer
-  # `effect ^4.2.0`, the core's floor.
+  # legation-domain: effect-domain 0.1.x peers `effect ^4.2.0`, the core's
+  # floor.
   domain-peers:
     effect: ^4.2.0
     "@thomasfosterau/effect-domain": ^0.1.0
-    "@thomasfosterau/effect-ext": ^0.6.0
   # legation-jsonapi: effect-jsonapi 0.32.x peers `effect ^4.2.0`, the
   # core's floor too. Legation tracks every effect-jsonapi minor.
   jsonapi-peers:

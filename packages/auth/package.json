@@ -68,6 +68,7 @@
   },
   "peerDependencies": {
     "@thomasfosterau/effect-auth": "catalog:auth-peers",
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "effect": "catalog:auth-peers"
   }
 }

@@ -119,6 +119,7 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "@thomasfosterau/effect-jsonapi": "catalog:jsonapi-peers",
     "effect": "catalog:jsonapi-peers"
   }

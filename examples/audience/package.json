@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@thomasfosterau/effect-auth": "catalog:",
+    "@thomasfosterau/effect-ext": "catalog:",
     "@thomasfosterau/effect-jsonapi": "catalog:",
     "@thomasfosterau/legation": "workspace:*",
     "@thomasfosterau/legation-auth": "workspace:*",

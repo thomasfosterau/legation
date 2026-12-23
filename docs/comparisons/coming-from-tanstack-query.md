@@ -48,22 +48,22 @@ import {
 
 ## The mapping
 
-| Reference concept                                       | legation answer                                                                                  |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `staleTime` / freshness / background refetch (TanStack) | No client freshness clock — reads observe the local store; the server ships patches (SwiftData). |
-| `gcTime` / query GC (TanStack)                          | `Subscriptions` time-to-live grace (default 5 min, refcounted).                                  |
-| `invalidateQueries` (TanStack)                          | Moot on the read path; server-side the invalidation bus is the push-freshness analogue.          |
-| `setQueryData` direct writes (TanStack)                 | Writes are intents — a local-only mutator is the sanctioned "direct write".                      |
-| Optimistic updates + rollback (TanStack)                | Journal + overlay + rebase does it structurally — no `onMutate`/rollback code.                   |
-| Request dedupe (SWR)                                    | Atoms cached per `Subset.hash`; refcounted subscriptions; one store.                             |
-| Dependent / serial queries (TanStack)                   | Effect composition + `Related.related` (declared edges), or `Derive.join` (arbitrary keys).      |
-| Client-side joins / group-by / distinct (TanStack DB)   | `Derive` combinators — incrementally maintained over already-synced rows; never widen sync.      |
-| Middleware (SWR)                                        | Wrap `ClientTransport` (client) or `SyncMiddleware` (server).                                    |
-| Normalised entity cache (Apollo)                        | Collections _are_ the normalisation — one row per (collection, id), no `keyFields`.              |
-| `ModelActor` / boundary rules (SwiftData)               | The engine host is the serialised writer; encoded rows/mutations cross the mirror boundary.      |
-| Suspense (TanStack)                                     | `AsyncResult` states in the atoms; a suspense hook is deliberately not shipped.                  |
-| `placeholderData: keepPreviousData` (TanStack)          | Automatic on resubscribe (svelte; `dropPrevious` opts out); keep the last `Success` (atoms).     |
-| `createPacedMutations` (TanStack DB)                    | `Paced.debounce` / `throttle` / `coalesce` — pace rapid mutation intents over the journal.       |
+| Reference concept                                       | legation answer                                                                                           |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `staleTime` / freshness / background refetch (TanStack) | No client freshness clock — reads observe the local store; the server ships patches (SwiftData).          |
+| `gcTime` / query GC (TanStack)                          | `Subscriptions` time-to-live grace (default 5 min, refcounted).                                           |
+| `invalidateQueries` (TanStack)                          | Moot on the read path; server-side the invalidation bus is the push-freshness analogue.                   |
+| `setQueryData` direct writes (TanStack)                 | Writes are intents — a local-only mutator is the sanctioned "direct write".                               |
+| Optimistic updates + rollback (TanStack)                | Journal + overlay + rebase does it structurally — no `onMutate`/rollback code.                            |
+| Request dedupe (SWR)                                    | Atoms cached per `Subset.hash`; refcounted subscriptions; one store.                                      |
+| Dependent / serial queries (TanStack)                   | Effect composition + `Related.related` (declared edges), or `Dataflow.join` in a `Live` (arbitrary keys). |
+| Client-side joins / group-by / distinct (TanStack DB)   | `Live` dataflows — incrementally maintained over already-synced rows; never widen sync.                   |
+| Middleware (SWR)                                        | Wrap `ClientTransport` (client) or `SyncMiddleware` (server).                                             |
+| Normalised entity cache (Apollo)                        | Collections _are_ the normalisation — one row per (collection, id), no `keyFields`.                       |
+| `ModelActor` / boundary rules (SwiftData)               | The engine host is the serialised writer; encoded rows/mutations cross the mirror boundary.               |
+| Suspense (TanStack)                                     | `AsyncResult` states in the atoms; a suspense hook is deliberately not shipped.                           |
+| `placeholderData: keepPreviousData` (TanStack)          | Automatic on resubscribe (svelte; `dropPrevious` opts out); keep the last `Success` (atoms).              |
+| `createPacedMutations` (TanStack DB)                    | `Paced.debounce` / `throttle` / `coalesce` — pace rapid mutation intents over the journal.                |
 
 Beyond the direct translations, several capabilities that these libraries hand
 you as options have shipped as real APIs — [select projections](#select-projections),
@@ -379,32 +379,30 @@ const openCount$ = engine.observeAggregate(
 
 TanStack DB's client-side query builder (arbitrary joins, DISTINCT, row-level
 group-by, `fn.where`/`fn.select` callbacks, queries-from-queries) maps onto
-`Derive`'s bare combinators (ADR-0027). Each takes any `observe`d source — an
-engine, a mirror, or **another combinator**, so pipelines compose — and is
-incrementally maintained from row deltas, not refolded per change. The result
-is an Effect `Stream` and, via `Derive.atom`, an atom on the standard surface,
-so `useQuery` / the Svelte `query` store bind it with no new machinery.
+`Live`, which runs effect-ext's differential `Dataflow` over the pages your
+reads emit (ADR-0044). It is maintained from row changes, not refolded per
+change. The result is an Effect `Stream`, and `Atom.make` of it is an atom on
+the standard surface, so `useQuery` / the Svelte `query` store bind it with no
+new machinery.
 
 ```ts
-import { Derive } from "@thomasfosterau/legation/internal";
+import { Live } from "@thomasfosterau/legation";
+import * as Dataflow from "@thomasfosterau/effect-ext/Dataflow";
 
-const teamOpenCounts$ = Derive.map(
-  Derive.groupBy(
-    Derive.filter(engine.observe(allTodos), (t) => !(t as Todo).done),
-    (t) => (t as Todo).team
-  ),
-  (g) => ({
-    team: (g as { key: string }).key,
-    open: (g as { rows: ReadonlyArray<unknown> }).rows.length,
-  })
-);
+const openPerTeam = Live.rows({ todos: client.observe(allTodos) }, ({ todos }) =>
+  pipe(
+    todos,
+    Dataflow.filter((todo) => !todo.done),
+    Dataflow.count((todo) => todo.team)
+  )
+); // pages of [team, open]
 ```
 
-**Local tier only — and it never widens sync.** A derived combinator sees only
+**Local tier only — and it never widens sync.** A dataflow sees only
 the rows this client has already synced; the serializable **Query**/**subset**
 tier alone decides what the server ships. The mistake this forbids is filtering
 locally and believing the result set is complete: if a derived view needs rows
-the client does not hold, widen the **Query** (what syncs), not the combinator
+the client does not hold, widen the **Query** (what syncs), not the dataflow
 (what is shown).
 
 ### Undo / redo

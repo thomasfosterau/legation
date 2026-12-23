@@ -64,6 +64,7 @@
   },
   "peerDependencies": {
     "@sveltejs/kit": "catalog:peers",
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "effect": "catalog:peers",
     "svelte": "catalog:peers"
   },

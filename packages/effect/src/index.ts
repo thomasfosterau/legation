@@ -41,6 +41,8 @@ export * as Collection from "./Collection.js";
 
 // ─── Reads and writes ────────────────────────────────────────────────────────
 export * as Query from "./Query.js";
+export * as Reads from "./Reads.js";
+export * as Live from "./Live.js";
 export * as Aggregate from "./Aggregate.js";
 export * as Mutation from "./Mutator.js";
 export * as Attachment from "./Attachment.js";

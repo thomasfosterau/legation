@@ -49,6 +49,8 @@ const alias = {
   "@thomasfosterau/legation/Edge": source("packages/effect/src/Edge.ts"),
   "@thomasfosterau/legation/Collection": source("packages/effect/src/Collection.ts"),
   "@thomasfosterau/legation/Query": source("packages/effect/src/Query.ts"),
+  "@thomasfosterau/legation/Reads": source("packages/effect/src/Reads.ts"),
+  "@thomasfosterau/legation/Live": source("packages/effect/src/Live.ts"),
   "@thomasfosterau/legation/Aggregate": source("packages/effect/src/Aggregate.ts"),
   "@thomasfosterau/legation/Mutation": source("packages/effect/src/Mutator.ts"),
   "@thomasfosterau/legation/Attachment": source("packages/effect/src/Attachment.ts"),
@@ -447,7 +449,6 @@ export default defineConfig({
       // secondary-index, per-row-store, overlay-delta).
       {
         files: [
-          "packages/effect/src/Incremental.ts",
           "packages/effect/src/Related.ts",
           "packages/effect/src/CollectionIndex.ts",
           "packages/effect/src/Aggregate.ts",
@@ -476,7 +477,8 @@ export default defineConfig({
       // `unknown` is the honest parameter type at the boundaries this engine
       // sits on: a row value before its collection's schema decodes it, a
       // mutator's encoded args, a wire or host payload before it is decoded,
-      // a caught failure, and a value hashed or printed as canonical JSON.
+      // a caught failure, a value hashed or printed as canonical JSON, and a
+      // `Query` filter's value before its field encodes it.
       // Parsing earlier would decode twice or change the wire shape, and the
       // public `(name, args: unknown)` entry points take any registered
       // mutator's or query's args. New modules get the rule at `error`.
@@ -505,7 +507,6 @@ export default defineConfig({
           "packages/effect/src/Hash.ts",
           "packages/effect/src/HostRequest.ts",
           "packages/effect/src/HttpWire.ts",
-          "packages/effect/src/Incremental.ts",
           "packages/effect/src/InvalidArgs.ts",
           "packages/effect/src/MemoryBackend.ts",
           "packages/effect/src/Mirror.ts",
@@ -532,6 +533,8 @@ export default defineConfig({
           "packages/jsonapi/src/JsonApiFacade.ts",
           "packages/jsonapi/src/JsonApiQuery.ts",
           "packages/jsonapi/src/schema.ts",
+          "packages/effect/src/QueryFilter.ts",
+          "packages/effect/src/Reads.ts",
           "packages/svelte/src/hooks.svelte.ts",
         ],
         rules: { "effect/no-unknown-parameters": "off" },
@@ -589,7 +592,6 @@ export default defineConfig({
           "packages/effect/src/FilterPolicy.ts",
           "packages/effect/src/FractionalIndex.ts",
           "packages/effect/src/Hydration.ts",
-          "packages/effect/src/Incremental.ts",
           "packages/effect/src/Introspection.ts",
           "packages/effect/src/InvalidationBus.ts",
           "packages/effect/src/LiveView.ts",
@@ -651,12 +653,10 @@ export default defineConfig({
           "packages/effect/src/Collection.ts",
           "packages/effect/src/CollectionIndex.ts",
           "packages/effect/src/Cvr.ts",
-          "packages/effect/src/Derive.ts",
           "packages/effect/src/EngineHost.ts",
           "packages/effect/src/FanoutBus.ts",
           "packages/effect/src/FanoutTopics.ts",
           "packages/effect/src/Hash.ts",
-          "packages/effect/src/Incremental.ts",
           "packages/effect/src/LiveView.ts",
           "packages/effect/src/MemoryBackend.ts",
           "packages/effect/src/Mirror.ts",
@@ -682,6 +682,7 @@ export default defineConfig({
           "packages/jsonapi/src/Linkage.ts",
           "packages/jsonapi/src/Relationships.ts",
           "packages/jsonapi/src/JsonApiQuery.ts",
+          "packages/effect/src/Live.ts",
         ],
         rules: { "effect/avoid-native-object-helpers": "off" },
       },

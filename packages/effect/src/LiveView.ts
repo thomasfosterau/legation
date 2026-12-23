@@ -69,8 +69,7 @@ export interface PositionedRow<A = unknown> extends ValueRow<A> {
 /**
  * One subset's incrementally maintained window over rows with `A` values: the
  * matching rows in subset order, plus an id index over the same rows. The
- * engine's views hold untyped store rows (`A = unknown`); a derived window
- * (`Incremental.makeOrderedWindow`) holds the typed rows it was given.
+ * engine's views hold untyped store rows (`A = unknown`).
  */
 export interface LiveView<A = unknown> {
   readonly subset: Subset.Subset;

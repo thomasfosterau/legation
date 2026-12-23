@@ -22,7 +22,7 @@ Two entry points:
 ## Install
 
 ```sh
-npm install @thomasfosterau/legation-svelte @thomasfosterau/legation effect svelte
+npm install @thomasfosterau/legation-svelte @thomasfosterau/legation @thomasfosterau/effect-ext effect svelte
 ```
 
 `@sveltejs/kit` is an **optional** peer dependency (`^2.0.0 || ^3.0.0`) — only

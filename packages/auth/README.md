@@ -22,7 +22,7 @@ when they sign out.
 ## Install
 
 ```sh
-npm install @thomasfosterau/legation-auth @thomasfosterau/legation \
+npm install @thomasfosterau/legation-auth @thomasfosterau/legation @thomasfosterau/effect-ext \
   @thomasfosterau/effect-auth effect
 ```
 

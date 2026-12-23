@@ -69,6 +69,7 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
+    "@thomasfosterau/effect-ext": "catalog:peers",
     "effect": "catalog:peers"
   }
 }

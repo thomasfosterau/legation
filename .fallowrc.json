@@ -6,6 +6,8 @@
     "packages/effect/src/Edge.ts",
     "packages/effect/src/Collection.ts",
     "packages/effect/src/Query.ts",
+    "packages/effect/src/Reads.ts",
+    "packages/effect/src/Live.ts",
     "packages/effect/src/Aggregate.ts",
     "packages/effect/src/Mutator.ts",
     "packages/effect/src/Attachment.ts",

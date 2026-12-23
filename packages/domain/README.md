@@ -68,13 +68,13 @@ const backend = SqlBackend.make({
 - With `handlers` and the memory backend, a push is not one transaction across
   effect-domain and legation: each mutation commits on its own, then its rows are
   written. `sqlHandlers` closes that on the SQL backend (below).
-- On the client, a named query answered from the replica treats `exists` as true;
-  subscribe to the read and query its collection instead.
+- On the client, a named query whose `exists` nests in another cannot sync: the server
+  refuses the rows it asks for.
 - Rows hold each declared field in its base locale, which is what filters test; the
   other locales are in the row's `localisation`, served with `collections.resolve`.
   Rows hold no open statements.
 
-Peers: `@thomasfosterau/effect-domain ^0.1.0`, `@thomasfosterau/effect-ext ^0.6.0` and
+Peers: `@thomasfosterau/effect-domain ^0.1.0`, `@thomasfosterau/effect-ext >=0.6.0 <0.15.0` and
 `effect ^4.2.0`. ESM only.
 
 ## License

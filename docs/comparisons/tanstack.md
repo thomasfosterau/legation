@@ -87,15 +87,11 @@ natively.
   powers the join, the sync window, the auth scope, and the fan-out topic
   (ADR-0022). That cap is load-bearing, not a limitation — it is what lets the
   wire language be reasoned about server-side.
-- **The derived tier is where the expressiveness lives.** `Derive`'s bare
-  combinators — `filter` (arbitrary JS predicate), `map`/`select`, `join`
-  (arbitrary key equality, inner/left), `groupBy` returning rows, `distinct`,
-  `orderedWindow` — compose over any `observe`d source (an engine, a mirror,
-  or another combinator, so queries compose from queries) and are
-  incrementally maintained the way TanStack DB's differential-dataflow engine
-  maintains its live queries — the same operator set (`map / filter / join /
-  reduce / distinct / ordered-window`), though over keyed row deltas on a
-  single timeline rather than a `[value, ±multiplicity]` multiset (ADR-0027).
+- **The derived tier is where the expressiveness lives.** `Live` runs a
+  differential dataflow (effect-ext's `Dataflow`) over any `observe`d reads:
+  `map`, `filter`, `join`, `antijoin`, `reduce`, `count`, `distinct`,
+  `iterate` and windowed `query` compose freely and are maintained from signed
+  row changes, as TanStack DB's engine maintains its live queries (ADR-0044).
   `Related` (declared-edge joins that auto-sync the foreign rows) and
   `Aggregate` (live folds) sit alongside them.
 

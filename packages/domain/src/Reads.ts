@@ -9,8 +9,9 @@
  *
  * - `Query` is two-valued (an absent or `None` field matches no comparison,
  *   and `Not` is plain negation) where `Predicate` is three-valued, so each
- *   atom is guarded by `IS NOT NULL`, which makes it definite on a NULL and
- *   the translated predicate admits exactly the rows `Read.evaluate` admits.
+ *   atom under a `Not` is guarded by `IS NOT NULL` (`QueryFilter`
+ *   in the core) and the translated predicate admits exactly the rows
+ *   `Read.evaluate` admits.
  * - `Exists` over a to-one relationship or its inverse becomes a correlated
  *   `Predicate.exists` between the two types' collections.
  * - A nested field path, a text test, an ordering comparison on a value whose
@@ -26,13 +27,12 @@
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { identity } from "effect/Function";
-import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Predicate, Query } from "@thomasfosterau/legation";
-import type { Subset } from "@thomasfosterau/legation/internal";
+import { QueryFilter as Filter, type Subset } from "@thomasfosterau/legation/internal";
 import type { Read, Type } from "@thomasfosterau/effect-domain";
 import type * as DomainQuery from "@thomasfosterau/effect-ext/Query";
 import type { Collections } from "./Collections.js";
@@ -51,147 +51,89 @@ export class Untranslatable extends Schema.TaggedError<
   reason: Schema.String,
 }) {}
 
-/** What a translation of one filter needs: the collections and the type whose rows it tests. */
-interface Scope {
-  readonly collections: Collections;
-  readonly read: string;
-  readonly type: Type.Any;
-}
+/** A type's collection as `Filter` sees its rows: declared fields and relationships. */
+const sourceOf = (collections: Collections, type: Type.Any): Filter.Source => ({
+  type: type.name,
+  field: (name) =>
+    Option.match(collections.fieldSchema(type, name), {
+      onNone: () => Result.fail(`${name} is not a field of ${type.name}'s collection`),
+      onSome: (schema) =>
+        Result.succeed({
+          // An absent or `None` value is a NULL in the row, and no value of the field is.
+          optional: true,
+          nullable: false,
+          literal: (value, use) => literalOf(schema, value, use),
+        }),
+    }),
+  relation: (name) => relationOf(collections, type, name),
+});
 
-const refuse = (scope: Scope, reason: string): Result.Result<never, Untranslatable> =>
-  Result.fail(new Untranslatable({ read: scope.read, type: scope.type.name, reason }));
-
-/** The JSON literal a decoded `value` of `field` encodes to on a row. */
+/** The JSON literal a decoded `value` encodes to on a row. */
 const literalOf = (
-  scope: Scope,
-  field: string,
-  value: unknown
-): Result.Result<Predicate.Literal, Untranslatable> =>
-  Option.match(scope.collections.fieldSchema(scope.type, field), {
-    onNone: () => refuse(scope, `${field} is not a field of ${scope.type.name}'s collection`),
-    onSome: (schema) => {
-      // An `Option` field's row codec encodes an `Option`; `Query` compares its inner value.
-      const encoded = Result.orElse(Schema.encodeUnknownResult(schema)(value), () =>
-        Schema.encodeUnknownResult(schema)(Option.some(value))
-      );
-      return Result.match(encoded, {
-        onFailure: () => refuse(scope, `${field} cannot hold ${String(value)}`),
-        onSuccess: (literal) =>
-          P.isString(literal) || P.isNumber(literal) || P.isBoolean(literal)
-            ? Result.succeed(literal)
-            : refuse(scope, `${field}'s JSON form is not a scalar`),
-      });
-    },
+  schema: Schema.Codec<unknown>,
+  value: unknown,
+  use: Filter.Use
+): Result.Result<Predicate.Literal, string> => {
+  if (use === "order" && P.isBigInt(value)) {
+    return Result.fail("is a bigint, whose JSON form does not order as it does");
+  }
+  // An `Option` field's row codec encodes an `Option`; `Query` compares its inner value.
+  const encoded = Result.orElse(Schema.encodeUnknownResult(schema)(value), () =>
+    Schema.encodeUnknownResult(schema)(Option.some(value))
+  );
+  return Result.match(encoded, {
+    onFailure: () => Result.fail(`cannot hold ${String(value)}`),
+    onSuccess: (literal) =>
+      P.isString(literal) || P.isNumber(literal) || P.isBoolean(literal)
+        ? Result.succeed(literal)
+        : Result.fail("has no scalar JSON form"),
   });
-
-/** The field of a top-level comparison: a dotted path is refused. */
-const topLevel = (scope: Scope, field: string): Result.Result<string, Untranslatable> =>
-  field.includes(".")
-    ? refuse(scope, `the nested path ${field} has no predicate`)
-    : Option.isSome(scope.collections.fieldSchema(scope.type, field))
-      ? Result.succeed(field)
-      : refuse(scope, `${field} is not a field of ${scope.type.name}'s collection`);
-
-/** `atom`, definite on a NULL `field`: `field IS NOT NULL AND atom`. */
-const guarded = (field: string, atom: Predicate.Predicate): Predicate.Predicate =>
-  Predicate.and(Predicate.isNotNull(field), atom);
-
-const compare = (
-  scope: Scope,
-  node: DomainQuery.Compare
-): Result.Result<Predicate.Predicate, Untranslatable> =>
-  Result.flatMap(topLevel(scope, node.field), (field) =>
-    node.op !== "eq" && node.op !== "ne" && P.isBigInt(node.value)
-      ? refuse(scope, `${field} is a bigint, whose JSON form does not order as it does`)
-      : Result.map(literalOf(scope, field, node.value), (literal) =>
-          guarded(field, Predicate.compare(node.op, field, literal))
-        )
-  );
-
-const isIn = (
-  scope: Scope,
-  node: DomainQuery.In
-): Result.Result<Predicate.Predicate, Untranslatable> =>
-  Result.flatMap(topLevel(scope, node.field), (field) =>
-    Result.map(
-      Result.all(Arr.map(node.values, (value) => literalOf(scope, field, value))),
-      (literals) => guarded(field, Predicate.isIn(field, literals))
-    )
-  );
-
-/**
- * The `Exists` over `relationship` from `scope.type`'s rows: a to-one
- * relationship joins its field to the range's ids, its inverse the subject's
- * ids to the relationship's field on the domain.
- */
-const exists = (
-  scope: Scope,
-  node: DomainQuery.Exists
-): Result.Result<Predicate.Predicate, Untranslatable> => {
-  const { ontology } = scope.collections;
-  const forward = Arr.findFirst(
-    ontology.relationships(scope.type),
-    (relationship) => relationship.name === node.relationship
-  );
-  if (Option.isSome(forward)) {
-    const relationship = forward.value;
-    return relationship.cardinality === "many"
-      ? refuse(scope, `${relationship.name} is to-many, which no predicate joins`)
-      : Result.map(translate({ ...scope, type: relationship.range }, node.filter), (where) =>
-          Predicate.exists({
-            collection: scope.collections.collectionOf(relationship.range),
-            localField: relationship.name,
-            foreignField: "id",
-            where,
-          })
-        );
-  }
-  const backward = Arr.findFirst(
-    ontology.inverses(scope.type),
-    (inverse) => inverse.name === node.relationship
-  );
-  if (Option.isSome(backward)) {
-    const relationship = backward.value.of;
-    return relationship.cardinality === "many"
-      ? refuse(scope, `${backward.value.name} inverts the to-many ${relationship.name}`)
-      : Result.map(translate({ ...scope, type: relationship.domain }, node.filter), (where) =>
-          Predicate.exists({
-            collection: scope.collections.collectionOf(relationship.domain),
-            localField: "id",
-            foreignField: relationship.name,
-            where,
-          })
-        );
-  }
-  return refuse(scope, `${node.relationship} is not a relationship of ${scope.type.name}`);
 };
 
-const all = (
-  scope: Scope,
-  filters: ReadonlyArray<DomainQuery.Expr>
-): Result.Result<ReadonlyArray<Predicate.Predicate>, Untranslatable> =>
-  Result.all(Arr.map(filters, (filter) => translate(scope, filter)));
-
-const translate = (
-  scope: Scope,
-  expr: DomainQuery.Expr
-): Result.Result<Predicate.Predicate, Untranslatable> =>
-  Match.valueTags(expr, {
-    All: () => Result.succeed(Predicate.always),
-    Compare: (node) => compare(scope, node),
-    In: (node) => isIn(scope, node),
-    Present: (node) =>
-      Result.map(topLevel(scope, node.field), (field) => Predicate.isNotNull(field)),
-    Text: (node) => refuse(scope, `the text test ${node.op} on ${node.field} has no predicate`),
-    Exists: (node) => exists(scope, node),
-    And: (node) => Result.map(all(scope, node.filters), (each) => Predicate.and(...each)),
-    // An empty `Or` matches nothing, as an empty `Predicate.or` may not.
-    Or: (node) =>
-      Arr.isReadonlyArrayNonEmpty(node.filters)
-        ? Result.map(all(scope, node.filters), (each) => Predicate.or(...each))
-        : Result.succeed(Predicate.not(Predicate.always)),
-    Not: (node) => Result.map(translate(scope, node.filter), Predicate.not),
+/**
+ * The relationship `name` from `type`'s rows: a to-one relationship joins its
+ * field to the range's ids, its inverse the subject's ids to the
+ * relationship's field on the domain.
+ */
+const relationOf = (
+  collections: Collections,
+  type: Type.Any,
+  name: string
+): Result.Result<Filter.Relation, string> => {
+  const { ontology } = collections;
+  const relation = (localField: string, foreignField: string, to: Type.Any): Filter.Relation => ({
+    localField,
+    target: sourceOf(collections, to),
+    join: (where) =>
+      Predicate.exists({
+        collection: collections.collectionOf(to),
+        localField,
+        foreignField,
+        where,
+      }),
   });
+  const forward = Arr.findFirst(ontology.relationships(type), (each) => each.name === name);
+  if (Option.isSome(forward)) {
+    return forward.value.cardinality === "many"
+      ? Result.fail(`${name} is to-many, which no predicate joins`)
+      : Result.succeed(relation(name, "id", forward.value.range));
+  }
+  const backward = Arr.findFirst(ontology.inverses(type), (each) => each.name === name);
+  if (Option.isSome(backward)) {
+    const { of } = backward.value;
+    return of.cardinality === "many"
+      ? Result.fail(`${name} inverts the to-many ${of.name}`)
+      : Result.succeed(relation("id", of.name, of.domain));
+  }
+  return Result.fail(`${name} is not a relationship of ${type.name}`);
+};
+
+/** `result` with its failure naming `read`. */
+const inRead = <A>(
+  read: string,
+  result: Result.Result<A, Filter.Untranslatable>
+): Result.Result<A, Untranslatable> =>
+  Result.mapError(result, ({ reason, type }) => new Untranslatable({ read, type, reason }));
 
 /**
  * The predicate `filter` translates to over `type`'s collection, or
@@ -203,18 +145,7 @@ export const predicateResult = (
   type: Type.Any,
   filter: DomainQuery.Expr
 ): Result.Result<Predicate.Predicate, Untranslatable> =>
-  translate({ collections, read, type }, filter);
-
-/** The sort terms a query's sort keys translate to; a dotted path is refused. */
-const orderOf = (
-  scope: Scope,
-  sort: ReadonlyArray<{ readonly field: string; readonly direction: "asc" | "desc" }>
-): Result.Result<ReadonlyArray<Subset.OrderBy>, Untranslatable> =>
-  Result.all(
-    Arr.map(sort, (key) =>
-      Result.map(topLevel(scope, key.field), (field) => ({ field, direction: key.direction }))
-    )
-  );
+  inRead(read, Filter.predicateResult(sourceOf(collections, type), filter));
 
 /**
  * The subset `read` selects for `params` and `query`: the read type's
@@ -230,20 +161,24 @@ export const subsetResult = <Rd extends Read.Any>(
   params: Read.ParamsOf<Rd>,
   query?: DomainQuery.Query<Read.RowOf<Rd>>
 ): Result.Result<Subset.Subset, Untranslatable> => {
-  const scope: Scope = { collections, read: read.name, type: read.type };
+  const source = sourceOf(collections, read.type);
   const filters: ReadonlyArray<DomainQuery.Expr> =
     query === undefined ? [read.filter(params)] : [read.filter(params), query.filter];
-  return Result.flatMap(all(scope, filters), (each) =>
-    Result.map(orderOf(scope, query?.sort ?? []), (orderBy) => ({
-      collection: collections.collectionOf(read.type),
-      where: Predicate.and(...each),
-      orderBy,
-      limit:
-        query === undefined
-          ? undefined
-          : Option.getOrUndefined(Option.map(query.limit, (limit) => query.offset + limit)),
-      cursor: undefined,
-    }))
+  return inRead(
+    read.name,
+    Result.gen(function* () {
+      const each = yield* Result.all(
+        Arr.map(filters, (filter) => Filter.predicateResult(source, filter))
+      );
+      const orderBy = yield* Filter.orderResult(source, query?.sort ?? []);
+      return {
+        collection: collections.collectionOf(read.type),
+        where: Predicate.and(...each),
+        orderBy,
+        limit: query === undefined ? undefined : Option.getOrUndefined(Filter.windowEnd(query)),
+        cursor: undefined,
+      };
+    })
   );
 };
 

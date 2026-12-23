@@ -7,12 +7,14 @@ Writes are named, schema-validated intents. They run optimistically on the clien
 ## Install
 
 ```sh
-npm install @thomasfosterau/legation effect
+npm install @thomasfosterau/legation @thomasfosterau/effect-ext effect
 ```
 
 ## Effect version
 
 Peers `effect ^4.2.0`, where `effect/ui` first ships (`StreamQuery` and `MutationCommand` use it). Tested against `4.2.0`, both the version CI pins and the floor. Install one copy of `effect` in your app: two copies break `Context` identity.
+
+Also peers `@thomasfosterau/effect-ext >=0.6.0 <0.15.0`, for `Reads` and `Live`.
 
 ## Usage
 
@@ -170,6 +172,77 @@ Register the graph the app's Client is built over: the hooks trust that the rows
 
 In a real deployment the server runs on its own (a Worker, or a process of its own) and the client connects with `transport: { url }`. See [`@thomasfosterau/legation-alchemy-cloudflare`](../alchemy-cloudflare) for the Cloudflare Workers topology, [SQL backend](#sql-backend-thomasfosteraulegationsql) below for a database-backed `Backend`, and [`@thomasfosterau/legation-browser`](../browser) for the browser hosts. The fuller examples are [`examples/todo`](../../examples/todo), one node with optimistic writes and offline use, and [`examples/commerce`](../../examples/commerce), the full deployment.
 
+### LINQ-style queries and live dataflow
+
+`Reads` turns a `Query` from [effect-ext](https://www.npmjs.com/package/@thomasfosterau/effect-ext) into what legation syncs. `Live` runs its differential `Dataflow` over live reads: each page a read emits steps the dataflow with the rows that changed, so a join, count or window is updated rather than recomputed.
+
+```ts
+import { Live, Reads } from "@thomasfosterau/legation";
+import * as Dataflow from "@thomasfosterau/effect-ext/Dataflow";
+import * as Query from "@thomasfosterau/effect-ext/Query";
+
+const todo = Reads.fields(Todo);
+const open = Reads.read(
+  Todo,
+  pipe(
+    Query.make<Node.StoredOf<typeof Todo>>(),
+    Query.where(Query.and(todo.eq("done", false), todo.gte("priority", 3)))
+  )
+);
+const lists = Reads.read(List, Query.make());
+
+// A page of [list name, open todos] each time either read changes.
+const perList = Live.rows(
+  { todos: client.observe(open), lists: client.observe(lists) },
+  ({ lists, todos }) =>
+    pipe(
+      todos,
+      Dataflow.join(
+        lists,
+        (todo) => todo.listId,
+        (list) => list.id
+      ),
+      Dataflow.count(([, list]) => list.name)
+    )
+);
+```
+
+A filter that crosses an edge goes through a named query, because the server refuses an
+`exists` a client writes:
+
+```ts
+const busy = Query.where(
+  Query.make<Node.StoredOf<typeof List>>(),
+  Query.exists("todos", todo.eq("done", false))
+);
+const subset = () => Reads.subset(nodes, List, busy);
+// Server: Query.resolver([{ query: BusyLists, server: () => Effect.sync(subset) }])
+// Client: Query.registry([{ query: BusyLists, local: subset }])
+```
+
+#### Exact or refused
+
+A translated filter admits exactly the rows `Query` itself would, or fails with
+`Reads.Untranslatable` (`readResult` and `subsetResult` return it; `read` and `subset`
+throw it). Refused:
+
+- `contains`, `startsWith` and `endsWith`, nested field paths, and unknown fields and edges;
+- a value the field cannot hold, such as text for a number;
+- a test that tells a missing field from a `null` one, where the field may be either;
+- an offset on a client read: take to the page's end and drop the rows before it;
+- `exists` on a client read, and over an edge that `select`s its rows on the client.
+
+#### Limits
+
+- `Live` sees only the rows its reads hold. Filter in the read what must be complete.
+- `Live` compares each new page with the last, so a change costs time in the page's size
+  before the dataflow's own step.
+- On the client, a named query whose `exists` nests, or crosses an `Edge.through`, cannot
+  sync: use it in the server half only.
+- Order differs from `Query.run` in two places: NULLs sort last ascending, and text sorts
+  by code point.
+- `Live` outputs records, not `{ id, value }` rows. For an atom, use `Atom.make(Live.rows(...))`.
+
 ### Identity: who sent a request
 
 Auth filters and mutators see the request's identity on `SyncContext.identity`. You supply it with an `IdentityResolver` on `Server.make({ auth: { identity } })`: the server calls `resolve` once per push, pull and read with an `IdentityRequest`, which is the client group the request names and the `RequestCredentials` of the transport request it arrived on. The resolver verifies a credential (a signed session cookie, an API key) and returns the principal. Lookup by header name is case-insensitive, and an absent header is `Option.none()`:
@@ -272,6 +345,8 @@ Everything below is on the root entry, `@thomasfosterau/legation`.
 | `Edge`            | A relationship between nodes: `Edge.one` (a foreign key on this node), `Edge.many` (the dependent collection, named by its `inverse`) and `Edge.paginated` (a cursor-windowed collection with a fixed `order`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `Collection`      | The named set of one node type that a client materializes. `Node.registry` derives it from the graph.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `Query`           | The read. A `Query.Read` is a plain literal `{ collection, where, include, order, first, after }`, declared `as const satisfies Query.Read` (or `Query.make({...})`, which keeps it literal too) so its rows are typed ([Typed reads](#typed-reads)). `Query.Service` names a read as a class with args, shaped like Effect UI's: `OpenTodos.get(args)`, `changes`, `peek`, `prefetch`, `invalidate`, and `Client.query(OpenTodos, args)`. `Query.InfiniteService` adds a `pageSize` and Effect UI's `loadMore`, `reset` and `items`, with its pages as the success; a load more widens one window (ADR-0024). `Query.named(name, args)` declares a server-resolved named query. |
+| `Reads`           | An effect-ext `Query` as a read: `Reads.read` for `client.query` and `client.observe`, `Reads.subset` for a named query ([LINQ-style queries](#linq-style-queries-and-live-dataflow)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `Live`            | An effect-ext `Dataflow` over live reads: `Live.rows` (pages) and `Live.changes` (signed changes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `Aggregate`       | Read projections over a query: `Aggregate.count`, `Aggregate.sum(field)`, `min`, `max` and `avg`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `Mutation`        | The write. `Mutation.Service` defines one as a class shaped like Effect UI's `Command.Service`: `toLayer` attaches its optimistic body, `make(args)` issues it for `client.mutate`, `Mutation.afterRefetch(budget)` holds the success until the confirming pull. `Mutation.make(name, schema)` is the plain definition the wire and the server take, and `Mutation.registry` pairs it with a `local` handler.                                                                                                                                                                                                                                                                    |
 | `Client`          | The one-per-thread object. `Client.make` owns an engine and returns `{ client, engine, store }`, so engine-level tools such as devtools attach to what it built; `Client.connect` joins one hosted elsewhere, such as a service worker. It offers `query`, `observe`, `answer`, `observeAnswers` (the rows with their completeness), `subscribe`, each taking a read or a `Query.Service` class with its args, `mutate` (an issued `Mutation.Service`; the `(name, args)` form is deprecated), `mutateWithAck`, `mutationStates`, `reset` and `totalOf` (a subscription's total as the last pull reported it).                                                                   |

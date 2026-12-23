@@ -8,10 +8,10 @@ A modular sync engine built on [Effect](https://effect.website): named mutations
 ## Install
 
 ```sh
-pnpm add @thomasfosterau/legation effect
+pnpm add @thomasfosterau/legation @thomasfosterau/effect-ext effect
 ```
 
-Add the adapter packages your runtime needs; each package README lists its peers. `effect` is a peer: install one copy.
+Add the adapter packages your runtime needs; each package README lists its peers. `effect` and `@thomasfosterau/effect-ext` are peers: install one copy of each.
 
 ## Usage
 
