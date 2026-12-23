@@ -64,6 +64,26 @@ const exploding: Authorization.RequestCredentials = {
 const resolverLayer = (modes?: Parameters<typeof authLayer>[0]) =>
   Resolver.layer().pipe(Layer.provideMerge(authLayer(modes)));
 
+describe("Resolver: who owns a client", () => {
+  layer(resolverLayer())((scoped) => {
+    scoped.effect(
+      "names a user the same in every session, and an anonymous request not at all",
+      () =>
+        Effect.gen(function* () {
+          const resolver = yield* Authorization.IdentityResolver;
+          const sessions = yield* SessionService;
+          const principalOf = (credentials: Authorization.RequestCredentials) =>
+            Effect.map(resolveWith(credentials), (identity) => resolver.principal?.(identity));
+          const first = yield* sessions.createSession(alice.id);
+          const second = yield* sessions.createSession(alice.id);
+          expect(yield* principalOf(withCookie(first.token))).toEqual(Option.some(alice.id));
+          expect(yield* principalOf(withBearer(second.token))).toEqual(Option.some(alice.id));
+          expect(yield* principalOf(Authorization.noCredentials)).toEqual(Option.none());
+        })
+    );
+  });
+});
+
 describe("Resolver: the session plane", () => {
   layer(resolverLayer())((scoped) => {
     scoped.effect("resolves a session cookie to a typed Session principal", () =>

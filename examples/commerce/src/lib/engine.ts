@@ -25,7 +25,7 @@
  */
 import * as Effect from "effect/Effect";
 import type * as Stream from "effect/Stream";
-import type { Client, Hydration } from "@thomasfosterau/legation";
+import type { Client, Hydration, Identity } from "@thomasfosterau/legation";
 import { BroadcastMirrorChannel, type ElectedHost, ServiceWorkerHost } from "@thomasfosterau/legation-browser";
 import {
   type ClientRuntime,
@@ -47,6 +47,7 @@ export type AppRuntime = ClientRuntime;
 export const boot = (options: {
   readonly clientGroupId: Client.ClientGroupId;
   readonly userId: string | undefined;
+  readonly identity: Identity.Fingerprint;
   readonly snapshot: Hydration.Snapshot | undefined;
 }): ConnectedClientHandle => {
   // Surface engine-host failures relayed by the worker (see service-worker.ts).
@@ -66,11 +67,17 @@ export const boot = (options: {
     // Boot-time shell pins, made once the snapshot is settled.
     subscribe: shellReads(options.userId),
   });
-  // Wake the worker's engine (idempotent — the first handshake wins, and a
+  // Wake the worker's engine (idempotent while the same person is signed in, and a
   // worker that activates AFTER this tab still hears a later repeat; its
   // HostReady answer replays this tab's registrations).
   const config = new BroadcastChannel("legation-config");
-  const announce = () => config.postMessage({ clientGroupId: options.clientGroupId });
+  // Signing in or out loads a new page, so the page loaded last says who is signed in now.
+  const handshake = {
+    clientGroupId: options.clientGroupId,
+    identity: options.identity,
+    loadedAt: performance.timeOrigin,
+  };
+  const announce = () => config.postMessage(handshake);
   announce();
   const timer = setInterval(announce, 2000);
   setTimeout(() => {
@@ -94,11 +101,13 @@ export const boot = (options: {
 export const bootMainThread = (options: {
   readonly clientGroupId: Client.ClientGroupId;
   readonly userId: string | undefined;
+  readonly identity: Identity.Fingerprint;
 }): { readonly runtime: AppRuntime; readonly role: Stream.Stream<ElectedHost.Role> } => {
   const { runtime, role } = bootElected({
     clientGroupId: options.clientGroupId,
     syncOrigin: location.origin,
     userId: options.userId,
+    identity: options.identity,
   });
   if (import.meta.env.DEV) (globalThis as Record<string, unknown>).__legation = runtime;
   return { runtime, role };

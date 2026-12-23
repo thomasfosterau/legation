@@ -488,4 +488,46 @@ describe("the façade in a browser: plain fetch over the service worker's replic
     );
     expect(converged.map((row) => row.id)).toEqual([line.id]);
   }, 45_000);
+
+  it("5. another person signs in on the same browser: their writes push, under a client id of their own", async () => {
+    const firstUser = booted();
+    const deadline = deadlineIn(BOOT_BUDGET_MS);
+    await page.goto(`${app.origin}/account`);
+    await page.locator("nav button", { hasText: "Sign out" }).click();
+    // A cached page would still name the first user.
+    await page
+      .locator("nav", { hasText: "Sign in" })
+      .waitFor({ state: "visible", timeout: remaining(deadline) });
+
+    await page.goto(`${app.origin}/account`);
+    const signup = page.locator('form[action="?/signup"]');
+    await signup.locator('input[name="name"]').fill("Second");
+    await signup.locator('input[name="email"]').fill("second@example.com");
+    await signup.locator('input[name="password"]').fill(USER.password);
+    await signup.locator("button").click();
+    await page
+      .locator("nav", { hasText: "signed in as Second" })
+      .waitFor({ state: "visible", timeout: remaining(deadline) });
+    const [second] = await Effect.runPromise(
+      app.sql<{ id: string }>`SELECT id FROM user WHERE email = 'second@example.com'`
+    );
+
+    await page.goto(`${app.origin}/product/p-01`);
+    const pushed = signals.mark();
+    await page.locator("button", { hasText: "Add to cart" }).first().click();
+    await signals.next(
+      pushed,
+      "legation:push-completed",
+      deadline,
+      (signal) => typeof signal.mutations === "number" && signal.mutations >= 1
+    );
+    const lines = await Effect.runPromise(
+      app.sql<{ userId: string }>`SELECT userId FROM cartItems ORDER BY userId = ${firstUser} DESC`
+    );
+    expect(lines.map((line) => line.userId)).toEqual([firstUser, second!.id]);
+    const owners = await Effect.runPromise(
+      app.sql<{ owner: string }>`SELECT owner FROM sync_mutations WHERE owner IS NOT NULL`
+    );
+    expect(owners.map(({ owner }) => owner).toSorted()).toEqual([firstUser, second!.id].toSorted());
+  }, BOOT_BUDGET_MS + 15_000);
 });

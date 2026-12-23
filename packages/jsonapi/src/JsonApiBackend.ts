@@ -139,7 +139,7 @@ import {
   UnknownMutator,
   Defined,
 } from "@thomasfosterau/legation/internal";
-import { InvalidArgs, Subset } from "@thomasfosterau/legation/internal";
+import { ClientOwner, InvalidArgs, Subset } from "@thomasfosterau/legation/internal";
 import type { Mutation } from "@thomasfosterau/legation";
 import {
   documentToRows,
@@ -684,6 +684,8 @@ const enterBatchCreate = (acc: WriteAccumulator, write: Write): void => {
 interface Group {
   readonly acknowledged: ReadonlyMap<string, Backend.MutationId>;
   readonly rejections: ReadonlyMap<string, ReadonlyMap<Backend.MutationId, string>>;
+  /** The principal each bound client belongs to. */
+  readonly owners: Readonly<Record<string, string>>;
 }
 
 /** A stored group ledger, as the backend holds it. */
@@ -694,7 +696,11 @@ const groupOf = (ledger: Ledger.GroupLedger): Group => {
     ids.set(entry.mutationId, entry.reason);
     rejections.set(entry.clientId, ids);
   });
-  return { acknowledged: new Map(R.toEntries(ledger.lastMutationIds)), rejections };
+  return {
+    acknowledged: new Map(R.toEntries(ledger.lastMutationIds)),
+    rejections,
+    owners: ledger.owners ?? {},
+  };
 };
 
 /** A group as the store holds it. */
@@ -703,6 +709,9 @@ const ledgerOf = (group: Group): Ledger.GroupLedger => ({
   rejections: [...group.rejections].flatMap(([clientId, ids]) =>
     [...ids].map(([mutationId, reason]) => ({ clientId, mutationId, reason }))
   ),
+  ...Defined.fields({
+    owners: R.isEmptyReadonlyRecord(group.owners) ? undefined : group.owners,
+  }),
 });
 
 /** A listing's own `meta.total`, when it reports a non-negative integer. */
@@ -1233,6 +1242,21 @@ export const make: (
       })
     );
 
+  /** Bind a client to `principal` unless it has an owner, and return the owner it then has. */
+  const bindOwner = (
+    clientGroupId: string,
+    clientId: string,
+    principal: Option.Option<string>
+  ): Effect.Effect<Option.Option<string>, BackendError> =>
+    updateGroup(clientGroupId, (group) =>
+      Option.isNone(principal) || R.has(group.owners, clientId)
+        ? group
+        : { ...group, owners: R.set(group.owners, clientId, principal.value) }
+    ).pipe(
+      Effect.andThen(readGroup(clientGroupId)),
+      Effect.map((group) => R.get(group.owners, clientId))
+    );
+
   /** Acknowledge mutations in the ledger, in the order given, in one update. */
   const bumpLedger = (
     context: Backend.SyncContext,
@@ -1589,6 +1613,9 @@ export const make: (
   const applyMutations: Backend.Backend["applyMutations"] = Effect.fn(
     "legation-jsonapi/JsonApiBackend.applyMutations"
   )(function* (context, mutations) {
+    yield* ClientOwner.bindAll(context, mutations, (clientId, principal) =>
+      bindOwner(context.clientGroupId, clientId, principal)
+    );
     // The rejections this push has moved past are forgotten first.
     yield* forgetRejections(context, mutations);
     return Option.isNone(atomicEndpoint)

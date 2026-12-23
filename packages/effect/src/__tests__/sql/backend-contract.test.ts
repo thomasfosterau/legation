@@ -102,7 +102,7 @@ const CONTRACT_DDL: ReadonlyArray<string> = [
   `CREATE TABLE __contract_eval (id TEXT PRIMARY KEY, n INTEGER, rank INTEGER, tag TEXT)`,
   `CREATE TABLE sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
   `CREATE TABLE legation_change_log (collection TEXT PRIMARY KEY, version BIGINT NOT NULL)`,
@@ -539,7 +539,7 @@ describe("paced compaction against SqlBackend", () => {
         yield* sql.unsafe(
           `CREATE TABLE sync_mutations (
             client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-            rejections TEXT,
+            rejections TEXT, owner TEXT,
             PRIMARY KEY (client_group_id, client_id)
           )`
         ).unprepared;
@@ -625,7 +625,7 @@ const PG_DDL: ReadonlyArray<string> = [
   `CREATE TABLE __contract_eval (id TEXT COLLATE "C" PRIMARY KEY, n INTEGER, rank INTEGER, tag TEXT COLLATE "C")`,
   `CREATE TABLE contract_sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
   `CREATE TABLE contract_change_log (collection TEXT PRIMARY KEY, version BIGINT NOT NULL)`,

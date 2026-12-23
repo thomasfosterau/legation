@@ -44,7 +44,7 @@ const DDL: ReadonlyArray<string> = [
   `CREATE TABLE rows (id TEXT PRIMARY KEY, n INTEGER)`,
   `CREATE TABLE sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
 ];

@@ -137,7 +137,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
 import {
   Backend,
   BackendError,
@@ -172,7 +172,6 @@ type Mutation = Parameters<Backend.Backend["applyMutations"]>[1][number];
 interface SqlBatch {
   readonly context: Backend.SyncContext;
   readonly savepoints: { next: number };
-  readonly ledgerRows: MutableHashSet.MutableHashSet<string>;
 }
 
 /**
@@ -1631,6 +1630,19 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         )
       );
 
+  // A failure a retry can fix (a serialization conflict) is no missing column.
+  const ledgerColumnsError = (cause: BackendError): BackendError =>
+    isSqlError(cause.cause) && cause.cause.isRetryable
+      ? cause
+      : new BackendError({
+          message:
+            `The mutation ledger "${mutationsTable}" could not be used with its "rejections" and "owner" columns. ` +
+            `If one is missing, run \`SqlBackend.ledgerMigrations\`, or \`ALTER TABLE ${mutationsTable} ADD COLUMN rejections TEXT\` ` +
+            `or \`ALTER TABLE ${mutationsTable} ADD COLUMN owner TEXT\` for the one that is ` +
+            `(the sql README's "Ledger without the \`rejections\` or \`owner\` column" section).`,
+          cause,
+        });
+
   // The group's ledger rows with their rejection memory. Every push reads
   // it, so a ledger without the `rejections` column fails here, on the first
   // push after an upgrade, naming the migration instead of failing silently.
@@ -1643,16 +1655,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         params: [clientGroupId],
       })
       .pipe(
-        Effect.mapError(
-          (cause) =>
-            new BackendError({
-              message:
-                `The mutation ledger "${mutationsTable}" could not be read with its "rejections" column. ` +
-                `If the column is missing, check for it, then run \`ALTER TABLE ${mutationsTable} ADD COLUMN rejections TEXT\` ` +
-                `(the sql README's "Ledger without the \`rejections\` column" section).`,
-              cause,
-            })
-        ),
+        Effect.mapError(ledgerColumnsError),
         Effect.flatMap((rows) =>
           Effect.forEach(
             rows,
@@ -1686,15 +1689,12 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // Remember a permanent rejection in the client's ledger row. It runs in
   // the same transaction as the claim (or, without transactions, before the
   // bump), so a copy that reads the row afterwards sees the outcome with the id.
-  // The row is created at 0 first if it does not exist yet: a D1 push records the
-  // rejection before the bump that would otherwise create the row.
   const recordRejection = Effect.fnUntraced(function* (
     clientGroupId: string,
     clientId: string,
     mutationId: Protocol.MutationId,
     reason: string
   ) {
-    yield* ensureLedgerRow(clientGroupId, clientId);
     const row = (yield* readLedger(clientGroupId)).get(clientId);
     const rejections = new Map(row?.rejections ?? []);
     rejections.set(mutationId, reason);
@@ -1724,18 +1724,29 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     );
   });
 
-  // Create the client's ledger row at 0 when it has none. `DO NOTHING` leaves a
-  // row another transaction inserted alone (on PostgreSQL the insert waits for
-  // that transaction to commit or roll back first), so the claim below finds
-  // exactly one row either way.
-  const ensureLedgerRow = (clientGroupId: string, clientId: string) =>
-    executor.run({
-      text:
-        `INSERT INTO ${q(mutationsTable)} (${q("client_group_id")}, ${q("client_id")}, ${q("last_mutation_id")}) ` +
-        `VALUES (${ph(1)}, ${ph(2)}, 0) ` +
-        `ON CONFLICT (${q("client_group_id")}, ${q("client_id")}) DO NOTHING`,
-      params: [clientGroupId, clientId],
-    });
+  // Create the client's ledger row at 0 when it has none, and record `principal`
+  // as its owner unless it has one: one statement, so two principals racing for a
+  // new client agree on the owner (on PostgreSQL the insert waits for the other
+  // transaction to commit or roll back first). The claim below then finds
+  // exactly one row.
+  const bindOwner = (
+    clientGroupId: string,
+    clientId: string,
+    principal: Option.Option<string>
+  ): Effect.Effect<Option.Option<string>, BackendError> =>
+    executor
+      .query({
+        text:
+          `INSERT INTO ${q(mutationsTable)} (${q("client_group_id")}, ${q("client_id")}, ${q("last_mutation_id")}, ${q("owner")}) ` +
+          `VALUES (${ph(1)}, ${ph(2)}, 0, ${ph(3)}) ` +
+          `ON CONFLICT (${q("client_group_id")}, ${q("client_id")}) DO UPDATE SET ${q("owner")} = ` +
+          `COALESCE(${q(mutationsTable)}.${q("owner")}, excluded.${q("owner")}) RETURNING ${q("owner")}`,
+        params: [clientGroupId, clientId, Option.getOrNull(principal)],
+      })
+      .pipe(
+        Effect.mapError(ledgerColumnsError),
+        Effect.map((rows) => Option.filter(Option.fromNullishOr(rows[0]?.owner), P.isString))
+      );
 
   // The claim: one conditional UPDATE from `mutationId - 1` to `mutationId`. The
   // database evaluates the WHERE against the latest committed row, so two calls
@@ -1774,10 +1785,6 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     mutation: Mutation
   ): Effect.fn.Return<Backend.Opened<SqlUnit>, BackendError> {
     const { clientGroupId } = batch.context;
-    if (!MutableHashSet.has(batch.ledgerRows, mutation.clientId)) {
-      yield* ensureLedgerRow(clientGroupId, mutation.clientId);
-      MutableHashSet.add(batch.ledgerRows, mutation.clientId);
-    }
     if (yield* claimLedger(clientGroupId, mutation.clientId, mutation.mutationId)) {
       return { _tag: "Opened", unit: unitOf(batch, mutation, false) };
     }
@@ -1962,10 +1969,11 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     // The database isolates a batch (or, on D1, nothing does): a commit never
     // reports a conflict, so a handler runs once per opened unit.
     maxAttempts: 1,
+    bind: (context, clientId, principal) => bindOwner(context.clientGroupId, clientId, principal),
     // The rejections this push has moved past are forgotten first.
     begin: (context, floors) =>
       forgetRejections(context.clientGroupId, floors).pipe(
-        Effect.as({ context, savepoints: { next: 0 }, ledgerRows: MutableHashSet.empty<string>() })
+        Effect.as({ context, savepoints: { next: 0 } })
       ),
     open: transactional ? openClaimFirst : openBumpAfter,
     run: runHandler,
@@ -2033,24 +2041,27 @@ const createLedger = Effect.fn("legation/SqlBackend.createLedger")(function* (na
   const sql = yield* SqlClient;
   yield* sql`CREATE TABLE IF NOT EXISTS ${sql(name)} (
   client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-  rejections TEXT,
+  rejections TEXT, owner TEXT,
   PRIMARY KEY (client_group_id, client_id)
 )`;
 });
 
-/** Ledger migration 2: add the `rejections` column to a ledger created without it. */
-const addRejections = Effect.fn("legation/SqlBackend.addRejections")(function* (name: string) {
+/** Ledger migrations 2 and 4: add a nullable text column to a ledger created without it. */
+const addColumn = Effect.fn("legation/SqlBackend.addColumn")(function* (
+  name: string,
+  column: "rejections" | "owner"
+) {
   const sql = yield* SqlClient;
-  const add = Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN rejections TEXT`);
+  const add = Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN ${sql(column)} TEXT`);
   const whenMissing = (check: Effect.Effect<ReadonlyArray<unknown>, SqlError>) =>
     Effect.flatMap(check, (rows) => (Arr.isReadonlyArrayNonEmpty(rows) ? Effect.void : add));
   yield* sql.onDialectOrElse({
-    pg: () => Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN IF NOT EXISTS rejections TEXT`),
-    sqlite: () =>
-      whenMissing(sql`SELECT 1 FROM pragma_table_info(${name}) WHERE name = 'rejections'`),
+    pg: () =>
+      Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN IF NOT EXISTS ${sql(column)} TEXT`),
+    sqlite: () => whenMissing(sql`SELECT 1 FROM pragma_table_info(${name}) WHERE name = ${column}`),
     orElse: () =>
       whenMissing(
-        sql`SELECT 1 FROM information_schema.columns WHERE table_name = ${name} AND column_name = 'rejections'`
+        sql`SELECT 1 FROM information_schema.columns WHERE table_name = ${name} AND column_name = ${column}`
       ),
   });
 });
@@ -2086,8 +2097,9 @@ const createChangeLog = Effect.fn("legation/SqlBackend.createChangeLog")(functio
  * });
  * ```
  *
- * With `changeLogTable`, step 3 creates the change log `SqlBackendConfig.changeLog` keeps; add it
- * to an existing run and the migrator applies only that step.
+ * Step 4 adds the `owner` column the same way. With `changeLogTable`, steps 3 and 5 create the
+ * change log `SqlBackendConfig.changeLog` keeps: both do the same, so a run that already passed
+ * step 3 without it still creates it when you add the option.
  *
  * D1 has no transactions for the migrator to run in: create its ledger from the
  * README's DDL.
@@ -2101,13 +2113,21 @@ export const ledgerMigrations = (
   } = {}
 ): Migrator.Loader => {
   const name = options.mutationsTable ?? "sync_mutations";
+  const { changeLogTable } = options;
   const ledger = {
     "1_create_ledger": createLedger(name),
-    "2_add_rejections": addRejections(name),
+    "2_add_rejections": addColumn(name, "rejections"),
+    "4_add_owner": addColumn(name, "owner"),
   };
+  // The migrator skips every id below the last one it ran, so the change log comes again
+  // after each later step.
   return Migrator.fromRecord(
-    options.changeLogTable === undefined
+    changeLogTable === undefined
       ? ledger
-      : R.set(ledger, "3_create_change_log", createChangeLog(options.changeLogTable))
+      : {
+          ...ledger,
+          "3_create_change_log": createChangeLog(changeLogTable),
+          "5_create_change_log": createChangeLog(changeLogTable),
+        }
   );
 };

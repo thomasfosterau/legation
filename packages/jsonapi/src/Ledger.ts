@@ -28,6 +28,8 @@ export interface GroupLedger {
   readonly lastMutationIds: Readonly<Record<string, Backend.MutationId>>;
   /** The rejections still remembered, for replayed copies and pulls. */
   readonly rejections: ReadonlyArray<Rejection>;
+  /** The principal each bound client id belongs to: a store must keep it with the rest. */
+  readonly owners?: Readonly<Record<string, string>>;
 }
 
 /** An empty group ledger: nothing acknowledged, nothing remembered. */
@@ -65,6 +67,7 @@ const Rejection = Schema.Struct({
 const GroupLedger = Schema.Struct({
   lastMutationIds: Schema.Record(Schema.String, Backend.MutationId),
   rejections: Schema.Array(Rejection),
+  owners: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 
 const decodeGroup = Schema.decodeUnknownEffect(GroupLedger);

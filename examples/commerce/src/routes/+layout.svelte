@@ -34,7 +34,11 @@
       import.meta.env.DEV && new URLSearchParams(location.search).get("host") === "main";
     if (useMainThreadHost) {
       // svelte-ignore state_referenced_locally
-      const elected = bootMainThread({ clientGroupId: data.clientGroupId, userId: data.user?.id });
+      const elected = bootMainThread({
+        clientGroupId: data.clientGroupId,
+        userId: data.user?.id,
+        identity: data.identity,
+      });
       client = fromRuntime(elected.runtime);
       hydration = "none";
       const fiber = Effect.runFork(Stream.runForEach(elected.role, (r) => Effect.sync(() => (role = r))));
@@ -44,6 +48,7 @@
       const connected = boot({
         clientGroupId: data.clientGroupId,
         userId: data.user?.id,
+        identity: data.identity,
         snapshot: data.snapshot,
       });
       client = connected;

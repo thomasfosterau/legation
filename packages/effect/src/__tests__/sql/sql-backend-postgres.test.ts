@@ -54,7 +54,7 @@ const DDL: ReadonlyArray<string> = [
   // with the `rejections` column a new install creates.
   `CREATE TABLE sync_mutations (
     client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL,
-    rejections TEXT,
+    rejections TEXT, owner TEXT,
     PRIMARY KEY (client_group_id, client_id)
   )`,
 ];
@@ -302,7 +302,7 @@ describePostgres("SqlBackend on PostgreSQL: overlapping calls", () => {
 
           // The copy of mutation 2 runs while the first call is parked after its
           // claim. The claim UPDATE has moved the client's ledger row to 2 inside
-          // the first call's open transaction, so the copy's ensureLedgerRow insert
+          // the first call's open transaction, so the copy's bindOwner upsert
           // waits on that uncommitted row.
           const copy = yield* Effect.forkChild(
             backend.applyMutations(context, [mutation(2, "todo/park")])
@@ -338,7 +338,7 @@ describePostgres("SqlBackend on PostgreSQL: overlapping calls", () => {
 
           // The copy waited on the first call's uncommitted ledger row: the only
           // backend blocking it is the first call's, and the statement it waits in
-          // is ensureLedgerRow's insert (`DO NOTHING`), not a handler write. Asserted
+          // is bindOwner's upsert, not a handler write. Asserted
           // last, so a failure above names the double application or the moved
           // watermark first.
           expect(copySettled).toEqual(
@@ -346,7 +346,7 @@ describePostgres("SqlBackend on PostgreSQL: overlapping calls", () => {
               _tag: "Blocked",
               blockers: [firstPid],
               statement: expect.stringMatching(
-                /^INSERT INTO "sync_mutations" .* ON CONFLICT .* DO NOTHING$/
+                /^INSERT INTO "sync_mutations" .* ON CONFLICT .* RETURNING "owner"$/
               ),
             })
           );
@@ -651,7 +651,7 @@ describePostgres("SqlBackend on PostgreSQL: rejection memory", () => {
               _tag: "Blocked",
               blockers: [firstPid],
               statement: expect.stringMatching(
-                /^INSERT INTO "sync_mutations" .* ON CONFLICT .* DO NOTHING$/
+                /^INSERT INTO "sync_mutations" .* ON CONFLICT .* RETURNING "owner"$/
               ),
             })
           );
@@ -721,7 +721,7 @@ describePostgres("SqlBackend on PostgreSQL: rejection memory", () => {
             expect(error.message).toContain(
               "ALTER TABLE sync_mutations ADD COLUMN rejections TEXT"
             );
-            expect(error.message).toContain("Ledger without the `rejections` column");
+            expect(error.message).toContain("Ledger without the `rejections` or `owner` column");
             expect(yield* applicationsOf(sql, "1")).toBe(0);
           }),
         DDL_WITHOUT_REJECTIONS

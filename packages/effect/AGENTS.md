@@ -13,6 +13,7 @@ The engine core. Read the root [AGENTS.md](../../AGENTS.md) first; this file car
 - **Writes are named, schema-validated intents** replayed on server state (rebase, ADR-0008); never merge row values.
 - **The wire and storage formats are protocol.** `Protocol.ts`, `MirrorProtocol.ts`, the `ClientStore` key layout and journal records are read by other versions of the engine (other tabs, a persisted store); a field rename or shape change needs a migration and a changeset that says so.
 - **`Predicate` here is the filter grammar** (ADR-0028), not `effect/Predicate`; import effect's as `P` where both are needed.
+- **A client id has one owner** (ADR-0045): the first `SyncContext.principal` to push with it. Every write path to a ledger binds or checks it (`ClientOwner.bindAll`) before storing anything, and an id derived for `Identity.anonymous` is never bound.
 - **The `BackendContract` suite** (`BackendContract.ts`) is the normative backend behaviour: every `Backend` (memory, SQL, JSON:API) runs it in its tests.
 
 - **A `Query` filter is translated exactly or refused** (`QueryFilter`). It admits the rows effect-ext's `Query.toPredicate` does, or fails with `Untranslatable`. `Query` is two-valued and `Predicate` three-valued (ADR-0028), so an atom that can be unknown gets `field IS NOT NULL` under a `Not` only: elsewhere a plain atom is what indexes, coverage, topics and the server's `filterable` check read. `Query` tells a `null` from a missing key and `Predicate` cannot, so a field that may be either refuses the tests that depend on it.

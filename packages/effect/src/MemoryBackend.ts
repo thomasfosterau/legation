@@ -159,6 +159,8 @@ interface MemoryState {
    * permanently rejected and not yet forgotten (see {@link forgetRejectionsBelow}).
    */
   readonly rejections: ReadonlyMap<string, ReadonlyMap<string, ReadonlyMap<MutationId, string>>>;
+  /** clientGroupId → clientId → the principal it is bound to. */
+  readonly owners: HashMap.HashMap<string, HashMap.HashMap<string, string>>;
   /** Commits that wrote at least one row: the change log's position (ADR-0040). */
   readonly writeCommits: number;
   /** collection → the `writeCommits` of the last commit that wrote it. */
@@ -189,6 +191,7 @@ const emptyState: MemoryState = {
   versionCounter: 0,
   lastMutationIds: new Map(),
   rejections: new Map(),
+  owners: HashMap.empty(),
   writeCommits: 0,
   writtenAt: HashMap.empty(),
 };
@@ -200,6 +203,22 @@ const ledgerIn = (s: MemoryState, clientGroupId: string): Ledger => ({
     [...ids].map(([mutationId, reason]): RejectedMutation => ({ clientId, mutationId, reason }))
   ),
 });
+
+/** The client's owner, once `principal` is recorded where it had none. */
+const bindOwner = (
+  s: MemoryState,
+  clientGroupId: string,
+  clientId: string,
+  principal: Option.Option<string>
+): readonly [Option.Option<string>, MemoryState] => {
+  const group = Option.getOrElse(HashMap.get(s.owners, clientGroupId), () =>
+    HashMap.empty<string, string>()
+  );
+  const owner = HashMap.get(group, clientId);
+  if (Option.isSome(owner) || Option.isNone(principal)) return [owner, s];
+  const bound = HashMap.set(group, clientId, principal.value);
+  return [principal, { ...s, owners: HashMap.set(s.owners, clientGroupId, bound) }];
+};
 
 /** A write a handler made: a `put` of a value, or a `del`. */
 type StagedWrite = { readonly _tag: "put"; readonly value: unknown } | { readonly _tag: "del" };
@@ -511,6 +530,8 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
       handlers,
       atomically: withoutTransaction,
       maxAttempts: MAX_HANDLER_ATTEMPTS,
+      bind: (context, clientId, principal) =>
+        Ref.modify(state, (s) => bindOwner(s, context.clientGroupId, clientId, principal)),
       begin: (context, floors) =>
         // The rejections below this push's floors are ones each client has
         // already seen the outcome of. The snapshot after forgetting is

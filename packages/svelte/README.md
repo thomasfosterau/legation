@@ -371,7 +371,8 @@ export const boot = (data: {
 > "Identity boundary"). Without it, a multi-tenant app on a shared device
 > boots the next person onto the last person's private rows — the replica is
 > the freshest thing on the machine, and nothing else in the engine has a
-> reason to distrust it. The value is an **opaque fingerprint** the app
+> reason to distrust it. Their writes also share one client id, which belongs
+> to the first of them to push, so the server refuses everyone else's. The value is an **opaque fingerprint** the app
 > computes — a hash of the session subject, never PII and never a credential —
 > and `Identity.anonymous` while nobody is signed in, so the first sign-in is
 > recognised as the one benign upgrade and keeps its warm replica. Call

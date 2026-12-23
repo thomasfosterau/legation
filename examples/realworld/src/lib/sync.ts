@@ -32,6 +32,7 @@
 import * as Context from "effect/Context";
 
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as Layer from "effect/Layer";
 
@@ -272,7 +273,13 @@ const rigLayer = Layer.effect(Rig)(
     );
     const server = yield* Server.make({
       backend,
-      auth: { policy: authPolicy, identity: { resolve: () => Ref.get(identity) } },
+      auth: {
+        policy: authPolicy,
+        // The server runs in this page and its one client keeps its id whoever signs in, so no
+        // user may own that id. A real server leaves `principal` out here (the username is one),
+        // and its client passes an `identity`.
+        identity: { resolve: () => Ref.get(identity), principal: () => Option.none() },
+      },
     });
 
     const transport = yield* Transport.makeInMemory(server.handler, CLIENT_GROUP_ID);

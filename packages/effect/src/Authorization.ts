@@ -588,7 +588,22 @@ export interface IdentityRequest {
  */
 export interface IdentityResolver {
   readonly resolve: (request: IdentityRequest) => Effect.Effect<unknown, AuthorizationError>;
+  /**
+   * Who a resolved identity is: an id that stays the same while their roles or
+   * session change, or `None` for an anonymous one. The first principal to push
+   * under a client id owns it, and nobody else can push under it. Defaults to
+   * the identity itself when it is a non-empty string or a number. Give it for an identity
+   * of any other shape: without it such an identity is no principal, and its
+   * client ids are not protected.
+   */
+  readonly principal?: (identity: unknown) => Option.Option<string>;
 }
+
+/** An identity that names its principal by itself. */
+const defaultPrincipal = (identity: unknown): Option.Option<string> =>
+  P.isNumber(identity) || (P.isString(identity) && identity !== "")
+    ? Option.some(String(identity))
+    : Option.none();
 
 /** The {@link IdentityResolver} service; absent leaves `SyncContext.identity` undefined. */
 export const IdentityResolver = Context.Service<IdentityResolver>(
@@ -614,7 +629,13 @@ export const resolveContext = (
   Option.match(resolver, {
     onNone: () => Effect.succeed({ clientGroupId: request.clientGroupId }),
     onSome: (identityResolver) =>
-      identityResolver
-        .resolve(request)
-        .pipe(Effect.map((identity) => ({ clientGroupId: request.clientGroupId, identity }))),
+      identityResolver.resolve(request).pipe(
+        Effect.map((identity) => ({
+          clientGroupId: request.clientGroupId,
+          identity,
+          principal: Option.getOrUndefined(
+            (identityResolver.principal ?? defaultPrincipal)(identity)
+          ),
+        }))
+      ),
   });
