@@ -11,6 +11,7 @@ import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as R from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
@@ -28,6 +29,15 @@ const SHARED_COOKIE_SEP = "::shared::";
 
 /** How many generations of a conversation the CVR store keeps; a reader further behind resets. */
 const KEPT_GENERATIONS = 8;
+
+/**
+ * How many conversations a server keeps. Every distinct filter an anonymous
+ * caller sends starts one, so past this many the least recently pulled is dropped.
+ */
+const MAX_CONVERSATIONS = 1000;
+
+/** The `lastPulled` of a conversation whose first pull is still starting. */
+const UNPULLED = Number.POSITIVE_INFINITY;
 
 /** What a shared pull answers: the patch to the conversation's generation, and its total. */
 export interface SharedAnswer {
@@ -50,7 +60,11 @@ interface Conversation {
   readonly writes: number;
   /** {@link writes} as it stood when the generation was evaluated: behind it, the generation may be stale. */
   readonly evaluatedWrites: number;
-  /** Each presented cookie's answer to this generation, computed once. */
+  /**
+   * The answer to this generation from each stored one, from no cookie and from
+   * an unknown cookie ({@link startOf}), computed once. Never keyed by the cookie
+   * itself, which the caller chooses.
+   */
   readonly answers: HashMap.HashMap<string, SharedAnswer>;
   /** The generations stored, oldest first. */
   readonly generations: ReadonlyArray<string>;
@@ -71,6 +85,11 @@ export interface SharedOptions {
   /** How long a conversation nobody pulls is kept in memory. */
   readonly idleTtl: Duration.Duration;
 }
+
+const byLastPulled = Order.mapInput(
+  Order.Number,
+  ([, conversation]: readonly [string, Conversation]) => conversation.lastPulled
+);
 
 /** The collections a predicate's `Exists` nodes read, recursively. */
 const existsCollections = (predicate: Predicate): ReadonlyArray<string> =>
@@ -95,6 +114,18 @@ const generationOf = (namespace: string, cookie: string): Option.Option<string> 
     ? Option.none()
     : Option.some(cookie.slice(at + SHARED_COOKIE_SEP.length));
 };
+
+/** Where a pull's patch starts: the generation its cookie names, and the CVR stored for it. */
+interface Start {
+  /** The key of the answer: bounded by the generations stored, whatever cookies callers send. */
+  readonly key: string;
+  readonly previous: Option.Option<Cvr.Cvr>;
+  /** Whether the reader holds rows this server has no record of, so its patch starts with a `Clear`. */
+  readonly isReset: boolean;
+}
+
+const fromNothing: Start = { key: "nothing", previous: Option.none(), isReset: false };
+const fromUnknown: Start = { key: "unknown", previous: Option.none(), isReset: true };
 
 /** The shared conversations a sync server keeps, keyed by authorized subset. */
 export interface SharedConversations {
@@ -127,6 +158,54 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
   const maxAge = Duration.toMillis(options.maxAge);
   const idleTtl = Duration.toMillis(options.idleTtl);
 
+  // Forget stored generations. Best-effort: one left behind costs storage only.
+  const removeGenerations = (key: string, generations: ReadonlyArray<string>) =>
+    Effect.forEach(
+      generations,
+      (generation) =>
+        cvrStore
+          .remove(storeKey(key, generation))
+          .pipe(
+            Effect.catchTag("StoreError", (error) =>
+              Effect.logWarning("SyncServer: failed to remove a shared generation", error)
+            )
+          ),
+      { concurrency: 1, discard: true }
+    );
+
+  // Drop conversations with their stored generations: a reader that comes back
+  // to one gets a reset patch.
+  const drop = (
+    pick: (all: HashMap.HashMap<string, Conversation>) => HashMap.HashMap<string, Conversation>
+  ) =>
+    Ref.modify(conversations, (all) => {
+      const dropped = pick(all);
+      return [dropped, HashMap.removeMany(all, HashMap.keys(dropped))] as const;
+    }).pipe(
+      Effect.flatMap((dropped) =>
+        Effect.forEach(
+          HashMap.toEntries(dropped),
+          ([key, conversation]) => removeGenerations(key, conversation.generations),
+          { concurrency: 1, discard: true }
+        )
+      )
+    );
+
+  const evictIdle = (now: number) =>
+    drop(HashMap.filter((conversation) => now - conversation.lastPulled >= idleTtl));
+
+  // The one just started has not been pulled yet, so it is never the one dropped.
+  const evictExcess = drop((all) => {
+    if (HashMap.size(all) <= MAX_CONVERSATIONS) return HashMap.empty();
+    const pulled = HashMap.toEntries(all).filter(
+      ([, conversation]) => conversation.lastPulled !== UNPULLED
+    );
+    return Arr.match(pulled, {
+      onEmpty: () => HashMap.empty<string, Conversation>(),
+      onNonEmpty: (some) => HashMap.fromIterable([Arr.min(some, byLastPulled)]),
+    });
+  });
+
   const conversationOf = (key: string, subset: Subset) =>
     Effect.gen(function* () {
       const existing = HashMap.get(yield* Ref.get(conversations), key);
@@ -142,7 +221,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
         evaluatedWrites: 0,
         answers: HashMap.empty(),
         generations: [],
-        lastPulled: 0,
+        lastPulled: UNPULLED,
         lock,
       };
       // A conversation another fiber created meanwhile wins, with its lock.
@@ -151,7 +230,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
           onSome: (raced) => [raced, all] as const,
           onNone: () => [fresh, HashMap.set(all, key, fresh)] as const,
         })
-      );
+      ).pipe(Effect.tap(evictExcess));
     });
 
   const update = (key: string, f: (conversation: Conversation) => Conversation) =>
@@ -195,18 +274,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     yield* cvrStore.set(storeKey(key, generation), { rows });
     const generations = [...conversation.generations, generation];
     const dropped = generations.slice(0, Math.max(0, generations.length - KEPT_GENERATIONS));
-    yield* Effect.forEach(
-      dropped,
-      (old) =>
-        cvrStore
-          .remove(storeKey(key, old))
-          .pipe(
-            Effect.catchTag("StoreError", (error) =>
-              Effect.logWarning("SyncServer: failed to remove a shared generation", error)
-            )
-          ),
-      { concurrency: 1, discard: true }
-    );
+    yield* removeGenerations(key, dropped);
     const next: Conversation = {
       ...conversation,
       cookie,
@@ -221,22 +289,24 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     return next;
   });
 
+  const startOf = Effect.fnUntraced(function* (key: string, presented: Option.Option<string>) {
+    if (Option.isNone(presented)) return fromNothing;
+    const generation = generationOf(options.namespace, presented.value);
+    if (Option.isNone(generation)) return fromUnknown;
+    const stored = yield* cvrStore.get(storeKey(key, generation.value));
+    return stored === undefined
+      ? fromUnknown
+      : { key: `from:${generation.value}`, previous: Option.some(stored), isReset: false };
+  });
+
   // The patch from a presented cookie's generation to the conversation's.
   const answerFrom = Effect.fnUntraced(function* (
     backend: Backend,
     context: SyncContext,
-    key: string,
     conversation: Conversation,
-    presented: Option.Option<string>
+    { previous, isReset }: Start
   ) {
     yield* Ref.update(computed, (n) => n + 1);
-    const generation = Option.flatMap(presented, (cookie) =>
-      generationOf(options.namespace, cookie)
-    );
-    const previous = Option.isNone(generation)
-      ? Option.none<Cvr.Cvr>()
-      : Option.fromUndefinedOr(yield* cvrStore.get(storeKey(key, generation.value)));
-    const isReset = Option.isSome(presented) && Option.isNone(previous);
     const difference = Cvr.diff(
       Option.getOrElse(previous, () => Cvr.empty),
       { rows: conversation.rows }
@@ -272,11 +342,6 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     return { cookie: conversation.cookie, patch, total: conversation.total };
   });
 
-  const evictIdle = (now: number) =>
-    Ref.update(conversations, (all) =>
-      HashMap.filter(all, (conversation) => now - conversation.lastPulled < idleTtl)
-    );
-
   const pull: SharedConversations["pull"] = (backend, context, subset, cookie) =>
     Effect.gen(function* () {
       const key = Subsets.hash(subset);
@@ -284,7 +349,6 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
       yield* evictIdle(now);
       const conversation = yield* conversationOf(key, subset);
       yield* update(key, (current) => ({ ...current, lastPulled: now }));
-      const presented = Option.getOrElse(cookie, () => "");
       return yield* Semaphore.withPermit(
         conversation.lock,
         Effect.gen(function* () {
@@ -296,12 +360,13 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
             latest.writes !== latest.evaluatedWrites || now - latest.evaluatedAt >= maxAge
               ? yield* advance(backend, context, key, subset, latest, now)
               : latest;
-          const cached = HashMap.get(current.answers, presented);
+          const start = yield* startOf(key, cookie);
+          const cached = HashMap.get(current.answers, start.key);
           if (Option.isSome(cached)) return cached.value;
-          const answer = yield* answerFrom(backend, context, key, current, cookie);
+          const answer = yield* answerFrom(backend, context, current, start);
           yield* update(key, (held) =>
             held.cookie === current.cookie
-              ? { ...held, answers: HashMap.set(held.answers, presented, answer) }
+              ? { ...held, answers: HashMap.set(held.answers, start.key, answer) }
               : held
           );
           return answer;

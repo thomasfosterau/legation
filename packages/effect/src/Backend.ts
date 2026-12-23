@@ -665,7 +665,10 @@ export const transaction =
         return yield* fromWatermark<Staged>(mutation, opened.lastMutationId, opened.rejection);
       }
       const unit = opened.unit;
-      const handler = steps.handlers[mutation.mutator];
+      // The name is the client's text: an inherited property (`constructor`) is no handler.
+      const handler = Object.hasOwn(steps.handlers, mutation.mutator)
+        ? steps.handlers[mutation.mutator]
+        : undefined;
       if (handler === undefined) {
         yield* steps.release(unit);
         return yield* UnknownMutator.make(mutation.mutator);

@@ -67,8 +67,11 @@ anonymous; core gives it what it needs and nothing more.
     `credentials: requestCredentials(event)`.
 - **No request, no credentials.** The in-memory loopback and any call without
   options present `noCredentials`; so do tests.
-- `pokes(clientGroupId)` is unchanged: a poke stream carries no data and runs
-  no resolver.
+- `pokes(clientGroupId, options)` takes the credentials too (amended
+  2026-12-23). A poke may now carry a streamed patch, and a client group's id is
+  not a secret, so the server streams a patch only to a listener whose identity is
+  the one that pull resolved to. Any other listener gets a contentless poke. With
+  streaming off, a poke stream still runs no resolver.
 
 ## Consequences
 

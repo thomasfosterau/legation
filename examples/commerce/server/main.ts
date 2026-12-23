@@ -31,6 +31,9 @@ import { tables } from "./handlers.js";
 import { CommerceSync, syncLayer } from "./runtime.js";
 
 const PORT = Number(process.env.SYNC_PORT ?? 3100);
+// Loopback unless told otherwise: the JSON:API routes trust the `x-commerce-user`
+// header, so only the SvelteKit process beside this one may reach them.
+const HOST = process.env.SYNC_HOST ?? "localhost";
 const DB_PATH = process.env.COMMERCE_DB ?? new URL("../commerce.db", import.meta.url).pathname;
 
 /**
@@ -75,7 +78,7 @@ const main = Effect.gen(function* () {
 }).pipe(
   Effect.provide(
     HttpRouter.serve(Layer.mergeAll(carriers, jsonApiLive)).pipe(
-      Layer.provide(NodeHttpServer.layer(createServer, { port: PORT })),
+      Layer.provide(NodeHttpServer.layer(createServer, { port: PORT, host: HOST })),
       Layer.provideMerge(syncLayer),
       Layer.provideMerge(database)
     )

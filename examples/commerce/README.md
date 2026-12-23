@@ -130,6 +130,9 @@ pnpm run dev:server                    # the sync server (WS + HTTP + JSON:API, 
 pnpm run dev                           # the SvelteKit app (port 5178, proxies /sync*)
 ```
 
+The sync server listens on localhost only; set `SYNC_HOST=0.0.0.0` to reach it
+from another machine.
+
 Sign in with any username (demo auth — the point is the `IdentityResolver`
 seam, not the credential ceremony). Try: two browsers with different users;
 DevTools offline while adding to cart, then reconnect; killing the sync

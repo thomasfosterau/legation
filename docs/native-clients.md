@@ -103,8 +103,8 @@ The body's `error` field is the message (the room sends the fixed message per `r
 ## Pull
 
 ```json
-→ {"_tag":"Request","id":"3","tag":"pull","payload":{"clientGroupId":"g1","cookie":"cvr-1796371335590-1","subscriptions":[{"collection":"todos","where":{"_tag":"True"},"orderBy":[]}]},"headers":[]}
-← {"_tag":"Exit","requestId":"3","exit":{"_tag":"Success","value":{"cookie":"cvr-1796371351096-3","patch":[{"_tag":"Put","collection":"todos","id":"a","version":1,"value":{"id":"a","title":"hi","done":false,"createdAt":1}}],"lastMutationIds":{"c1":2},"totals":[2]}}}
+→ {"_tag":"Request","id":"3","tag":"pull","payload":{"clientGroupId":"g1","cookie":"cvr-6282bbda-576d-4326-b91d-8889b8145813","subscriptions":[{"collection":"todos","where":{"_tag":"True"},"orderBy":[]}]},"headers":[]}
+← {"_tag":"Exit","requestId":"3","exit":{"_tag":"Success","value":{"cookie":"cvr-bc1cf156-a0ba-4c1b-a6fa-599458b0ece3","patch":[{"_tag":"Put","collection":"todos","id":"a","version":1,"value":{"id":"a","title":"hi","done":false,"createdAt":1}}],"lastMutationIds":{"c1":2},"totals":[2]}}}
 ```
 
 - Omit `cookie` on the first pull. An unknown cookie (a restarted in-memory server, say) is answered with `[{"_tag":"Clear"}, …puts]`: drop every confirmed row, then apply the rest.

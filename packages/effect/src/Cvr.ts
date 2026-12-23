@@ -24,11 +24,17 @@ import type { RowId, RowVersion } from "./Collection.js";
 import { StoreError } from "./Errors.js";
 import * as Defined from "./Defined.js";
 import * as Json from "./internal/Json.js";
-import { RowId as RowIdSchema } from "./Protocol.js";
+import { ClientGroupId, RowId as RowIdSchema } from "./Protocol.js";
 
 /** What one client group holds: collection → row id → row version. */
 export interface Cvr {
   readonly rows: ReadonlyMap<string, ReadonlyMap<RowId, RowVersion>>;
+  /**
+   * The client group the cookie was minted for. The server treats the cookie as
+   * unknown when another group presents it, or when this is absent (a CVR
+   * stored before it existed), and answers with a reset patch.
+   */
+  readonly clientGroupId?: ClientGroupId;
   /**
    * The cookie whose CVR this one was diffed against, when the pull found one.
    * The server removes that CVR's own `previous` when it stores this one, so a
@@ -134,6 +140,8 @@ const WireCvr = Schema.fromJsonString(
         Schema.Array(Schema.Tuple([RowIdSchema, Schema.Union([Schema.String, Schema.Finite])])),
       ])
     ),
+    /** Added later; a CVR stored before it decodes without it, and is not used. */
+    clientGroupId: Schema.optional(ClientGroupId),
     /** Added later; a CVR stored before it decodes without it. */
     previous: Schema.optional(Schema.String),
     /** Added with ADR-0040; a CVR stored before it decodes without them. */
@@ -161,6 +169,7 @@ const decodeCvr = Schema.decodeUnknownEffect(WireCvr);
 const toWire = (cvr: Cvr): WireCvr => ({
   rows: [...cvr.rows].map(([collection, versions]) => [collection, [...versions]] as const),
   ...Defined.fields({
+    clientGroupId: cvr.clientGroupId,
     previous: cvr.previous,
     position: cvr.position,
     subsets: cvr.subsets === undefined ? undefined : HashMap.toEntries(cvr.subsets),
@@ -178,6 +187,7 @@ export const rowsOf = (
 const fromWire = (wire: WireCvr): Cvr => ({
   rows: rowsOf(wire.rows),
   ...Defined.fields({
+    clientGroupId: wire.clientGroupId,
     previous: wire.previous,
     position: wire.position,
     subsets: wire.subsets === undefined ? undefined : HashMap.fromIterable(wire.subsets),

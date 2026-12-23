@@ -10,6 +10,7 @@ import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as HashSet from "effect/HashSet";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
@@ -77,6 +78,31 @@ const notAllowed = Option.some(
   })
 );
 
+/** Media types a browser shows as a page of their own without running script in them. */
+const inertTypes = HashSet.make(
+  "image/avif",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "text/plain"
+);
+
+/**
+ * The headers a file goes out with. Its media type is its uploader's claim and the route is on
+ * the app's origin, so a browser must not sniff another type, and an HTML or SVG file opened by
+ * its URL must neither run script nor read the app: it is sandboxed, and anything not known to be
+ * inert is a download. `<img>`, `<video>` and `fetch` ignore both headers.
+ */
+const contentHeaders = (contentType: string) => {
+  const essence = (contentType.split(";")[0] ?? "").trim().toLowerCase();
+  return {
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; sandbox",
+    "content-disposition": HashSet.has(inertTypes, essence) ? "inline" : "attachment",
+  };
+};
+
 const unavailable = (method: string, id: string) => (cause: unknown) =>
   Effect.as(
     Effect.logWarning(`Attachments: R2 ${method} ${id} failed`, cause),
@@ -115,11 +141,16 @@ export const make = <R = never>(
           if (!Attachment.accepts(type, mediaType)) {
             return Effect.succeed(text("unsupported media type", 415));
           }
+          const { maxBytes } = type;
+          // The declared length, before the body is read into memory; the body's own is checked below.
+          if (maxBytes !== undefined && Number(request.headers["content-length"] ?? 0) > maxBytes) {
+            return Effect.succeed(text("too large", 413));
+          }
           return Effect.flatMap(Effect.option(request.arrayBuffer), (body) =>
             Option.match(body, {
               onNone: () => Effect.succeed(text("unreadable body", 400)),
               onSome: (buffer) =>
-                type.maxBytes !== undefined && buffer.byteLength > type.maxBytes
+                maxBytes !== undefined && buffer.byteLength > maxBytes
                   ? Effect.succeed(text("too large", 413))
                   : bucket
                       .put(`${prefix}${id}`, new Uint8Array(buffer), {
@@ -140,13 +171,15 @@ export const make = <R = never>(
         Effect.flatMap((object) =>
           object === null
             ? Effect.succeed(text("not found", 404))
-            : Effect.map(object.bytes(), (bytes) =>
-                Option.some(
+            : Effect.map(object.bytes(), (bytes) => {
+                const contentType = object.httpMetadata?.contentType ?? "application/octet-stream";
+                return Option.some(
                   HttpServerResponse.uint8Array(bytes, {
-                    contentType: object.httpMetadata?.contentType ?? "application/octet-stream",
+                    contentType,
+                    headers: contentHeaders(contentType),
                   })
-                )
-              )
+                );
+              })
         ),
         Effect.provideService(RuntimeContext, runtime),
         Effect.catchCause(unavailable("get", id))

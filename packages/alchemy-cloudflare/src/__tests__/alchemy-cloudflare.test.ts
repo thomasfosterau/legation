@@ -702,6 +702,8 @@ const beat = (
       Effect.asVoid
     );
 
+const isContentless = (frame: string) => RoomProtocol.pokeOfFrame(frame).streamed === undefined;
+
 /** The first streamed patch `socket` was sent, waiting up to five seconds for one. */
 const firstStreamed = (socket: { readonly sent: ReadonlyArray<string> }) =>
   Effect.suspend(() =>
@@ -842,10 +844,20 @@ describe("rooms + shards, end to end", () => {
         const roomA = yield* room("room-a");
         const roomB = yield* room("room-b");
 
-        // One socket opened for group-a (tagged as the upgrade tags it), one for no group.
-        const tagged = { ...makeSocket(), tags: ["group:group-a"] };
+        // One socket opened for group-a (tagged as the upgrade tags it), one for group-a by
+        // somebody else, one for no group. The room has no resolver, so every request is
+        // anonymous: the SHA-256 of `null`.
+        const viewer = "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b";
+        const tagged = {
+          ...makeSocket(),
+          tags: ["group:group-a", RoomProtocol.viewerTag(viewer)],
+        };
+        const stranger = {
+          ...makeSocket(),
+          tags: ["group:group-a", RoomProtocol.viewerTag("somebody else")],
+        };
         const untagged = makeSocket();
-        roomA.sockets.push(tagged, untagged);
+        roomA.sockets.push(tagged, stranger, untagged);
 
         const store = yield* ClientStore.makeMemory;
         const reader = yield* ClientEngine.make({
@@ -885,10 +897,9 @@ describe("rooms + shards, end to end", () => {
         expect(
           streamed.response.patch.flatMap((op) => (P.isTagged(op, "Put") ? [op.id] : []))
         ).toEqual(["r-1"]);
-        // The untagged socket only ever gets contentless frames.
-        expect(
-          untagged.sent.every((frame) => RoomProtocol.pokeOfFrame(frame).streamed === undefined)
-        ).toBe(true);
+        // The other sockets only ever get contentless frames.
+        expect(stranger.sent.length).toBeGreaterThan(0);
+        expect([...stranger.sent, ...untagged.sent].every(isContentless)).toBe(true);
       }),
     20_000
   );

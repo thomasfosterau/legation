@@ -168,7 +168,7 @@ export interface HandlerOptions {
 
 /**
  * Server side: implement the sync RPCs from an in-context ServerHandler. Each
- * push, pull and read passes the call's headers to the handler as its
+ * push, pull, read and poke stream passes the call's headers to the handler as its
  * credentials, so the `IdentityResolver` sees the session cookie or API key the
  * request carried; see `Authorization.RequestCredentials`.
  *
@@ -198,9 +198,9 @@ export const layerHandlersWith = (
           handler.handlePull(request, rpcCredentials(headers)).pipe(served("pull", expose)),
         read: (request, { headers }) =>
           handler.handleRead(request, rpcCredentials(headers)).pipe(served("read", expose)),
-        pokes: ({ clientGroupId }) =>
+        pokes: ({ clientGroupId }, { headers }) =>
           handler
-            .pokes(clientGroupId)
+            .pokes(clientGroupId, rpcCredentials(headers))
             .pipe(
               Stream.catchCauseIf(Cause.hasDies, (cause) =>
                 Stream.fromEffect(Effect.flatMap(died("pokes", cause), Effect.fail))

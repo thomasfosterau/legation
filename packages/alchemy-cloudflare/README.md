@@ -46,7 +46,10 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   `/attachments`) over an Alchemy R2 bucket client, which
   `Attachment.httpRemote` speaks. It checks each type's `maxBytes` and
   `mediaTypes`, asks a required `authorize` hook, and answers `Option.none()`
-  outside its base path, so it composes beside `routeSync`.
+  outside its base path, so it composes beside `routeSync`. Files are users'
+  uploads on your origin, so each is served with `nosniff` and a sandboxing
+  `Content-Security-Policy`, and all but plain text and common raster images
+  download (`Content-Disposition: attachment`) instead of opening.
 - **`D1Executor`** — a `SqlBackend` executor over the `QueryDatabaseClient` of
   `Cloudflare.D1.QueryDatabase`. D1 has no interactive transactions, so a
   mutation's writes and its mutation-id bump commit separately, and D1 isolates

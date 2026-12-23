@@ -365,13 +365,17 @@ const kindHolds = Match.fn((kind: LiteralKind, _value: Literal) => kind).pipe(
 const deny = (collection: string, message: string): AuthorizationError =>
   new AuthorizationError({ message: `Collection "${collection}": ${message}`, collection });
 
+/** What `field` declares. The field is the client's text: an inherited property (`constructor`) is none. */
+const declaredField = (declaration: FilterDeclaration, field: string) =>
+  Object.hasOwn(declaration.filterable, field) ? declaration.filterable[field] : undefined;
+
 const fieldCheck = (
   collection: string,
   declaration: FilterDeclaration,
   field: string,
   operator: FilterOperator
 ): Option.Option<AuthorizationError> => {
-  const declared = declaration.filterable[field];
+  const declared = declaredField(declaration, field);
   if (declared === undefined) {
     return Option.some(
       deny(
@@ -398,7 +402,7 @@ const literalCheck = (
   operator: FilterOperator,
   value: Literal
 ): Option.Option<AuthorizationError> => {
-  const kind = declaration.filterable[field]?.kind;
+  const kind = declaredField(declaration, field)?.kind;
   return value !== null && kind !== undefined && matchesKind(kind, value)
     ? Option.none()
     : Option.some(

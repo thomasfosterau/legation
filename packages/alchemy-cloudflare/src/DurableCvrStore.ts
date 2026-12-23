@@ -17,7 +17,7 @@ import type { DurableObjectStorage } from "@alchemy.run/cloudflare/Workers";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Effect from "effect/Effect";
 import { StoreError } from "@thomasfosterau/legation";
-import type { Cvr } from "@thomasfosterau/legation/internal";
+import { type Cvr, Defined } from "@thomasfosterau/legation/internal";
 
 const KEY_PREFIX = "legation:cvr:";
 
@@ -53,12 +53,10 @@ export const make = (
       set: (cookie, cvr) =>
         execute(
           "put",
-          storage.put<Stored>(
-            `${KEY_PREFIX}${cookie}`,
-            cvr.previous === undefined
-              ? { rows: cvr.rows }
-              : { rows: cvr.rows, previous: cvr.previous }
-          )
+          storage.put<Stored>(`${KEY_PREFIX}${cookie}`, {
+            rows: cvr.rows,
+            ...Defined.fields({ clientGroupId: cvr.clientGroupId, previous: cvr.previous }),
+          })
         ),
       remove: (cookie) =>
         execute("delete", storage.delete(`${KEY_PREFIX}${cookie}`)).pipe(Effect.asVoid),

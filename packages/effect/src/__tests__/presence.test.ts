@@ -26,9 +26,10 @@ import * as MemoryBackend from "../MemoryBackend.js";
 import * as Node from "../Node.js";
 import * as Predicate from "../Predicate.js";
 import * as Presence from "../Presence.js";
-import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
+import { ClientGroupId, MutationId, type PresenceOp, RowId } from "../Protocol.js";
 import * as SyncServer from "../SyncServer.js";
 import * as Transport from "../Transport.js";
+import { defined } from "./defined.js";
 import { idOf } from "./shapes.js";
 
 const Doc = Node.make("docs", { attributes: { title: Schema.String, open: Schema.Boolean } });
@@ -120,6 +121,33 @@ describe("Presence", () => {
       yield* ada.set({ name: "Ada", at: 9 });
       yield* TestClock.adjust("100 millis");
       expect(yield* beaSees.states).toEqual([{ name: "Ada", at: 9 }]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("names no client group, and lets no other group move a peer", () =>
+    Effect.gen(function* () {
+      const { handler } = yield* makeServer();
+      const ada = yield* Presence.join(yield* connect(handler, "group-ada"), Cursor, "open", {
+        slot: "tab-1",
+      });
+      yield* ada.set({ name: "Ada", at: 1 });
+      yield* settle;
+      const mallory = ClientGroupId.make("group-mallory");
+      const send = (op: PresenceOp, peer: string, clock: number) =>
+        defined(handler.handlePresence)({
+          clientGroupId: mallory,
+          channel: "cursors",
+          id: RowId.make("open"),
+          peer,
+          clock,
+          op,
+        });
+      const [seen] = (yield* send({ _tag: "Join" }, "mallory", 1)).peers;
+      const peer = defined(seen).peer;
+      expect(peer).not.toContain("group-ada");
+      yield* send({ _tag: "Set", state: { name: "Not Ada", at: 0 } }, peer, 1000);
+      const { peers } = yield* send({ _tag: "Leave" }, peer, 1001);
+      expect(peers.map((entry) => entry.state)).toEqual([{ name: "Ada", at: 1 }]);
     }).pipe(Effect.scoped)
   );
 

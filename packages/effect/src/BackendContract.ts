@@ -1534,6 +1534,12 @@ const rule17PermanentRequestFailures: Rule = Effect.fn(
     "UnknownMutator.make"
   );
   yield* expectTyped(
+    h.mutation(startId + 1, "constructor", {}),
+    UnknownMutator.isError,
+    "A push for a mutator named after an inherited object property",
+    "UnknownMutator.make"
+  );
+  yield* expectTyped(
     h.mutation(startId + 1, putRow.name, { collection: h.rows }),
     InvalidArgs.isError,
     `A push whose args fail ${putRow.name}'s schema`,

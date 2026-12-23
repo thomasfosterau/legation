@@ -4,10 +4,12 @@
  */
 
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Queue from "effect/Queue";
@@ -17,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as Digest from "effect/crypto/Digest";
 import { PresenceRejected, PresenceUnavailable } from "./Errors.js";
 import type * as Node from "./Node.js";
 import { RowId } from "./Protocol.js";
@@ -67,7 +70,10 @@ export const make = <const Name extends string, A, E>(
   ttl: options.ttl === undefined ? defaultTtl : Duration.fromInputUnsafe(options.ttl),
 });
 
-/** A peer: a client group and the tab within it (`<clientGroupId>/<slot>`). */
+/**
+ * A peer: one tab of one client group. Opaque, since every member of the instance sees it: it never
+ * names the client group, which other users must not learn.
+ */
 export type PeerId = string;
 
 /** A joined channel instance, as {@link join} returns it. */
@@ -96,6 +102,15 @@ export interface JoinOptions {
   /** The tab's slot within its client group; defaults to a random one per join. */
   readonly slot?: string;
 }
+
+/** The peer a fixed slot names: the same for each join of one group's slot, and no way back to the group. */
+const slotPeer = Effect.fnUntraced(function* (clientGroupId: ClientGroupId, slot: string) {
+  const digest = Context.get(yield* Layer.build(Digest.layerWebCrypto), Digest.Digest);
+  return yield* digest.digestHex(
+    Digest.sha256,
+    new TextEncoder().encode(`legation-presence/v1:${clientGroupId}/${slot}`)
+  );
+});
 
 interface Seen<A> {
   readonly clock: number;
@@ -136,7 +151,10 @@ export const join: <C extends AnyChannel>(
       });
     }
     const rowId = RowId.make(id);
-    const peer: PeerId = `${clientGroupId}/${options?.slot ?? crypto.randomUUID()}`;
+    const peer: PeerId =
+      options?.slot === undefined
+        ? crypto.randomUUID()
+        : yield* slotPeer(clientGroupId, options.slot);
     const ttlMillis = Duration.toMillis(channel.ttl);
     const throttle = Duration.fromInputUnsafe(options?.throttle ?? defaultThrottle);
     const decode = Schema.decodeUnknownOption(channel.state);
