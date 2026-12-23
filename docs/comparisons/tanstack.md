@@ -97,7 +97,8 @@ natively.
   reduce / distinct / ordered-window`), though over keyed row deltas on a
   single timeline rather than a `[value, ±multiplicity]` multiset (ADR-0027).
   `Related` (declared-edge joins that auto-sync the foreign rows) and
-  `Aggregate` (live folds) sit alongside them.
+  `Aggregate` (live folds) sit alongside them. `@thomasfosterau/legation-query`
+  offers a multiset dataflow, effect-ext's, over the same reads (ADR-0044).
 
 The one rule that makes the split safe: **the derived tier never widens what
 syncs.** A client-local combinator sees only the rows already synced; if a

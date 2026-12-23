@@ -57,20 +57,18 @@ const ids = (rows: ReadonlyArray<unknown>) =>
     Order.String
   );
 
-/** One read to sync, and whether the client can answer it from one row at a time. */
+/** One read to sync, with its parameters. */
 interface Case {
   readonly read: Read.Any;
   readonly params: Read.AnyParams;
-  /** `false` for a read with an `Exists`, which the client answers from what synced. */
-  readonly answersLocally: boolean;
 }
 
 const cases: ReadonlyArray<Case> = [
-  { read: PublishedWorks, params: {}, answersLocally: true },
-  { read: LongNotes, params: { atLeast: 500 }, answersLocally: true },
-  { read: NotesAbout, params: { concept: "c-1" }, answersLocally: true },
-  { read: AuthorsOf, params: { status: "published" }, answersLocally: false },
-  { read: AuthorsOf, params: { status: "draft" }, answersLocally: false },
+  { read: PublishedWorks, params: {} },
+  { read: LongNotes, params: { atLeast: 500 } },
+  { read: NotesAbout, params: { concept: "c-1" } },
+  { read: AuthorsOf, params: { status: "published" } },
+  { read: AuthorsOf, params: { status: "draft" } },
 ];
 
 describe("a named read synced to a client", () => {
@@ -92,15 +90,13 @@ describe("a named read synced to a client", () => {
 
       const outcomes = yield* Effect.forEach(
         cases,
-        Effect.fnUntraced(function* ({ answersLocally, params, read }, index) {
+        Effect.fnUntraced(function* ({ params, read }, index) {
           // A client of its own per read, so its replica holds only what the read synced.
           const reader = yield* world.client(`reader-${index}`);
           yield* reader.subscribeQuery(read.name, params);
           yield* reader.pull;
           const synced = yield* reader.query(Subset.make({ collection: read.type.name }));
-          const answered = answersLocally
-            ? ids(yield* reader.queryNamed(read.name, params))
-            : ids(synced);
+          const answered = ids(yield* reader.queryNamed(read.name, params));
           return { read: read.name, params, synced: ids(synced), answered };
         }),
         { concurrency: 1 }

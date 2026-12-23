@@ -1,7 +1,7 @@
 # ADR-0027: Client-local incremental view maintenance — the Patch-op delta model, and the per-module seams over a shared operator core
 
 Date: 2026-07-09
-Status: Accepted (issue #108)
+Status: Accepted (issue #108); amended by [ADR-0044](0044-effect-ext-query-and-dataflow.md) (an operator engine outside the core)
 
 ## Context
 

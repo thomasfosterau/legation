@@ -158,6 +158,7 @@ fallow.sarif
 packages/effect/docs/api/
 packages/browser/docs/api/
 packages/jsonapi/docs/api/
+packages/query/docs/api/
 packages/alchemy-cloudflare/docs/api/
 packages/auth/docs/api/
 packages/svelte/docs/api/

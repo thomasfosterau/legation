@@ -114,6 +114,10 @@
       "@thomasfosterau/legation-domain/Collections": ["./packages/domain/src/Collections.ts"],
       "@thomasfosterau/legation-domain/Commands": ["./packages/domain/src/Commands.ts"],
       "@thomasfosterau/legation-domain/Reads": ["./packages/domain/src/Reads.ts"],
+      "@thomasfosterau/legation-query": ["./packages/query/src/index.ts"],
+      "@thomasfosterau/legation-query/Filter": ["./packages/query/src/Filter.ts"],
+      "@thomasfosterau/legation-query/Live": ["./packages/query/src/Live.ts"],
+      "@thomasfosterau/legation-query/Reads": ["./packages/query/src/Reads.ts"],
       "@thomasfosterau/legation-jsonapi": ["./packages/jsonapi/src/index.ts"],
       "@thomasfosterau/legation-jsonapi/JsonApiSchema": ["./packages/jsonapi/src/schema.ts"],
       "@thomasfosterau/legation-jsonapi/CollectionLoader": [

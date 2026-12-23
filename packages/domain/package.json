@@ -53,7 +53,8 @@
     "docgen": "docgen"
   },
   "dependencies": {
-    "@thomasfosterau/legation": "workspace:^"
+    "@thomasfosterau/legation": "workspace:^",
+    "@thomasfosterau/legation-query": "workspace:^"
   },
   "devDependencies": {
     "@effect/docgen": "catalog:",

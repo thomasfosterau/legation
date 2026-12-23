@@ -24,6 +24,7 @@ const packages = [
   "devtools-node",
   "domain",
   "jsonapi",
+  "query",
   "svelte",
 ] as const;
 
@@ -148,6 +149,10 @@ const alias = {
   "@thomasfosterau/legation-domain/Commands": source("packages/domain/src/Commands.ts"),
   "@thomasfosterau/legation-domain/Reads": source("packages/domain/src/Reads.ts"),
   "@thomasfosterau/legation-domain": source("packages/domain/src/index.ts"),
+  "@thomasfosterau/legation-query/Filter": source("packages/query/src/Filter.ts"),
+  "@thomasfosterau/legation-query/Live": source("packages/query/src/Live.ts"),
+  "@thomasfosterau/legation-query/Reads": source("packages/query/src/Reads.ts"),
+  "@thomasfosterau/legation-query": source("packages/query/src/index.ts"),
   "@thomasfosterau/legation-jsonapi/JsonApiSchema": source("packages/jsonapi/src/schema.ts"),
   "@thomasfosterau/legation-jsonapi/CollectionLoader": source(
     "packages/jsonapi/src/CollectionLoader.ts"
@@ -476,7 +481,8 @@ export default defineConfig({
       // `unknown` is the honest parameter type at the boundaries this engine
       // sits on: a row value before its collection's schema decodes it, a
       // mutator's encoded args, a wire or host payload before it is decoded,
-      // a caught failure, and a value hashed or printed as canonical JSON.
+      // a caught failure, a value hashed or printed as canonical JSON, and a
+      // `Query` filter's value before its field encodes it.
       // Parsing earlier would decode twice or change the wire shape, and the
       // public `(name, args: unknown)` entry points take any registered
       // mutator's or query's args. New modules get the rule at `error`.
@@ -532,6 +538,8 @@ export default defineConfig({
           "packages/jsonapi/src/JsonApiFacade.ts",
           "packages/jsonapi/src/JsonApiQuery.ts",
           "packages/jsonapi/src/schema.ts",
+          "packages/query/src/Filter.ts",
+          "packages/query/src/Reads.ts",
           "packages/svelte/src/hooks.svelte.ts",
         ],
         rules: { "effect/no-unknown-parameters": "off" },
@@ -682,6 +690,7 @@ export default defineConfig({
           "packages/jsonapi/src/Linkage.ts",
           "packages/jsonapi/src/Relationships.ts",
           "packages/jsonapi/src/JsonApiQuery.ts",
+          "packages/query/src/Live.ts",
         ],
         rules: { "effect/avoid-native-object-helpers": "off" },
       },
@@ -998,6 +1007,7 @@ export default defineConfig({
           "@thomasfosterau/legation-alchemy-cloudflare#docgen",
           "@thomasfosterau/legation-auth#docgen",
           "@thomasfosterau/legation-domain#docgen",
+          "@thomasfosterau/legation-query#docgen",
           "@thomasfosterau/legation-svelte#docgen",
           "@thomasfosterau/legation-devtools#docgen",
           "@thomasfosterau/legation-devtools-node#docgen",
