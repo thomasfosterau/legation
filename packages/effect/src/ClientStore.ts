@@ -652,20 +652,23 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
   const collectionMap = (map: Map<string, Map<RowId, StoredRow>>, collection: string) =>
     map.get(collection) ?? new Map<RowId, StoredRow>();
 
-  // The rows after `ops`: the body of `applyRowOps`, shared with the roll-forward below.
+  // The rows after `ops`: the body of `applyRowOps`, shared with the roll-forward below. Each
+  // touched collection is copied once, however many ops name it.
   const applyOpsTo = (map: Map<string, Map<RowId, StoredRow>>, ops: ReadonlyArray<PatchOp>) => {
-    let next = map;
+    let next = new Map(map);
+    let copies = new Map<string, Map<RowId, StoredRow>>();
     for (const op of ops) {
       if (isClear(op)) {
         next = new Map();
+        copies = new Map();
         continue;
       }
-      const source = next === map ? new Map(map) : next;
-      const c = new Map(collectionMap(source, op.collection));
-      if (P.isTagged(op, "Put")) c.set(op.id, { id: op.id, version: op.version, value: op.value });
-      else c.delete(op.id);
-      source.set(op.collection, c);
-      next = source;
+      const written = copies.get(op.collection) ?? new Map(collectionMap(next, op.collection));
+      copies.set(op.collection, written);
+      next.set(op.collection, written);
+      if (P.isTagged(op, "Put")) {
+        written.set(op.id, { id: op.id, version: op.version, value: op.value });
+      } else written.delete(op.id);
     }
     return next;
   };
