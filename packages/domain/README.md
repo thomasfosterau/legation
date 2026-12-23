@@ -74,7 +74,7 @@ const backend = SqlBackend.make({
   other locales are in the row's `localisation`, served with `collections.resolve`.
   Rows hold no open statements.
 
-Peers: `@thomasfosterau/effect-domain ^0.1.0`, `@thomasfosterau/effect-ext >=0.6.0 <0.15.0` and
+Peers: `@thomasfosterau/effect-domain ^0.2.0`, `@thomasfosterau/effect-ext >=0.6.0 <0.15.0` and
 `effect ^4.2.0`. ESM only.
 
 ## License
