@@ -4,8 +4,6 @@
 [`@thomasfosterau/legation`](../effect) sync engine: the same `decide` runs offline on
 the client and again, authoritatively, on the server.
 
-> **Private for now.** This package is not yet published to npm.
-
 - **`Collections`** — a collection per ontology type, holding its extent: each
   instance has a row in its own type's collection and in each ancestor's. Sensitive
   fields never reach a row. A row carries every locale of its translatable fields,
