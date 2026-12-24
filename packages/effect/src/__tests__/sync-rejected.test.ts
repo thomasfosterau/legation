@@ -133,7 +133,11 @@ describe("SyncServer's refusals", () => {
 });
 
 describe("the RPC carrier", () => {
-  layer(RpcTransport.layerHandlers.pipe(Layer.provide(serverLayer(true))))((scoped) => {
+  layer(
+    RpcTransport.layerHandlers.pipe(
+      Layer.provide([serverLayer(true), RpcTransport.originUnchecked])
+    )
+  )((scoped) => {
     scoped.effect("delivers a refusal as itself, with the fixed message for its reason", () =>
       Effect.gen(function* () {
         const engine = yield* makeRpcEngine();
@@ -149,7 +153,7 @@ describe("the RPC carrier", () => {
 
   layer(
     RpcTransport.layerHandlersWith({ exposeErrorMessages: true }).pipe(
-      Layer.provide(serverLayer(true))
+      Layer.provide([serverLayer(true), RpcTransport.originUnchecked])
     )
   )((scoped) => {
     scoped.effect("sends the server's own message when exposeErrorMessages is set", () =>

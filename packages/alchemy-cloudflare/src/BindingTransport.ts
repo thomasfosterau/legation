@@ -71,7 +71,8 @@ export interface MakeOptions {
   readonly request: InboundRequest;
   /**
    * The sync base the bound Worker serves. A path (default `/sync`) resolves
-   * against the inbound request's origin; an absolute URL overrides it.
+   * against the inbound request's origin; an absolute URL overrides it, and the
+   * bound Worker's `allowedOrigins` must then name the inbound origin.
    */
   readonly path?: string;
   /** Extra headers attached to every call (e.g. an internal service token). */

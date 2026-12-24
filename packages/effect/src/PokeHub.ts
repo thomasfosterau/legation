@@ -64,9 +64,14 @@ export interface PokeHub {
   ) => Effect.Effect<void>;
   /**
    * The pokes of `clientGroupId` as `viewer` may see them: the latest one first,
-   * if any, then each new one.
+   * if any, then each new one. `current` is asked who the viewer is now before a
+   * streamed patch is handed over; without it they are `viewer` throughout.
    */
-  readonly subscribe: (clientGroupId: ClientGroupId, viewer?: Viewer) => Stream.Stream<Poke>;
+  readonly subscribe: (
+    clientGroupId: ClientGroupId,
+    viewer?: Viewer,
+    current?: Effect.Effect<Viewer>
+  ) => Stream.Stream<Poke>;
   /**
    * Whether `viewer` has a stream from {@link PokeHub.subscribe} for
    * `clientGroupId` running now, so a patch streamed to them would be read.
@@ -194,7 +199,7 @@ export const make: (
         hubFor(clientGroupId, Option.none()).pipe(
           Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, { poke, viewer })))
         ),
-      subscribe: (clientGroupId, viewer = Option.none()) =>
+      subscribe: (clientGroupId, viewer = Option.none(), current = Effect.succeed(viewer)) =>
         Stream.unwrap(
           Effect.acquireRelease(join(clientGroupId, viewer), () =>
             Effect.andThen(leave(clientGroupId, viewer), release(clientGroupId))
@@ -205,7 +210,13 @@ export const make: (
                 Option.some({ poke: { reason: undefined }, viewer: Option.none() })
               )
             ),
-            Effect.map((hub) => Stream.map(Stream.fromPubSub(hub), seenBy(viewer)))
+            Effect.map((hub) =>
+              Stream.mapEffect(Stream.fromPubSub(hub), (delivery) =>
+                delivery.poke.streamed === undefined
+                  ? Effect.succeed(delivery.poke)
+                  : Effect.map(current, (now) => seenBy(now)(delivery))
+              )
+            )
           )
         ),
       listening: (clientGroupId, viewer) =>

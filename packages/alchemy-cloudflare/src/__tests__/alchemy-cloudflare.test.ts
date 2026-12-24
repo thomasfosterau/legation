@@ -384,6 +384,46 @@ describe("routeSync", () => {
     })
   );
 
+  /** The status of a request to `path` from a page of `origin`, or from no page. */
+  const send = (
+    origin: string | undefined,
+    allowedOrigins?: RouterConfig["allowedOrigins"],
+    path: string = routes.push
+  ) =>
+    routeSync({ rooms: stubRooms, roomIdOf, ...Defined.fields({ allowedOrigins }) }).pipe(
+      Effect.provideService(
+        HttpServerRequest.HttpServerRequest,
+        HttpServerRequest.fromWeb(
+          new Request(`https://app.example.com/sync${path}?user=u-1`, {
+            headers: origin === undefined ? {} : { origin },
+          })
+        )
+      ),
+      Effect.orDie,
+      Effect.map((routed) => defined(Option.getOrUndefined(routed)).status)
+    );
+
+  it.effect("403s a page of another origin, before its caller is resolved", () =>
+    Effect.gen(function* () {
+      const other = "https://evil.example.com";
+      const statuses = yield* Effect.all(
+        [
+          send("https://app.example.com"),
+          // A native client, which names no origin.
+          send(undefined),
+          send(other),
+          send(other, undefined, routes.socket),
+          send("null"),
+          send("https://app.example.com:8443"),
+          send(other, [other]),
+          send(other, "any"),
+        ],
+        { concurrency: 1 }
+      );
+      expect(statuses).toEqual([200, 200, 403, 403, 403, 403, 200, 200]);
+    })
+  );
+
   it.effect("404s an unknown route under the base", () =>
     Effect.gen(function* () {
       expect(defined(Option.getOrUndefined(yield* route("/sync/nonsense?user=u-1"))).status).toBe(
@@ -976,6 +1016,7 @@ describe("rooms + shards, end to end", () => {
           policy: publishPolicy,
           shards: Effect.succeed(shards),
           heartbeat: "10 minutes",
+          maxSocketAge: "11 minutes",
           clock,
         });
         const roomA = yield* room("room-a");
@@ -987,14 +1028,23 @@ describe("rooms + shards, end to end", () => {
         const viewer = "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b";
         const tagged = {
           ...makeSocket(),
-          tags: ["group:group-a", RoomProtocol.viewerTag(viewer)],
+          tags: [RoomProtocol.openedTag(0), "group:group-a", RoomProtocol.viewerTag(viewer)],
         };
         const stranger = {
           ...makeSocket(),
-          tags: ["group:group-a", RoomProtocol.viewerTag("somebody else")],
+          tags: [
+            RoomProtocol.openedTag(0),
+            "group:group-a",
+            RoomProtocol.viewerTag("somebody else"),
+          ],
+        };
+        // The same viewer, on a socket the room is due to close: its session is not asked again.
+        const old = {
+          ...makeSocket(),
+          tags: [RoomProtocol.openedTag(-120_000), "group:group-a", RoomProtocol.viewerTag(viewer)],
         };
         const untagged = makeSocket();
-        roomA.sockets.push(tagged, stranger, untagged);
+        roomA.sockets.push(tagged, stranger, untagged, old);
 
         const store = yield* ClientStore.makeMemory;
         const reader = yield* ClientEngine.make({
@@ -1036,7 +1086,15 @@ describe("rooms + shards, end to end", () => {
         ).toEqual(["r-1"]);
         // The other sockets only ever get contentless frames.
         expect(stranger.sent.length).toBeGreaterThan(0);
-        expect([...stranger.sent, ...untagged.sent].every(isContentless)).toBe(true);
+        expect([...stranger.sent, ...untagged.sent, ...old.sent].every(isContentless)).toBe(true);
+        expect(old.closes?.[0]?.code).toBe(1000);
+        expect([...(tagged.closes ?? []), ...(stranger.closes ?? [])]).toEqual([]);
+
+        // A revocation closes every socket at once.
+        yield* roomA.run(roomA.object.disconnect());
+        expect(
+          roomA.sockets.every((socket) => Arr.isArrayNonEmpty([...(socket.closes ?? [])]))
+        ).toBe(true);
       }),
     20_000
   );
@@ -1397,6 +1455,20 @@ describe("Room HTTP routes", () => {
       expect(statusOf(yield* post(small, {}))).toBe(200);
       expect(statusOf(yield* post(small, { "content-length": "1025" }))).toBe(413);
       expect(statusOf(yield* post(small + " ".repeat(1025), {}))).not.toBe(200);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("503s a socket past the room's limit", () =>
+    Effect.gen(function* () {
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+      const room = yield* hungRoom("room-full", clock, (yield* makeHungShards()).namespace, {
+        maxSockets: 1,
+      });
+      room.sockets.push(makeSocket());
+      const dialled = yield* Effect.exit(
+        fetchOf(room)(new Request(`https://room${routes.socket}`))
+      );
+      expect(statusOf(dialled)).toBe(503);
     }).pipe(Effect.scoped)
   );
 
@@ -1848,7 +1920,7 @@ describe("Room hibernation", () => {
         };
         const { room, namespace } = yield* makeRooms(config);
         const roomA = yield* room("room-a");
-        roomA.sockets.push({ ...makeSocket(), tags: ["group:group-a"] });
+        roomA.sockets.push({ ...makeSocket(), tags: [RoomProtocol.openedTag(0), "group:group-a"] });
         const reader = yield* makeClient(roomA, "client-a", "group-a", {
           pullInterval: "10 minutes",
           pushDebounce: "10 millis",

@@ -172,3 +172,16 @@ export const ErrorBody = HttpWire.ErrorBody;
 export type ErrorBody = HttpWire.ErrorBody;
 /** {@inheritDoc HttpWire.errorOfBody} */
 export const errorOfBody = HttpWire.errorOfBody;
+
+/** The prefix of a hibernation tag recording when a socket was opened. */
+const openedTagPrefix = "opened:";
+
+/** The hibernation tag of a socket opened at `at` (epoch milliseconds). */
+export const openedTag = (at: number): string => `${openedTagPrefix}${at}`;
+
+/** When a socket's tags say it was opened: `None` for one that does not say. */
+export const openedOfTags = (tags: ReadonlyArray<string>): Option.Option<number> =>
+  Arr.findFirst(tags, (tag) => tag.startsWith(openedTagPrefix)).pipe(
+    Option.map((tag) => Number(tag.slice(openedTagPrefix.length))),
+    Option.filter(Number.isFinite)
+  );

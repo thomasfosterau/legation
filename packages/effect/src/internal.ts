@@ -76,6 +76,7 @@ export * as FanoutBus from "./FanoutBus.js";
 export * as BusBrokers from "./BusBrokers.js";
 export * as HintSource from "./HintSource.js";
 export * as RequestLimits from "./RequestLimits.js";
+export * as RequestOrigin from "./RequestOrigin.js";
 export * as SyncServer from "./SyncServer.js";
 export * as SyncRoom from "./SyncRoom.js";
 export * as Telemetry from "./Telemetry.js";

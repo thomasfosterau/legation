@@ -575,6 +575,14 @@ export interface SyncServerOptions {
    */
   readonly streamPatches?: boolean | StreamPatchesOptions;
   /**
+   * How long a poke stream goes on trusting the identity its credentials last
+   * resolved to. A streamed patch due after that resolves them again, and is
+   * sent without its rows when they no longer give the same identity, so a
+   * revoked session sees no more than this much of the user's changes. `0`
+   * asks before every patch. Default 30 seconds.
+   */
+  readonly pokeIdentityTtl?: Duration.Input;
+  /**
    * How long a client group may go without a pull, while nothing listens for
    * its pokes, before the server forgets it: its subscriptions, last-synced
    * view, streamed-pull session and cached named sets are dropped, and it
@@ -654,6 +662,32 @@ const DEFAULT_STREAMED_MAX_OPS = 1000;
 
 /** How many identities' keys a server remembers. */
 const VIEWER_CACHE_CAPACITY = 1000;
+
+/**
+ * A stream's viewer, and the viewer its credentials resolve to now, asked again
+ * once the last answer is older than `pokeIdentityTtl`: a session that ends
+ * stops seeing streamed patches, though its stream stays open.
+ */
+const watchViewer = Effect.fnUntraced(function* (
+  ask: Effect.Effect<PokeHub.Viewer>,
+  options: Pick<SyncServerOptions, "pokeIdentityTtl"> | undefined
+) {
+  const ttl = Duration.toMillis(Duration.fromInputUnsafe(options?.pokeIdentityTtl ?? "30 seconds"));
+  const resolve = Effect.gen(function* () {
+    const viewer = yield* ask;
+    return { viewer, at: yield* Clock.currentTimeMillis };
+  });
+  const first = yield* resolve;
+  const latest = yield* Ref.make(first);
+  const current = Effect.gen(function* () {
+    const last = yield* Ref.get(latest);
+    if ((yield* Clock.currentTimeMillis) - last.at < ttl) return last.viewer;
+    const next = yield* resolve;
+    yield* Ref.set(latest, next);
+    return next.viewer;
+  });
+  return { viewer: first.viewer, current };
+});
 
 /**
  * How many cookies a client group may hold unconfirmed: a streamed patch
@@ -2158,8 +2192,9 @@ export const makeWithIntrospectionWith: (
       ? Stream.empty
       : pokeOptions?.viewer === undefined
         ? Stream.unwrap(
-            Effect.map(pokeViewer(clientGroupId, pokeOptions), (viewer) =>
-              pokeHub.subscribe(clientGroupId, viewer)
+            Effect.map(
+              watchViewer(pokeViewer(clientGroupId, pokeOptions), options),
+              ({ viewer, current }) => pokeHub.subscribe(clientGroupId, viewer, current)
             )
           )
         : pokeHub.subscribe(clientGroupId, pokeOptions.viewer);

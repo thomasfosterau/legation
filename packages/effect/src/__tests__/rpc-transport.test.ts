@@ -73,13 +73,16 @@ const authLayer = Layer.succeed(Authorization.AuthPolicy)(
 const roomLayer = SyncRoom.layer.pipe(Layer.provide(backendLayer), Layer.provide(authLayer));
 
 /** One sync room behind the RPC handlers, fresh per provided layer. */
-const serverLayer = RpcTransport.layerHandlers.pipe(Layer.provide(roomLayer));
+const serverLayer = RpcTransport.layerHandlers.pipe(
+  Layer.provide([roomLayer, RpcTransport.originUnchecked])
+);
 
 /** A secret a dying handler carries, which must never reach a client. */
 const secret = "secret: SELECT * FROM users WHERE password = 'x'";
 
 /** The room, except that a push from the `group-doomed` client group dies. */
 const dyingPushLayer = RpcTransport.layerHandlers.pipe(
+  Layer.provide(RpcTransport.originUnchecked),
   Layer.provide(
     Layer.effect(ServerHandler)(
       Effect.map(Effect.service(ServerHandler), (handler) => ({
@@ -95,6 +98,7 @@ const dyingPushLayer = RpcTransport.layerHandlers.pipe(
 
 /** A room that refuses every `schemaVersion` but `v2`. */
 const versionedServerLayer = RpcTransport.layerHandlers.pipe(
+  Layer.provide(RpcTransport.originUnchecked),
   Layer.provide(
     SyncServer.layerWith({ acceptSchemaVersion: (version) => version === "v2" }).pipe(
       Layer.provide(Cvr.layerMemoryStore),

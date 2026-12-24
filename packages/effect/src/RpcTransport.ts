@@ -11,9 +11,10 @@
  */
 
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import type * as Headers from "effect/http/Headers";
+import * as Headers from "effect/http/Headers";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -21,7 +22,10 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
-import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Rpc, RpcClient, RpcGroup, RpcSerialization, type RpcServer } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 import * as Authorization from "./Authorization.js";
 import * as Defined from "./Defined.js";
@@ -36,6 +40,7 @@ import {
   ReadRequest,
   ReadResponse,
 } from "./Protocol.js";
+import * as RequestOrigin from "./RequestOrigin.js";
 import * as SharedPullHttp from "./SharedPullHttp.js";
 import { ClientTransport, ServerHandler } from "./Transport.js";
 import * as Transport from "./Transport.js";
@@ -154,6 +159,67 @@ const rpcCredentials = (headers: Headers.Headers): Transport.HandleOptions => ({
   credentials: Option.some(Authorization.credentialsFromHeaders(headers)),
 });
 
+/**
+ * Says how the carrier serving {@link layerHandlers} treats other websites:
+ * {@link sameOrigin} refuses them, and {@link originUnchecked} says that no
+ * check is needed.
+ */
+export class OriginGuard extends Context.Service<OriginGuard, "checked" | "unchecked">()(
+  "@thomasfosterau/legation/RpcTransport/OriginGuard"
+) {}
+
+/**
+ * No origin check: for a carrier no browser reaches (a test, a private
+ * network), or one whose `IdentityResolver` never reads a cookie. Over any
+ * other carrier, **another website can push and pull as whoever visits it**.
+ */
+export const originUnchecked: Layer.Layer<OriginGuard> = Layer.succeed(OriginGuard, "unchecked");
+
+/** Options for {@link sameOrigin}. */
+export interface SameOriginOptions {
+  /**
+   * The web origins that may call the server beside its own, such as an app
+   * served from another host, or a proxy that rewrites `Host`. Default: none.
+   */
+  readonly allowedOrigins?: RequestOrigin.AllowedOrigins;
+}
+
+/**
+ * An RPC server protocol (`RpcServer.layerProtocolHttp`,
+ * `layerProtocolWebsocket`) that answers a request from another website's page
+ * with a 403, before the call is read or the socket opened. A browser sends the
+ * user's cookies with such a request, and CORS stops neither a `POST` it can
+ * make without a preflight nor a WebSocket.
+ *
+ * The check reads the transport request: an RPC call carries headers of its
+ * own, which its sender chooses.
+ *
+ * @example
+ * ```ts
+ * RpcServer.layer(RpcTransport.SyncRpcs, { disableFatalDefects: true }).pipe(
+ *   Layer.provide(RpcTransport.layerHandlers),
+ *   Layer.provide(RpcTransport.sameOrigin(RpcServer.layerProtocolHttp({ path: "/sync" }))),
+ *   Layer.provide(RpcSerialization.layerNdjson)
+ * );
+ * ```
+ */
+export const sameOrigin = <E, R>(
+  protocol: Layer.Layer<RpcServer.Protocol, E, R>,
+  options?: SameOriginOptions
+): Layer.Layer<RpcServer.Protocol | OriginGuard, E, R> => {
+  const guard = HttpRouter.middleware((httpEffect) =>
+    Effect.flatMap(HttpServerRequest.HttpServerRequest, ({ headers }) =>
+      RequestOrigin.isAllowed(
+        { origin: Headers.get(headers, "origin"), host: Headers.get(headers, "host") },
+        options?.allowedOrigins
+      )
+        ? httpEffect
+        : Effect.succeed(HttpServerResponse.text("origin not allowed", { status: 403 }))
+    )
+  );
+  return Layer.merge(Layer.provide(protocol, guard.layer), Layer.succeed(OriginGuard, "checked"));
+};
+
 /** Options for {@link layerHandlersWith}. */
 export interface HandlerOptions {
   /**
@@ -179,6 +245,9 @@ export interface HandlerOptions {
  * defect raised outside these handlers (in middleware, say) also fails only
  * its own call rather than every call on the connection.
  *
+ * They need an {@link OriginGuard}: serve them over {@link sameOrigin}'s
+ * protocol, or provide {@link originUnchecked}.
+ *
  * These handlers see a request once it is decoded, so bound its size on the
  * server that carries them: `HttpIncomingMessage.MaxBodySize` over HTTP, and
  * `maxFrameSize` on the `RpcSerialization` over WebSockets.
@@ -190,10 +259,11 @@ export interface HandlerOptions {
  */
 export const layerHandlersWith = (
   options?: HandlerOptions
-): Layer.Layer<Rpc.ToHandler<SyncRpc>, never, ServerHandler> => {
+): Layer.Layer<Rpc.ToHandler<SyncRpc>, never, ServerHandler | OriginGuard> => {
   const expose = options?.exposeErrorMessages ?? false;
   return SyncRpcs.toLayer(
     Effect.gen(function* () {
+      yield* OriginGuard;
       const handler = yield* ServerHandler;
       return SyncRpcs.of({
         push: (request, { headers }) =>
@@ -219,7 +289,7 @@ export const layerHandlersWith = (
 export const layerHandlers: Layer.Layer<
   Rpc.ToHandler<SyncRpc>,
   never,
-  ServerHandler
+  ServerHandler | OriginGuard
 > = layerHandlersWith();
 
 const asTransportError = (cause: { readonly message: string }): TransportError =>

@@ -15,6 +15,8 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import { Rpc, RpcClient, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
@@ -96,7 +98,7 @@ const carrier = (
 ) =>
   RpcServer.layer(RpcTransport.SyncRpcs, { disableFatalDefects: true }).pipe(
     Layer.provide(RpcTransport.layerHandlers),
-    Layer.provide(protocol),
+    Layer.provide(RpcTransport.sameOrigin(protocol)),
     Layer.provide(RpcSerialization.layerNdjson)
   );
 
@@ -191,6 +193,43 @@ describe("the sync RPCs over a real server", () => {
       });
       yield* writer.push(pushTodo("group-writer", "1"));
       yield* Queue.take(pokes);
+    }).pipe(Effect.scoped)
+  );
+
+  it.live("another website's page reaches neither carrier", () =>
+    Effect.gen(function* () {
+      const { origin } = yield* serve();
+      const foreign = "https://evil.example.com";
+      const client = yield* Effect.provideContext(
+        Effect.service(HttpClient.HttpClient),
+        yield* Layer.build(FetchHttpClient.layer)
+      );
+      // An RPC call's own headers never stand in for the request's.
+      const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+        _tag: "Request",
+        id: "1",
+        tag: "pull",
+        payload: {},
+        headers: [["origin", origin]],
+      });
+      const post = (from: string) =>
+        client
+          .execute(
+            HttpClientRequest.post(`${origin}/sync`).pipe(
+              HttpClientRequest.setHeader("origin", from),
+              HttpClientRequest.bodyText(`${body}\n`)
+            )
+          )
+          .pipe(Effect.map(({ status }) => status));
+      expect(yield* post(foreign)).toBe(403);
+      expect(yield* post("null")).toBe(403);
+      expect(yield* post(origin)).toBe(200);
+      const upgrade = yield* client.execute(
+        HttpClientRequest.get(`${origin}/sync-ws`).pipe(
+          HttpClientRequest.setHeader("origin", foreign)
+        )
+      );
+      expect(upgrade.status).toBe(403);
     }).pipe(Effect.scoped)
   );
 
