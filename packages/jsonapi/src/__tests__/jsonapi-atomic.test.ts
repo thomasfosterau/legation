@@ -477,6 +477,45 @@ describe("JsonApiBackend in atomic mode", () => {
     })
   );
 
+  it.effect("splits a batch the server keeps refusing one operation of, and settles it all", () =>
+    Effect.gen(function* () {
+      // Refuses the first create it meets whose title is refused, one per request.
+      const server = makeServer((request) => {
+        const sent: ReadonlyArray<any> = request.body["atomic:operations"];
+        const index = sent.findIndex((op) => op.data.attributes.title === "refused");
+        return index === -1 ? respond(200, resultsFor(sent)) : rejectionAt(index, "Refused");
+      });
+      const backend = yield* makeBackend(server);
+      const push = Arr.makeBy(100, (n) =>
+        mutation(n + 1, "todos/create", {
+          type: "todos",
+          id: String(n + 1),
+          attributes: { title: n % 2 === 0 ? "refused" : "kept" },
+        })
+      );
+      const result = yield* backend.applyMutations(context, push);
+      expect(result.lastMutationIds).toEqual({ "client-1": 100 });
+      expect(result.rejected?.map((rejection) => rejection.mutationId)).toEqual(
+        push.filter((_, n) => n % 2 === 0).map((sent) => sent.mutationId)
+      );
+      // Sent whole each round, 50 refusals of 100 creates would be about 3,800 operations.
+      const operationsSent = writesOf(server).reduce(
+        (total, request) => total + request.body["atomic:operations"].length,
+        0
+      );
+      expect(operationsSent).toBeLessThan(2000);
+      // Each kept create was applied once.
+      const applied = writesOf(server).filter((request) =>
+        request.body["atomic:operations"].every((op: any) => op.data.attributes.title === "kept")
+      );
+      const appliedIds = applied.flatMap((request) =>
+        request.body["atomic:operations"].map((op: any) => op.data.id)
+      );
+      expect(new Set(appliedIds).size).toBe(50);
+      expect(appliedIds).toHaveLength(50);
+    })
+  );
+
   it.effect("a 5xx is transient: BackendError and no ledger movement", () =>
     Effect.gen(function* () {
       const server = threeServer(() => empty(500));

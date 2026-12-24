@@ -35,12 +35,21 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import type { ShardObject } from "./internal/ShardRpc.js";
+import * as Order from "effect/Order";
+import type { ShardRpc } from "./internal/ShardRpc.js";
 
 const LEASE_PREFIX = "legation:lease:";
 
-/** The shard's RPC surface, as the room-side broker calls it through a stub. */
-export type { ShardObject };
+/** The shard's surface: the RPC the room-side broker calls through a stub, and its alarm. */
+export interface ShardObject extends ShardRpc {
+  /**
+   * The object's alarm, set for when a lease may have lapsed: it deletes the
+   * expired ones, so a topic nobody writes to again gives its storage back.
+   */
+  readonly alarm: (
+    alarmInfo?: Workers.AlarmInvocationInfo
+  ) => Effect.Effect<void, never, RuntimeContext>;
+}
 
 /** A shard's leases: `register` and `live`, over one instance's storage. */
 export interface Leases {
@@ -57,6 +66,8 @@ export interface Leases {
   ) => Effect.Effect<void, never, RuntimeContext>;
   /** The unexpired room ids, in key order; expired entries are deleted as a side effect. */
   readonly live: (now: number) => Effect.Effect<ReadonlyArray<string>, never, RuntimeContext>;
+  /** When the last of the leases held expires, or `None` when there are none. */
+  readonly nextExpiry: Effect.Effect<Option.Option<number>, never, RuntimeContext>;
 }
 
 /**
@@ -106,6 +117,12 @@ export const leases = (storage: Workers.DurableObjectStorage): Leases => {
       }
       return entries.filter(([, expiresAt]) => expiresAt > now).map(([room]) => room);
     }),
+    nextExpiry: Effect.map(loaded, (held) => {
+      const expiries = Arr.fromIterable(MutableHashMap.values(held));
+      return Arr.isArrayNonEmpty(expiries)
+        ? Option.some(Arr.max(expiries, Order.Number))
+        : Option.none();
+    }),
   };
 };
 
@@ -124,10 +141,22 @@ export const make: Effect.Effect<
   (state): Effect.Effect<ShardObject> =>
     Effect.sync(() => {
       const held = leases(state.storage);
+      // One alarm at a time: while leases are renewed, each sweep sets the next.
+      const armSweep = Effect.fnUntraced(function* (at: number) {
+        if ((yield* state.storage.getAlarm()) === null) yield* state.storage.setAlarm(at);
+      });
       return {
-        register: (roomId, ttlMillis) =>
-          Effect.flatMap(Clock.currentTimeMillis, (now) => held.register(roomId, ttlMillis, now)),
+        register: Effect.fnUntraced(function* (roomId, ttlMillis) {
+          const now = yield* Clock.currentTimeMillis;
+          yield* held.register(roomId, ttlMillis, now);
+          yield* armSweep(now + ttlMillis);
+        }),
         publish: () => Effect.flatMap(Clock.currentTimeMillis, (now) => held.live(now)),
+        alarm: Effect.fnUntraced(function* () {
+          yield* held.live(yield* Clock.currentTimeMillis);
+          const next = yield* held.nextExpiry;
+          if (Option.isSome(next)) yield* armSweep(next.value);
+        }),
       };
     })
 );

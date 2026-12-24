@@ -5,6 +5,7 @@
  * the same entries and total as the in-memory window over every row.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -226,6 +227,10 @@ const windows: ReadonlyArray<Subset.Subset> = [
   Subset.make({ collection: "users", limit: 0 }),
 ];
 
+const decodeUser = Schema.decodeUnknownSync(
+  Schema.Struct({ rank: Schema.NullOr(Schema.Finite), name: Schema.NullOr(Schema.String) })
+);
+
 describe("windows pushed down", () => {
   it.effect("order, limit, cursor and total match the in-memory window", () =>
     withBackends(({ pushed, reference }) =>
@@ -296,6 +301,68 @@ describe("windows pushed down", () => {
         expect(
           statements.every((statement) => !statement.includes(`"id" COLLATE BINARY = ?`))
         ).toBe(true);
+      })
+    )
+  );
+
+  it.effect("a keyset over repeated fields and terms after the id matches the reference", () =>
+    withBackends(({ pushed, reference }) =>
+      Effect.gen(function* () {
+        const orderBy = [
+          { field: "rank", direction: "desc" },
+          { field: "name", direction: "asc" },
+          // Decides nothing the second time.
+          { field: "rank", direction: "asc" },
+          { field: "id", direction: "desc" },
+          // Nor does anything after the id.
+          { field: "name", direction: "desc" },
+        ] as const;
+        const everyone = defined(
+          (yield* defined(reference.evaluateCounted)(context, [
+            Subset.make({ collection: "users", orderBy }),
+          ]))[0]
+        ).entries;
+        const rows = yield* reference.getRows(
+          context,
+          "users",
+          everyone.map((entry) => entry.id)
+        );
+        const valueOf = (id: string) => decodeUser(rows.find((row) => row.id === id)?.value);
+        const afterEach = everyone.map(({ id }) => {
+          const { rank, name } = valueOf(id);
+          return Subset.make({
+            collection: "users",
+            orderBy,
+            limit: 3,
+            after: { id, values: [rank, name, rank, id, name] },
+          });
+        });
+        const windowed = yield* defined(pushed.evaluateCounted)(context, afterEach);
+        expect(windowed.map(({ entries }) => entries.map((entry) => entry.id))).toEqual(
+          everyone.map((_, index) => everyone.slice(index + 1, index + 4).map((entry) => entry.id))
+        );
+      })
+    )
+  );
+
+  it.effect("a keyset's statement does not grow with the times a field is repeated", () =>
+    withBackends(({ pushed, log }) =>
+      Effect.gen(function* () {
+        const lengthOf = Effect.fnUntraced(function* (repeats: number) {
+          yield* Ref.set(log, []);
+          yield* defined(pushed.evaluateCounted)(context, [
+            Subset.make({
+              collection: "users",
+              orderBy: Arr.makeBy(repeats, () => ({ field: "rank", direction: "asc" as const })),
+              limit: 2,
+              after: { id: "u6", values: Arr.makeBy(repeats, () => 2) },
+            }),
+          ]);
+          const statements = yield* Ref.get(log);
+          const page = defined(statements.find((statement) => statement.includes(" ORDER BY ")));
+          return page.slice(0, page.indexOf(" ORDER BY ")).length;
+        });
+        expect(yield* lengthOf(12)).toBe(yield* lengthOf(1));
       })
     )
   );

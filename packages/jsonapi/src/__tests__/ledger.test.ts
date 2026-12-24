@@ -3,6 +3,8 @@
  */
 import { describeWrapped, expect, layer, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
@@ -187,6 +189,48 @@ describeWrapped("JsonApiBackend rejection memory bound", (it) => {
       const late = yield* backend.applyMutations(context, [update]);
       expect(late.rejected).toBeUndefined();
       expect(late.lastMutationIds).toEqual({ "client-1": 3 });
+    })
+  );
+});
+
+const as = (principal: string): Backend.SyncContext => ({
+  clientGroupId: Protocol.ClientGroupId.make("group-1"),
+  principal,
+});
+
+// A gap: it binds its client and applies nothing, so only the binding is written.
+const gapOf = (clientId: string) => ({ ...boundMutation(5, "none", {}), clientId });
+
+describeWrapped("JsonApiBackend ledger writes", (it) => {
+  it.effect("binds a push's clients in one write, and none of them if one is refused", () =>
+    Effect.gen(function* () {
+      const writes = yield* Ref.make<ReadonlyArray<Ledger.GroupLedger>>([]);
+      const store: Ledger.LedgerStore = {
+        ...Ledger.memory,
+        write: (_clientGroupId, ledger) => Ref.update(writes, (all) => [...all, ledger]),
+      };
+      const backend = yield* JsonApiBackend.make({
+        baseUrl: "http://api.test",
+        resources: boundInspected.resources,
+        mutators: boundInspected.registry.mutators,
+        operations: boundInspected.operations,
+        ledger: store,
+      }).pipe(Effect.provideService(HttpClient.HttpClient, refusingServer));
+      const clients = (prefix: string) =>
+        Array.from({ length: 40 }, (_, n) => gapOf(`${prefix}-${n}`));
+
+      yield* Effect.exit(backend.applyMutations(as("u1"), clients("mine")));
+      const bound = yield* Ref.get(writes);
+      expect(bound).toHaveLength(1);
+
+      const mixed = yield* Effect.exit(
+        backend.applyMutations(as("u2"), [...clients("theirs"), gapOf("mine-0")])
+      );
+      expect(Exit.isFailure(mixed)).toBe(true);
+      expect(yield* Ref.get(writes)).toHaveLength(1);
+      // So the first user may still take one of the ids the refused push named.
+      yield* Effect.exit(backend.applyMutations(as("u1"), [gapOf("theirs-0")]));
+      expect(yield* Ref.get(writes)).toHaveLength(2);
     })
   );
 });

@@ -274,6 +274,23 @@ const server = yield * Server.make({ backend, auth: { policy, identity } });
 - **A refusal is not carrier trouble.** The sync server fails a push, pull or read it won't serve with a `SyncRejectedError` and a `reason`: `Unauthorized` (the resolver refused the credentials), `Forbidden` (an auth filter or middleware denied it), `Invalid` (an unknown query, or a filter or sort the collection doesn't declare), `Unavailable` (the backend failed) or `Internal` (misconfiguration, such as no `QueryResolver`). It crosses the RPC carrier and the Cloudflare room as itself, with a fixed message per `reason` (`Transport.publicMessage`); the server's own message and cause stay in its log unless the carrier is built with `exposeErrorMessages: true` (`RpcTransport.layerHandlersWith`, `Room.make`), which is for development. The client retries only `Unavailable`, surfaces the rest on `syncFailures` at once, and `Transport.withFallback` never changes carriers over a refusal.
 - **No request means no credentials.** `Transport.makeInMemory` (the loopback) and a handler call without options present `Authorization.noCredentials`. `Hydration.snapshot({ credentials })`, `Server.mutate({ credentials })` and `Transport.makeInMemory(handler, group, { credentials })` act for a real request in the same process. The loopback's `credentials` may also be an `Effect<Option<RequestCredentials>>`, read on every call, for a client whose session changes (a cookie jar a sign-in writes).
 
+### Request limits
+
+A request over a limit is refused as `Invalid` before the server resolves an identity or calls the backend (ADR-0046). `limits` in the server's options changes any of them:
+
+| Limit                | Default | Counts                                                    |
+| -------------------- | ------- | --------------------------------------------------------- |
+| `mutations`          | 1,000   | The mutations of one push (the client sends at most 512)  |
+| `subsets`            | 500     | The subscriptions of one pull, or the subsets of one read |
+| `filterNodes`        | 1,000   | The predicates in one subset's filter                     |
+| `requestFilterNodes` | 10,000  | The predicates in all of a request's filters              |
+| `listValues`         | 100,000 | The values in all of a request's `in` lists               |
+| `orderBy`            | 16      | The sort terms of one subset                              |
+| `idLength`           | 1,024   | The characters of a client, group or cookie id            |
+| `readRows`           | 100,000 | The rows one read returns                                 |
+
+`maxIdleGroups` (default 10,000) bounds the client groups the server keeps in memory that nobody is listening for. The limits do not cover the size of the body itself, which is decoded first. The Cloudflare adapter bounds it; over `effect/rpc`, set `HttpIncomingMessage.MaxBodySize` for HTTP and `maxFrameSize` on the `RpcSerialization` for WebSockets. The server keeps a ledger row for every client id that has pushed, so refuse anonymous pushes in its middleware if you do not want them.
+
 ### Partial answers offline
 
 `client.query` answers an uncovered read from the server; when no server can answer (offline, or a transport without `read`), it answers from the replica instead, which can hold fewer rows than the server would return. To know which happened, ask with `client.answer(read)` instead: it resolves to the same rows with their completeness beside them. `client.observeAnswers(read)` is `observe` with the same addition. Both are checked and typed as `query` is, so `answer.rows` holds the read's typed rows:

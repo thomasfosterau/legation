@@ -489,7 +489,16 @@ export interface PageSize {
    * one is a 400 naming `page[limit]`, the canonical spelling.
    */
   readonly max: number;
+  /**
+   * The largest `page[offset]` a request may name; a larger one is a 400. The
+   * rows an offset skips are read like the rest, so page further with
+   * `page[after]`. Default 10,000.
+   */
+  readonly maxOffset?: number;
 }
+
+/** The default {@link PageSize.maxOffset}. */
+const DEFAULT_MAX_OFFSET = 10_000;
 
 /** The page size of a collection read whose options name none: 50 rows by default, at most 500. */
 export const defaultPageSize: PageSize = { default: 50, max: 500 };
@@ -499,7 +508,8 @@ export const defaultPageSize: PageSize = { default: 50, max: 500 };
  * request names none, or a `QueryError` on `page[limit]` when it names more
  * than the maximum (whether the request spelled it `page[limit]` or the
  * Cursor Pagination profile's `page[size]` — the read carries only `first`,
- * and `page[limit]` is the canonical name the error names). `"unbounded"`
+ * and `page[limit]` is the canonical name the error names). Likewise on
+ * `page[offset]` past its own maximum. `"unbounded"`
  * leaves the read as it is.
  */
 export const pageRead = (
@@ -507,6 +517,15 @@ export const pageRead = (
   pageSize: PageSize | "unbounded"
 ): Effect.Effect<Query.Read, QueryError> => {
   if (pageSize === "unbounded") return Effect.succeed(read);
+  const maxOffset = pageSize.maxOffset ?? DEFAULT_MAX_OFFSET;
+  if (read.offset !== undefined && read.offset > maxOffset) {
+    return Effect.fail(
+      new QueryError({
+        message: `page[offset] is at most ${maxOffset}: page further with page[after]`,
+        parameter: "page[offset]",
+      })
+    );
+  }
   if (read.first === undefined) return Effect.succeed({ ...read, first: pageSize.default });
   return read.first > pageSize.max
     ? Effect.fail(

@@ -179,6 +179,10 @@ export interface HandlerOptions {
  * defect raised outside these handlers (in middleware, say) also fails only
  * its own call rather than every call on the connection.
  *
+ * These handlers see a request once it is decoded, so bound its size on the
+ * server that carries them: `HttpIncomingMessage.MaxBodySize` over HTTP, and
+ * `maxFrameSize` on the `RpcSerialization` over WebSockets.
+ *
  * A typed failure is logged here too, and reaches the client redacted: a
  * `SyncRejectedError` with its `reason` and a fixed message, a
  * `TransportError` as a `SyncRpcError` with a fixed message.

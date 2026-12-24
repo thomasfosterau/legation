@@ -147,7 +147,15 @@ import {
   Problems,
   type Mutation,
 } from "../index.js";
-import { Defined, Hash, InvalidArgs, Protocol, Subset, UnknownMutator } from "../internal.js";
+import {
+  Defined,
+  Hash,
+  InvalidArgs,
+  Protocol,
+  RejectionMemory,
+  Subset,
+  UnknownMutator,
+} from "../internal.js";
 import * as ChangeLogTable from "./changeLog.js";
 import * as Sql from "./Sql.js";
 
@@ -172,6 +180,20 @@ type Mutation = Parameters<Backend.Backend["applyMutations"]>[1][number];
 interface SqlBatch {
   readonly context: Backend.SyncContext;
   readonly savepoints: { next: number };
+  /**
+   * The pushed clients' ledger rows, read once when the push begins and moved on
+   * with each claim and rejection. In a transaction only this push can change
+   * them: binding each client's owner locked its row. Unused without one.
+   */
+  readonly ledger: Map<string, HeldRow>;
+  /** The clients whose rejections {@link ledger} holds unwritten, written once each at the end. */
+  readonly unwritten: Set<string>;
+}
+
+/** A pushed client's ledger row as its push has moved it on. */
+interface HeldRow {
+  last: number;
+  readonly rejections: Map<Protocol.MutationId, string>;
 }
 
 /**
@@ -180,6 +202,7 @@ interface SqlBatch {
  * behind.
  */
 interface SqlUnit {
+  readonly batch: SqlBatch;
   readonly context: Backend.SyncContext;
   readonly mutation: Mutation;
   readonly savepoint: string;
@@ -406,10 +429,27 @@ const keysetAfterTerm = (term: KeysetTerm): Predicate.Predicate => {
 };
 
 /**
- * The rows strictly after `row` in a window's order, as a predicate: equal on
- * each earlier term and after on this one, for each term in turn, with
- * `Subset.comparator`'s NULLs (last ascending, first descending). `None` when
- * an order value is not a literal of its column's declared kind.
+ * A window's order terms with the id that breaks ties, each with its place in a
+ * cursor's values. A field already ordered by decides nothing the second time,
+ * and nothing after the id does, so both are left out.
+ */
+const keysetTerms = (window: Sql.Window) => {
+  const ordered = Arr.dedupeWith(
+    [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term, index) => ({
+      term,
+      index,
+    })),
+    (a, b) => a.term.field === b.term.field
+  );
+  return ordered.slice(0, ordered.findIndex(({ term }) => term.field === window.id) + 1);
+};
+
+/**
+ * The rows strictly after `row` in a window's order, as a predicate: after on
+ * the first term, or equal on it and after on the rest, nested so it grows with
+ * the terms and not their square, with `Subset.comparator`'s NULLs (last
+ * ascending, first descending). `None` when an order value is not a literal of
+ * its column's declared kind.
  */
 const keysetAfterValues = (
   kinds: Sql.Kinds,
@@ -417,7 +457,7 @@ const keysetAfterValues = (
   values: ReadonlyArray<Predicate.Literal>
 ): Option.Option<Predicate.Predicate> => {
   const terms = Option.all(
-    [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term, index) =>
+    keysetTerms(window).map(({ term, index }) =>
       Option.flatMap(Option.fromUndefinedOr(values[index]), (value) =>
         Option.map(literalOfKind(kinds[term.field] ?? "instant", value), (literal) => ({
           ...term,
@@ -427,10 +467,10 @@ const keysetAfterValues = (
     )
   );
   return Option.map(terms, (list) =>
-    Predicate.or(
-      ...list.map((term, index) =>
-        Predicate.and(...list.slice(0, index).map(keysetEqual), keysetAfterTerm(term))
-      )
+    Arr.reduceRight(list, Predicate.or(), (rest, term, index) =>
+      index === list.length - 1
+        ? keysetAfterTerm(term)
+        : Predicate.or(keysetAfterTerm(term), Predicate.and(keysetEqual(term), rest))
     )
   );
 };
@@ -1646,13 +1686,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // The group's ledger rows with their rejection memory. Every push reads
   // it, so a ledger without the `rejections` column fails here, on the first
   // push after an upgrade, naming the migration instead of failing silently.
+  // With a `clientId`, only that client's row.
   const readLedger = (
-    clientGroupId: string
+    clientGroupId: string,
+    clientId?: string
   ): Effect.Effect<ReadonlyMap<string, LedgerRow>, BackendError> =>
     executor
       .query({
-        text: `SELECT ${q("client_id")}, ${q("last_mutation_id")}, ${q("rejections")} FROM ${q(mutationsTable)} WHERE ${q("client_group_id")} = ${ph(1)}`,
-        params: [clientGroupId],
+        text:
+          `SELECT ${q("client_id")}, ${q("last_mutation_id")}, ${q("rejections")} FROM ${q(mutationsTable)} WHERE ${q("client_group_id")} = ${ph(1)}` +
+          (clientId === undefined ? "" : ` AND ${q("client_id")} = ${ph(2)}`),
+        params: clientId === undefined ? [clientGroupId] : [clientGroupId, clientId],
       })
       .pipe(
         Effect.mapError(ledgerColumnsError),
@@ -1686,42 +1730,80 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       params: [encodeRejections(rejections), clientGroupId, clientId],
     });
 
-  // Remember a permanent rejection in the client's ledger row. It runs in
-  // the same transaction as the claim (or, without transactions, before the
-  // bump), so a copy that reads the row afterwards sees the outcome with the id.
+  // A pushed client's row in the batch, added at 0 when the push read none.
+  const heldRow = (batch: SqlBatch, clientId: string): HeldRow => {
+    const held = batch.ledger.get(clientId);
+    if (held !== undefined) return held;
+    const fresh: HeldRow = { last: 0, rejections: new Map() };
+    batch.ledger.set(clientId, fresh);
+    return fresh;
+  };
+
+  // Remember a permanent rejection of a claimed mutation. In a transaction it is
+  // held in the batch and written with the push's others at the end: the claim it
+  // goes with commits no sooner. Without one it is written now, before the bump,
+  // so a copy that sees the id as covered also sees its rejection.
   const recordRejection = Effect.fnUntraced(function* (
-    clientGroupId: string,
+    batch: SqlBatch,
     clientId: string,
     mutationId: Protocol.MutationId,
     reason: string
   ) {
-    const row = (yield* readLedger(clientGroupId)).get(clientId);
+    const { clientGroupId } = batch.context;
+    if (transactional) {
+      heldRow(batch, clientId).rejections.set(mutationId, reason);
+      batch.unwritten.add(clientId);
+      return;
+    }
+    const row = (yield* readLedger(clientGroupId, clientId)).get(clientId);
     const rejections = new Map(row?.rejections ?? []);
     rejections.set(mutationId, reason);
-    yield* writeRejections(clientGroupId, clientId, rejections);
+    yield* writeRejections(clientGroupId, clientId, RejectionMemory.newest(rejections));
   });
 
-  // Forget the rejections a push has moved past: for each client in the push, the
-  // remembered rejections below its lowest id in the push (as MemoryBackend).
-  const forgetRejections = Effect.fnUntraced(function* (
-    clientGroupId: string,
+  // Write the rejections a transaction's push recorded, one statement per client.
+  const writeRecorded = (batch: SqlBatch) =>
+    Effect.forEach(
+      batch.unwritten,
+      (clientId) =>
+        writeRejections(
+          batch.context.clientGroupId,
+          clientId,
+          RejectionMemory.newest(heldRow(batch, clientId).rejections)
+        ),
+      { concurrency: 1, discard: true }
+    );
+
+  // Start a push: read the ledger rows of the clients it names, and forget the
+  // rejections it has moved past, those below each client's lowest id in the push
+  // (as MemoryBackend).
+  const beginBatch = Effect.fnUntraced(function* (
+    context: Backend.SyncContext,
     floors: ReadonlyMap<string, number>
-  ) {
-    if (floors.size === 0) return;
-    const ledger = yield* readLedger(clientGroupId);
+  ): Effect.fn.Return<SqlBatch, BackendError> {
+    const batch: SqlBatch = {
+      context,
+      savepoints: { next: 0 },
+      ledger: new Map(),
+      unwritten: new Set(),
+    };
+    if (floors.size === 0) return batch;
+    const stored = yield* readLedger(context.clientGroupId);
     yield* Effect.forEach(
       floors,
       ([clientId, floor]) =>
         Effect.gen(function* () {
-          const row = ledger.get(clientId);
-          if (row === undefined || row.rejections.size === 0) return;
+          const row = stored.get(clientId);
+          if (row === undefined) return;
           const kept = new Map([...row.rejections].filter(([mutationId]) => mutationId >= floor));
+          batch.ledger.set(clientId, { last: row.last, rejections: kept });
           if (kept.size !== row.rejections.size) {
-            yield* writeRejections(clientGroupId, clientId, kept);
+            yield* writeRejections(context.clientGroupId, clientId, kept);
           }
         }),
       { concurrency: 1, discard: true }
     );
+    return batch;
   });
 
   // Create the client's ledger row at 0 when it has none, and record `principal`
@@ -1772,23 +1854,30 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const unitOf = (batch: SqlBatch, mutation: Mutation, staleRejection: boolean): SqlUnit => {
     const savepoint = q(`legation_sp_${batch.savepoints.next}`);
     batch.savepoints.next += 1;
-    return { context: batch.context, mutation, savepoint, staleRejection };
+    return { batch, context: batch.context, mutation, savepoint, staleRejection };
   };
 
   // Open `mutationId` claim-first: claim it before its handler runs. A won claim
-  // opens the unit. A zero-row claim re-reads the ledger, which only ever rises,
-  // so a stale claim cannot move the watermark back, and reports the watermark
-  // with the committed rejection, if there is one: `Backend.transaction`
-  // classifies it as a replay or a gap.
+  // opens the unit. A zero-row claim reports the client's watermark, which only
+  // ever rises, with the rejection remembered for the id, if there is one:
+  // `Backend.transaction` classifies it as a replay or a gap. Both come from the
+  // batch, unless its row says the claim should have been won: then the ledger is
+  // read again.
   const openClaimFirst = Effect.fnUntraced(function* (
     batch: SqlBatch,
     mutation: Mutation
   ): Effect.fn.Return<Backend.Opened<SqlUnit>, BackendError> {
     const { clientGroupId } = batch.context;
-    if (yield* claimLedger(clientGroupId, mutation.clientId, mutation.mutationId)) {
+    const { clientId, mutationId } = mutation;
+    if (yield* claimLedger(clientGroupId, clientId, mutationId)) {
+      heldRow(batch, clientId).last = mutationId;
       return { _tag: "Opened", unit: unitOf(batch, mutation, false) };
     }
-    const row = (yield* readLedger(clientGroupId)).get(mutation.clientId);
+    const held = batch.ledger.get(clientId);
+    const row =
+      held === undefined || held.last === mutationId - 1
+        ? (yield* readLedger(clientGroupId, clientId)).get(clientId)
+        : held;
     return {
       _tag: "Watermark",
       lastMutationId: row?.last ?? 0,
@@ -1803,7 +1892,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     batch: SqlBatch,
     mutation: Mutation
   ): Effect.Effect<Backend.Opened<SqlUnit>, BackendError> =>
-    readLedger(batch.context.clientGroupId).pipe(
+    readLedger(batch.context.clientGroupId, mutation.clientId).pipe(
       Effect.map((ledger): Backend.Opened<SqlUnit> => {
         const row = ledger.get(mutation.clientId);
         const last = row?.last ?? 0;
@@ -1885,9 +1974,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // Commit one mutation's outcome with its ledger write. An applied mutation
   // keeps its savepoint's writes; a rejected one rolls them back (with
   // transactions; without them its writes stay), and its
-  // rejection is remembered in the same transaction as the claim, or,
-  // without transactions, before the bump, so a copy that sees the id as covered
-  // also sees its rejection. Without transactions the bump comes last and takes
+  // rejection is remembered (`recordRejection`). Without transactions the bump comes last and takes
   // the larger id (`bumpLastId`); it is not atomic with the handler's writes.
   const commitOutcome = Effect.fnUntraced(function* (
     unit: SqlUnit,
@@ -1898,7 +1985,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     if (P.isTagged(outcome, "Rejected")) {
       yield* savepointStatement(`ROLLBACK TO SAVEPOINT ${unit.savepoint}`);
       yield* savepointStatement(`RELEASE SAVEPOINT ${unit.savepoint}`);
-      yield* recordRejection(clientGroupId, clientId, mutationId, outcome.reason);
+      yield* recordRejection(unit.batch, clientId, mutationId, outcome.reason);
     } else {
       yield* savepointStatement(`RELEASE SAVEPOINT ${unit.savepoint}`);
       if (!transactional && unit.staleRejection) {
@@ -1907,7 +1994,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         // rejection goes before the bump: a bump that then fails leaves the id
         // unacknowledged with no rejection to report, and a replay after the
         // bump must not report one for an applied mutation.
-        const row = (yield* readLedger(clientGroupId)).get(clientId);
+        const row = (yield* readLedger(clientGroupId, clientId)).get(clientId);
         const rejections = new Map(row?.rejections ?? []);
         rejections.delete(mutationId);
         yield* writeRejections(clientGroupId, clientId, rejections);
@@ -1971,10 +2058,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     maxAttempts: 1,
     bind: (context, clientId, principal) => bindOwner(context.clientGroupId, clientId, principal),
     // The rejections this push has moved past are forgotten first.
-    begin: (context, floors) =>
-      forgetRejections(context.clientGroupId, floors).pipe(
-        Effect.as({ context, savepoints: { next: 0 } })
-      ),
+    begin: beginBatch,
     open: transactional ? openClaimFirst : openBumpAfter,
     run: runHandler,
     commit: commitOutcome,
@@ -1986,10 +2070,11 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       : () => Effect.void,
     // Enrich once, after all writes, so the reads see the final tx state
     // (a row a later mutation deleted is correctly absent from `values`).
-    finish: ({ context }, applied) =>
+    finish: (batch, applied) =>
       Effect.all(
         {
-          lastMutationIds: readLastIds(context.clientGroupId),
+          recorded: writeRecorded(batch),
+          lastMutationIds: readLastIds(batch.context.clientGroupId),
           hints: Effect.forEach(applied.flat(), enrichHint, { concurrency: 1 }),
           logged:
             changeLog === undefined

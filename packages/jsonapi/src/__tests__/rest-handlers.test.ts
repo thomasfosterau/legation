@@ -417,6 +417,16 @@ const reviewLinks = (id: string) => ({
   related: `/api/products/${id}/reviews`,
 });
 
+/** The products list from `offset`, from a world whose lists take `maxOffset`. */
+const getOffset = Effect.fnUntraced(function* (offset: number, maxOffset?: number) {
+  const { getDocument } = yield* makeWorld(fullPolicy, byHeader, {
+    default: 2,
+    max: 3,
+    ...Defined.fields({ maxOffset }),
+  });
+  return yield* getDocument(`/api/products?page[offset]=${offset}`);
+});
+
 describe("RestHandlers over the read path", () => {
   it.effect(
     "lists a collection in Subset.apply's order with every declared relationship's linkage",
@@ -692,6 +702,19 @@ describe("RestHandlers over the read path", () => {
         const { status, body } = yield* getDocument("/api/products?page[limit]=4");
         expect(status).toBe(400);
         expect(firstError(body).source).toEqual({ parameter: "page[limit]" });
+      })
+    )
+  );
+
+  it.effect("refuses an offset past the maximum, which defaults to 10,000", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        expect((yield* getOffset(10_000)).status).toBe(200);
+        const refused = yield* getOffset(10_001);
+        expect(refused.status).toBe(400);
+        expect(firstError(refused.body).source).toEqual({ parameter: "page[offset]" });
+        expect((yield* getOffset(5, 4)).status).toBe(400);
+        expect((yield* getOffset(10_001, 20_000)).status).toBe(200);
       })
     )
   );

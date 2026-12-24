@@ -516,7 +516,9 @@ const productsLive = RestHandlers.layer(api, "products", Product, {
 `JsonApiQuery.defaultPageSize` (50 rows, with `links.next` when the page is
 full), and one naming more than its maximum (500) is a 400 on `page[limit]`.
 `pageSize` in the layer's options, or `list: { pageSize }` for one group,
-changes it; `"unbounded"` turns it off. A façade serving the same lists takes
+changes it; `"unbounded"` turns it off. A `page[offset]` past `maxOffset`
+(10,000 by default) is a 400 too, since the rows it skips are read: page
+further with `page[after]`. A façade serving the same lists takes
 the same `pageSize`.
 
 **Identity.** With `identity`, a request's headers become its

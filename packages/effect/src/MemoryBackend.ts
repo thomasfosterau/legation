@@ -352,7 +352,7 @@ const withRejection = (
   const clients = new Map(groups.get(clientGroupId) ?? []);
   const ids = new Map(clients.get(clientId) ?? []);
   ids.set(mutationId, reason);
-  clients.set(clientId, ids);
+  clients.set(clientId, RejectionMemory.newest(ids));
   groups.set(clientGroupId, clients);
   return { ...s, rejections: groups };
 };

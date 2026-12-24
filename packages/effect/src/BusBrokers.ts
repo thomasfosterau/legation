@@ -21,6 +21,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Latch from "effect/Latch";
+import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
@@ -34,6 +35,7 @@ import * as Socket from "effect/socket/Socket";
 import * as Background from "./internal/Background.js";
 import * as Subscribe from "./internal/Subscribe.js";
 import type { BusBroker } from "./InvalidationBus.js";
+import * as Telemetry from "./Telemetry.js";
 
 // ─── Redis Streams broker ────────────────────────────────────────────────────
 
@@ -70,6 +72,15 @@ export interface RedisBrokerOptions {
 
 /** The default {@link RedisBrokerOptions.maxLen}: the stream keeps about this many hints. */
 export const DEFAULT_MAX_LEN = 10_000;
+
+/** The most entries one XREAD returns, so a backlog arrives in parts. */
+const READ_COUNT = "100";
+
+/**
+ * How many payloads a subscription holds for a consumer that has fallen behind.
+ * Past it they are dropped and counted: a lost hint only delays the next pull.
+ */
+const READER_BUFFER = 1024;
 
 /** One stream entry: `[id, [field0, value0, ...]]`. */
 type StreamEntry = readonly [string, ReadonlyArray<string>];
@@ -266,7 +277,16 @@ export const makeRedisBroker: (
       const readFrom = (queue: Queue.Enqueue<string>, position: string) =>
         Effect.gen(function* () {
           const reply = yield* boundRead(
-            redis.send<XReadReply>("XREAD", "BLOCK", blockMs, "STREAMS", stream, position)
+            redis.send<XReadReply>(
+              "XREAD",
+              "COUNT",
+              READ_COUNT,
+              "BLOCK",
+              blockMs,
+              "STREAMS",
+              stream,
+              position
+            )
           ).pipe(Effect.tap(() => answered));
           if (reply === null) return;
           yield* Effect.forEach(
@@ -278,7 +298,10 @@ export const makeRedisBroker: (
                   Effect.gen(function* () {
                     cursor = Option.some(id);
                     const payload = payloadOf(fields);
-                    if (Option.isSome(payload)) yield* Queue.offer(queue, payload.value);
+                    if (Option.isNone(payload)) return;
+                    if (!(yield* Queue.offer(queue, payload.value))) {
+                      yield* Metric.update(Telemetry.hintsDroppedTotal, 1);
+                    }
                   }),
                 { concurrency: 1, discard: true }
               ),
@@ -295,7 +318,10 @@ export const makeRedisBroker: (
       // from the cursor fixed above whenever the consumer starts.
       // `orDie`: every step retries on the unbounded `readerRetry`, so no failure reaches here.
       return yield* Subscribe.subscribeNow(
-        Stream.callback<string>((queue) => Effect.orDie(Effect.forever(readOnce(queue))))
+        Stream.callback<string>((queue) => Effect.orDie(Effect.forever(readOnce(queue))), {
+          bufferSize: READER_BUFFER,
+          strategy: "dropping",
+        })
       );
     }),
   };

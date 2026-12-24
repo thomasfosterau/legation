@@ -53,6 +53,26 @@ const makeInstance = (
 const allTodos = Subset.make({ collection: "todos" });
 
 describe("serialized InvalidationBus", () => {
+  it.effect("sends less beside each hint when a batch is too long for the channel", () =>
+    Effect.gen(function* () {
+      const broker = yield* InvalidationBus.makeMemoryBroker;
+      const bus = InvalidationBus.makeSerialized(broker, { maxPayload: 100 });
+      const received = yield* bus.subscribe;
+      const id = RowId.make("1");
+      const values = [{ id, value: { id, body: "x".repeat(200) } }];
+      const manyIds = Array.from({ length: 50 }, (_, n) => RowId.make(String(n)));
+      yield* bus.publish([{ collection: "todos", ids: [id], values: [{ id, value: 1 }] }]);
+      yield* bus.publish([{ collection: "todos", ids: [id], values }]);
+      yield* bus.publish([{ collection: "todos", ids: manyIds, values }]);
+      const batches = yield* received.pipe(Stream.take(3), Stream.runCollect);
+      expect(batches).toEqual([
+        [{ collection: "todos", ids: ["1"], values: [{ id: "1", value: 1 }] }],
+        [{ collection: "todos", ids: ["1"] }],
+        [{ collection: "todos", ids: [] }],
+      ]);
+    }).pipe(Effect.scoped)
+  );
+
   it.effect("fans a write on instance A out to a session on instance B", () =>
     Effect.gen(function* () {
       const broker = yield* InvalidationBus.makeMemoryBroker;

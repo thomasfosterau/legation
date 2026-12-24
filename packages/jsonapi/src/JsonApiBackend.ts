@@ -107,10 +107,8 @@
  */
 
 import * as Arr from "effect/Array";
-import * as Order from "effect/Order";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -678,6 +676,18 @@ const enterBatchCreate = (acc: WriteAccumulator, write: Write): void => {
 };
 
 /**
+ * How many client groups' ledgers are kept in memory beside a store that holds
+ * them. A group past it is read from the store again.
+ */
+const MAX_KEPT_GROUPS = 10_000;
+
+/** The most requests one push makes for its whole atomic batch before it splits it. */
+const MAX_ATOMIC_ROUNDS = 8;
+
+/** The operations in each part of a split atomic batch. */
+const ATOMIC_PART = 32;
+
+/**
  * A client group's ledger as the backend holds it: the highest acknowledged
  * mutation id per client, and the rejections remembered per client, by mutation id.
  */
@@ -770,7 +780,8 @@ export const make: (
   const includedIds = yield* Ref.make(new Map<string, Set<string>>());
   // clientGroupId → the group's ledger: read from the store on first use,
   // then kept current with each change written to it.
-  const groups = yield* Ref.make(HashMap.empty<string, Group>());
+  // By client group, the least recently used first. Read and changed under `ledgerLock`.
+  const groups = new Map<string, Group>();
   const ledgerStore = config.ledger ?? Ledger.memory;
   // Every ledger read-modify-write runs under this lock, so the store is never
   // written with a group that a concurrent change has already moved past.
@@ -1213,12 +1224,25 @@ export const make: (
   const fillGroup = Effect.fnUntraced(function* (
     clientGroupId: string
   ): Effect.fn.Return<Group, BackendError> {
-    const cached = HashMap.get(yield* Ref.get(groups), clientGroupId);
-    if (Option.isSome(cached)) return cached.value;
-    const group = groupOf(yield* ledgerStore.read(clientGroupId));
-    yield* Ref.update(groups, HashMap.set(clientGroupId, group));
-    return group;
+    const cached = groups.get(clientGroupId);
+    if (cached !== undefined) {
+      keepGroup(clientGroupId, cached);
+      return cached;
+    }
+    // Not kept until it is written: a pull names any group it likes, and one that
+    // has pushed nothing has no ledger worth its memory.
+    return groupOf(yield* ledgerStore.read(clientGroupId));
   });
+
+  // Keep a group's ledger, as the most recently used. A store that has it too lets
+  // the least recently used go; the in-memory default has the only copy.
+  const keepGroup = (clientGroupId: string, group: Group) => {
+    groups.delete(clientGroupId);
+    groups.set(clientGroupId, group);
+    if (ledgerStore === Ledger.memory || groups.size <= MAX_KEPT_GROUPS) return;
+    const [oldest] = groups.keys();
+    if (oldest !== undefined) groups.delete(oldest);
+  };
 
   /** A client group's ledger, read under `ledgerLock` so a first read cannot race an update. */
   const readGroup = (clientGroupId: string): Effect.Effect<Group, BackendError> =>
@@ -1238,24 +1262,40 @@ export const make: (
         const next = change(current);
         if (next === current) return;
         yield* ledgerStore.write(clientGroupId, ledgerOf(next));
-        yield* Ref.update(groups, HashMap.set(clientGroupId, next));
+        keepGroup(clientGroupId, next);
       })
     );
 
-  /** Bind a client to `principal` unless it has an owner, and return the owner it then has. */
-  const bindOwner = (
-    clientGroupId: string,
-    clientId: string,
-    principal: Option.Option<string>
-  ): Effect.Effect<Option.Option<string>, BackendError> =>
-    updateGroup(clientGroupId, (group) =>
-      Option.isNone(principal) || R.has(group.owners, clientId)
+  /**
+   * Bind every client a push names to its principal, unless it has an owner, in one
+   * ledger update, and fail when one belongs to someone else.
+   */
+  const bindOwners = Effect.fnUntraced(function* (
+    context: Backend.SyncContext,
+    mutations: ReadonlyArray<PushedMutation>
+  ): Effect.fn.Return<void, BackendError> {
+    const claims = ClientOwner.claimsOf(context, mutations);
+    yield* updateGroup(context.clientGroupId, (group) => {
+      const refused = claims.some(({ clientId }) =>
+        Option.exists(R.get(group.owners, clientId), (owner) => owner !== context.principal)
+      );
+      if (refused) return group;
+      const fresh = claims.flatMap(({ clientId, principal }) =>
+        R.has(group.owners, clientId)
+          ? []
+          : Arr.map(Arr.fromOption(principal), (owner) => [clientId, owner] as const)
+      );
+      return Arr.isReadonlyArrayEmpty(fresh)
         ? group
-        : { ...group, owners: R.set(group.owners, clientId, principal.value) }
-    ).pipe(
-      Effect.andThen(readGroup(clientGroupId)),
-      Effect.map((group) => R.get(group.owners, clientId))
+        : { ...group, owners: { ...group.owners, ...R.fromEntries(fresh) } };
+    });
+    const { owners } = yield* readGroup(context.clientGroupId);
+    yield* Effect.forEach(
+      claims,
+      ({ clientId }) => ClientOwner.check(context, clientId, R.get(owners, clientId)),
+      { concurrency: 1, discard: true }
     );
+  });
 
   /** Acknowledge mutations in the ledger, in the order given, in one update. */
   const bumpLedger = (
@@ -1283,6 +1323,10 @@ export const make: (
             const ids = new Map(rejections.get(entry.clientId) ?? []);
             ids.set(entry.mutationId, entry.reason);
             rejections.set(entry.clientId, ids);
+          });
+          Arr.forEach(Arr.dedupe(rejected.map((entry) => entry.clientId)), (clientId) => {
+            const ids = rejections.get(clientId);
+            if (ids !== undefined) rejections.set(clientId, RejectionMemory.newest(ids));
           });
           return { ...group, rejections };
         });
@@ -1510,7 +1554,10 @@ export const make: (
   /**
    * Push the batch as one `atomic:operations` request. Nothing is
    * acknowledged until the server has applied the whole (remaining) batch;
-   * permanently rejected operations are dropped and the rest resent.
+   * permanently rejected operations are dropped and the rest resent. A server
+   * that names one refused operation per answer would have the whole batch sent
+   * once for each, so after {@link MAX_ATOMIC_ROUNDS} the rest goes in parts of
+   * {@link ATOMIC_PART} operations, each acknowledged as it settles.
    */
   const applyAtomic = Effect.fn("legation-jsonapi/JsonApiBackend.applyAtomic")(function* (
     context: Backend.SyncContext,
@@ -1537,19 +1584,31 @@ export const make: (
     // Batch index → rejection reason; each round trip drops at least one.
     const rejectedAt = MutableHashMap.empty<number, string>();
     type Pending = ReadonlyArray<(typeof batch)[number] & { readonly index: number }>;
+    const indexed: Pending = batch.map(({ mutation, write }, index) => ({
+      mutation,
+      write,
+      index,
+    }));
+    const unrefused = (entries: Pending): Pending =>
+      entries.filter((entry) => !MutableHashMap.has(rejectedAt, entry.index));
     // One round trip; refused operations are dropped and the rest resent.
+    // `None` when `rounds` were not enough to settle them.
     const round = Effect.fnUntraced(function* (
-      pending: Pending
+      pending: Pending,
+      rounds: number
     ): Effect.fn.Return<
-      { readonly pending: Pending; readonly results: ReadonlyArray<unknown> },
+      Option.Option<{ readonly pending: Pending; readonly results: ReadonlyArray<unknown> }>,
       BackendError
     > {
-      if (Arr.isReadonlyArrayEmpty(pending)) return { pending, results: [] };
+      if (Arr.isReadonlyArrayEmpty(pending)) return Option.some({ pending, results: [] });
+      if (rounds < 1) return Option.none();
       const outcome = yield* sendAtomic(
         atomic.path,
         pending.map((entry) => operationOf(entry.write))
       );
-      if (P.isTagged(outcome, "applied")) return { pending, results: outcome.results };
+      if (P.isTagged(outcome, "applied")) {
+        return Option.some({ pending, results: outcome.results });
+      }
       const refused = outcome.rejections.flatMap(({ index }) => {
         const entry = pending[index];
         return entry === undefined ? [] : [entry];
@@ -1558,49 +1617,69 @@ export const make: (
         const entry = pending[index];
         if (entry !== undefined) MutableHashMap.set(rejectedAt, entry.index, reason);
       });
-      const next = pending.filter((entry) => !MutableHashMap.has(rejectedAt, entry.index));
       // A create the server refused may have left its row in place: read it
       // before the resend when a later write of it still needs the old value.
-      yield* readRefusedCreates(acc, refused, next);
-      return yield* round(next);
+      yield* readRefusedCreates(acc, refused, unrefused(indexed));
+      return yield* round(unrefused(pending), rounds - 1);
     });
-    const { pending, results } = yield* round(batch.map((entry, index) => ({ ...entry, index })));
 
-    // Hints from what applied, in push order: each row's value from the
-    // result document where the server returned one, else as merged or
-    // written. A delete drops an earlier write's value for the row.
-    yield* Effect.forEach(
-      pending,
-      ({ write }, position) => {
-        recordApplied(acc, write, resultRow(results[position]));
-        return cacheApplied(acc, write);
-      },
-      { concurrency: 1, discard: true }
-    );
+    const rejectionsIn = (entries: Pending): ReadonlyArray<Backend.RejectedMutation> =>
+      entries.flatMap(({ index, mutation }) =>
+        Arr.map(Arr.fromOption(MutableHashMap.get(rejectedAt, index)), (reason) => ({
+          clientId: mutation.clientId,
+          mutationId: mutation.mutationId,
+          reason,
+        }))
+      );
+    // Record a settled part: its hints, then its rejections, then its ids.
+    const settled = Effect.fnUntraced(function* (
+      part: Pending,
+      applied: Pending,
+      results: ReadonlyArray<unknown>
+    ) {
+      // Hints from what applied, in push order: each row's value from the
+      // result document where the server returned one, else as merged or
+      // written. A delete drops an earlier write's value for the row.
+      yield* Effect.forEach(
+        applied,
+        ({ write }, position) => {
+          recordApplied(acc, write, resultRow(results[position]));
+          return cacheApplied(acc, write);
+        },
+        { concurrency: 1, discard: true }
+      );
+      // The rejections are remembered before the ids are acknowledged.
+      yield* rememberRejections(context, rejectionsIn(part));
+      // Applied and rejected alike are acknowledged, in original order.
+      yield* bumpLedger(
+        context,
+        part.map(({ mutation }) => mutation)
+      );
+    });
+    // A part needs no more rounds than it has operations: each drops one.
+    const settle = Effect.fnUntraced(function* (part: Pending, rounds: number) {
+      const outcome = yield* round(unrefused(part), rounds);
+      if (Option.isNone(outcome)) return false;
+      yield* settled(part, outcome.value.pending, outcome.value.results);
+      return true;
+    });
+    if (!(yield* settle(indexed, MAX_ATOMIC_ROUNDS))) {
+      yield* Effect.forEach(
+        Arr.chunksOf(indexed, ATOMIC_PART),
+        (part) =>
+          Effect.filterOrFail(
+            settle(part, part.length),
+            (done) => done,
+            () =>
+              new BackendError({
+                message: "JSON:API atomic:operations refused operations it was not sent",
+              })
+          ),
+        { concurrency: 1, discard: true }
+      );
+    }
 
-    const rejected = Arr.sortWith(rejectedAt, ([index]) => index, Order.Number).flatMap(
-      ([index, reason]) => {
-        const entry = batch[index];
-        return entry === undefined
-          ? []
-          : [
-              {
-                clientId: entry.mutation.clientId,
-                mutationId: entry.mutation.mutationId,
-                reason,
-              },
-            ];
-      }
-    );
-    // The rejections are remembered before the ids are acknowledged.
-    yield* rememberRejections(context, rejected);
-    // Applied and rejected alike are acknowledged, in original order.
-    yield* bumpLedger(
-      context,
-      batch.map(({ mutation }) => mutation)
-    );
-
-    const reported = [...replays, ...rejected];
+    const reported = [...replays, ...rejectionsIn(indexed)];
     return {
       lastMutationIds: yield* lastMutationIdsOf(context),
       hints: Backend.buildChangeHints(acc.touched, acc.puts, oldsOf(acc)),
@@ -1613,9 +1692,7 @@ export const make: (
   const applyMutations: Backend.Backend["applyMutations"] = Effect.fn(
     "legation-jsonapi/JsonApiBackend.applyMutations"
   )(function* (context, mutations) {
-    yield* ClientOwner.bindAll(context, mutations, (clientId, principal) =>
-      bindOwner(context.clientGroupId, clientId, principal)
-    );
+    yield* bindOwners(context, mutations);
     // The rejections this push has moved past are forgotten first.
     yield* forgetRejections(context, mutations);
     return Option.isNone(atomicEndpoint)

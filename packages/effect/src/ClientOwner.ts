@@ -41,6 +41,36 @@ export const isError = (error: BackendError): boolean => P.isTagged(error.cause,
 // principal may keep it.
 const ANONYMOUS_SUFFIX = `#${Identity.keySegment(Identity.anonymous)}`;
 
+/** A client a push names, and the principal it would belong to: `None` when it may not be bound. */
+export interface Claim {
+  readonly clientId: string;
+  readonly principal: Option.Option<string>;
+}
+
+/** The {@link Claim}s a push makes, one per client it names. */
+export const claimsOf = (
+  context: SyncContext,
+  mutations: ReadonlyArray<Mutation>
+): ReadonlyArray<Claim> =>
+  Arr.dedupe(
+    mutations.filter((mutation) => mutation.mutationId > 0).map((mutation) => mutation.clientId)
+  ).map((clientId) => ({
+    clientId,
+    principal: clientId.endsWith(ANONYMOUS_SUFFIX)
+      ? Option.none()
+      : Option.fromUndefinedOr(context.principal),
+  }));
+
+/** Fails with {@link make} when `owner`, the client's, is not the push's principal. */
+export const check = (
+  context: SyncContext,
+  clientId: string,
+  owner: Option.Option<string>
+): Effect.Effect<void, BackendError> =>
+  Option.exists(owner, (principal) => principal !== context.principal)
+    ? Effect.fail(make(clientId))
+    : Effect.void;
+
 /**
  * Bind the clients a push names, before anything of the push is stored. `bind`
  * records the principal as the client's owner unless it already has one, in one
@@ -57,21 +87,8 @@ export const bindAll = (
   ) => Effect.Effect<Option.Option<string>, BackendError>
 ): Effect.Effect<void, BackendError> =>
   Effect.forEach(
-    Arr.dedupe(
-      mutations.filter((mutation) => mutation.mutationId > 0).map((mutation) => mutation.clientId)
-    ),
-    (clientId) =>
-      Effect.flatMap(
-        bind(
-          clientId,
-          clientId.endsWith(ANONYMOUS_SUFFIX)
-            ? Option.none()
-            : Option.fromUndefinedOr(context.principal)
-        ),
-        (owner) =>
-          Option.exists(owner, (principal) => principal !== context.principal)
-            ? make(clientId)
-            : Effect.void
-      ),
+    claimsOf(context, mutations),
+    ({ clientId, principal }) =>
+      Effect.flatMap(bind(clientId, principal), (owner) => check(context, clientId, owner)),
     { concurrency: 1, discard: true }
   );

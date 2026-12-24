@@ -106,7 +106,7 @@ const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => 
 describe("backpressure — poke hub", () => {
   it.live("a poke storm delivers at most one queued poke per group", () =>
     Effect.gen(function* () {
-      const hub = yield* PokeHub.make;
+      const hub = yield* PokeHub.make(() => Effect.succeed(true));
       const received = yield* Ref.make<Array<unknown>>([]);
       const release = yield* Deferred.make<void>();
       // A subscriber that takes its first poke, then blocks — so the storm hits
@@ -137,7 +137,7 @@ describe("backpressure — poke hub", () => {
 
   it.live("a late subscriber sees only the latest poke (replay 1)", () =>
     Effect.gen(function* () {
-      const hub = yield* PokeHub.make;
+      const hub = yield* PokeHub.make(() => Effect.succeed(true));
       yield* Effect.forEach(
         Array.from({ length: 50 }),
         () => hub.publish(ClientGroupId.make("group-a"), {}),

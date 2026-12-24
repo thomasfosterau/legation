@@ -36,6 +36,12 @@ const KEPT_GENERATIONS = 8;
  */
 const MAX_CONVERSATIONS = 1000;
 
+/**
+ * How many rows all the conversations hold together, in their generations and
+ * cached answers. Past it, the least recently pulled conversations are dropped.
+ */
+const MAX_ROWS = 1_000_000;
+
 /** The `lastPulled` of a conversation whose first pull is still starting. */
 const UNPULLED = Number.POSITIVE_INFINITY;
 
@@ -84,7 +90,14 @@ export interface SharedOptions {
   readonly maxAge: Duration.Duration;
   /** How long a conversation nobody pulls is kept in memory. */
   readonly idleTtl: Duration.Duration;
+  /** The rows all conversations may hold together. Default 1,000,000. */
+  readonly maxRows?: number;
 }
+
+/** The rows a conversation holds: its generation's, and its cached answers' operations. */
+const weightOf = (conversation: Conversation): number =>
+  Arr.reduce(Arr.fromIterable(conversation.rows.values()), 0, (sum, rows) => sum + rows.size) +
+  HashMap.reduce(conversation.answers, 0, (sum, answer) => sum + answer.patch.length);
 
 const byLastPulled = Order.mapInput(
   Order.Number,
@@ -157,6 +170,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
   });
   const maxAge = Duration.toMillis(options.maxAge);
   const idleTtl = Duration.toMillis(options.idleTtl);
+  const maxRows = options.maxRows ?? MAX_ROWS;
 
   // Forget stored generations. Best-effort: one left behind costs storage only.
   const removeGenerations = (key: string, generations: ReadonlyArray<string>) =>
@@ -205,6 +219,27 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
       onNonEmpty: (some) => HashMap.fromIterable([Arr.min(some, byLastPulled)]),
     });
   });
+
+  // Drop the least recently pulled until the rest hold no more than `maxRows`; the
+  // one just answered, `current`, always stays.
+  const evictHeavy = (current: string) =>
+    drop((all) => {
+      const weighed = HashMap.toEntries(all).map(
+        ([key, conversation]) => [key, conversation, weightOf(conversation)] as const
+      );
+      let excess = Arr.reduce(weighed, 0, (sum, [, , weight]) => sum + weight) - maxRows;
+      if (excess <= 0) return HashMap.empty();
+      const oldest = weighed
+        .filter(([key]) => key !== current)
+        .toSorted(([, a], [, b]) => a.lastPulled - b.lastPulled);
+      return HashMap.fromIterable(
+        Arr.takeWhile(oldest, ([, , weight]) => {
+          const take = excess > 0;
+          excess -= weight;
+          return take;
+        }).map(([key, conversation]) => [key, conversation] as const)
+      );
+    });
 
   const conversationOf = (key: string, subset: Subset) =>
     Effect.gen(function* () {
@@ -369,6 +404,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
               ? { ...held, answers: HashMap.set(held.answers, start.key, answer) }
               : held
           );
+          yield* evictHeavy(key);
           return answer;
         })
       );

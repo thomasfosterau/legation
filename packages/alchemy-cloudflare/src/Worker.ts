@@ -36,6 +36,7 @@
  */
 
 import type * as Workers from "@alchemy.run/cloudflare/Workers";
+import type * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import type { HttpServerError } from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -44,6 +45,7 @@ import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
 import { Hash } from "@thomasfosterau/legation/internal";
+import { bodyTooLarge, declaresOver, limitOf } from "./internal/BodyLimit.js";
 import type * as Room from "./Room.js";
 import { routeOf, routes } from "./RoomProtocol.js";
 
@@ -78,6 +80,11 @@ export interface RouterConfig<R = never> {
    * pull reaches the room.
    */
   readonly sharedCache?: SharedPullCache;
+  /**
+   * The largest request body to forward; one that declares more is a 413 and
+   * reaches no room. Set it with the room's own `maxBodySize`. Default 10 MiB.
+   */
+  readonly maxBodySize?: ByteSize.Input;
 }
 
 /** The Cache API surface {@link RouterConfig.sharedCache} uses, which `caches.default` has. */
@@ -189,6 +196,10 @@ export const routeSync: <R = never>(
   if (!pathname.startsWith(`${base}/`)) return Option.none();
   if (routeOf(pathname) === undefined || pathname.lastIndexOf("/") !== base.length) {
     return Option.some(HttpServerResponse.text("not found", { status: 404 }));
+  }
+
+  if (declaresOver(request, limitOf(config.maxBodySize))) {
+    return Option.some(bodyTooLarge);
   }
 
   if (routeOf(pathname) === routes.sharedPull) {

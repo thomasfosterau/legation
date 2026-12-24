@@ -1,8 +1,8 @@
 /**
  * ShardRpc
  *
- * The fan-out shard's Durable Object RPC surface (`FanoutShard.ShardObject`).
- * This module is private: `FanoutShard` re-exports the interface.
+ * The fan-out shard's Durable Object RPC surface (part of `FanoutShard.ShardObject`).
+ * This module is private.
  * `effecttsgo/lazy-effect` is off for this module alone, in the root
  * `vite.config.ts`.
  */
@@ -11,7 +11,7 @@ import type { RuntimeContext } from "alchemy/RuntimeContext";
 import type * as Effect from "effect/Effect";
 
 /** The shard's RPC surface, as the room-side broker calls it through a stub. */
-export interface ShardObject {
+export interface ShardRpc {
   /** Lease (or renew) `roomId` on this shard's topic for `ttlMillis`. */
   readonly register: (
     roomId: string,
