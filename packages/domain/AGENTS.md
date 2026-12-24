@@ -1,6 +1,6 @@
 # packages/domain — `@thomasfosterau/legation-domain`
 
-The effect-domain adapter: an ontology's types as collections, its declared reads as subsets, its aggregates' commands as named mutations. Read the root [AGENTS.md](../../AGENTS.md) first. **Private** (`"private": true`): it is not published until the owner sets up its npm trusted publisher, and it carries no changeset.
+The effect-domain adapter: an ontology's types as collections, its declared reads as subsets, its aggregates' commands as named mutations. Read the root [AGENTS.md](../../AGENTS.md) first.
 
 ## Boundary
 
