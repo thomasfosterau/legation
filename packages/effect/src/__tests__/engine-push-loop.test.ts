@@ -3,6 +3,7 @@
  * unpulled tail's bound, the pull between chunks, and the in-flight counter, over an in-memory
  * `ClientStore` and a recording transport.
  */
+import * as IdentityGate from "../internal/IdentityGate.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -109,6 +110,7 @@ const makePushLoop = (options: Options) =>
       Effect.orDie
     );
     const pushLoop = yield* EnginePushLoop.make({
+      gate: yield* IdentityGate.make,
       store,
       transport,
       overlay,

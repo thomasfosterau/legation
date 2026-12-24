@@ -1,0 +1,36 @@
+# ADR-0047: Nothing carries over when the identity changes
+
+Date: 2026-12-24
+Status: Accepted. Extends the identity boundary (CONTEXT.md, "Identity boundary") and [ADR-0010](0010-service-worker-hosted-client-engine.md) and [ADR-0039](0039-offline-attachments.md).
+
+## Context
+
+A reset cleared the replica and stamped it for the new identity, but four things outlived it on a shared device:
+
+- **Requests in flight.** A pull sent by the last user could answer after the reset, and its rows and cookie went into the next user's replica. A push acknowledged late could do the same with their writes.
+- **The connection.** A WebSocket is authenticated by its upgrade request. One opened by the last user stayed open, so the server took the next user's pulls and pushes for theirs.
+- **Attachments.** The queue's files and records had no owner, so the last user's files stayed on the device.
+- **Other tabs.** `ElectedHost` tabs found each other by client group alone. A tab opened by the next user mirrored the last user's tab, and a tab left waiting could win the election and host as a user who had left.
+
+## Decision
+
+1. **A session is one identity's time in the replica** (`IdentityGate`). A pull, a push, a fallthrough read and an attachment transfer each run in one. A reset ends it: requests are interrupted, answers not yet written are dropped, and the work starts again as the new identity. A write already under way finishes before the reset starts.
+2. **A transport can be renewed** (`ClientTransport.renew`). The engine calls it on every change of identity, before anything is sent as the new one. A carrier that authenticates each request needs none; one that authenticates a connection closes it and opens another. `Transport.renewable` gives a renewal to any carrier built in a scope.
+3. **What is kept beside the replica changes hands with it** (`identityScoped`: `adopt` and `discard`). The attachment queue keeps the replica's stamp. When another identity takes over, unsent uploads and deletes are set aside until their owner is back, like the journal's quarantine, and every other file is deleted.
+4. **An elected tab hosts for the user it started for.** `ElectedHost` takes a required `identity` that reads who is signed in now. Tabs meet on a channel named after their user. A tab reads `identity` again once it holds the lock, and whenever a tab of the group opens, and lets go of the lock when the answer has changed.
+
+## Consequences
+
+- One lock still covers the client group, so two engines never open one store.
+- A tab that let go stays a mirror with no host until it is reloaded, and reports `ElectedHost.IdentityChanged`.
+- A tab whose user changed keeps hosting until a tab opens for the new user. The server refuses its pushes (ADR-0045).
+- An upload interrupted by a reset may have reached the server. It is sent again when its owner is back, under the same id.
+- Files stored before the queue kept a stamp go to the identity the replica is stamped with at the next start.
+- A custom `ClientTransport` that holds an authenticated connection must implement `renew`.
+
+## Alternatives
+
+- **Hold the reset until requests finish.** A sign-out would wait on the network, or never finish offline.
+- **Check the identity in each response.** The server would have to state it, a wire change that native clients must follow, and the connection would still belong to the last user.
+- **A lock per identity in `ElectedHost`.** Two tabs could then have the same store open under two identities.
+- **An attachment store per identity.** Simple, but it keeps every past user's files on the device.

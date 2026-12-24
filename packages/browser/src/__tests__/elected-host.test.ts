@@ -200,6 +200,9 @@ const withoutAmbientLocks = Effect.acquireRelease(
   () => Effect.sync(() => vi.unstubAllGlobals())
 );
 
+/** Whoever is signed in, for the tests in which that never changes. */
+const signedIn = Effect.succeed("sha256:alice");
+
 describe("ElectedHost", () => {
   // Real clock: the periodic pull runs on `Schedule.spaced`, which the
   // TestClock would freeze.
@@ -234,6 +237,7 @@ describe("ElectedHost", () => {
           );
           const options = {
             clientGroupId,
+            identity: signedIn,
             nodes,
             mutations,
             channelName,
@@ -279,6 +283,7 @@ describe("ElectedHost", () => {
           const store = yield* ClientStoreModule.makeMemory;
           const options = {
             clientGroupId,
+            identity: signedIn,
             nodes,
             mutations,
             channelName,
@@ -365,6 +370,7 @@ describe("ElectedHost", () => {
         const store = yield* ClientStoreModule.makeMemory;
         const options = {
           clientGroupId,
+          identity: signedIn,
           nodes,
           mutations,
           channelName: `legation-elected-close-${crypto.randomUUID()}`,
@@ -396,6 +402,7 @@ describe("ElectedHost", () => {
         const store = yield* ClientStoreModule.makeMemory;
         const options = {
           clientGroupId,
+          identity: signedIn,
           nodes,
           mutations,
           channelName,
@@ -474,6 +481,7 @@ describe("ElectedHost", () => {
           // No `locks` option, and no ambient `navigator.locks` to fall back to.
           const tab = yield* ElectedHost.run({
             clientGroupId: clientGroupId,
+            identity: signedIn,
             nodes,
             mutations,
             channelName,
@@ -491,6 +499,80 @@ describe("ElectedHost", () => {
       )
   );
 
+  describe("when someone else signs in", () => {
+    const ALICE = "sha256:alice";
+    const BOB = "sha256:bob";
+
+    /** Tabs of one browser profile, whose session the test switches. */
+    const browser = Effect.fn("browser")(function* () {
+      const clientGroupId = Protocol.ClientGroupId.make(`group-switch-${crypto.randomUUID()}`);
+      const handler = yield* makeServer();
+      const store = yield* ClientStoreModule.makeMemory;
+      const session = yield* Ref.make(ALICE);
+      const problems: Array<Problems.Any> = [];
+      const locks = makeFakeLockManager();
+      const open = ElectedHost.run({
+        clientGroupId,
+        identity: Ref.get(session),
+        nodes,
+        mutations,
+        channelName: `legation-elected-switch-${clientGroupId}`,
+        locks,
+        dependencies: dependenciesOf(handler, store, clientGroupId),
+      }).pipe(
+        Effect.provideService(Problems.Problems, (problem) => {
+          problems.push(problem);
+        })
+      );
+      return {
+        open,
+        session,
+        problems,
+        changed: new ElectedHost.IdentityChanged({ clientGroupId }),
+      };
+    });
+
+    it.effect("a tab opened for them takes over from the hosting tab", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { open, session, problems, changed } = yield* browser();
+          const alice = yield* open;
+          yield* eventually(currentRole(alice.role), (role) => role === "host");
+
+          yield* Ref.set(session, BOB);
+          const bob = yield* open;
+          yield* eventually(currentRole(bob.role), (role) => role === "host");
+          expect(yield* currentRole(alice.role)).toBe("mirror");
+          expect(problems).toEqual([changed]);
+
+          // A second tab of Bob's changes nothing.
+          yield* open;
+          yield* sleepReal(20);
+          expect(yield* currentRole(bob.role)).toBe("host");
+        })
+      )
+    );
+
+    it.effect("a tab waiting since before is passed over, for one that is theirs", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { open, session, problems, changed } = yield* browser();
+          const first = yield* Scope.make();
+          const host = yield* open.pipe(Scope.provide(first));
+          yield* eventually(currentRole(host.role), (role) => role === "host");
+          const waiting = yield* open;
+
+          yield* Ref.set(session, BOB);
+          yield* Scope.close(first, Exit.void);
+          const bob = yield* open;
+          yield* eventually(currentRole(bob.role), (role) => role === "host");
+          expect(yield* currentRole(waiting.role)).toBe("mirror");
+          expect(problems).toEqual([changed]);
+        })
+      )
+    );
+  });
+
   it.effect(
     "without navigator.locks, a store that fails to open fails run with its StoreError",
     () =>
@@ -504,6 +586,7 @@ describe("ElectedHost", () => {
           yield* withoutAmbientLocks;
           const error = yield* ElectedHost.run({
             clientGroupId,
+            identity: signedIn,
             nodes,
             mutations,
             channelName: `legation-elected-nolocks-failed-${crypto.randomUUID()}`,

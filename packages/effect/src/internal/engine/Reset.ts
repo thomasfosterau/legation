@@ -13,6 +13,9 @@
  * the next open re-runs the whole transition rather than trusting a
  * half-applied one.
  *
+ * No request spans a reset: the gate interrupts the ones in flight and drops
+ * their answers, which belong to the superseded identity.
+ *
  * This module is private.
  */
 
@@ -26,10 +29,17 @@ import * as Defined from "../../Defined.js";
 import type { StoreError } from "../../Errors.js";
 import * as Identity from "../../Identity.js";
 import type { Mutation } from "../../Protocol.js";
+import type { IdentityGate } from "../IdentityGate.js";
 import type { Overlay } from "./Overlay.js";
 import { REBUILD } from "./Overlay.js";
 
 interface ResetDeps {
+  /** Ends the requests in flight, and holds their answers off while the reset runs. */
+  readonly gate: Pick<IdentityGate, "supersede">;
+  /** Drops the connections opened under the superseded session. */
+  readonly renewTransport: Effect.Effect<void>;
+  /** `EngineOptions.identityScoped`'s `adopt`: what the app keeps beside the replica. */
+  readonly adoptBeside: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
   readonly store: Pick<
     ClientStore,
     | "getIdentity"
@@ -61,12 +71,14 @@ interface ResetDeps {
 export const make = (deps: ResetDeps): ClientEngine["reset"] => {
   const { store } = deps;
   const { lock, unpulled, formsInFlight } = deps.overlay.state;
-  return Effect.fn("legation/ClientEngine.reset")(function* (next) {
+  const resetTo = Effect.fnUntraced(function* (next: Identity.Fingerprint) {
     const current = Option.getOrElse(
       Option.fromUndefinedOr(yield* store.getIdentity),
       () => Identity.unstamped
     );
     const transition = Identity.transitionOf(current, next);
+    // First, so no request made for the new identity goes out as the old one.
+    if (transition !== "Unchanged") yield* deps.renewTransport;
     const quarantined =
       transition === "Reset"
         ? yield* Effect.gen(function* () {
@@ -88,6 +100,7 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
             return count;
           })
         : 0;
+    yield* deps.adoptBeside(next);
     if (transition !== "Unchanged") {
       yield* store.setIdentity(next);
       // Journal entries already written keep the client id they were
@@ -116,4 +129,5 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
       released,
     };
   });
+  return Effect.fn("legation/ClientEngine.reset")((next) => deps.gate.supersede(resetTo(next)));
 };

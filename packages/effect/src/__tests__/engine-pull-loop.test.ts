@@ -3,6 +3,7 @@
  * pulls, a failed pull counting for nothing, and when a streamed patch is applied, over an
  * in-memory `ClientStore` and a scripted transport.
  */
+import * as IdentityGate from "../internal/IdentityGate.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -50,6 +51,7 @@ const makePullLoop = Effect.fn("makePullLoop")(function* () {
     statusChanges: Stream.empty,
   };
   const loop = yield* EnginePullLoop.make({
+    gate: yield* IdentityGate.make,
     store,
     transport,
     clientGroupId: ClientGroupId.make("g1"),

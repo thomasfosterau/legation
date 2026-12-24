@@ -154,6 +154,13 @@ public reference data); that bargain only holds if the engine owns this line.
 | **Quarantine**           | Where a reset parks the superseded identity's unpushed journal entries, keyed by that fingerprint. A separate keyspace from the journal, so `pendingMutations` — and therefore **push** — cannot reach them under any other identity. Discarding a user's unsynced writes on sign-out is data loss; adopting them into the next session is a forged write; so they are held. Re-signing in as that identity releases them back into the journal, pushable again under the client id that authored them. |
 | **Namespacing**          | The alternative to resetting: derive the store `prefix` (or IndexedDB database) from the fingerprint, so each principal has its own replica and nothing needs clearing (`IndexedDbClientStore.layerNamespaced`). Namespace for a device with a few regular users who switch back and forth — each keeps a warm replica; reset where sign-ins are one-off or unbounded, so replicas don't accumulate per visitor.                                                                                        |
 
+The boundary covers more than the stored rows (ADR-0047). A reset also ends the
+**identity session**: one identity's time in the replica. A pull, push or
+attachment transfer still in flight is stopped and its answer dropped, the
+transport is **renewed** so no connection stays authenticated as the last user,
+the attachment queue sets their unsent files aside and deletes the rest, and
+tabs of two users never mirror each other.
+
 Two consequences worth stating plainly, because both are deliberate trades:
 
 - **The engine retains a departed principal's write intents on the device**,

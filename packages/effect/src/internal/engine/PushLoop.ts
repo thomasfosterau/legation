@@ -21,6 +21,7 @@ import { type StoreError, type SyncRejectedError, TransportError } from "../../E
 import type { ClientGroupId, Mutation, PushResponse } from "../../Protocol.js";
 import * as Telemetry from "../../Telemetry.js";
 import type { ClientTransport } from "../../Transport.js";
+import * as IdentityGate from "../IdentityGate.js";
 import type { Events } from "./Events.js";
 import type { Overlay } from "./Overlay.js";
 import { rebuildFor } from "./Overlay.js";
@@ -29,6 +30,8 @@ import { rebuildFor } from "./Overlay.js";
 export interface PushLoopDeps {
   readonly store: ClientStore;
   readonly transport: ClientTransport;
+  /** Keeps a push's answer with the identity it was sent under. */
+  readonly gate: IdentityGate.IdentityGate;
   readonly overlay: Overlay;
   readonly events: Events;
   readonly clientGroupId: ClientGroupId;
@@ -116,8 +119,30 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
     );
   const releaseChunk = (size: number) => Ref.update(reservedRoom, (n) => n - size);
 
+  // Settle one chunk's answer.
+  const settleChunk = Effect.fnUntraced(function* (response: PushResponse) {
+    // Settle permanently-rejected mutations before the ack sweep, so a
+    // rejected id reports `rejected` rather than `applied`.
+    yield* deps.settleRejected(response);
+    // The applied entries keep their overlay effects in the unpulled tail
+    // until a pull reports them, so the view does not change here.
+    // Only a permanent rejection leaves the overlay now; reveal just those
+    // collections.
+    const rejected = yield* overlay.acknowledgePushed(response);
+    yield* deps.settleOwnApplied(response.lastMutationIds);
+    yield* deps.sampleJournalDepth; // the trim changed journal depth
+    if (Arr.isReadonlyArrayNonEmpty(rejected)) {
+      yield* events.publishChange(
+        rebuildFor(yield* overlay.collectionsTouchedByMutations(rejected))
+      );
+    }
+  });
+
   // The body of `pushClaimed`, after `PushStarted`: what it records is caused by that entry.
-  const pushSent = Effect.fnUntraced(function* (pending: ReadonlyArray<Mutation>) {
+  const pushSent = Effect.fnUntraced(function* (
+    session: IdentityGate.Session,
+    pending: ReadonlyArray<Mutation>
+  ) {
     // The claimed journal goes out in chunks of at most the pull-ahead threshold, in id order,
     // one request at a time. Each chunk reserves the room the tail leaves (see `reserveChunk`),
     // so a chunk never takes the tail past the bound, and an odd bound, or a push that overlaps
@@ -136,26 +161,15 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
           size < 1
             ? Effect.succeed(0)
             : Effect.gen(function* () {
-                const response = yield* deps.transport.push({
-                  clientGroupId: deps.clientGroupId,
-                  mutations: pending.slice(sent, sent + size),
-                  ...Defined.fields({ schemaVersion: deps.schemaVersion }),
-                });
-                // Settle permanently-rejected mutations before the ack sweep, so a
-                // rejected id reports `rejected` rather than `applied`.
-                yield* deps.settleRejected(response);
-                // The applied entries keep their overlay effects in the unpulled tail
-                // until a pull reports them, so the view does not change here.
-                // Only a permanent rejection leaves the overlay now; reveal just those
-                // collections.
-                const rejected = yield* overlay.acknowledgePushed(response);
-                yield* deps.settleOwnApplied(response.lastMutationIds);
-                yield* deps.sampleJournalDepth; // the trim changed journal depth
-                if (Arr.isReadonlyArrayNonEmpty(rejected)) {
-                  yield* events.publishChange(
-                    rebuildFor(yield* overlay.collectionsTouchedByMutations(rejected))
-                  );
-                }
+                const response = yield* deps.gate.during(
+                  session,
+                  deps.transport.push({
+                    clientGroupId: deps.clientGroupId,
+                    mutations: pending.slice(sent, sent + size),
+                    ...Defined.fields({ schemaVersion: deps.schemaVersion }),
+                  })
+                );
+                yield* deps.gate.settle(session, settleChunk(response));
                 return size;
               }),
         (size) => releaseChunk(size)
@@ -191,6 +205,7 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
   });
 
   const pushClaimed = Effect.fn("legation/ClientEngine.pushClaimed")(function* (
+    session: IdentityGate.Session,
     pending: ReadonlyArray<Mutation>
   ) {
     const started = yield* events.emitEngineEventSeq(
@@ -198,17 +213,22 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
       pending.map((mutation) => mutation.mutationId),
       soleClientId(pending)
     );
-    return yield* pushSent(pending).pipe(ActivityLog.causedBy(started));
+    return yield* pushSent(session, pending).pipe(ActivityLog.causedBy(started));
   });
 
   // The claim is held for the whole round trip (through the ack sweep) and released on every
   // exit path, including failure and interruption, so a transient push error never wedges the
   // counter.
-  const push = Effect.acquireUseRelease(
-    claimPending,
-    (pending) => (Arr.isReadonlyArrayEmpty(pending) ? Effect.void : pushClaimed(pending)),
-    (pending) =>
-      Arr.isReadonlyArrayEmpty(pending) ? Effect.void : Ref.update(inFlight, (n) => n - 1)
+  const push = IdentityGate.restarting(
+    Effect.flatMap(deps.gate.enter, (session) =>
+      Effect.acquireUseRelease(
+        claimPending,
+        (pending) =>
+          Arr.isReadonlyArrayEmpty(pending) ? Effect.void : pushClaimed(session, pending),
+        (pending) =>
+          Arr.isReadonlyArrayEmpty(pending) ? Effect.void : Ref.update(inFlight, (n) => n - 1)
+      )
+    )
   );
 
   return { push, reserveChunk, releaseChunk };

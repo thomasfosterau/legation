@@ -42,6 +42,7 @@ import type {
 import * as Subset from "../../Subset.js";
 import * as Telemetry from "../../Telemetry.js";
 import type { CallError, ClientTransport } from "../../Transport.js";
+import * as IdentityGate from "../IdentityGate.js";
 import type { Events } from "./Events.js";
 import type { NamedEntry } from "./NamedQueries.js";
 import * as SharedMembership from "./SharedMembership.js";
@@ -85,6 +86,8 @@ export interface SharedPullDeps {
 export interface PullLoopDeps {
   readonly store: ClientStore;
   readonly transport: ClientTransport;
+  /** Keeps a pull's answer with the identity it was asked under. */
+  readonly gate: IdentityGate.IdentityGate;
   readonly clientGroupId: ClientGroupId;
   readonly schemaVersion?: string;
   /** The named subscriptions the next pull sends. */
@@ -138,7 +141,7 @@ const pulledWith = (
   named: ReadonlyArray<NamedSubscription>
 ): string => Hash.canonicalJson({ subsets: subsets.map(Subset.hash), named });
 
-const isForbidden = (error: CallError): boolean =>
+const isForbidden = (error: CallError | IdentityGate.Superseded): boolean =>
   P.isTagged(error, "SyncRejectedError") && error.reason === "Forbidden";
 
 const isPut = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Put" }> =>
@@ -149,6 +152,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   const {
     store,
     transport,
+    gate,
     clientGroupId,
     schemaVersion,
     namedSubs,
@@ -233,34 +237,48 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
 
   // Pull one subscription through its shared conversation; its total, if any. A
   // refusal moves it to the session for good.
-  const pullOneShared = (sharedDeps: SharedPullDeps, subset: Subset.Subset) =>
+  const pullOneShared = (
+    session: IdentityGate.Session,
+    sharedDeps: SharedPullDeps,
+    subset: Subset.Subset
+  ) =>
     Effect.gen(function* () {
       const key = Subset.hash(subset);
       const cookie = SharedMembership.cookieOf(yield* Ref.get(membership), key);
-      const answer = yield* sharedDeps
-        .pull({
-          subscription: subset,
-          ...Defined.fields({ cookie: Option.getOrUndefined(cookie), schemaVersion }),
-        })
+      const answer = yield* gate
+        .during(
+          session,
+          sharedDeps.pull({
+            subscription: subset,
+            ...Defined.fields({ cookie: Option.getOrUndefined(cookie), schemaVersion }),
+          })
+        )
         .pipe(
           Effect.asSome,
           Effect.catchIf(isForbidden, () => Effect.succeedNone)
         );
       if (Option.isNone(answer)) {
         yield* Ref.update(refused, HashSet.add(key));
-        yield* foldMembership(sharedDeps, (state) =>
-          SharedMembership.retain(
-            state,
-            HashSet.remove(HashSet.fromIterable(HashMap.keys(state.conversations)), key)
+        yield* gate.settle(
+          session,
+          foldMembership(sharedDeps, (state) =>
+            SharedMembership.retain(
+              state,
+              HashSet.remove(HashSet.fromIterable(HashMap.keys(state.conversations)), key)
+            )
           )
         );
         return Option.none();
       }
       const response = answer.value;
-      const present = yield* presentRows(response.patch);
-      yield* foldMembership(sharedDeps, (state) =>
-        SharedMembership.foldShared(state, key, response.cookie, response.patch, (row) =>
-          HashSet.has(present, row)
+      yield* gate.settle(
+        session,
+        Effect.flatMap(presentRows(response.patch), (present) =>
+          foldMembership(sharedDeps, (state) =>
+            SharedMembership.foldShared(state, key, response.cookie, response.patch, (row) =>
+              HashSet.has(present, row)
+            )
+          )
         )
       );
       return Option.map(Option.fromUndefinedOr(response.total), (total) => ({ subset, total }));
@@ -269,7 +287,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   // Pull the shareable subscriptions through their shared conversations, before
   // the per-session pull, so a row that moves between them is never released early.
   // Returns their totals.
-  const pullShared = Effect.gen(function* () {
+  const pullShared = Effect.fnUntraced(function* (session: IdentityGate.Session) {
     if (shared === undefined) return [];
     const refusedNow = yield* Ref.get(refused);
     const candidates = (yield* shared.journalEmpty)
@@ -280,13 +298,18 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       : [];
     if (Arr.isReadonlyArrayNonEmpty(candidates) && !(yield* Ref.getAndSet(sharingStarted, true))) {
       const held = yield* store.listCollections;
-      if (Arr.isReadonlyArrayNonEmpty(held)) yield* shared.startOver;
+      if (Arr.isReadonlyArrayNonEmpty(held)) yield* gate.settle(session, shared.startOver);
     }
     const keep = HashSet.fromIterable(Arr.map(candidates, Subset.hash));
-    yield* foldMembership(shared, (state) => SharedMembership.retain(state, keep));
-    const totalsOut = yield* Effect.forEach(candidates, (subset) => pullOneShared(shared, subset), {
-      concurrency: 1,
-    });
+    yield* gate.settle(
+      session,
+      foldMembership(shared, (state) => SharedMembership.retain(state, keep))
+    );
+    const totalsOut = yield* Effect.forEach(
+      candidates,
+      (subset) => pullOneShared(session, shared, subset),
+      { concurrency: 1 }
+    );
     return Arr.getSomes(totalsOut);
   });
 
@@ -317,7 +340,8 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   // The body of `pullOnce`, after `PullStarted`: what it records is caused by that entry.
   const pullApplied = (number: number) =>
     Effect.gen(function* () {
-      const sharedTotals = yield* pullShared;
+      const session = yield* gate.enter;
+      const sharedTotals = yield* pullShared(session);
       const cookie = yield* store.getCookie;
       const named = yield* namedSubs;
       const subsets = yield* sessionSubsets(named);
@@ -326,33 +350,35 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
         name: entry.name,
         args: entry.argsEncoded,
       }));
-      const response = yield* transport.pull({
-        clientGroupId,
-        cookie,
-        subscriptions: subsets,
-        ...Defined.fields({
-          namedSubscriptions: Arr.isReadonlyArrayNonEmpty(namedSubscriptions)
-            ? namedSubscriptions
-            : undefined,
-        }),
-        ...Defined.fields({
-          schemaVersion,
-          sharedCollections: Arr.isReadonlyArrayNonEmpty(sharedCollections)
-            ? sharedCollections
-            : undefined,
-        }),
-      });
+      const response = yield* gate.during(
+        session,
+        transport.pull({
+          clientGroupId,
+          cookie,
+          subscriptions: subsets,
+          ...Defined.fields({
+            namedSubscriptions: Arr.isReadonlyArrayNonEmpty(namedSubscriptions)
+              ? namedSubscriptions
+              : undefined,
+          }),
+          ...Defined.fields({
+            schemaVersion,
+            sharedCollections: Arr.isReadonlyArrayNonEmpty(sharedCollections)
+              ? sharedCollections
+              : undefined,
+          }),
+        })
+      );
       const hadShared = !HashMap.isEmpty((yield* Ref.get(membership)).conversations);
-      const patch = yield* sessionPatch(response.patch);
-      yield* settlePull(
-        { ...response, patch },
-        subsets,
-        Ref.set(pullsApplied, number),
-        sharedTotals
+      yield* gate.settle(
+        session,
+        Effect.flatMap(sessionPatch(response.patch), (patch) =>
+          settlePull({ ...response, patch }, subsets, Ref.set(pullsApplied, number), sharedTotals)
+        )
       );
       // A reset emptied the replica and forgot the shared conversations: pull them again now.
       if (hadShared && Arr.some(response.patch, P.isTagged("Clear"))) {
-        const again = yield* pullShared;
+        const again = yield* pullShared(session);
         yield* Ref.update(totals, (current) => [...current, ...again]);
       }
       yield* Ref.set(lastPulledWith, Option.some(pulledWith(subsets, namedSubscriptions)));
@@ -410,7 +436,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       Effect.gen(function* () {
         if ((yield* Ref.get(pullsApplied)) > entry) return;
         const number = yield* Ref.updateAndGet(pullsStarted, (started) => started + 1);
-        yield* pullOnce(number);
+        yield* IdentityGate.restarting(pullOnce(number));
       })
     );
   });
@@ -424,38 +450,39 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   // Returns whether it was applied; a store failure returns false, and the
   // caller pulls instead.
   const applyStreamed = (streamed: StreamedPatch): Effect.Effect<boolean> =>
-    Semaphore.withPermit(
-      pullLock,
-      Effect.gen(function* () {
-        const cookie = yield* store.getCookie;
-        const named = yield* namedSubs;
-        const subsets = yield* sessionSubsets(named);
-        const asked = pulledWith(
-          subsets,
-          named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
-        );
-        // A streamed patch carries only the session's rows: with shared
-        // conversations the poke it stands for may be for a shared row, so pull.
-        if (
-          !HashMap.isEmpty((yield* Ref.get(membership)).conversations) ||
-          cookie !== streamed.baseCookie ||
-          !Option.contains(yield* Ref.get(lastPulledWith), asked)
-        ) {
-          return false;
-        }
-        const started = yield* emitEngineEventSeq({ _tag: "PullStarted" });
-        // The shared subscriptions keep the totals their last shared pull reported.
-        const conversations = (yield* Ref.get(membership)).conversations;
-        const sharedTotals = Arr.filter(yield* Ref.get(totals), (entry) =>
-          HashMap.has(conversations, Subset.hash(entry.subset))
-        );
-        const patch = yield* sessionPatch(streamed.response.patch);
-        yield* settlePull({ ...streamed.response, patch }, subsets, Effect.void, sharedTotals).pipe(
-          ActivityLog.causedBy(started)
-        );
-        return true;
-      })
-    ).pipe(
+    // Under the gate: a reset between the cookie's check and the write would apply
+    // the previous identity's rows.
+    Effect.gen(function* () {
+      const cookie = yield* store.getCookie;
+      const named = yield* namedSubs;
+      const subsets = yield* sessionSubsets(named);
+      const asked = pulledWith(
+        subsets,
+        named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
+      );
+      // A streamed patch carries only the session's rows: with shared
+      // conversations the poke it stands for may be for a shared row, so pull.
+      if (
+        !HashMap.isEmpty((yield* Ref.get(membership)).conversations) ||
+        cookie !== streamed.baseCookie ||
+        !Option.contains(yield* Ref.get(lastPulledWith), asked)
+      ) {
+        return false;
+      }
+      const started = yield* emitEngineEventSeq({ _tag: "PullStarted" });
+      // The shared subscriptions keep the totals their last shared pull reported.
+      const conversations = (yield* Ref.get(membership)).conversations;
+      const sharedTotals = Arr.filter(yield* Ref.get(totals), (entry) =>
+        HashMap.has(conversations, Subset.hash(entry.subset))
+      );
+      const patch = yield* sessionPatch(streamed.response.patch);
+      yield* settlePull({ ...streamed.response, patch }, subsets, Effect.void, sharedTotals).pipe(
+        ActivityLog.causedBy(started)
+      );
+      return true;
+    }).pipe(
+      gate.exclusively,
+      Semaphore.withPermit(pullLock),
       Effect.catch((error) =>
         Effect.logDebug(
           "ClientEngine: a streamed patch failed to apply; pulling instead",

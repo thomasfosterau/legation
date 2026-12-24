@@ -11,6 +11,7 @@ Browser-runtime adapters. Read the root [AGENTS.md](../../AGENTS.md) first.
 ## Invariants
 
 - **The service-worker-hosted engine is the recommended topology** (ADR-0010); tabs are mirrors over `BroadcastChannel`, and the elected main-thread host is the fallback. A mirror never owns a store.
+- **An elected tab hosts and mirrors only for the user it started for** (ADR-0047): the channel is named after the identity, the lock is not, and `identity` is read again under the lock.
 - **The IndexedDB store is the durable `ClientStore`**: its object-store layout is a storage format other sessions read (see `docs/indexeddb-native-store.md`); change it only with a migration.
 
 ## Tests

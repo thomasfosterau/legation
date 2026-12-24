@@ -42,8 +42,8 @@ Apps that can't run a service worker (some embedded webviews, or a dev
 environment where it's inconvenient) run the same host composition on a
 tab's main thread instead, with `@thomasfosterau/legation-browser`'s `ElectedHost.run`
 electing exactly one tab per browser profile via the Web Locks API
-(`navigator.locks`) — held for that tab's whole lifetime, no voluntary
-step-down. Every other tab mirrors it over the same `BroadcastChannel`; when
+(`navigator.locks`) — held for that tab's whole lifetime, unless a tab opens
+for another user (ADR-0047). Every other tab mirrors it over the same `BroadcastChannel`; when
 the elected tab closes or crashes, the browser grants the lock to the next
 tab, which boots the engine against the SAME durable store (journal, rows,
 cookie), resuming the CVR conversation rather than starting over. `run`
@@ -145,7 +145,7 @@ const AppProblems = Problems.layer((problem) => {
 Core reports `DuplicateName`, `RelatedWithoutRegistry`, `RejectionContradicted`,
 `PullViewUnsettled`, `HandlerNotReplayable` and `UncoveredWrite` (on `Problems`) and
 `SqlBackend.InexactJsonNumber`;
-`legation-browser` reports `ElectedHost.LocksUnavailable` and
+`legation-browser` reports `ElectedHost.LocksUnavailable`, `ElectedHost.IdentityChanged` and
 `HttpCacheInvalidation.CacheTagBudgetExceeded`; `legation-svelte` reports
 `SnapshotNotTaken`; `legation-auth` reports `ReadScopes.ScopeNarrowed`.
 

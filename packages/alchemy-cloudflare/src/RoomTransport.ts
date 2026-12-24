@@ -20,6 +20,7 @@
  * allowance.
  */
 
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -195,6 +196,8 @@ export const make = (options: MakeOptions): RoomClientTransport => {
   interface Statuses {
     readonly http: SubscriptionRef.SubscriptionRef<Transport.ConnectionStatus>;
     readonly socket: SubscriptionRef.SubscriptionRef<Transport.ConnectionStatus>;
+    /** How many times `renew` has run: each one re-dials the socket. */
+    readonly renewals: SubscriptionRef.SubscriptionRef<number>;
   }
   let made = Option.none<Statuses>();
   const statuses = Effect.suspend(() =>
@@ -206,6 +209,7 @@ export const make = (options: MakeOptions): RoomClientTransport => {
             {
               http: SubscriptionRef.make<Transport.ConnectionStatus>("connecting"),
               socket: SubscriptionRef.make<Transport.ConnectionStatus>("connecting"),
+              renewals: SubscriptionRef.make(0),
             },
             { concurrency: 1 }
           ),
@@ -244,6 +248,14 @@ export const make = (options: MakeOptions): RoomClientTransport => {
   const connection = Stream.unwrap(
     Effect.gen(function* () {
       const construct = yield* Effect.serviceOption(Socket.WebSocketConstructor);
+      const { renewals } = yield* statuses;
+      // Read before the dial, so a renewal while it is under way replaces it too.
+      const dialled = yield* SubscriptionRef.get(renewals);
+      const renewed = SubscriptionRef.changes(renewals).pipe(
+        Stream.filter((count) => count !== dialled),
+        Stream.runHead,
+        Effect.andThen(Cause.done())
+      );
       const socket = yield* Socket.makeWebSocket(socketUrl).pipe(
         Option.match(construct, {
           onNone: () => Effect.provide(Socket.layerWebSocketConstructorGlobal),
@@ -256,7 +268,9 @@ export const make = (options: MakeOptions): RoomClientTransport => {
       const liveness = yield* watchLiveness(writer.write(pingFrame), pingInterval, pingTimeout);
       const frames = Stream.fromPull(
         Effect.succeed(
-          Effect.raceFirst(reader.pull, liveness.silent).pipe(Effect.tap(() => liveness.seen))
+          Effect.raceAllFirst([reader.pull, liveness.silent, renewed]).pipe(
+            Effect.tap(() => liveness.seen)
+          )
         )
       );
       return Stream.concat(
@@ -274,6 +288,9 @@ export const make = (options: MakeOptions): RoomClientTransport => {
 
   const socketPokes = connection.pipe(
     Stream.retry(reconnect),
+    // The room tells the socket's viewer by its upgrade request, so a renewal
+    // ends the connection and this dials the next at once.
+    Stream.forever,
     Stream.map((event): Protocol.Poke => Option.getOrElse(event, () => connectPoke)),
     Stream.tapError(() => setSocketStatus("disconnected")),
     Stream.mapError((cause) => new TransportError({ message: "room poke socket failed", cause }))
@@ -293,6 +310,9 @@ export const make = (options: MakeOptions): RoomClientTransport => {
       timeout: target.timeout,
     }),
     pokes,
+    renew: Effect.flatMap(statuses, ({ renewals }) =>
+      SubscriptionRef.update(renewals, (n) => n + 1)
+    ),
     status: Effect.flatMap(statuses, ({ http }) => SubscriptionRef.get(http)),
     statusChanges: Stream.unwrap(
       Effect.map(statuses, ({ http }) => SubscriptionRef.changes(http))

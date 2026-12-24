@@ -166,7 +166,7 @@ A tab's journal flushes on reconnect and on return-to-visible, but only while a 
 - **A page can register too.** `BackgroundSync.register()` returns `"Registered"`, `"Unsupported"` or `"Refused"`, never fails, and is best-effort.
 - **Two limits of registration from the worker.** Chromium refuses a registration made from a worker while no window of the origin is open, so a push that fails terminally after the last tab has closed registers nothing, and the journal waits for the next page. A page that wants to cover that case can call `BackgroundSync.register()` on `pagehide` (or `visibilitychange` to hidden) while it knows writes are pending. And on reconnect with a page open, both the sync loop and the `sync` flush push: the backend's ledger skips the duplicate, so the cost is one extra round trip, not a double write.
 - **No retry ladder.** A flush that fails on the transport rejects the event's `waitUntil` promise, which is the browser's cue to reschedule it with its own backoff. The journal is untouched either way, and the next connectivity signal flushes it regardless.
-- **Offline attachments finish here too.** Pass the host the attachment queue and the engine's store, `ServiceWorkerHost.run({ backgroundSync, attachments: { queue, store } })`, with the engine's `pushGate` set to `queue.gate` (`Client.make({ attachments: { queue } })` sets it). A flush then uploads the queued files and pushes the mutations they held, and fails, so the browser reschedules it, while any upload is still queued. Where the app stores files, wrap its queue with `BackgroundSync.registerOnPut(queue)`: each `put` then registers the tag, online or not, so an upload outlives the page. A page may build its own queue over the same IndexedDB `KeyValueStore` as the worker's.
+- **Offline attachments finish here too.** Pass the host the attachment queue and the engine's store, `ServiceWorkerHost.run({ backgroundSync, attachments: { queue, store } })`, with the engine's `pushGate` set to `queue.gate` and its `identityScoped` to `Attachment.identityScoped(queue)`, which keeps one user's files from the next (`Client.make({ attachments: { queue } })` sets both). A flush then uploads the queued files and pushes the mutations they held, and fails, so the browser reschedules it, while any upload is still queued. Where the app stores files, wrap its queue with `BackgroundSync.registerOnPut(queue)`: each `put` then registers the tag, online or not, so an upload outlives the page. A page may build its own queue over the same IndexedDB `KeyValueStore` as the worker's.
 - **Background Sync is Chromium-only.** On Safari and Firefox `register` returns `"Unsupported"`, and the journal flushes on the next connectivity signal when a page is open.
 - **A foreign tag's event is left alone.** The listener answers only `BackgroundSync.defaultTag` (`"legation-flush"`) or the `tag` it was given.
 
@@ -209,11 +209,11 @@ yield * ServiceWorkerHost.start({ backgroundSync, pushPoke, registry, nodes });
 
 ### ElectedHost
 
-For apps without a service worker. `ElectedHost.run` elects exactly one tab per `clientGroupId` to host the engine on its main thread, through the Web Locks API (`navigator.locks`). The other tabs mirror that tab over the same BroadcastChannel. The lock is held for the tab's lifetime once won, so there is no voluntary step-down. When the elected tab closes or crashes, the next tab boots the engine against the same durable store. Its journal, rows and cookie carry over, so the CVR conversation resumes.
+For apps without a service worker. `ElectedHost.run` elects exactly one tab per `clientGroupId` to host the engine on its main thread, through the Web Locks API (`navigator.locks`). The other tabs mirror that tab over the same BroadcastChannel. The lock is held for the tab's lifetime once won, unless someone else signs in (see `identity` below). When the elected tab closes or crashes, the next tab boots the engine against the same durable store. Its journal, rows and cookie carry over, so the CVR conversation resumes.
 
 ```ts
 // elected.ts
-import { ClientStore, type StoreError, Transport } from "@thomasfosterau/legation";
+import { ClientStore, Identity, type StoreError, Transport } from "@thomasfosterau/legation";
 import { RpcTransport } from "@thomasfosterau/legation/internal";
 import {
   BrowserConnectivity,
@@ -225,11 +225,24 @@ import { mutations, nodes, openTodos } from "./domain.js";
 
 const clientGroupId = "todo-group";
 
+// Who is signed in now, read afresh each time. `/api/whoami` is the app's own
+// route: it answers with a hash of the signed-in user's id. Offline, the last answer stands.
+let lastKnown: Identity.Fingerprint = Identity.anonymous;
+const identity = Effect.tryPromise(async () => {
+  const response = await fetch("/api/whoami", { cache: "no-store" });
+  if (response.ok) lastKnown = await response.text();
+  return lastKnown;
+}).pipe(Effect.orElseSucceed(() => lastKnown));
+
 // Only built once this tab wins the election: nothing connects, and nothing
 // opens IndexedDB, in a tab that is still mirroring.
 const dependencies: Layer.Layer<ClientStore.ClientStore | Transport.ClientTransport, StoreError> =
   Layer.mergeAll(
-    IndexedDbClientStore.layerWindow({ database: "todo-app" }),
+    Layer.unwrap(
+      Effect.map(identity, (current) =>
+        IndexedDbClientStore.layerWindow({ database: "todo-app", identity: current })
+      )
+    ),
     Layer.effect(Transport.ClientTransport)(
       RpcTransport.fromOrigin({ clientGroupId, origin: "https://sync.example.com" }).pipe(
         Effect.flatMap(BrowserConnectivity.withBrowserConnectivity)
@@ -240,6 +253,7 @@ const dependencies: Layer.Layer<ClientStore.ClientStore | Transport.ClientTransp
 const program = Effect.gen(function* () {
   const { client, role } = yield* ElectedHost.run({
     clientGroupId,
+    identity,
     nodes,
     mutations,
     dependencies,
@@ -259,6 +273,8 @@ Effect.runFork(Effect.scoped(program));
 ```
 
 `ElectedHost.run` returns one `Client` for the tab's lifetime: reads and writes go through the mirror until this tab is elected, and through the engine from then on. Live `observe` streams re-subscribe on the switch, and `subscribe` pins are replayed. The lock name is `clientGroupId`, and the host's sync-protocol identity defaults to `host-${clientGroupId}`, so whichever tab wins resumes the same journal. Without `navigator.locks` (some embedded webviews), `ElectedHost.run` logs a warning and becomes the host at once. That is correct only when a single tab is ever open. There, a `dependencies` layer that fails (a store that cannot open) fails `ElectedHost.run` with its `StoreError`; an elected tab logs the failure and keeps mirroring.
+
+**`identity` is required.** It is an Effect that reads who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in. A tab hosts and mirrors only for the user it started for, so tabs of two users on one browser never share a replica. A tab reads `identity` again before it hosts, and whenever another tab opens. If someone else has signed in, it gives up hosting, reports an `ElectedHost.IdentityChanged` problem and syncs nothing until it is reloaded, so prompt for a reload there. Return the current session, not the value the page loaded with. A page that talks to the elected tab without `ElectedHost.run` opens the channel `ElectedHost.channelNameFor(channelName, identity)`.
 
 The elected tab's host serves the same request kinds as `ServiceWorkerHost`: the introspection and `hydrate` kinds over the engine's store from `dependencies`, plus any `requests` you pass. `hydrationWindow` holds a newly elected host's first pull over an empty store for another tab's snapshot. The elected tab's own Client does not offer a snapshot: it is the host, so seed its hooks from the snapshot (`initial`) and let its first pull fill the store.
 

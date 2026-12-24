@@ -4,7 +4,9 @@
  */
 import { expect, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
@@ -19,6 +21,7 @@ import { KeyValueStore } from "effect/persistence";
 import * as Attachment from "../Attachment.js";
 import * as ClientEngine from "../ClientEngine.js";
 import * as ClientStore from "../ClientStore.js";
+import * as Identity from "../Identity.js";
 import * as Mutator from "../Mutator.js";
 import { ClientGroupId, type Mutation, MutationId, type PushRequest, RowId } from "../Protocol.js";
 import * as Transport from "../Transport.js";
@@ -278,6 +281,94 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
       expect(yield* queue.get(id)).toEqual(Option.none());
       yield* queue.sync;
       expect(HashMap.size(yield* Ref.get(remote.objects))).toBe(0);
+      expect(yield* queue.record(id)).toEqual(Option.none());
+    })
+  );
+});
+
+/** The files the store holds under `prefix`, by id. */
+const filesUnder = (prefix: string) =>
+  Effect.flatMap(KeyValueStore.KeyValueStore, (kv) => kv.keys).pipe(
+    Effect.map((keys) =>
+      keys
+        .filter((key) => key.startsWith(`${prefix}blob/`))
+        .map((key) => key.slice(`${prefix}blob/`.length))
+        .toSorted()
+    )
+  );
+
+layer(KeyValueStore.layerMemory)("Attachment.Queue across identities", (it) => {
+  const ALICE = "sha256:alice";
+  const BOB = "sha256:bob";
+
+  it.effect("another identity finds no file; unsent ones come back with their owner", () =>
+    Effect.gen(function* () {
+      const prefix = fresh();
+      const { queue, remote } = yield* queueWith({ prefix });
+      yield* queue.adopt(ALICE);
+      const sent = yield* queue.put(Image, png(4));
+      yield* queue.sync;
+      const unsent = yield* queue.put(Image, png(5));
+
+      yield* queue.adopt(BOB);
+      expect(yield* filesUnder(prefix)).toEqual([unsent]);
+      expect(yield* queue.record(sent)).toEqual(Option.none());
+      expect(yield* queue.record(unsent)).toEqual(Option.none());
+      expect(yield* queue.get(unsent)).toEqual(Option.none());
+      // Nor does Bob's round send Alice's file.
+      expect(yield* queue.sync).toEqual({ uploaded: false });
+      expect(HashMap.has(yield* Ref.get(remote.objects), unsent)).toBe(false);
+
+      yield* queue.adopt(ALICE);
+      expect(yield* stateOf(queue, unsent)).toEqual(Option.some("queuedUpload"));
+      yield* queue.sync;
+      expect(HashMap.has(yield* Ref.get(remote.objects), unsent)).toBe(true);
+    })
+  );
+
+  it.effect("signing in keeps the files put before it, and unstamped files are adopted", () =>
+    Effect.gen(function* () {
+      const { queue } = yield* queueWith();
+      const early = yield* queue.put(Image, png(4));
+      yield* queue.adopt(Identity.anonymous);
+      yield* queue.adopt(ALICE);
+      expect(yield* stateOf(queue, early)).toEqual(Option.some("queuedUpload"));
+    })
+  );
+
+  it.effect("a discard deletes what was set aside for that identity alone", () =>
+    Effect.gen(function* () {
+      const prefix = fresh();
+      const { queue } = yield* queueWith({ prefix });
+      yield* queue.adopt(ALICE);
+      yield* queue.put(Image, png(4));
+      yield* queue.adopt(BOB);
+      const bobs = yield* queue.put(Image, png(5));
+      yield* queue.discard(ALICE);
+      expect(yield* filesUnder(prefix)).toEqual([bobs]);
+    })
+  );
+
+  it.effect("a download in flight is not stored for the next identity", () =>
+    Effect.gen(function* () {
+      const prefix = fresh();
+      const memory = yield* Attachment.memoryRemote;
+      const asked = yield* Deferred.make<void>();
+      const { queue } = yield* queueWith({
+        prefix,
+        remote: {
+          ...memory,
+          download: () => Deferred.succeed(asked, undefined).pipe(Effect.andThen(Effect.never)),
+        },
+      });
+      yield* queue.adopt(ALICE);
+      const id = yield* Schema.decodeEffect(Attachment.Id)(`att:images:${crypto.randomUUID()}`);
+      yield* queue.reconcile(HashSet.make(id));
+      const round = yield* Effect.forkChild(queue.sync);
+      yield* Deferred.await(asked);
+      yield* queue.adopt(BOB);
+      expect(yield* Fiber.join(round)).toEqual({ uploaded: false });
+      expect(yield* filesUnder(prefix)).toEqual([]);
       expect(yield* queue.record(id)).toEqual(Option.none());
     })
   );

@@ -28,7 +28,10 @@ import type * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { KeyValueStore } from "effect/persistence";
 import type { ClientStore, CompactionResult } from "./ClientStore.js";
-import type { StoreError } from "./Errors.js";
+import type { IdentityScoped } from "./ClientEngine.js";
+import { StoreError } from "./Errors.js";
+import * as Identity from "./Identity.js";
+import * as IdentityGate from "./internal/IdentityGate.js";
 import type { Mutation } from "./Protocol.js";
 
 /**
@@ -130,6 +133,11 @@ export const AttachmentRecord = Schema.Struct({
   attempts: Schema.Finite,
   /** Clock milliseconds of the last write or read, for eviction order. */
   touchedAt: Schema.Finite,
+  /**
+   * The identity an unsent upload or delete is set aside for, after another took the replica
+   * over. The queue leaves such a record alone until that identity is back.
+   */
+  heldFor: Schema.optional(Schema.String),
 });
 
 /**
@@ -185,6 +193,8 @@ export interface RemoteBlobStore {
 
 const blobKey = (id: string) => `blob/${id}`;
 const mediaKey = (id: string) => `media/${id}`;
+/** Whose files the queue holds: the replica's stamp, kept beside them. */
+const IDENTITY_KEY = "identity";
 
 const storage = (message: string) => (cause: unknown) =>
   new AttachmentError({ reason: "Storage", message, cause });
@@ -254,7 +264,35 @@ export interface Queue {
   readonly failedIn: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<number>>;
   /** Forget failed records once their mutations are dropped. */
   readonly clearFailed: Effect.Effect<void, AttachmentError>;
+  /**
+   * Belong to `identity` from now on, as the replica does. When it takes over from someone else,
+   * files they downloaded or uploaded are deleted from the device, and their unsent uploads and
+   * deletes are set aside until they are back. A round in flight stops. {@link identityScoped}
+   * gives this to the engine.
+   */
+  readonly adopt: (identity: Identity.Fingerprint) => Effect.Effect<void, AttachmentError>;
+  /** Delete the files set aside for `identity`: their unsent uploads are lost. */
+  readonly discard: (identity: Identity.Fingerprint) => Effect.Effect<void, AttachmentError>;
 }
+
+/** Whether the server has yet to hear of what the record holds. */
+const isUnsent = (record: AttachmentRecord) =>
+  isBlocking(record.state) || record.state === "queuedDelete";
+
+const asStoreError = (error: AttachmentError) =>
+  new StoreError({ message: error.message, cause: error });
+
+/**
+ * The queue as something that changes hands with the replica, for the engine's `identityScoped`.
+ * `Client.make({ attachments })` passes it; pass it yourself to an engine you build, beside the
+ * queue's `gate`.
+ */
+export const identityScoped = (queue: Queue): IdentityScoped => {
+  return {
+    adopt: (identity) => Effect.mapError(queue.adopt(identity), asStoreError),
+    discard: (identity) => Effect.mapError(queue.discard(identity), asStoreError),
+  };
+};
 
 /**
  * Options for {@link makeQueue}.
@@ -416,17 +454,24 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const maxAttempts = options.maxAttempts ?? 5;
   const types = HashSet.fromIterable(Arr.map(options.types, (t) => t.name));
   const lock = yield* Semaphore.make(1);
+  // Stops a round's transfers when the identity changes.
+  const boundary = yield* IdentityGate.make;
 
   const readRecord = (id: string) =>
     recordStore.get(id).pipe(Effect.mapError(storage(`Corrupt attachment record ${id}`)));
-  const load = Effect.fnUntraced(function* () {
+  const loadAll = Effect.fnUntraced(function* () {
     const keys = yield* kv.keys.pipe(Effect.mapError(storage("Failed to list attachments")));
     const loaded = yield* Effect.forEach(
       Arr.map(Arr.filter(keys, Str.startsWith("record/")), (k) => k.slice("record/".length)),
       readRecord,
       { concurrency: 1 }
     );
-    return HashMap.fromIterable(Arr.map(Arr.getSomes(loaded), (r) => [r.id, r] as const));
+    return Arr.getSomes(loaded);
+  });
+  // Every stored record but those set aside for another identity.
+  const load = Effect.fnUntraced(function* () {
+    const mine = Arr.filter(yield* loadAll(), (r) => r.heldFor === undefined);
+    return HashMap.fromIterable(Arr.map(mine, (r) => [r.id, r] as const));
   });
   // Every write reaches the store before this map, so the store is the authority and the map its
   // copy: another context's queue over the same store may have moved on (see `reload`).
@@ -474,6 +519,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   // The record as stored now, so a change based on it does not undo another context's.
   const latest = (id: string) =>
     readRecord(id).pipe(
+      Effect.map(Option.filter((record) => record.heldFor === undefined)),
       Effect.tap((found) =>
         SyncRef.update(
           records,
@@ -557,68 +603,75 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     });
 
   // Each upload in turn; reports whether any finished.
-  const upload = (record: AttachmentRecord) =>
+  const upload = (session: IdentityGate.Session) => (record: AttachmentRecord) =>
     Effect.gen(function* () {
       const blob = yield* readBlob(record.id);
       if (Option.isNone(blob)) {
         yield* save({ ...record, state: "failed" });
         return false;
       }
-      return yield* options.remote.upload(asId(record.id), blob.value).pipe(
-        Effect.matchEffect({
-          onSuccess: () => save({ ...record, state: "synced", attempts: 0 }).pipe(Effect.as(true)),
-          onFailure: (error) => failure(record, error, "failed").pipe(Effect.as(false)),
-        })
-      );
+      return yield* boundary
+        .during(session, options.remote.upload(asId(record.id), blob.value))
+        .pipe(
+          Effect.andThen(save({ ...record, state: "synced", attempts: 0 })),
+          Effect.as(true),
+          Effect.catchTag("RemoteBlobError", (error) =>
+            Effect.as(failure(record, error, "failed"), false)
+          )
+        );
     });
-  const runUploads = withState("queuedUpload").pipe(
-    Effect.flatMap((queued) => Effect.forEach(queued, upload, { concurrency: 1 })),
-    Effect.map(Arr.some((done) => done))
-  );
-
-  const deleteRemote = (record: AttachmentRecord) =>
-    options.remote.delete(asId(record.id)).pipe(
-      Effect.matchEffect({
-        onSuccess: () => forget(record.id),
-        onFailure: (error) =>
-          error.transient ? failure(record, error, "queuedDelete") : forget(record.id),
-      })
+  const runUploads = (session: IdentityGate.Session) =>
+    withState("queuedUpload").pipe(
+      Effect.flatMap((queued) => Effect.forEach(queued, upload(session), { concurrency: 1 })),
+      Effect.map(Arr.some((done) => done))
     );
-  const runDeletes = withState("queuedDelete").pipe(
-    Effect.flatMap((queued) =>
-      Effect.forEach(queued, deleteRemote, { concurrency: 1, discard: true })
-    )
-  );
 
-  const download = (record: AttachmentRecord) =>
-    options.remote.download(asId(record.id)).pipe(
-      Effect.matchEffect({
-        onSuccess: (blob) =>
-          writeBlob(record.id, blob).pipe(
-            Effect.andThen(Clock.currentTimeMillis),
-            Effect.flatMap((touchedAt) =>
-              save({
-                ...record,
-                state: "synced",
-                attempts: 0,
-                mediaType: blob.mediaType,
-                size: blob.bytes.byteLength,
-                touchedAt,
-              })
-            )
-          ),
-        // A download stays queued while referenced; past its attempts it waits for a restart.
-        onFailure: (error) =>
-          save({
-            ...record,
-            attempts: error.transient ? attemptsAfter(record, error) : maxAttempts,
-          }),
-      })
+  const deleteRemote = (session: IdentityGate.Session) => (record: AttachmentRecord) =>
+    boundary.during(session, options.remote.delete(asId(record.id))).pipe(
+      Effect.andThen(forget(record.id)),
+      Effect.catchTag("RemoteBlobError", (error) =>
+        error.transient ? failure(record, error, "queuedDelete") : forget(record.id)
+      )
     );
-  const runDownloads = withState("queuedDownload").pipe(
-    Effect.map(Arr.filter((record) => record.attempts < maxAttempts)),
-    Effect.flatMap((queued) => Effect.forEach(queued, download, { concurrency: 1, discard: true }))
-  );
+  const runDeletes = (session: IdentityGate.Session) =>
+    withState("queuedDelete").pipe(
+      Effect.flatMap((queued) =>
+        Effect.forEach(queued, deleteRemote(session), { concurrency: 1, discard: true })
+      )
+    );
+
+  const download = (session: IdentityGate.Session) => (record: AttachmentRecord) =>
+    boundary.during(session, options.remote.download(asId(record.id))).pipe(
+      Effect.flatMap((blob) =>
+        writeBlob(record.id, blob).pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.flatMap((touchedAt) =>
+            save({
+              ...record,
+              state: "synced",
+              attempts: 0,
+              mediaType: blob.mediaType,
+              size: blob.bytes.byteLength,
+              touchedAt,
+            })
+          )
+        )
+      ),
+      // A download stays queued while referenced; past its attempts it waits for a restart.
+      Effect.catchTag("RemoteBlobError", (error) =>
+        save({
+          ...record,
+          attempts: error.transient ? attemptsAfter(record, error) : maxAttempts,
+        })
+      )
+    );
+  const runDownloads = (session: IdentityGate.Session) =>
+    withState("queuedDownload").pipe(
+      Effect.map(Arr.filter((record) => record.attempts < maxAttempts)),
+      Effect.flatMap((queued) =>
+        Effect.forEach(queued, download(session), { concurrency: 1, discard: true })
+      )
+    );
 
   // Evict archived files, least recently touched first, until they fit the cache limit.
   const byTouched = Order.mapInput(Order.Number, (record: AttachmentRecord) => record.touchedAt);
@@ -634,13 +687,68 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     })
   );
 
-  const sync: Queue["sync"] = Effect.gen(function* () {
-    const uploaded = yield* runUploads;
-    yield* runDeletes;
-    yield* runDownloads;
-    yield* evict;
-    return { uploaded };
-  }).pipe(Semaphore.withPermit(lock));
+  // A round the identity changed under stops where it is: the next one is the new identity's.
+  const sync: Queue["sync"] = Effect.flatMap(boundary.enter, (session) =>
+    Effect.gen(function* () {
+      const uploaded = yield* runUploads(session);
+      yield* runDeletes(session);
+      yield* runDownloads(session);
+      yield* evict;
+      return { uploaded };
+    }).pipe(Semaphore.withPermit(lock))
+  ).pipe(Effect.catchTag("Superseded", () => Effect.succeed({ uploaded: false })));
+
+  // Set the last identity's unsent work aside and delete the rest of its files, stray bytes
+  // with no record included.
+  const setAside = Effect.fnUntraced(function* (last: Identity.Fingerprint) {
+    const all = yield* loadAll();
+    yield* Effect.forEach(
+      Arr.filter(all, (record) => record.heldFor === undefined),
+      (record) => (isUnsent(record) ? save({ ...record, heldFor: last }) : forget(record.id)),
+      { concurrency: 1, discard: true }
+    );
+    const held = HashSet.fromIterable(
+      Arr.filter(all, (record) => record.heldFor !== undefined || isUnsent(record)).flatMap(
+        ({ id }) => [blobKey(id), mediaKey(id)]
+      )
+    );
+    const keys = yield* kv.keys.pipe(Effect.mapError(storage("Failed to list attachments")));
+    yield* Effect.forEach(
+      keys.filter(
+        (key) => (key.startsWith("blob/") || key.startsWith("media/")) && !HashSet.has(held, key)
+      ),
+      (key) => kv.remove(key).pipe(Effect.mapError(storage("Failed to remove an attachment"))),
+      { concurrency: 1, discard: true }
+    );
+  });
+
+  const adopt: Queue["adopt"] = (identity) =>
+    Effect.gen(function* () {
+      // Unstamped files are from before the queue kept a stamp: they go to this identity.
+      const last =
+        (yield* kv
+          .get(IDENTITY_KEY)
+          .pipe(Effect.mapError(storage("Failed to read the attachments' identity")))) ?? identity;
+      if (Identity.transitionOf(last, identity) === "Reset") yield* setAside(last);
+      yield* Effect.forEach(
+        Arr.filter(yield* loadAll(), (record) => record.heldFor === identity),
+        (record) => save({ ...record, heldFor: undefined }),
+        { concurrency: 1, discard: true }
+      );
+      yield* kv
+        .set(IDENTITY_KEY, identity)
+        .pipe(Effect.mapError(storage("Failed to write the attachments' identity")));
+      yield* SyncRef.set(records, yield* load());
+    }).pipe(Semaphore.withPermit(lock), boundary.supersede);
+
+  const discard: Queue["discard"] = (identity) =>
+    Effect.gen(function* () {
+      yield* Effect.forEach(
+        Arr.filter(yield* loadAll(), (record) => record.heldFor === identity),
+        (record) => forget(record.id),
+        { concurrency: 1, discard: true }
+      );
+    }).pipe(Semaphore.withPermit(lock));
 
   const reconcile: Queue["reconcile"] = (referenced) =>
     Effect.gen(function* () {
@@ -736,6 +844,8 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     gate,
     failedIn,
     clearFailed,
+    adopt,
+    discard,
   } satisfies Queue;
 });
 

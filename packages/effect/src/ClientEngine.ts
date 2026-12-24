@@ -68,6 +68,7 @@ import * as Coverage from "./Coverage.js";
 import type { RowId, RowVersion } from "./Collection.js";
 import { ClientStore, NO_COMPACTION, freezePending, type CompactionResult } from "./ClientStore.js";
 import * as Identity from "./Identity.js";
+import * as IdentityGate from "./internal/IdentityGate.js";
 import {
   MutatorError,
   QueryError,
@@ -639,6 +640,24 @@ export interface ClientEngineOptions {
    * files its args reference have uploaded. Unset sends the whole journal.
    */
   readonly pushGate?: (pending: ReadonlyArray<Mutation>) => Effect.Effect<ReadonlyArray<Mutation>>;
+  /**
+   * What the app keeps on the device beside the replica, which must change hands with it: told
+   * the replica's identity as the engine starts, and each one a {@link ClientEngine.reset} adopts.
+   * `Attachment.identityScoped(queue)` is one, for offline attachments.
+   */
+  readonly identityScoped?: IdentityScoped;
+}
+
+/** Something kept on the device that belongs to one identity, as the replica does. */
+export interface IdentityScoped {
+  /**
+   * Belong to `identity` from now on: drop what only the last one may read, set its unsent work
+   * aside, and bring back what was set aside for this one. Runs before the replica is stamped, so
+   * it runs again if it is cut short, and must be safe to repeat.
+   */
+  readonly adopt: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
+  /** Destroy what was set aside for `identity`, with its quarantined mutations. */
+  readonly discard: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
 }
 
 /**
@@ -1028,10 +1047,12 @@ export interface ClientEngine {
    * transition ever *discards* a quarantine — see
    * {@link ClientEngine.discardQuarantine}.
    *
-   * Does not wait for an in-flight push. Quarantining preserves mutation ids
-   * exactly, so an entry that was already on the wire is at worst
+   * A push or pull in flight is interrupted, and started again under the new
+   * identity: its answer belongs to the superseded one. Quarantining preserves
+   * mutation ids exactly, so an entry that was already on the wire is at worst
    * acknowledged and skipped by the backend's exactly-once ledger when it is
-   * released, never applied twice.
+   * released, never applied twice. The transport's connection is renewed
+   * (`ClientTransport.renew`), as it may carry the old session.
    */
   readonly reset: (identity: Identity.Fingerprint) => Effect.Effect<ResetOutcome, StoreError>;
   /** The fingerprint this replica is stamped with, if any (see {@link reset}). */
@@ -1239,6 +1260,17 @@ const isVersionNotSupported = (error: {
   readonly _tag: string;
 }): error is VersionNotSupportedError => P.isTagged(error, "VersionNotSupportedError");
 
+/** An app that keeps nothing beside the replica. */
+const NOTHING_BESIDE: IdentityScoped = {
+  adopt: () => Effect.void,
+  discard: () => Effect.void,
+};
+const besideOf = (options: ClientEngineOptions) => options.identityScoped ?? NOTHING_BESIDE;
+
+/** A carrier with nothing to renew authenticates each request. */
+const renewalOf = (transport: ClientTransport): Effect.Effect<void> =>
+  transport.renew ?? Effect.void;
+
 /**
  * Build a {@link ClientEngine} over the `ClientStore` and `ClientTransport` in context; the engine
  * lives as long as the scope.
@@ -1326,11 +1358,18 @@ export const make: (
       onNone: () => options.clientId,
       onSome: (stamped) => `${options.clientId}#${Identity.keySegment(stamped)}`,
     });
-  const clientIdRef = yield* Ref.make(
-    clientIdFor(
-      yield* store.getIdentity.pipe(
-        Effect.map(Option.fromUndefinedOr),
-        Effect.catchTag("StoreError", () => Effect.succeed(Option.none<Identity.Fingerprint>()))
+  const stamped = yield* store.getIdentity.pipe(
+    Effect.map(Option.fromUndefinedOr),
+    Effect.catchTag("StoreError", () => Effect.succeed(Option.none<Identity.Fingerprint>()))
+  );
+  const clientIdRef = yield* Ref.make(clientIdFor(stamped));
+  // The store may have changed hands as it opened, before this engine could say so.
+  const beside = besideOf(options);
+  yield* Effect.forEach(Option.toArray(stamped), beside.adopt, { concurrency: 1 }).pipe(
+    Effect.catchTag("StoreError", (error) =>
+      Effect.logError(
+        "ClientEngine: what is kept beside the replica could not follow its identity",
+        error
       )
     )
   );
@@ -1708,9 +1747,14 @@ export const make: (
     );
   });
 
+  // What a request brings back stays with the identity it was sent under.
+  const gate = yield* IdentityGate.make;
   // The identity boundary at runtime: `internal/engine/Reset`.
   const reset: ClientEngine["reset"] = EngineReset.make({
     store,
+    gate,
+    renewTransport: renewalOf(transport),
+    adoptBeside: beside.adopt,
     overlay,
     clearConfirmedRows,
     forgetSession: Effect.gen(function* () {
@@ -1766,6 +1810,7 @@ export const make: (
   const pushLoop = yield* EnginePushLoop.make({
     store,
     transport,
+    gate,
     overlay,
     events,
     clientGroupId: options.clientGroupId,
@@ -1987,6 +2032,7 @@ export const make: (
   const pullLoop: PullLoop = yield* EnginePullLoop.make({
     store,
     transport,
+    gate,
     clientGroupId: options.clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
     namedSubs: named.entries,
@@ -2127,7 +2173,8 @@ export const make: (
 
   const hydrateHeld: Hydrate = (snapshot, hydrateOptions) =>
     Semaphore.withPermit(overlayLock, hydrateStore(store, snapshot, hydrateOptions)).pipe(
-      Effect.ensuring(reloadFromStore)
+      Effect.ensuring(reloadFromStore),
+      gate.exclusively
     );
 
   const hydrate: ClientEngine["hydrate"] = Effect.fn("legation/ClientEngine.hydrate")(
@@ -2915,11 +2962,18 @@ export const make: (
     transportRead === undefined
       ? undefined
       : ReadBatch.make((subsets: ReadonlyArray<Subset.Subset>) =>
-          transportRead({
-            clientGroupId: options.clientGroupId,
-            subsets,
-            ...Defined.fields({ schemaVersion: options.schemaVersion }),
-          }).pipe(Effect.map((response) => response.rows))
+          IdentityGate.restarting(
+            Effect.flatMap(gate.enter, (session) =>
+              gate.during(
+                session,
+                transportRead({
+                  clientGroupId: options.clientGroupId,
+                  subsets,
+                  ...Defined.fields({ schemaVersion: options.schemaVersion }),
+                })
+              )
+            )
+          ).pipe(Effect.map((response) => response.rows))
         );
   return ClientEngine.of({
     mutate: (mutator, args) =>
@@ -2993,7 +3047,8 @@ export const make: (
     identity: store.getIdentity,
     quarantines: store.quarantines,
     quarantinedMutations: store.quarantinedMutations,
-    discardQuarantine: store.discardQuarantine,
+    discardQuarantine: (identity) =>
+      Effect.andThen(beside.discard(identity), store.discardQuarantine(identity)),
     ...Defined.fields({ readThrough }),
     runSync: runSync(),
     syncFailures: events.syncFailures,

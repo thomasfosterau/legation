@@ -238,6 +238,17 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StoreError> 
     Effect.scoped
   );
 
+/**
+ * Who is signed in now. The session cookie is HTTP-only, so the server says;
+ * offline, the user the page was rendered for stands.
+ */
+const currentIdentity = (rendered: Identity.Fingerprint): Effect.Effect<Identity.Fingerprint> =>
+  Effect.tryPromise(async (signal) => {
+    const response = await fetch("/identity", { cache: "no-store", signal });
+    const identity: unknown = await response.json();
+    return response.ok && typeof identity === "string" ? identity : rendered;
+  }).pipe(Effect.orElseSucceed(() => rendered));
+
 export interface ElectedBootOptions {
   readonly clientGroupId: Client.ClientGroupId;
   readonly syncOrigin: string;
@@ -276,6 +287,7 @@ export const bootElected = (
           nodes,
           mutations: mutators,
           registry,
+          identity: currentIdentity(options.identity),
           dependencies: Layer.merge(
             transportLayer(options),
             IndexedDbClientStore.layerWindow({ identity: options.identity })

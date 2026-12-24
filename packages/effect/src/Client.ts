@@ -1893,6 +1893,10 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
       autoIndex: options.autoIndex,
       checkReplayable: options.checkReplayable,
       pushGate: options.attachments?.queue.gate,
+      identityScoped:
+        options.attachments === undefined
+          ? undefined
+          : Attachment.identityScoped(options.attachments.queue),
     }),
   }).pipe(
     Effect.provideService(ClientStore.ClientStore, store),

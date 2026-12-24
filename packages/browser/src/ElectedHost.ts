@@ -10,7 +10,8 @@
  * conversation picks up where it left off (ADR-0010).
  *
  * Election is the Web Locks API (`navigator.locks`), held for the tab's
- * whole lifetime once won — there is no voluntary step-down. A tab that
+ * whole lifetime once won, unless someone else signs in: a tab hosts and
+ * mirrors only for the user it started for ({@link ElectedHostOptions.identity}). A tab that
  * loses (or is still waiting) mirrors over the same `BroadcastChannel` name
  * the elected tab hosts on; when its turn comes, the browser grants the
  * lock and this module boots the host in place, so the app's `Client`
@@ -29,6 +30,7 @@ import {
   Client,
   ClientStore,
   Problems,
+  Identity,
   type StoreError,
   TransportError,
 } from "@thomasfosterau/legation";
@@ -51,11 +53,13 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as BackgroundSync from "./BackgroundSync.js";
 import * as BroadcastMirrorChannel from "./BroadcastMirrorChannel.js";
 import * as ServiceWorkerHost from "./ServiceWorkerHost.js";
 
@@ -80,6 +84,35 @@ export class LocksUnavailable extends Schema.TaggedClass<
   }
 }
 
+/**
+ * Someone else signed in since this tab started, so it neither hosts nor
+ * syncs any more: its reads and writes are for a user who is gone. Reload the
+ * tab to start it for the user signed in now.
+ */
+export class IdentityChanged extends Schema.TaggedClass<
+  IdentityChanged,
+  { readonly brand: unique symbol }
+>()("IdentityChanged", {
+  /** The client group the tab belongs to. */
+  clientGroupId: Schema.String,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return (
+      "ElectedHost: the signed-in user changed after this tab started, so it stopped hosting. " +
+      "Reload the tab to sync as the current user."
+    );
+  }
+}
+
+/**
+ * The `BroadcastChannel` name the tabs started for `identity` share. Tabs of
+ * two users never hear each other, so neither is served the other's replica.
+ * A page that talks to the elected tab without {@link run} uses it too.
+ */
+export const channelNameFor = (channelName: string, identity: Identity.Fingerprint): string =>
+  `${channelName}/identity/${Identity.keySegment(identity)}`;
+
 /** Whether this tab is currently serving the engine or mirroring another tab's. */
 export type Role = "host" | "mirror";
 
@@ -90,6 +123,16 @@ export interface ElectedHostOptions<Graph extends Node.NodeRegistry = Node.NodeR
   /** The node graph the tab's Client reads, which types its rows (`Client.ResolvedRow`). */
   readonly nodes: Graph;
   readonly mutations: Mutation.MutatorRegistry;
+  /**
+   * Who is signed in **now**: an Effect that reads it each time (the session
+   * cookie, or a request for the session), never the value the page loaded
+   * with. Read when the tab starts, again before it hosts, and again when a
+   * tab for this group opens: a tab whose user is no longer the one signed in
+   * does not host, or stops hosting, and reports {@link IdentityChanged}. The
+   * store in `dependencies` must be opened for the same fingerprint. An app
+   * with no sign-in passes `BackgroundSync.identityUnchecked`.
+   */
+  readonly identity: Effect.Effect<Identity.Fingerprint> | typeof BackgroundSync.identityUnchecked;
   /**
    * `ClientStore` (durable — pair {@link IndexedDbClientStore}) and
    * `ClientTransport`, composed as a Layer so winning the election is what
@@ -115,7 +158,12 @@ export interface ElectedHostOptions<Graph extends Node.NodeRegistry = Node.NodeR
    * old host had already journaled).
    */
   readonly hostClientId?: string;
-  /** BroadcastChannel name shared with every tab in this group. Defaults to {@link ServiceWorkerHost.defaultChannelName}. */
+  /**
+   * BroadcastChannel name for this group. Defaults to
+   * {@link ServiceWorkerHost.defaultChannelName}. Tabs meet on
+   * {@link channelNameFor} it and their user, or on the name itself with
+   * `BackgroundSync.identityUnchecked`.
+   */
   readonly channelName?: string;
   /** Forwarded to {@link EngineHost.run} for mirrors' `related` registrations. */
   readonly registry?: Collection.CollectionRegistry;
@@ -317,6 +365,54 @@ const switchingView = Effect.fnUntraced(function* (
   };
 });
 
+/** How a tab knows it is still running for the user signed in. */
+interface Tenancy {
+  /** The mirror channel of this tab's user. */
+  readonly channelName: string;
+  /** Whether the user this tab started for is still the one signed in. */
+  readonly current: Effect.Effect<boolean>;
+  /** Waits until another tab opens and shows that they no longer are. */
+  readonly ended: Effect.Effect<void>;
+}
+
+/**
+ * Read who the tab starts for and tell the group's other tabs it opened: a tab
+ * hosting for a user who has since signed out checks again, and lets go of the
+ * lock this one may be waiting for.
+ */
+const tenancy = Effect.fnUntraced(function* (
+  channelName: string,
+  identity: ElectedHostOptions["identity"]
+): Effect.fn.Return<Tenancy, never, Scope.Scope> {
+  if (identity === BackgroundSync.identityUnchecked) {
+    return { channelName, current: Effect.succeed(true), ended: Effect.never };
+  }
+  const arrivals = yield* Effect.acquireRelease(
+    Effect.sync(() => new BroadcastChannel(`${channelName}/arrivals`)),
+    (channel) => Effect.sync(() => channel.close())
+  );
+  // One pending arrival stands for any number: each only asks for a fresh read.
+  const arrived = yield* Queue.sliding<void>(1);
+  yield* Effect.forkScoped(
+    Stream.runForEach(Stream.fromEventListener<MessageEvent>(arrivals, "message"), () =>
+      Queue.offer(arrived, undefined)
+    ),
+    { startImmediately: true }
+  );
+  const started = yield* identity;
+  yield* Effect.sync(() => arrivals.postMessage("arrived"));
+  const current = Effect.map(identity, (now) => now === started);
+  return {
+    channelName: channelNameFor(channelName, started),
+    current,
+    ended: Queue.take(arrived).pipe(
+      Effect.andThen(current),
+      Effect.repeat({ while: (same) => same }),
+      Effect.asVoid
+    ),
+  };
+});
+
 /**
  * Elect this tab into hosting `clientGroupId`'s engine — full main-thread
  * host (ADR-0010) while the lock is held, a mirror over the same channel
@@ -332,18 +428,20 @@ export const run: <Graph extends Node.NodeRegistry>(
 ) => Effect.Effect<ElectedHost<Graph>, StoreError, Scope.Scope> = Effect.fn(
   "legation-browser/ElectedHost.run"
 )(function* <Graph extends Node.NodeRegistry>(options: ElectedHostOptions<Graph>) {
-  const channelName = options.channelName ?? ServiceWorkerHost.defaultChannelName;
+  const { channelName, current, ended } = yield* tenancy(
+    options.channelName ?? ServiceWorkerHost.defaultChannelName,
+    options.identity
+  );
   const locks = options.locks ?? globalLocks();
+  const scope = yield* Effect.scope;
 
+  const makeMirror = Effect.flatMap(BroadcastMirrorChannel.make(channelName), (channel) =>
+    Mirror.make({ channel, mutators: options.mutations })
+  );
   // A child of the caller's scope, so a tab still mirroring at shutdown
   // releases its channel and heartbeat; becoming host closes it earlier.
-  const mirrorScope = yield* Scope.fork(yield* Effect.scope);
-  const mirrorChannel = yield* BroadcastMirrorChannel.make(channelName).pipe(
-    Scope.provide(mirrorScope)
-  );
-  const mirror = yield* Mirror.make({ channel: mirrorChannel, mutators: options.mutations }).pipe(
-    Scope.provide(mirrorScope)
-  );
+  const mirrorScope = yield* Scope.fork(scope);
+  const mirror = yield* Scope.provide(makeMirror, mirrorScope);
 
   const viewRef = yield* SubscriptionRef.make<ClientView.ClientView>(mirror);
   const roleRef = yield* SubscriptionRef.make<Role>("mirror");
@@ -385,22 +483,47 @@ export const run: <Graph extends Node.NodeRegistry>(
     yield* Scope.close(mirrorScope, Exit.void);
   });
 
+  const changed = Problems.report(new IdentityChanged({ clientGroupId: options.clientGroupId }));
+  // The client goes back to a mirror before the engine closes, so no call reaches a closed one.
+  const stepDown = Effect.fnUntraced(function* () {
+    yield* SubscriptionRef.set(viewRef, yield* Scope.provide(makeMirror, scope));
+    yield* SubscriptionRef.set(roleRef, "mirror");
+    yield* changed;
+  });
+
+  // The engine and the lock live in it: closing it is how a tab stops hosting.
+  const tenure = yield* Scope.fork(scope);
   if (locks === undefined) {
     yield* Problems.report(new LocksUnavailable({ clientGroupId: options.clientGroupId }));
     // `run` fails with it, so nothing reads the mirror: close it rather than leave it running.
     yield* becomeHost().pipe(
+      Scope.provide(tenure),
       Effect.onError((cause) => Scope.close(mirrorScope, Exit.failCause(cause)))
+    );
+    yield* Effect.forkScoped(
+      ended.pipe(Effect.andThen(stepDown()), Effect.andThen(Scope.close(tenure, Exit.void)))
     );
   } else {
     // A failure here (e.g. the durable store or transport failing to
-    // construct) leaves this tab mirroring forever rather than crashing
+    // construct) leaves this tab mirroring and lets the next one try, rather than crashing
     // the fiber silently — logged so it's visible, not asserted against,
     // since there's nothing more useful to do with it from here.
     yield* Effect.forkScoped(
-      electLeader(locks, options.clientGroupId).pipe(
-        Effect.andThen(becomeHost()),
+      Effect.gen(function* () {
+        yield* electLeader(locks, options.clientGroupId);
+        // The wait may have outlasted the session: its writes would go out as whoever is signed in.
+        if (!(yield* current)) {
+          yield* changed;
+          return;
+        }
+        yield* becomeHost();
+        yield* ended;
+        yield* stepDown();
+      }).pipe(
+        Scope.provide(tenure),
         Effect.tapCause((cause) => Effect.logError("ElectedHost: failed to become host", cause)),
-        Effect.ignore
+        Effect.ignore,
+        Effect.ensuring(Scope.close(tenure, Exit.void))
       )
     );
   }
