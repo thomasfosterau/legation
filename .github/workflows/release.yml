@@ -71,6 +71,9 @@ jobs:
           script: pnpm run version
           commit-message: "chore: version packages"
           pr-title: "chore: version packages"
+          # The API push goes through a temporary branch, deleted before GitHub's
+          # dependency submission checks it out, which fails on trunk's commit.
+          push-with-git-cli: true
       - name: Assign the owner to the version PR
         if: steps.version.outputs.pr-number != ''
         env:
