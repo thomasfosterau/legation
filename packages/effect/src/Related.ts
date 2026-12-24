@@ -41,6 +41,17 @@ import * as Subset from "./Subset.js";
 /** A resolved relationship: a row value, a list of them, `null`, or `undefined`. */
 export type RelatedValue = LocalRow["value"] | ReadonlyArray<LocalRow["value"]> | null | undefined;
 
+/**
+ * A row reached through a reference that may name any of several types (a
+ * `oneOf` or `links` edge), with the type and id the reference holds: what
+ * tells one type's row from another's.
+ */
+export interface Linked<Type extends string = string, Value = LocalRow["value"]> {
+  readonly type: Type;
+  readonly id: string;
+  readonly value: Value;
+}
+
 /** A base row with its named relationships resolved against the mirror. */
 export interface RelatedRow {
   readonly id: Collection.RowId;
@@ -56,6 +67,7 @@ export interface RelatedRow {
  * `foreignField = value` subset **per value** (ADR-0024).
  */
 export interface Target {
+  readonly collection: string;
   readonly field: string;
   readonly ids: ReadonlySet<Predicate.Literal>;
   /**
@@ -96,16 +108,32 @@ export const edgeSelect = (input: string | EdgeSelect): EdgeSelect =>
   P.isString(input) ? { name: input } : input;
 
 /**
- * The per-collection lookup the plumbing maintains: for each targeted
- * collection, its current rows grouped by the pinned `foreignField` value. A
- * `resolveRow` strategy reads related rows out of it by the base row's join key.
+ * What a target is keyed by: its collection and the field its rows are
+ * matched on. Two edges of one read may reach the same collection by
+ * different fields (a node's `parent`, by id, and its `children`, by
+ * `parentId`), and each is its own target.
  */
-export type CollectionIndex = ReadonlyMap<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>;
+export const targetKey = (collection: string, field: string): string => `${collection}\0${field}`;
+
+/** Targets, each under its {@link targetKey}. */
+export const targetsOf = (targets: ReadonlyArray<Target>): ReadonlyMap<string, Target> =>
+  new Map(targets.map((target) => [targetKey(target.collection, target.field), target]));
+
+/** The rows of one target, grouped by the pinned field's value. */
+type Buckets = ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>;
+
+/**
+ * The lookup the plumbing maintains: for each target, by its
+ * {@link targetKey}, the collection's current rows grouped by the pinned
+ * `foreignField` value. A `resolveRow` strategy reads related rows out of it
+ * by the base row's join key.
+ */
+export type CollectionIndex = ReadonlyMap<string, Buckets>;
 
 /**
  * The resolution strategy the generic plumbing is parameterised by. `targets`
- * decides which foreign rows to pin (per collection, a `foreignField` + its
- * values); `resolveRow` turns the maintained {@link CollectionIndex} into a base
+ * decides which foreign rows to pin (a collection, a `foreignField` and its
+ * values, under their {@link targetKey}); `resolveRow` turns the maintained {@link CollectionIndex} into a base
  * row's resolved relationships. Core's {@link fieldMappingStrategy} resolves via
  * declared field mappings; an adapter can supply a different extraction model
  * (e.g. JSON:API linkage) over the same machinery.
@@ -175,7 +203,7 @@ const sameJoin = (a: ReadonlyArray<RelatedRow>, b: ReadonlyArray<RelatedRow>): b
 
 /** The per-parent window a selected relationship pins, when it does. */
 const windowOf = (
-  relationship: Collection.Relationship & { readonly first?: number }
+  relationship: Collection.KeyedRelationship & { readonly first?: number }
 ): Option.Option<NonNullable<Target["window"]>> =>
   relationship.kind === "paginated" &&
   relationship.first !== undefined &&
@@ -218,46 +246,55 @@ const pinIds = (
  * relationship's foreign collection by its `foreignField` and the base rows'
  * `localField` values; `resolveRow` looks each base row up in the index by its
  * `localField` value, yielding the single foreign row (`"one"`) or the array of
- * them (`"many"`).
- *
- * All relationships pointing at the same collection are expected to share a
- * `foreignField` (the usual case: `"id"` for `"one"`, one FK for `"many"`);
- * `targets` pins the collection by the first relationship's `foreignField`.
+ * them (`"many"`). A linked relationship pins and resolves the rows its base
+ * rows reference, each as a {@link Linked}.
  *
  * A `"paginated"` relationship carrying a `first` pins a **windowed** target
  * (its declared order + the read's limit — ADR-0024). When two relationships
- * pin the same collection, the target falls back to the unwindowed superset:
- * sound, merely over-syncs.
+ * pin the same collection by the same field, the target falls back to the
+ * unwindowed superset: sound, merely over-syncs.
  */
 export const fieldMappingStrategy = (
   relationships: ReadonlyArray<Collection.Relationship & { readonly first?: number }>
 ): Strategy => ({
   targets: (baseRows, index) => {
     const entries = new Map<string, TargetEntry>();
-    const pin = (
-      collection: string,
-      first: Omit<TargetEntry, "ids" | "indirect">,
-      indirect: boolean
-    ): TargetEntry => {
-      const existing = entries.get(collection);
+    const pin = (first: Omit<TargetEntry, "ids" | "indirect">, indirect: boolean): TargetEntry => {
+      const key = targetKey(first.collection, first.field);
+      const existing = entries.get(key);
       if (existing === undefined) {
         const entry = { ...first, ids: new Set<Predicate.Literal>(), indirect };
-        entries.set(collection, entry);
+        entries.set(key, entry);
         return entry;
       }
-      // A second relationship pinning the same collection: fall back to the
-      // unwindowed, unconditioned superset (sound, merely over-syncs).
+      // A second relationship pinning the same rows by the same field: fall
+      // back to the unwindowed, unconditioned superset (sound, merely over-syncs).
       existing.window = Option.none();
       existing.where = Option.none();
       existing.indirect = existing.indirect || indirect;
       return existing;
     };
     for (const relationship of relationships) {
+      if (Collection.isLinked(relationship)) {
+        // Only the collections the references name: the others hold no row to join.
+        pinLinks(relationship, baseRows, (target) =>
+          pin(
+            {
+              collection: target.collection,
+              field: target.foreignField,
+              window: Option.none(),
+              where: Option.none(),
+            },
+            false
+          )
+        );
+        continue;
+      }
       const through = relationship.through;
       if (through === undefined) {
         const entry = pin(
-          relationship.collection,
           {
+            collection: relationship.collection,
             field: relationship.foreignField,
             window: windowOf(relationship),
             where: Option.fromUndefinedOr(relationship.where),
@@ -268,8 +305,8 @@ export const fieldMappingStrategy = (
         continue;
       }
       const join = pin(
-        through.collection,
         {
+          collection: through.collection,
           field: through.parentField,
           window: Option.none(),
           where: Option.fromUndefinedOr(through.where),
@@ -279,11 +316,15 @@ export const fieldMappingStrategy = (
       pinIds(join.ids, baseRows, relationship.localField);
       // The targets are pinned by the join rows held, read through the index.
       const targets = pin(
-        relationship.collection,
-        { field: relationship.foreignField, window: Option.none(), where: Option.none() },
+        {
+          collection: relationship.collection,
+          field: relationship.foreignField,
+          window: Option.none(),
+          where: Option.none(),
+        },
         true
       );
-      const buckets = index?.get(through.collection);
+      const buckets = index?.get(targetKey(through.collection, through.parentField));
       if (buckets !== undefined) {
         Arr.forEach(baseRows, (row) =>
           pinIds(targets.ids, joinRowsOf(buckets, row, relationship, through), through.targetField)
@@ -291,8 +332,9 @@ export const fieldMappingStrategy = (
       }
     }
     const map = new Map<string, Target>();
-    for (const [collection, entry] of entries) {
-      map.set(collection, {
+    for (const [key, entry] of entries) {
+      map.set(key, {
+        collection: entry.collection,
         field: entry.field,
         ids: entry.ids,
         ...Defined.fields({
@@ -307,13 +349,18 @@ export const fieldMappingStrategy = (
   resolveRow: (index, baseRow) => {
     const related: Record<string, RelatedValue> = {};
     for (const relationship of relationships) {
+      if (Collection.isLinked(relationship)) {
+        const linked = linkedRows(index, baseRow, relationship);
+        related[relationship.name] = relationship.kind === "oneOf" ? (linked[0] ?? null) : linked;
+        continue;
+      }
       const through = relationship.through;
       if (through !== undefined) {
         related[relationship.name] = throughValues(index, baseRow, relationship, through);
         continue;
       }
       const bucket = index
-        .get(relationship.collection)
+        .get(targetKey(relationship.collection, relationship.foreignField))
         ?.get(joinKey(baseRow.value, relationship.localField));
       const first = bucket?.[0];
       related[relationship.name] =
@@ -330,8 +377,56 @@ export const fieldMappingStrategy = (
   },
 });
 
-/** One targeted collection as {@link fieldMappingStrategy} gathers it. */
+/** Pin the rows a linked relationship's base rows reference, each in the collection its type names. */
+const pinLinks = (
+  relationship: Collection.LinkedRelationship,
+  baseRows: ReadonlyArray<LocalRow>,
+  pin: (target: Collection.LinkTarget) => { readonly ids: Set<Predicate.Literal> }
+): void => {
+  const links = Arr.groupBy(
+    baseRows.flatMap((row) => Collection.linksOf(relationship, row)),
+    (link) => link.type
+  );
+  for (const target of relationship.targets) {
+    const named = links[target.collection];
+    if (named === undefined) continue;
+    const { ids } = pin(target);
+    for (const link of named) ids.add(link.id);
+  }
+};
+
+/**
+ * The {@link Linked} form of a row, one object per row value, so a join that
+ * resolves the same row twice compares equal by reference.
+ */
+const linkedForms = new WeakMap<object, Linked>();
+
+const linkedOf = (link: Collection.Link, value: LocalRow["value"]): Linked => {
+  const known = P.isObject(value) ? linkedForms.get(value) : undefined;
+  if (known !== undefined && known.type === link.type && known.id === link.id) return known;
+  const linked = { type: link.type, id: link.id, value };
+  if (P.isObject(value)) linkedForms.set(value, linked);
+  return linked;
+};
+
+/** The rows a base row references for a linked relationship, in its order; one not held yet contributes nothing. */
+const linkedRows = (
+  index: CollectionIndex,
+  baseRow: LocalRow,
+  relationship: Collection.LinkedRelationship
+): ReadonlyArray<Linked> =>
+  Collection.linksOf(relationship, baseRow).flatMap((link) => {
+    const target = relationship.targets.find(({ collection }) => collection === link.type);
+    const row =
+      target === undefined
+        ? undefined
+        : index.get(targetKey(target.collection, target.foreignField))?.get(link.id)?.[0];
+    return row === undefined ? [] : [linkedOf(link, row.value)];
+  });
+
+/** One target as {@link fieldMappingStrategy} gathers it. */
 interface TargetEntry {
+  collection: string;
   field: string;
   ids: Set<Predicate.Literal>;
   window: Option.Option<NonNullable<Target["window"]>>;
@@ -341,9 +436,9 @@ interface TargetEntry {
 
 /** A base row's join rows for a through relationship: its bucket, those meeting the join `where`. */
 const joinRowsOf = (
-  buckets: ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>,
+  buckets: Buckets,
   baseRow: LocalRow,
-  relationship: Collection.Relationship,
+  relationship: Collection.KeyedRelationship,
   through: Collection.Through
 ): ReadonlyArray<LocalRow> => {
   const bucket = buckets.get(joinKey(baseRow.value, relationship.localField));
@@ -361,11 +456,11 @@ const joinKey = keyOfValue;
 const throughValues = (
   index: CollectionIndex,
   baseRow: LocalRow,
-  relationship: Collection.Relationship,
+  relationship: Collection.KeyedRelationship,
   through: Collection.Through
 ): ReadonlyArray<unknown> => {
-  const buckets = index.get(through.collection);
-  const targets = index.get(relationship.collection);
+  const buckets = index.get(targetKey(through.collection, through.parentField));
+  const targets = index.get(targetKey(relationship.collection, relationship.foreignField));
   if (buckets === undefined || targets === undefined) return [];
   const joins = Collection.applySelect(
     joinRowsOf(buckets, baseRow, relationship, through),
@@ -407,7 +502,7 @@ const hydrate = (
 export type RowsOf<E> = (subset: Subset.Subset) => Effect.Effect<ReadonlyArray<LocalRow>, E>;
 
 /**
- * Prime one index entry per targeted collection from the current local view:
+ * Prime one index entry per target from the current local view:
  * only the pinned `foreignField IN (...)` rows, not the whole collection
  * — exactly what `resolveRow` ever looks up, and an `eq`/`In`
  * lookup the engine's secondary index can resolve without a full scan when
@@ -416,15 +511,20 @@ export type RowsOf<E> = (subset: Subset.Subset) => Effect.Effect<ReadonlyArray<L
 const primeInto = <E>(
   rowsOf: RowsOf<E>,
   targets: Iterable<readonly [string, Target]>,
-  index: Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>
+  index: Map<string, Buckets>
 ): Effect.Effect<void, E> =>
   Effect.forEach(
     targets,
-    ([collection, target]) =>
+    ([key, target]) =>
       (target.ids.size === 0
         ? Effect.succeed<ReadonlyArray<LocalRow>>([])
-        : rowsOf(Subset.make({ collection, where: Predicate.isIn(target.field, [...target.ids]) }))
-      ).pipe(Effect.map((rows) => index.set(collection, groupByField(rows, target.field)))),
+        : rowsOf(
+            Subset.make({
+              collection: target.collection,
+              where: Predicate.isIn(target.field, [...target.ids]),
+            })
+          )
+      ).pipe(Effect.map((rows) => index.set(key, groupByField(rows, target.field)))),
     { concurrency: 1, discard: true }
   );
 
@@ -439,12 +539,12 @@ const primeIndex = Effect.fnUntraced(function* <E>(
   base: ReadonlyArray<LocalRow>
 ): Effect.fn.Return<
   {
-    readonly index: Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>;
+    readonly index: Map<string, Buckets>;
     readonly targets: ReadonlyMap<string, Target>;
   },
   E
 > {
-  const index = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
+  const index = new Map<string, Buckets>();
   const direct = strategy.targets(base);
   yield* primeInto(rowsOf, direct, index);
   if (!hasIndirect(direct)) return { index, targets: direct };
@@ -517,30 +617,37 @@ const joinRowsWith = Effect.fnUntraced(function* (
  */
 export interface JoinEngine {
   /**
-   * Apply a new base-page snapshot. `added`/`removed` are the collections the
-   * caller must start/stop observing. `result` is the freshly hydrated page,
-   * or `undefined` while any newly-targeted collection has not yet delivered
+   * Apply a new base-page snapshot. `added`/`removed` are the targets, by
+   * {@link targetKey}, whose collections the caller must start/stop
+   * observing. `result` is the freshly hydrated page, or `undefined` while
+   * any new target's collection has not yet delivered
    * its first snapshot (the join isn't fully primed yet).
    */
   readonly applyBase: (rows: ReadonlyArray<LocalRow>) => {
-    readonly added: ReadonlyArray<string>;
+    readonly added: ReadonlyArray<ObservedTarget>;
     readonly removed: ReadonlyArray<string>;
     readonly result: ReadonlyArray<RelatedRow> | undefined;
   };
-  /** Apply a new snapshot for one currently-targeted foreign collection. */
+  /** Apply a new snapshot of one current target's collection. */
   readonly applyForeign: (
-    collection: string,
+    key: string,
     rows: ReadonlyArray<LocalRow>
   ) => { readonly result: ReadonlyArray<RelatedRow> | undefined };
 }
 
-/** The collections a target diff starts and stops observing. */
+/** A target to observe: its {@link targetKey} and the collection its rows are in. */
+export interface ObservedTarget {
+  readonly key: string;
+  readonly collection: string;
+}
+
+/** The targets a diff starts and stops observing. */
 interface TargetDiff {
-  readonly added: ReadonlyArray<string>;
+  readonly added: ReadonlyArray<ObservedTarget>;
   readonly removed: ReadonlyArray<string>;
 }
 
-/** One targeted foreign collection's incrementally-maintained state. */
+/** One target's incrementally-maintained state. */
 interface ForeignState {
   target: Target;
   /** Last-seen full snapshot, diffed against the next one to find the delta. */
@@ -551,13 +658,13 @@ interface ForeignState {
   results: Map<JoinKey, ReadonlyArray<LocalRow>>;
 }
 
-/** The per-row key set a base row pins in each targeted collection. */
+/** The key set a base row pins in each target. */
 const rowKeysOf = (
   strategy: Strategy,
   row: LocalRow
 ): ReadonlyMap<string, ReadonlySet<JoinKey>> => {
   const map = new Map<string, ReadonlySet<JoinKey>>();
-  for (const [collection, target] of strategy.targets([row])) map.set(collection, target.ids);
+  for (const [key, target] of strategy.targets([row])) map.set(key, target.ids);
   return map;
 };
 
@@ -567,15 +674,15 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   const baseRowsById = new Map<Collection.RowId, LocalRow>();
   const baseKeysById = new Map<Collection.RowId, ReadonlyMap<string, ReadonlySet<JoinKey>>>();
   const resolvedById = new Map<Collection.RowId, RelatedRow>();
-  const foreignByCollection = new Map<string, ForeignState>();
+  const foreignByTarget = new Map<string, ForeignState>();
   const reverseIndex = new Map<string, Map<JoinKey, Set<Collection.RowId>>>();
-  // Collections newly targeted whose first snapshot hasn't arrived yet: while
+  // New targets whose first snapshot hasn't arrived yet: while
   // non-empty the join is incompletely primed, so `result` stays `undefined`.
-  const pendingCollections = new Set<string>();
+  const pendingTargets = new Set<string>();
 
   const indexView = (): CollectionIndex => {
-    const map = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
-    for (const [collection, state] of foreignByCollection) map.set(collection, state.results);
+    const map = new Map<string, Buckets>();
+    for (const [key, state] of foreignByTarget) map.set(key, state.results);
     return map;
   };
 
@@ -590,16 +697,16 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     if (row !== undefined) resolvedById.set(id, hydrateRow(row));
   };
 
-  // Visit every (collection, key) a row's key set touches, skipping
-  // collections that aren't (or are no longer) targeted. `indexRow` and
+  // Visit every (target, key) a row's key set touches, skipping targets
+  // that aren't (or are no longer) held. `indexRow` and
   // `unindexRow` differ only in what they do at each (byKey, key) — this is
   // the shared traversal.
   const forEachIndexed = (
     keys: ReadonlyMap<string, ReadonlySet<JoinKey>>,
     f: (byKey: Map<JoinKey, Set<Collection.RowId>>, key: JoinKey) => void
   ): void => {
-    for (const [collection, ids] of keys) {
-      const byKey = reverseIndex.get(collection);
+    for (const [target, ids] of keys) {
+      const byKey = reverseIndex.get(target);
       if (byKey === undefined) continue;
       for (const key of ids) f(byKey, key);
     }
@@ -623,21 +730,21 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
       if (set.size === 0) byKey.delete(key);
     });
 
-  const addCollection = (collection: string, target: Target): void => {
-    foreignByCollection.set(collection, {
+  const addTarget = (key: string, target: Target): void => {
+    foreignByTarget.set(key, {
       target,
       rowsById: new Map(),
       buckets: new Map(),
       results: new Map(),
     });
-    reverseIndex.set(collection, new Map());
-    pendingCollections.add(collection);
+    reverseIndex.set(key, new Map());
+    pendingTargets.add(key);
   };
 
-  const removeCollection = (collection: string): void => {
-    foreignByCollection.delete(collection);
-    reverseIndex.delete(collection);
-    pendingCollections.delete(collection);
+  const removeTarget = (key: string): void => {
+    foreignByTarget.delete(key);
+    reverseIndex.delete(key);
+    pendingTargets.delete(key);
   };
 
   const currentOutput = (): ReadonlyArray<RelatedRow> =>
@@ -647,33 +754,25 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     });
 
   /**
-   * Diff the targeted collection set (the `reconcile` pattern, :366-388):
-   * start observing newly-targeted collections, stop observing stale ones,
-   * leave already-targeted ones (with the same join field) untouched.
+   * Diff the target set (the `reconcile` pattern): start observing new
+   * targets' collections, stop observing stale ones', leave the rest untouched.
    */
   const diffTargets = (nextTargets: ReadonlyMap<string, Target>): TargetDiff => {
-    const added: Array<string> = [];
+    const added: Array<ObservedTarget> = [];
     const removed: Array<string> = [];
-    for (const [collection, target] of nextTargets) {
-      const existing = foreignByCollection.get(collection);
+    for (const [key, target] of nextTargets) {
+      const existing = foreignByTarget.get(key);
       if (existing === undefined) {
-        addCollection(collection, target);
-        added.push(collection);
-      } else if (existing.target.field !== target.field) {
-        // The join key itself changed collection-wide: the maintained buckets
-        // no longer mean anything, so re-prime from scratch.
-        removeCollection(collection);
-        addCollection(collection, target);
-        removed.push(collection);
-        added.push(collection);
+        addTarget(key, target);
+        added.push({ key, collection: target.collection });
       } else {
         existing.target = target;
       }
     }
-    for (const collection of foreignByCollection.keys()) {
-      if (!nextTargets.has(collection)) {
-        removeCollection(collection);
-        removed.push(collection);
+    for (const key of foreignByTarget.keys()) {
+      if (!nextTargets.has(key)) {
+        removeTarget(key);
+        removed.push(key);
       }
     }
     return { added, removed };
@@ -708,7 +807,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   const applyBase: JoinEngine["applyBase"] = (rows) => {
     const { added, removed } = diffTargets(strategy.targets(rows, indexView()));
     diffBaseRows(rows);
-    return { added, removed, result: pendingCollections.size === 0 ? currentOutput() : undefined };
+    return { added, removed, result: pendingTargets.size === 0 ? currentOutput() : undefined };
   };
 
   /**
@@ -760,13 +859,13 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     return changedKeys;
   };
 
-  /** The base row ids that depend on any of `changedKeys` in `collection`. */
+  /** The base row ids that depend on any of `changedKeys` in `target`. */
   const affectedByKeys = (
-    collection: string,
+    target: string,
     changedKeys: ReadonlySet<JoinKey>
   ): ReadonlySet<Collection.RowId> => {
     const affected = new Set<Collection.RowId>();
-    const byKey = reverseIndex.get(collection);
+    const byKey = reverseIndex.get(target);
     if (byKey === undefined) return affected;
     for (const key of changedKeys) {
       const ids = byKey.get(key);
@@ -775,25 +874,25 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     return affected;
   };
 
-  const applyForeign: JoinEngine["applyForeign"] = (collection, rows) => {
-    const state = foreignByCollection.get(collection);
-    // A stale event for a collection this base page no longer targets.
+  const applyForeign: JoinEngine["applyForeign"] = (key, rows) => {
+    const state = foreignByTarget.get(key);
+    // A stale event for a target this base page no longer has.
     if (state === undefined) return { result: undefined };
 
     const changedKeys = diffForeignRows(state, rows);
-    // The first snapshot for a newly-targeted collection always primes it,
+    // The first snapshot for a new target always primes it,
     // even if it touches no base row yet (e.g. an empty foreign collection).
-    const justPrimed = pendingCollections.delete(collection);
+    const justPrimed = pendingTargets.delete(key);
     // Which base rows an indirect target touches goes through another
     // collection's rows: re-hydrate the page when one of its keys changes.
     const affected = Arr.fromIterable(
       state.target.indirect === true && changedKeys.size > 0
         ? baseRowsById.keys()
-        : affectedByKeys(collection, changedKeys)
+        : affectedByKeys(key, changedKeys)
     );
     for (const id of affected) rehydrateById(id);
 
-    if (pendingCollections.size > 0) return { result: undefined };
+    if (pendingTargets.size > 0) return { result: undefined };
     if (Arr.isReadonlyArrayEmpty(affected) && !justPrimed) return { result: undefined };
     return { result: currentOutput() };
   };
@@ -802,7 +901,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
 };
 
 /**
- * Pure from-scratch join: group every targeted collection's given rows by
+ * Pure from-scratch join: group every target's collection's given rows by
  * field and hydrate the base page against them — the semantics
  * {@link makeJoinEngine} must match after every incremental step. Exported
  * for the delta-maintenance property test.
@@ -813,9 +912,9 @@ export const hydrateFromScratch = (
   foreignRows: ReadonlyMap<string, ReadonlyArray<LocalRow>>
 ): ReadonlyArray<RelatedRow> => {
   const targets = strategy.targets(base);
-  const index = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
-  Arr.forEach(targets, ([collection, target]) =>
-    index.set(collection, groupByField(foreignRows.get(collection) ?? [], target.field))
+  const index = new Map<string, Buckets>();
+  Arr.forEach(targets, ([key, target]) =>
+    index.set(key, groupByField(foreignRows.get(target.collection) ?? [], target.field))
   );
   return hydrate(strategy, base, index);
 };
@@ -825,7 +924,7 @@ type JoinEvent =
   | { readonly _tag: "base"; readonly rows: ReadonlyArray<LocalRow> }
   | {
       readonly _tag: "foreign";
-      readonly collection: string;
+      readonly key: string;
       readonly rows: ReadonlyArray<LocalRow>;
     };
 
@@ -865,19 +964,19 @@ export const observeWith = (
     return Effect.gen(function* () {
       const engine = makeJoinEngine(strategy);
       const events = yield* Queue.unbounded<JoinEvent>();
-      // One observer per targeted foreign collection; the stream's scope interrupts the rest.
+      // One observer per target's collection; the stream's scope interrupts the rest.
       const collectionFibers = yield* FiberMap.make<string, void>();
 
-      const startCollection = (collection: string) =>
+      const startCollection = ({ collection, key }: ObservedTarget) =>
         FiberMap.run(
           collectionFibers,
-          collection,
+          key,
           Stream.runForEach(view.observe(Subset.make({ collection })), (rows) =>
-            Queue.offer(events, { _tag: "foreign", collection, rows })
+            Queue.offer(events, { _tag: "foreign", key, rows })
           ).pipe(endOnFailure)
         );
 
-      const stopCollection = (collection: string) => FiberMap.remove(collectionFibers, collection);
+      const stopCollection = (key: string) => FiberMap.remove(collectionFibers, key);
 
       // The base observer runs for the join's whole lifetime; foreign
       // observers come and go with `applyBase`'s targeted-set diff below.
@@ -904,7 +1003,7 @@ export const observeWith = (
                     });
                     yield* emit(result);
                   })
-                : emit(engine.applyForeign(event.collection, event.rows).result)
+                : emit(engine.applyForeign(event.key, event.rows).result)
             )
           )
         ).pipe(endOnFailure)
@@ -956,8 +1055,8 @@ const subsetsForTargets = (
 ): ReadonlyArray<Subset.Subset> =>
   [...targets]
     .filter(([, target]) => target.ids.size > 0)
-    .flatMap(([collection, target]) => {
-      const window = target.window;
+    .flatMap(([, target]) => {
+      const { collection, window } = target;
       return window === undefined
         ? [
             Subset.make({
@@ -1087,8 +1186,10 @@ const trackWith = Effect.fnUntraced(function* (
   // the collections those rows are in.
   const declared = strategy.targets([]);
   const linking = hasIndirect(declared)
-    ? [...declared].flatMap(([collection, target]) =>
-        target.indirect === true ? [] : [engine.observe(Subset.make({ collection }))]
+    ? [...declared.values()].flatMap((target) =>
+        target.indirect === true
+          ? []
+          : [engine.observe(Subset.make({ collection: target.collection }))]
       )
     : [];
   yield* pullSoon;
@@ -1155,7 +1256,7 @@ export const queryVia: <E>(
   const base = (yield* fetchRows([subset]))
     .filter((row) => row.collection === subset.collection)
     .map(({ id, value }) => ({ id, value }));
-  const index = new Map<string, ReadonlyMap<JoinKey, ReadonlyArray<LocalRow>>>();
+  const index = new Map<string, Buckets>();
   const fetchInto = (targets: Iterable<readonly [string, Target]>) => {
     const foreignSubsets = subsetsForTargets(targets);
     return (
@@ -1164,12 +1265,12 @@ export const queryVia: <E>(
         : fetchRows(foreignSubsets)
     ).pipe(
       Effect.map((foreign) =>
-        Arr.forEach(targets, ([collection, target]) =>
+        Arr.forEach(targets, ([key, target]) =>
           index.set(
-            collection,
+            key,
             groupByField(
               foreign
-                .filter((row) => row.collection === collection)
+                .filter((row) => row.collection === target.collection)
                 .map(({ id, value }) => ({ id, value })),
               target.field
             )

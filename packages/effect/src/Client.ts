@@ -139,13 +139,26 @@ export type Registered = Register extends { readonly nodes: infer Graph extends 
   ? Graph
   : Node.NodeRegistry;
 
-/** An included edge's resolved value: the target row or `null` for `one`, the target rows otherwise. */
+/**
+ * An included edge's resolved value: the target row or `null` for `one`, a
+ * {@link Related.Linked} row or `null` for `oneOf`, the linked rows for
+ * `links`, the target rows otherwise.
+ */
 export type RelatedOf<Graph extends Node.NodeRegistry, E extends Edge.Edge> =
   E extends Edge.One<infer To>
     ? Node.StoredOf<Node.NodeOf<Graph, To>> | null
-    : E extends Edge.Many<infer To> | Edge.Paginated<infer To> | Edge.Through<infer To>
-      ? ReadonlyArray<Node.StoredOf<Node.NodeOf<Graph, To>>>
-      : never;
+    : E extends Edge.OneOf<infer To>
+      ? LinkedOf<Graph, To> | null
+      : E extends Edge.Links<infer To>
+        ? ReadonlyArray<LinkedOf<Graph, To>>
+        : E extends Edge.Many<infer To> | Edge.Paginated<infer To> | Edge.Through<infer To>
+          ? ReadonlyArray<Node.StoredOf<Node.NodeOf<Graph, To>>>
+          : never;
+
+/** A row of any of the node types in `To`, with its type and id. */
+type LinkedOf<Graph extends Node.NodeRegistry, To extends string> = To extends string
+  ? Related.Linked<To, Node.StoredOf<Node.NodeOf<Graph, To>>>
+  : never;
 
 /** The edges a read includes: the literal keys of its `include`. */
 type IncludedOf<R> = R extends { readonly include: infer I }

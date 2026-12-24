@@ -15,12 +15,21 @@
  *   the relationship's declared storage key, `Relationship.one(ref, { key })`,
  *   else the foreign-key field `` `${name}Id` `` (the `via` option
  *   overrides either, per relationship). JSON:API keeps relationship linkage out of `attributes`, so the
- *   engine-side row gains the key field the edge declares.
+ *   engine-side row gains the key field the edge declares. An `optional`
+ *   relationship's key is `null` when it links nothing.
+ * - The same over a **family** (`Resource.family`) → `Edge.oneOf` its
+ *   members: the row also gains the field holding the member's type,
+ *   `` `${name}Type` `` or the `type` option's.
  * - `Relationship.many` / `Relationship.paginated` → `Edge.many` /
  *   `Edge.paginated`. The **inverse** — the one-edge on the target holding
  *   the key — is discovered when it is unambiguous, and named explicitly
  *   when it is not: on the resource, with the `@legation/inverses`
  *   annotation ({@link syncAnnotations}), or in the `inverses` option.
+ * - A `Relationship.many` that is a list the row carries, with no inverse to
+ *   join by, → `Edge.links`, stored in the field the `links` option names. It
+ *   is the only to-many a family can have.
+ * - A `Relationship.many` over a join resource → `Edge.through`, by the
+ *   `through` option.
  * - `paginated` edges need an `order` (cursor pagination requires a stable
  *   order, and it is part of the edge's identity — ADR-0022). It is read off
  *   the relationship's own declaration, `Relationship.paginated(ref, { order })`,
@@ -80,6 +89,7 @@ import * as R from "effect/Record";
 import * as Result from "effect/Result";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Linkage from "./Linkage.js";
 
 /** A definition-time mismatch between a resource graph and the node model. */
 export class ResourceBridgeError extends Schema.TaggedError<
@@ -165,6 +175,23 @@ const annotationOf = <A>(
     )
   );
 
+/** A one-edge declared over a resource's attributes: `FromResourceOptions.edges`. */
+export type DeclaredEdge =
+  | { readonly target: string; readonly via: string; readonly optional?: boolean }
+  | {
+      readonly target: ReadonlyArray<string>;
+      readonly via: string;
+      readonly type: string;
+      readonly optional?: boolean;
+    };
+
+/** The join resource a `many` relationship hops over: `FromResourceOptions.through`. */
+export interface ThroughJoin {
+  readonly join: string;
+  readonly from: string;
+  readonly to: string;
+}
+
 /** Per-resource overrides for {@link fromResource} / {@link registry}. */
 export interface FromResourceOptions {
   /**
@@ -175,13 +202,32 @@ export interface FromResourceOptions {
    */
   readonly via?: Record<string, string>;
   /**
+   * The field a `one`/`optional` relationship over a family stores its
+   * target's type in, by relationship name; `` `${name}Type` `` by default.
+   */
+  readonly type?: Record<string, string>;
+  /**
+   * The row field holding a `many` relationship's links, by relationship
+   * name: the resource's rows carry the list of `{ type, id }` themselves,
+   * and no target holds a key back.
+   */
+  readonly links?: Record<string, string>;
+  /**
+   * The join a `many` relationship's rows are reached through, by
+   * relationship name: the join resource's type, its edge to this resource
+   * (`from`) and its edge to the target (`to`).
+   */
+  readonly through?: Record<string, ThroughJoin>;
+  /**
    * One-edges beyond the resource's relationships, by edge name — promote
    * a foreign-key **attribute** to an edge when the resource graph points
    * only parent → child and does not declare the relationship (see the module
    * doc). The attribute named by `via` moves out of the node's attributes;
-   * the edge's key field replaces it.
+   * the edge's key field replaces it. A key that may name one of several
+   * types gives them all in `target`, and the attribute holding the type in
+   * `type`.
    */
-  readonly edges?: Record<string, { readonly target: string; readonly via: string }>;
+  readonly edges?: Record<string, DeclaredEdge>;
   /**
    * The inverse edge name on the target, by relationship name — required
    * only when discovery is ambiguous (the target has several one-edges
@@ -223,7 +269,10 @@ export interface BridgeableResource extends Resource.Any {
 /** {@link FromResourceOptions} with every absent member at its default: what the bridge reads. */
 interface BridgeOptions {
   readonly via: Readonly<Record<string, string>>;
-  readonly edges: Readonly<Record<string, { readonly target: string; readonly via: string }>>;
+  readonly type: Readonly<Record<string, string>>;
+  readonly links: Readonly<Record<string, string>>;
+  readonly through: Readonly<Record<string, ThroughJoin>>;
+  readonly edges: Readonly<Record<string, DeclaredEdge>>;
   readonly inverses: Readonly<Record<string, string>>;
   readonly order: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly hintKeys: Option.Option<ReadonlyArray<string>>;
@@ -233,6 +282,9 @@ interface BridgeOptions {
 
 const bridgeOptionsOf = (options: FromResourceOptions): BridgeOptions => ({
   via: options.via ?? {},
+  type: options.type ?? {},
+  links: options.links ?? {},
+  through: options.through ?? {},
   edges: options.edges ?? {},
   inverses: options.inverses ?? {},
   order: options.order ?? {},
@@ -245,23 +297,43 @@ const fail = (resource: string, relationship: string, message: string): never =>
   throw new ResourceBridgeError({ resource, relationship, message });
 };
 
+/** The types a relationship targets: a family's members, or its one resource. */
+const targetTypesOf = (target: Resource.Any): ReadonlyArray<string> =>
+  Linkage.membersOf(target).map((member) => member.type);
+
+/** An edge whose rows hold the reference, by which a target's collection joins back. */
+type ReferenceEdge = Edge.One | Edge.OneOf;
+
+const declaredEdge = (edge: DeclaredEdge): ReferenceEdge => {
+  const optional = edge.optional ?? false;
+  return "type" in edge
+    ? Edge.oneOf(edge.target, { via: edge.via, type: edge.type, optional })
+    : Edge.one(edge.target, { via: edge.via, optional });
+};
+
 /**
  * The one-edges a resource bridges to: its `one`/`optional` relationships
  * plus the option-declared extras. This is the map inverse discovery
  * scans, so declared and relationship-derived edges resolve identically.
  */
 const oneEdgesOf = (resource: Resource.Any, options: BridgeOptions) => {
-  const related = R.filterMap(resource.relationships, (descriptor, name) =>
-    descriptor.kind === "one" || descriptor.kind === "optional"
-      ? Result.succeed(
-          Edge.one(descriptor.ref().type, {
-            // An explicit override wins, then the relationship's declared storage key.
-            via: options.via[name] ?? Option.getOrElse(descriptor.key, () => `${name}Id`),
+  const related = R.filterMap(resource.relationships, (descriptor, name) => {
+    if (descriptor.kind !== "one" && descriptor.kind !== "optional") return Result.failVoid;
+    const target = descriptor.ref();
+    // An explicit override wins, then the relationship's declared storage key.
+    const via = options.via[name] ?? Option.getOrElse(descriptor.key, () => `${name}Id`);
+    const optional = descriptor.kind === "optional";
+    return Result.succeed<ReferenceEdge>(
+      Resource.isFamily(target)
+        ? Edge.oneOf(targetTypesOf(target), {
+            via,
+            type: options.type[name] ?? `${name}Type`,
+            optional,
           })
-        )
-      : Result.failVoid
-  );
-  const declared = R.map(options.edges, (edge) => Edge.one(edge.target, { via: edge.via }));
+        : Edge.one(target.type, { via, optional })
+    );
+  });
+  const declared = R.map(options.edges, declaredEdge);
   return { ...related, ...declared };
 };
 
@@ -273,9 +345,11 @@ const discoverInverse = (
   source: string,
   name: string,
   target: string,
-  targetOneEdges: Record<string, Edge.One>
+  targetOneEdges: Record<string, ReferenceEdge>
 ): string => {
-  const candidates = R.toEntries(targetOneEdges).filter(([, edge]) => edge.target === source);
+  const candidates = R.toEntries(targetOneEdges).filter(([, edge]) =>
+    Edge.targetsOf(edge).includes(source)
+  );
   const only = candidates[0];
   if (candidates.length === 1 && only !== undefined) return only[0];
   return fail(
@@ -308,7 +382,8 @@ const declaredOrder = (descriptor: CollectionRelationship): Option.Option<Readon
     : Option.none();
 
 /**
- * Bridge one collection-valued relationship to its edge: the inverse is
+ * Bridge one collection-valued relationship to its edge: the list or the
+ * join the options name; otherwise the inverse is
  * named in the options or discovered on the target; a paginated one also
  * needs its declared order.
  */
@@ -317,9 +392,27 @@ const collectionEdge = (
   name: string,
   descriptor: CollectionRelationship,
   options: BridgeOptions,
-  oneEdgesOfTarget: (target: Resource.Any) => Record<string, Edge.One>
+  oneEdgesOfTarget: (target: Resource.Any) => Record<string, ReferenceEdge>
 ): Edge.Edge => {
   const target = descriptor.ref();
+  const list = options.links[name];
+  const hop = options.through[name];
+  if (descriptor.kind === "paginated" && (list !== undefined || hop !== undefined)) {
+    return fail(
+      resource.type,
+      name,
+      `a paginated relationship joins by an inverse — options.links and options.through are for Relationship.many`
+    );
+  }
+  if (list !== undefined) return Edge.links(targetTypesOf(target), { via: list });
+  if (Resource.isFamily(target)) {
+    return fail(
+      resource.type,
+      name,
+      `a collection over the family "${target.type}" has no one inverse — name the field holding its links in options.links`
+    );
+  }
+  if (hop !== undefined) return Edge.through(target.type, hop);
   const inverse =
     options.inverses[name] ??
     Option.getOrUndefined(
@@ -345,7 +438,7 @@ const collectionEdge = (
 const edgesOf = (
   resource: Resource.Any,
   options: BridgeOptions,
-  oneEdgesOfTarget: (target: Resource.Any) => Record<string, Edge.One>
+  oneEdgesOfTarget: (target: Resource.Any) => Record<string, ReferenceEdge>
 ) => {
   const collections = R.filterMap(resource.relationships, (descriptor, name) =>
     descriptor.kind === "many" || descriptor.kind === "paginated"
@@ -356,7 +449,7 @@ const edgesOf = (
 };
 
 /**
- * The resource's attributes minus every one-edge's key field: a one-edge's
+ * The resource's attributes minus every field an edge adds: a one-edge's
  * key replaces any attribute of the same name (the promoted-attribute
  * case); the edge's branded id carries the field.
  */
@@ -364,9 +457,7 @@ const attributesOf = (
   resource: BridgeableResource,
   edges: Record<string, Edge.Edge>
 ): Node.ServiceFreeFields => {
-  const keys = HashSet.fromIterable(
-    R.values(edges).flatMap((edge) => (P.isTagged(edge, "one") ? [edge.via] : []))
-  );
+  const keys = HashSet.fromIterable(R.values(edges).flatMap(Edge.fieldsOf));
   return R.filter(resource.fields.attributes.fields, (_, field) => !HashSet.has(keys, field));
 };
 
@@ -387,6 +478,9 @@ const isCoreOperator = (operator: string): operator is FilterPolicy.FilterOperat
 const isTextOperator = (operator: string): operator is FilterPolicy.TextOperator =>
   FilterPolicy.textOperators.some((text) => text === operator);
 
+const isReference = (edge?: Edge.Edge): edge is ReferenceEdge =>
+  P.isTagged(edge, "one") || P.isTagged(edge, "oneOf");
+
 /**
  * The filterable set the resource declares, keyed by **row field**: an
  * attribute under its own name, with the kind left to `Node.make` to derive
@@ -402,7 +496,7 @@ const declaredFilterable = (resource: Resource.Any, edges: Record<string, Edge.E
   const entries = R.toEntries(filterable);
   entries.forEach(([key, entry]) => {
     const edge = edges[key];
-    const viaRelationship = attributes[key] === undefined && P.isTagged(edge, "one");
+    const viaRelationship = attributes[key] === undefined && isReference(edge);
     const field = viaRelationship ? edge.via : key;
     if (declared[field] !== undefined) {
       fail(
@@ -482,7 +576,7 @@ const nodeOptionsOf = (
 const bridge = (
   resource: BridgeableResource,
   options: BridgeOptions,
-  oneEdgesOfTarget: (target: Resource.Any) => Record<string, Edge.One>
+  oneEdgesOfTarget: (target: Resource.Any) => Record<string, ReferenceEdge>
 ): Node.AnyNode => {
   const edges = edgesOf(resource, options, oneEdgesOfTarget);
   return Node.make(resource.type, {

@@ -63,6 +63,8 @@ import {
 import { ClientService } from "./internal/ClientService.js";
 import * as Paging from "./Paging.js";
 import * as Predicate from "./Predicate.js";
+import type * as Collection from "./Collection.js";
+import * as Edge from "./Edge.js";
 import * as Related from "./Related.js";
 import * as Subset from "./Subset.js";
 
@@ -316,8 +318,9 @@ const compileWhere = (where: Read["where"]): Predicate.Predicate => {
 /** One included edge, compiled: how to join and how to window the result. */
 export interface EdgePlan {
   readonly edge: string;
-  readonly kind: "one" | "many" | "paginated";
-  readonly target: string;
+  readonly kind: Collection.Relationship["kind"];
+  /** The node types its rows can be of: several for a `oneOf` or `links` edge. */
+  readonly targets: ReadonlyArray<string>;
   /** The edge's window: a per-parent sync window for paginated edges (ADR-0024). */
   readonly first?: number;
   /** The edge's declared order (paginated edges own their order). */
@@ -416,7 +419,7 @@ export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<
           edge: name,
           // A through edge resolves as a `many` over its target.
           kind: P.isTagged(edge, "through") ? "many" : edge._tag,
-          target: edge.target,
+          targets: Edge.targetsOf(edge),
           ...Defined.fields({ first: window.first }),
           order: P.isTagged(edge, "paginated") ? orderBy(edge.order) : [],
         });

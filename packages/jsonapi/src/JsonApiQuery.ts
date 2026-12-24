@@ -93,6 +93,7 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import * as Str from "effect/String";
 import {
   type Client,
+  Edge,
   FilterPolicy,
   type Node,
   Predicate,
@@ -390,13 +391,32 @@ const resourceIn = (resources: ReadonlyMap<string, Resource.Any>, type: string):
   return resource;
 };
 
+/** A relationship's target: the resource of its one type, or a family of its several. */
+const targetIn = (
+  resources: ReadonlyMap<string, Resource.Any>,
+  name: string,
+  types: ReadonlyArray<string>
+): (() => Resource.Any) => {
+  const members = () => types.map((type) => resourceIn(resources, type));
+  // Built on first use, since resources name each other, and kept, so a family is one target.
+  let family: Option.Option<Resource.Any> = Option.none();
+  return () => {
+    const [only] = types;
+    if (types.length === 1 && only !== undefined) return resourceIn(resources, only);
+    const built = Option.getOrElse(family, () => Resource.family(name, members()));
+    family = Option.some(built);
+    return built;
+  };
+};
+
 const relationshipsOf = (
   node: Node.AnyNode,
   resources: ReadonlyMap<string, Resource.Any>
 ): Record<string, Relationship.Descriptor> => {
-  return R.map(node.edges, (edge): Relationship.Descriptor => {
-    const target = () => resourceIn(resources, edge.target);
-    return P.isTagged(edge, "one") ? Relationship.one(target) : Relationship.many(target);
+  return R.map(node.edges, (edge, name): Relationship.Descriptor => {
+    const target = targetIn(resources, `${node.type}-${name}`, Edge.targetsOf(edge));
+    if (!P.isTagged(edge, "one") && !P.isTagged(edge, "oneOf")) return Relationship.many(target);
+    return edge.optional ? Relationship.optional(target) : Relationship.one(target);
   });
 };
 
@@ -850,7 +870,7 @@ const keyOf = (segment: PathSegment): PropertyKey =>
 
 /** The types a read on the node can carry: its own and its edge targets'. */
 const carriedTypes = (node: Node.AnyNode): ReadonlyArray<string> =>
-  Arr.dedupe([node.type, ...R.values(node.edges).map((edge) => edge.target)]);
+  Arr.dedupe([node.type, ...R.values(node.edges).flatMap(Edge.targetsOf)]);
 
 /**
  * The rejection of a `fields[type]` projection the read cannot carry, or

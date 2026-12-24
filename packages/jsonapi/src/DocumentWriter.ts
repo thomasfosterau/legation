@@ -65,7 +65,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Result from "effect/Result";
-import { type Node, Predicate, Query } from "@thomasfosterau/legation";
+import { Collection, type Edge, type Node, Predicate, Query } from "@thomasfosterau/legation";
 import type { Related } from "@thomasfosterau/legation/internal";
 import type * as JsonApiWire from "./internal/JsonApiWire.js";
 import * as JsonApiQuery from "./JsonApiQuery.js";
@@ -183,8 +183,33 @@ export interface Input {
 export const idOf = (value: unknown): string => String(Predicate.fieldValue(value, "id"));
 
 /** A resolved edge's value as its rows: a list as it is, a single row alone, `null` / `undefined` as none. */
-export const relatedValuesOf = (value: Related.RelatedValue): ReadonlyArray<unknown> =>
+const relatedValuesOf = (value: Related.RelatedValue): ReadonlyArray<unknown> =>
   Array.isArray(value) ? value : value === null || value === undefined ? [] : [value];
+
+/** A row an edge resolved, with the node type it is of. */
+export interface TypedRow {
+  readonly type: string;
+  readonly id: string;
+  readonly value: unknown;
+}
+
+const isLinked = (row: unknown): row is Related.Linked =>
+  P.isObject(row) && P.isString(row["type"]) && P.isString(row["id"]) && "value" in row;
+
+/**
+ * The rows an edge resolved for one parent, each with its type: the edge's
+ * one target type, or, over an edge that reaches several, the type its
+ * reference names.
+ */
+export const edgeRowsOf = (
+  edge: Edge.Edge,
+  value: Related.RelatedValue
+): ReadonlyArray<TypedRow> => {
+  const rows = relatedValuesOf(value);
+  return "targets" in edge
+    ? rows.filter(isLinked)
+    : rows.map((row) => ({ type: edge.target, id: idOf(row), value: row }));
+};
 
 // ─── Rows → resource objects ─────────────────────────────────────────────────
 
@@ -219,7 +244,7 @@ interface Row {
 }
 
 /** The resolved rows of one collection-valued edge of a row: `related` first, then the caller's linkage. */
-const edgeRowsOf = (
+const collectionRowsOf = (
   env: Env,
   node: Node.AnyNode,
   row: Row,
@@ -233,11 +258,32 @@ const edgeRowsOf = (
       );
 };
 
+/** The references a row holds for an edge that may reach several types. */
+const linksOf = (
+  env: Env,
+  node: Node.AnyNode,
+  row: Row,
+  name: string
+): ReadonlyArray<Collection.Link> => {
+  const relationship = Collection.relationshipsOf(env.nodes.collections, node.type).get(name);
+  return relationship !== undefined && Collection.isLinked(relationship)
+    ? Collection.linksOf(relationship, row)
+    : [];
+};
+
+/** A `one` edge's linkage: its key off the row's `via` field, or `null`. */
+const keyLinkageOf = (edge: Edge.One, row: Row): RelationshipValue => {
+  const key = Predicate.fieldValue(row.value, edge.via);
+  if (P.isNullish(key)) return { data: null };
+  const id = P.isString(key) ? key : P.isBigInt(key) ? key.toString() : Formatter.format(key);
+  return { data: { type: edge.target, id } };
+};
+
 /**
  * The relationship object of one edge, or `None` when nothing is known
  * about it. This is where a row's linkage is read: a `one` edge's key off
- * its `via` field, a collection-valued edge's identifiers off its resolved
- * rows.
+ * its `via` field, a `oneOf` or `links` edge's references off the row's own
+ * fields, a collection-valued edge's identifiers off its resolved rows.
  */
 const relationshipOf = (
   env: Env,
@@ -247,18 +293,12 @@ const relationshipOf = (
 ): Option.Option<RelationshipValue> => {
   const edge = node.edges[name];
   if (edge === undefined) return Option.none();
-  if (P.isTagged(edge, "one")) {
-    const key = Predicate.fieldValue(row.value, edge.via);
-    return Option.some({
-      data: P.isNullish(key)
-        ? null
-        : {
-            type: edge.target,
-            id: P.isString(key) ? key : P.isBigInt(key) ? key.toString() : Formatter.format(key),
-          },
-    });
+  if (P.isTagged(edge, "one")) return Option.some(keyLinkageOf(edge, row));
+  if (P.isTagged(edge, "oneOf") || P.isTagged(edge, "links")) {
+    const links = linksOf(env, node, row, name);
+    return Option.some({ data: P.isTagged(edge, "links") ? links : (links[0] ?? null) });
   }
-  const data = Option.map(edgeRowsOf(env, node, row, name), (rows) => ({
+  const data = Option.map(collectionRowsOf(env, node, row, name), (rows) => ({
     data: rows.map((value) => ({ type: edge.target, id: idOf(value) })),
   }));
   if (P.isTagged(edge, "many") || P.isTagged(edge, "through")) return data;
@@ -293,7 +333,7 @@ const resourceOf = (env: Env, node: Node.AnyNode, row: Row): ResourceValue => {
 export const value = (input: Input, row: Related.RelatedRow): ResourceValue =>
   resourceOf(envOf(input), nodeOf(input.nodes, input.read), row);
 
-/** The edge rows of one included edge across the root rows, as resources of the target node. */
+/** The edge rows of one included edge across the root rows, as resources of their own nodes. */
 const includedOf = (
   env: Env,
   node: Node.AnyNode,
@@ -301,12 +341,12 @@ const includedOf = (
   name: string
 ): ReadonlyArray<ResourceValue> => {
   const edge = node.edges[name];
-  const target = edge === undefined ? undefined : env.nodes.nodes.get(edge.target);
-  if (target === undefined) return [];
+  if (edge === undefined) return [];
   return rows.flatMap((row) =>
-    relatedValuesOf(row.related[name]).map((related) =>
-      resourceOf(env, target, { id: idOf(related), value: related })
-    )
+    edgeRowsOf(edge, row.related[name]).flatMap(({ id, type, value: related }) => {
+      const target = env.nodes.nodes.get(type);
+      return target === undefined ? [] : [resourceOf(env, target, { id, value: related })];
+    })
   );
 };
 

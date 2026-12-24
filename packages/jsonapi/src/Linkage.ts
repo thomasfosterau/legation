@@ -12,7 +12,8 @@
  * a read resolves, beside its includes, the rows of every `Relationship.many`
  * the resource declares — on the primary resource, and on each included
  * resource's own declaration — and writes them as linkage, not `included`.
- * A `one` relationship's linkage is the edge's key field and costs nothing.
+ * A `one` relationship's linkage is the edge's key field and costs nothing,
+ * and so is a list the row itself holds (a `links` edge).
  * The primary resource's `many` relationships ride in the read's second
  * phase (they are selected beside its includes, {@link withLinkage}); the
  * included resources' ride in one more batch keyed by the included rows
@@ -38,13 +39,15 @@
 
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Eq from "effect/Equal";
 import * as HashMap from "effect/HashMap";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
-import type { Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
-import { Collection, type Node, Predicate, Query } from "@thomasfosterau/legation";
+import { type Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
+import { Collection, Edge, type Node, Predicate, Query } from "@thomasfosterau/legation";
 import { type Related, Subset } from "@thomasfosterau/legation/internal";
 import * as DocumentWriter from "./DocumentWriter.js";
 import * as Schema from "effect/Schema";
@@ -63,12 +66,12 @@ export type Fetch<E> = (
 /**
  * The edges resolved beside the URL's includes, read off the resource's
  * declared relationships: the root resource's `Relationship.many` edges,
- * and per includable relationship, the target resource's own — the edge
- * names each included row's linkage is resolved for.
+ * and per includable relationship, each target resource's own — the edge
+ * names each included row's linkage is resolved for, by the row's type.
  */
 export interface Plan {
   readonly root: ReadonlyArray<string>;
-  readonly included: HashMap.HashMap<string, ReadonlyArray<string>>;
+  readonly included: HashMap.HashMap<string, ReadonlyMap<string, ReadonlyArray<string>>>;
 }
 
 /** The read's rows with the included resources' linkage resolved beside them. */
@@ -86,7 +89,16 @@ const descriptorsOf = (
   resource: Resource.Any
 ): ReadonlyArray<readonly [string, Relationship.Descriptor]> => R.toEntries(resource.relationships);
 
-/** One declared relationship checked against the node's edge of that name: same name, same arity, same target. */
+/** The resources a relationship's target stands for: a family's members, or itself. */
+export const membersOf = (target: Resource.Any): ReadonlyArray<Resource.Any> =>
+  Resource.isFamily(target) ? target.members : [target];
+
+const sameTypes = Arr.makeEquivalence<string>(Eq.asEquivalence());
+
+const sortedTypes = (types: ReadonlyArray<string>): ReadonlyArray<string> =>
+  Arr.sort(Arr.dedupe(types), Order.String);
+
+/** One declared relationship checked against the node's edge of that name: same name, same arity, same targets. */
 const checkDeclaration = (
   resource: Resource.Any,
   node: Node.AnyNode,
@@ -100,14 +112,16 @@ const checkDeclaration = (
     });
   }
   const toMany = descriptor.kind === "many" || descriptor.kind === "paginated";
-  if (toMany === P.isTagged(edge, "one")) {
+  if (toMany === (P.isTagged(edge, "one") || P.isTagged(edge, "oneOf"))) {
     throw new LinkageMismatch({
       message: `${declared(resource, name)} is "${descriptor.kind}" but the node edge is "${edge._tag}"`,
     });
   }
-  if (descriptor.ref().type !== edge.target) {
+  const wanted = sortedTypes(membersOf(descriptor.ref()).map((target) => target.type));
+  const reached = sortedTypes(Edge.targetsOf(edge));
+  if (!sameTypes(wanted, reached)) {
     throw new LinkageMismatch({
-      message: `${declared(resource, name)} targets "${descriptor.ref().type}" but the node edge targets "${edge.target}"`,
+      message: `${declared(resource, name)} targets "${wanted.join(", ")}" but the node edge targets "${reached.join(", ")}"`,
     });
   }
 };
@@ -115,12 +129,17 @@ const checkDeclaration = (
 /**
  * The resource's relationships as node edges, each checked against the
  * node's edge of that name. Returns the `Relationship.many` names — the
- * edges resolved for linkage.
+ * edges resolved for linkage — but for the `links` edges, whose linkage the
+ * row holds.
  */
 const manyEdgesOf = (resource: Resource.Any, node: Node.AnyNode): ReadonlyArray<string> => {
   const descriptors = descriptorsOf(resource);
   descriptors.forEach(([name, descriptor]) => checkDeclaration(resource, node, name, descriptor));
-  return descriptors.flatMap(([name, descriptor]) => (descriptor.kind === "many" ? [name] : []));
+  return descriptors.flatMap(([name, descriptor]) => {
+    const edge = node.edges[name];
+    const held = edge !== undefined && P.isTagged(edge, "links");
+    return descriptor.kind === "many" && !held ? [name] : [];
+  });
 };
 
 /** The linkage plan of a resource over its node (a definition-time check of the whole declaration). */
@@ -130,12 +149,16 @@ export const planOf = (
   node: Node.AnyNode
 ): Plan => {
   const root = manyEdgesOf(resource, node);
-  const included = HashMap.fromIterable<string, ReadonlyArray<string>>(
+  const included = HashMap.fromIterable<string, ReadonlyMap<string, ReadonlyArray<string>>>(
     descriptorsOf(resource).flatMap(([name, descriptor]) => {
       if (descriptor.kind === "paginated") return [];
-      const target = descriptor.ref();
-      const targetNode = nodes.nodes.get(target.type);
-      return targetNode === undefined ? [] : [[name, manyEdgesOf(target, targetNode)] as const];
+      const edges = membersOf(descriptor.ref()).flatMap((target) => {
+        const targetNode = nodes.nodes.get(target.type);
+        return targetNode === undefined
+          ? []
+          : [[target.type, manyEdgesOf(target, targetNode)] as const];
+      });
+      return [[name, new Map(edges)] as const];
     })
   );
   return { root, included };
@@ -174,43 +197,50 @@ export const collectionsOf = (
     const edge = node.edges[name];
     return included[name] === undefined && edge !== undefined ? collectionsReached(edge) : [];
   });
-  const nested = R.keys(included).flatMap((name) => includedTargets(nodes, node, plan, name));
+  const nested = R.keys(included).flatMap((name) => includedTargets(nodes, plan, name));
   return Arr.dedupe([...joins, ...roots, ...nested]);
 };
 
-/** The collections an edge's rows are read from: its target, and a through edge's join. */
+/** The collections an edge's rows are read from: its targets, and a through edge's join. */
 const collectionsReached = (edge: Node.AnyNode["edges"][string]): ReadonlyArray<string> =>
-  P.isTagged(edge, "through") ? [edge.join, edge.target] : [edge.target];
+  P.isTagged(edge, "through") ? [edge.join, edge.target] : Edge.targetsOf(edge);
 
-/** The targets of the declared `many` edges of included edge `name`'s type. */
-const includedTargets = (
-  nodes: Node.NodeRegistry,
-  node: Node.AnyNode,
+/** The edges the plan resolves for the rows included edge `name` reaches, by their type. */
+const includedEdges = (
   plan: Plan,
   name: string
-): ReadonlyArray<string> => {
-  const via = node.edges[name];
-  const target = via === undefined ? undefined : nodes.nodes.get(via.target);
-  if (target === undefined) return [];
-  return Option.getOrElse(HashMap.get(plan.included, name), () => []).flatMap((edge) => {
-    const next = target.edges[edge];
-    return next === undefined ? [] : collectionsReached(next);
-  });
-};
+): ReadonlyArray<readonly [string, ReadonlyArray<string>]> =>
+  Option.toArray(HashMap.get(plan.included, name)).flatMap((byType) => Arr.fromIterable(byType));
+
+/** The targets of the declared `many` edges of included edge `name`'s types. */
+const includedTargets = (
+  nodes: Node.NodeRegistry,
+  plan: Plan,
+  name: string
+): ReadonlyArray<string> =>
+  includedEdges(plan, name).flatMap(([type, edges]) =>
+    edges.flatMap((edge) => {
+      const next = nodes.nodes.get(type)?.edges[edge];
+      return next === undefined ? [] : collectionsReached(next);
+    })
+  );
 
 // ─── The included resources' batch ───────────────────────────────────────────
 
-/** The ids of the rows one included edge resolved across the root rows. */
+/** The ids of the rows of `type` one included edge resolved across the root rows. */
 const includedIds = (
   rows: ReadonlyArray<Related.RelatedRow>,
-  name: string
-): ReadonlySet<string> => {
-  return new Set(
+  name: string,
+  edge: Edge.Edge,
+  type: string
+): ReadonlySet<string> =>
+  new Set(
     rows.flatMap((row) =>
-      DocumentWriter.relatedValuesOf(row.related[name]).map(DocumentWriter.idOf)
+      DocumentWriter.edgeRowsOf(edge, row.related[name]).flatMap((related) =>
+        related.type === type ? [related.id] : []
+      )
     )
   );
-};
 
 /** One subset of the included-linkage batch: an edge's rows for a set of included parents. */
 interface LinkageQuery {
@@ -251,7 +281,8 @@ const addLinkageQuery = (
     return;
   }
   const relationship = Collection.relationshipsOf(nodes.collections, type).get(edge);
-  if (relationship === undefined) return;
+  // A list the row holds has no rows to batch.
+  if (relationship === undefined || Collection.isLinked(relationship)) return;
   const through = relationship.through;
   const merged = new Set(parents);
   MutableHashMap.set(
@@ -297,12 +328,14 @@ const linkageQueries = (
 ): ReadonlyArray<LinkageQuery> => {
   const queries = MutableHashMap.empty<string, LinkageQuery>();
   R.keys(read.include ?? {}).forEach((name) => {
-    const edges = Option.getOrElse(HashMap.get(plan.included, name), () => []);
-    const parents = includedIds(rows, name);
-    if (Arr.isReadonlyArrayEmpty(edges) || parents.size === 0) return;
-    const type = node.edges[name]?.target;
-    if (type === undefined) return;
-    edges.forEach((edge) => addLinkageQuery(nodes, queries, type, edge, parents));
+    const via = node.edges[name];
+    if (via === undefined) return;
+    includedEdges(plan, name).forEach(([type, edges]) => {
+      if (Arr.isReadonlyArrayEmpty(edges)) return;
+      const parents = includedIds(rows, name, via, type);
+      if (parents.size === 0) return;
+      edges.forEach((edge) => addLinkageQuery(nodes, queries, type, edge, parents));
+    });
   });
   return Arr.fromIterable(MutableHashMap.values(queries));
 };

@@ -179,8 +179,8 @@ describe("Edges with a where", () => {
   it("carries the where to the derived relationship", () => {
     const graph = Node.registry([Person, employment({ rank: ["in"] })]);
     expect(
-      Collection.relationshipsOf(graph.collections, "people").get("employments")?.where
-    ).toEqual(Predicate.isIn("rank", ["preferred", "normal"]));
+      Collection.relationshipsOf(graph.collections, "people").get("employments")
+    ).toMatchObject({ where: Predicate.isIn("rank", ["preferred", "normal"]) });
   });
 
   it("refuses a where the target does not admit", () => {
