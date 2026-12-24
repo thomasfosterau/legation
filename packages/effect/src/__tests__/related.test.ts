@@ -618,6 +618,8 @@ const propertyRelationships: ReadonlyArray<Collection.Relationship & { readonly 
     },
   ];
 
+const FOREIGN_FIELDS = { people: "id", comments: "issueId", tags: "issueId" } as const;
+
 const ISSUE_IDS = ["i0", "i1", "i2", "i3", "i4"];
 const PERSON_IDS = ["p0", "p1", "p2"];
 // Occasionally points a comment/tag at an issue id no base row currently
@@ -769,10 +771,10 @@ describe("Related delta-maintenance", () => {
     const truth = emptyGroundTruth();
     let lastResult: ReadonlyArray<Related.RelatedRow> = [];
 
-    const primeAdded = (collections: ReadonlyArray<string>) => {
-      Arr.forEach(collections, (collection) => {
+    const primeAdded = (targets: ReadonlyArray<Related.ObservedTarget>) => {
+      Arr.forEach(targets, ({ collection, key }) => {
         const rows = [...MutableHashMap.values(truth[decodeForeign(collection)])];
-        const { result } = engine.applyForeign(collection, rows);
+        const { result } = engine.applyForeign(key, rows);
         if (result !== undefined) lastResult = result;
       });
     };
@@ -790,9 +792,10 @@ describe("Related delta-maintenance", () => {
         if (result !== undefined) lastResult = result;
         primeAdded(added);
       } else {
-        const { result } = engine.applyForeign(op.collection, [
-          ...MutableHashMap.values(truth[op.collection]),
-        ]);
+        const { result } = engine.applyForeign(
+          Related.targetKey(op.collection, FOREIGN_FIELDS[op.collection]),
+          [...MutableHashMap.values(truth[op.collection])]
+        );
         if (result !== undefined) lastResult = result;
       }
       expect(removedTargets).toEqual([]); // this strategy's target set is static

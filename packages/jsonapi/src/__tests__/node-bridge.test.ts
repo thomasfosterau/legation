@@ -17,6 +17,7 @@ import { Filter, Relationship, Resource, Sort } from "@thomasfosterau/effect-jso
 import {
   Authorization,
   Client,
+  Edge,
   ClientStore,
   FilterPolicy,
   MemoryBackend,
@@ -76,11 +77,7 @@ describe("NodeBridge.fromResource", () => {
         relationships: { category: Relationship.one(() => Category) },
       })
     );
-    expect(withEdge.edges["category"]).toEqual({
-      _tag: "one",
-      target: "categories",
-      via: "categoryId",
-    });
+    expect(withEdge.edges["category"]).toEqual(Edge.one("categories", { via: "categoryId" }));
     // The one-edge key joins the derivable set (ADR-0023).
     expect([...Node.derivableSet(withEdge)]).toEqual(["categoryId"]);
   });
@@ -90,23 +87,17 @@ describe("NodeBridge.fromResource", () => {
       attributes: { bio: Schema.String },
       relationships: { avatar: Relationship.optional(() => Category) },
     });
-    expect(NodeBridge.fromResource(Profile).edges["avatar"]).toEqual({
-      _tag: "one",
-      target: "categories",
-      via: "avatarId",
-    });
+    expect(NodeBridge.fromResource(Profile).edges["avatar"]).toEqual(
+      Edge.one("categories", { via: "avatarId", optional: true })
+    );
     expect(
       NodeBridge.fromResource(Profile, { via: { avatar: "avatar_ref" } }).edges["avatar"]
-    ).toEqual({ _tag: "one", target: "categories", via: "avatar_ref" });
+    ).toEqual(Edge.one("categories", { via: "avatar_ref", optional: true }));
   });
 
   it("promotes a key attribute to a one-edge and moves it out of attributes", () => {
     const node = NodeBridge.fromResource(Review, bridgeOptions.reviews);
-    expect(node.edges["product"]).toEqual({
-      _tag: "one",
-      target: "products",
-      via: "productId",
-    });
+    expect(node.edges["product"]).toEqual(Edge.one("products", { via: "productId" }));
     // The promoted attribute now lives on the edge, not in attributes.
     expect(Arr.sort(R.keys(node.attributes), Order.String)).toEqual(["body", "createdAt"]);
     expect([...Node.derivableSet(node)]).toEqual(["productId"]);
@@ -485,11 +476,7 @@ describe("sync metadata read off the resource", () => {
       },
     });
     const node = NodeBridge.fromResource(Profile);
-    expect(node.edges["category"]).toEqual({
-      _tag: "one",
-      target: "categories",
-      via: "category_ref",
-    });
+    expect(node.edges["category"]).toEqual(Edge.one("categories", { via: "category_ref" }));
     expect(node.edges["avatar"]).toMatchObject({ via: "avatar_ref" });
     // The declared key joins the derivable set, as the convention's would.
     expect([...Node.derivableSet(node)].toSorted()).toEqual(["avatar_ref", "category_ref"]);
@@ -507,11 +494,7 @@ describe("sync metadata read off the resource", () => {
       annotations: NodeBridge.syncAnnotations({ kinds: { publishedAt: "instant" } }),
     });
     const article = defined(NodeBridge.registry([Category, Article]).nodes.get("articles"));
-    expect(article.edges["category"]).toEqual({
-      _tag: "one",
-      target: "categories",
-      via: "category_ref",
-    });
+    expect(article.edges["category"]).toEqual(Edge.one("categories", { via: "category_ref" }));
     expect(article.filterable["publishedAt"]).toEqual({
       kind: "instant",
       operators: ["gt", "lt"],
@@ -527,11 +510,9 @@ describe("sync metadata read off the resource", () => {
       target: "comments",
       inverse: "post",
     });
-    expect(defined(cyclic.nodes.get("comments")).edges["post"]).toEqual({
-      _tag: "one",
-      target: "posts",
-      via: "post_ref",
-    });
+    expect(defined(cyclic.nodes.get("comments")).edges["post"]).toEqual(
+      Edge.one("posts", { via: "post_ref" })
+    );
   });
 
   it("keeps a mismatched annotation a definition-time defect", () => {

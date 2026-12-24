@@ -12,6 +12,7 @@ import * as P from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Query from "@thomasfosterau/effect-ext/Query";
+import * as Collection from "./Collection.js";
 import * as FilterPolicy from "./FilterPolicy.js";
 import type * as Node from "./Node.js";
 import * as Predicate from "./Predicate.js";
@@ -76,6 +77,9 @@ const relationOf = (
     (relationship) => relationship.name === name
   );
   if (Option.isNone(edge)) return Result.fail(`${name} is not an edge of ${node.type}`);
+  if (Collection.isLinked(edge.value)) {
+    return Result.fail(`${name} may reach several types, and a relation reads one`);
+  }
   const { collection, foreignField, localField, select, through, where } = edge.value;
   const target = nodes.nodes.get(collection);
   if (target === undefined) return Result.fail(`${name} reaches no node of the graph`);

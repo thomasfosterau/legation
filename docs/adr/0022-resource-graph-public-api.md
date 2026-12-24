@@ -279,3 +279,13 @@ A through edge registers two windows: the join rows by parent key (`from` key `I
 ## Amendment (2026-12-22, #946): local selection
 
 A `many` or `through` edge may carry a `select`: a pure function from one parent's rows after the `where` (the target rows of a `many` edge, the join rows of a `through` edge) to the rows to show, chosen from among them. It answers "the preferred statements if there are any, otherwise the normal ones", which no static predicate can say, because whether one row shows depends on its siblings. `Edge.preferring(field, values)` is that common case. The selection runs only on the client, in the read ([ADR-0027](0027-client-local-ivm-delta-model.md)): the edge's windows sync every row the `where` admits, so a selection never needs a row the replica lacks and the server never sees it. It re-runs whenever the parent's rows change, it can only narrow (a row it returns that it was not given is dropped), and it may reorder. A paginated edge takes none, since a page is not all of a parent's rows. JSON:API linkage from the replica applies it the same way, to root and included resources.
+
+## Amendment (2026-12-24): edges to several types, and links kept on the row
+
+A reference may reach one of several node types: `Edge.oneOf(["books", "films"], { via: "subjectId", type: "subjectType" })` holds the target's id in `via` and its type in `type`. Ids are only unique within a type, so the pair is the key: a book and a film may share an id and neither is mistaken for the other. Each target may declare an inverse `many` edge, whose window then also matches the type. Clients may filter by both fields, but only `via` joins the fan-out set, since the id is the finer topic.
+
+`Edge.links(targets, { via })` is a to-many relationship whose references are data on the row: `via` names an attribute holding a list of `{ type, id }`. It is for a relationship the server computes or stores with the parent (the entities a note mentions), where there is no join node to sync. The targets come in the list's order, and one not held yet contributes nothing. It has no inverse and nothing filters by it, since no key of the target or the parent's columns expresses it: the parent row must be written when its links change. A relationship that needs either is a `through` edge.
+
+Both register one window per target type, keyed by the ids the parent rows hold for that type, and a target type no row refers to registers none. JSON:API linkage for both is read off the row, so it names every reference, including the ones whose target is not held.
+
+`Edge.one` also takes `optional: true`, for a key that may be `null`; a node bridged from a `Relationship.optional` declares one.

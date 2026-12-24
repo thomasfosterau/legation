@@ -17,6 +17,10 @@
  * subset), the auth scope (ADR-0015), and the fan-out topic (ADR-0023's
  * derivable set).
  *
+ * A reference whose target may be of several types is a `oneOf` (the row
+ * holds the target's id and its type), and a list of references the row
+ * itself holds is `links`.
+ *
  * A collection-valued edge may carry a `where`: a static predicate from the
  * filter grammar (ADR-0028), ANDed into each parent's window, so the edge is
  * `inverse = parent AND where` over the target's rows.
@@ -24,16 +28,63 @@
 
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import type * as Collection from "./Collection.js";
 import * as Defined from "./Defined.js";
 import type * as Predicate from "./Predicate.js";
 import { fieldValue } from "./internal/EncodedField.js";
 
 /** A reference to a single foreign node, held as a foreign-key field. */
-export interface One<Target extends string = string, Via extends string = string> {
+export interface One<
+  Target extends string = string,
+  Via extends string = string,
+  Optional extends boolean = boolean,
+> {
   readonly _tag: "one";
   readonly target: Target;
   /** The field on THIS node's rows holding the foreign id. */
+  readonly via: Via;
+  /** Whether the reference may be absent: its key field then holds `null`. */
+  readonly optional: Optional;
+}
+
+/**
+ * A reference to a single foreign node of one of several types, held as two
+ * fields: the foreign id and the type it is an id of. A `many`, `paginated`
+ * or `through` edge may name it as its inverse from any of its targets; the
+ * edge's window then also matches the type, so two targets that share an id
+ * never share rows. A read resolves it to a `Related.Linked`: the target row
+ * with its type.
+ */
+export interface OneOf<
+  Target extends string = string,
+  Via extends string = string,
+  TypeField extends string = string,
+  Optional extends boolean = boolean,
+> {
+  readonly _tag: "oneOf";
+  readonly targets: ReadonlyArray<Target>;
+  /** The field on THIS node's rows holding the foreign id. */
+  readonly via: Via;
+  /** The field on THIS node's rows holding the foreign node's type. */
+  readonly type: TypeField;
+  /** Whether the reference may be absent: both fields then hold `null`. */
+  readonly optional: Optional;
+}
+
+/**
+ * The references a node's row holds as a list of `{ type, id }`, to nodes of
+ * one or more types: a to-many relationship with no node of its own for the
+ * link, whose rows neither end holds a key for. The list is part of the row,
+ * so it changes only with the row, and no predicate reads it: it has no
+ * inverse. Model a link as a node, and the hop as {@link Through}, when the
+ * other end must list it or the list is too long to travel with each row. A
+ * read resolves it to `Related.Linked` rows in the list's order.
+ */
+export interface Links<Target extends string = string, Via extends string = string> {
+  readonly _tag: "links";
+  readonly targets: ReadonlyArray<Target>;
+  /** The field on THIS node's rows holding the list. */
   readonly via: Via;
 }
 
@@ -41,7 +92,7 @@ export interface One<Target extends string = string, Via extends string = string
 export interface Many<Target extends string = string> {
   readonly _tag: "many";
   readonly target: Target;
-  /** The name of the `one` edge on the target that holds the key. */
+  /** The name of the `one` or `oneOf` edge on the target that holds the key. */
   readonly inverse: string;
   /** The condition the target's rows meet, ANDed into the edge's window. */
   readonly where?: Predicate.Predicate;
@@ -59,7 +110,7 @@ export interface Many<Target extends string = string> {
 export interface Paginated<Target extends string = string> {
   readonly _tag: "paginated";
   readonly target: Target;
-  /** The name of the `one` edge on the target that holds the key. */
+  /** The name of the `one` or `oneOf` edge on the target that holds the key. */
   readonly inverse: string;
   readonly order: ReadonlyArray<string>;
   /** The condition the target's rows meet, ANDed into the edge's window. */
@@ -79,9 +130,9 @@ export interface Through<Target extends string = string, Join extends string = s
   readonly target: Target;
   /** The join node whose rows link this node to the target. */
   readonly join: Join;
-  /** The name of the `one` edge on the join node pointing at THIS node. */
+  /** The name of the `one` or `oneOf` edge on the join node pointing at THIS node. */
   readonly from: string;
-  /** The name of the `one` edge on the join node pointing at the target. */
+  /** The name of the `one` or `oneOf` edge on the join node pointing at the target. */
   readonly to: string;
   /** The condition the join rows meet, ANDed into the join window. */
   readonly where?: Predicate.Predicate;
@@ -118,16 +169,90 @@ export const preferring =
     );
 
 /**
- * An edge on a node: a {@link One} reference, a {@link Many} collection, a
- * {@link Paginated} one, or a {@link Through} hop over a join node.
+ * An edge on a node: a {@link One} reference, a {@link OneOf} reference to
+ * one of several types, the {@link Links} its row lists, a {@link Many}
+ * collection, a {@link Paginated} one, or a {@link Through} hop over a join
+ * node.
  */
-export type Edge = One | Many | Paginated | Through;
+export type Edge = One | OneOf | Links | Many | Paginated | Through;
 
-/** Declare a reference to a single `target` node, stored in field `via`. */
-export const one = <const Target extends string, const Via extends string>(
+/** The node types an edge's rows can be of. */
+export const targetsOf = (edge: Edge): ReadonlyArray<string> =>
+  "targets" in edge ? edge.targets : [edge.target];
+
+/** The fields an edge adds to its own node's rows: none unless the row holds the reference. */
+export const fieldsOf = (edge: Edge): ReadonlyArray<string> => {
+  if (P.isTagged(edge, "oneOf")) return [edge.via, edge.type];
+  return "via" in edge ? [edge.via] : [];
+};
+
+/**
+ * Declare a reference to a single `target` node, stored in field `via`; an
+ * `optional` one may be absent, its key `null`.
+ */
+export function one<const Target extends string, const Via extends string>(
   target: Target,
+  options: { readonly via: Via; readonly optional?: false }
+): One<Target, Via, false>;
+export function one<const Target extends string, const Via extends string>(
+  target: Target,
+  options: { readonly via: Via; readonly optional: boolean }
+): One<Target, Via>;
+export function one<const Target extends string, const Via extends string>(
+  target: Target,
+  options: { readonly via: Via; readonly optional?: boolean }
+): One<Target, Via> {
+  return { _tag: "one", target, via: options.via, optional: options.optional ?? false };
+}
+
+/**
+ * Declare a reference to a single node of one of `targets`, its id stored in
+ * field `via` and its type in field `type`
+ * (`Edge.oneOf(["books", "articles"], { via: "sourceId", type: "sourceType" })`);
+ * an `optional` one may be absent, both fields `null`.
+ */
+export function oneOf<
+  const Target extends string,
+  const Via extends string,
+  const TypeField extends string,
+>(
+  targets: ReadonlyArray<Target>,
+  options: { readonly via: Via; readonly type: TypeField; readonly optional?: false }
+): OneOf<Target, Via, TypeField, false>;
+export function oneOf<
+  const Target extends string,
+  const Via extends string,
+  const TypeField extends string,
+>(
+  targets: ReadonlyArray<Target>,
+  options: { readonly via: Via; readonly type: TypeField; readonly optional: boolean }
+): OneOf<Target, Via, TypeField>;
+export function oneOf<
+  const Target extends string,
+  const Via extends string,
+  const TypeField extends string,
+>(
+  targets: ReadonlyArray<Target>,
+  options: { readonly via: Via; readonly type: TypeField; readonly optional?: boolean }
+): OneOf<Target, Via, TypeField> {
+  return {
+    _tag: "oneOf",
+    targets,
+    via: options.via,
+    type: options.type,
+    optional: options.optional ?? false,
+  };
+}
+
+/**
+ * Declare the references to nodes of `targets` this node's rows list in
+ * field `via`, each as `{ type, id }` (`Edge.links(["people", "places"],
+ * { via: "mentions" })`).
+ */
+export const links = <const Target extends string, const Via extends string>(
+  targets: ReadonlyArray<Target>,
   options: { readonly via: Via }
-): One<Target, Via> => ({ _tag: "one", target, via: options.via });
+): Links<Target, Via> => ({ _tag: "links", targets, via: options.via });
 
 /**
  * Declare the dependent collection of `target` nodes (unbounded). A `where`

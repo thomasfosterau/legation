@@ -18,10 +18,9 @@
 
 import * as Arr from "effect/Array";
 import * as P from "effect/Predicate";
-import * as R from "effect/Record";
 import type { ChangeHint } from "./Backend.js";
 import { fieldValue } from "./internal/EncodedField.js";
-import type * as Node from "./Node.js";
+import * as Node from "./Node.js";
 import type * as Predicate from "./Predicate.js";
 import type * as Subset from "./Subset.js";
 
@@ -42,19 +41,8 @@ export const collectionOf = (topic: Topic): string => {
 };
 
 /** The derivable set of every node in a registry, keyed by collection. */
-export const derivableSets = (
-  nodes: Node.NodeRegistry
-): ReadonlyMap<string, ReadonlySet<string>> => {
-  const map = new Map<string, ReadonlySet<string>>();
-  Arr.forEach(nodes.nodes, ([type, node]) => {
-    const fields = new Set<string>(node.hintKeys);
-    Arr.forEach(R.values(node.edges), (edge) => {
-      if (P.isTagged(edge, "one")) fields.add(edge.via);
-    });
-    map.set(type, fields);
-  });
-  return map;
-};
+export const derivableSets = (nodes: Node.NodeRegistry): ReadonlyMap<string, ReadonlySet<string>> =>
+  new Map(Arr.map([...nodes.nodes], ([type, node]) => [type, Node.derivableSet(node)]));
 
 const isLiteral = (value: unknown): value is string | number | boolean =>
   P.isString(value) || P.isNumber(value) || P.isBoolean(value);

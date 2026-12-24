@@ -68,15 +68,6 @@ unsubscribed URL still comes back from the network with no such header.
 
 ## Phase 2: SSR
 
-> **With the engine in a service worker, this phase is not available yet.**
-> `clientRuntime` hydrates a store it builds in the page, but with
-> Phase 1's topology the store is the worker's. The tab-to-worker hand-off
-> is designed (a proposed host-request envelope in ADR-0021) and not
-> yet built.
-> Until it is, a service-worker app seeds its hooks from the page's own
-> `load` (each hook's `initial` option), and the steps below apply to an app
-> whose engine runs in the page.
-
 The server renders a page's data from a snapshot of the same sync
 conversation the browser continues, so the first paint has data and the
 browser's first pull continues from the server's cookie.
@@ -99,6 +90,12 @@ context, or over a `transport` (for example `BindingTransport` from
   `Hydration.hydrateIfEmpty`, which applies it only to an empty store. A
   repeat visit's durable rows, cookie and journal are fresher than any
   snapshot.
+- With Phase 1's topology the store is the worker's, so the tab hands the
+  snapshot over instead: `createClient({ channel, snapshot, ... })`
+  (`@thomasfosterau/legation-svelte`) offers it to the host, which applies the
+  same empty-store rule. Start the host with a `hydrationWindow`, so that its
+  first pull does not beat the snapshot
+  ([ADR-0021](adr/0021-client-view-seam.md), amendment).
 
 **You'll know it's working when** the server-rendered HTML already
 contains the rows, the components' first client render shows them with no

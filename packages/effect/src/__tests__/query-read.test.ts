@@ -107,13 +107,13 @@ describe("Query.plan", () => {
     expect(compiled.edges).toContainEqual({
       edge: "category",
       kind: "one",
-      target: "categories",
+      targets: ["categories"],
       order: [],
     });
     expect(compiled.edges).toContainEqual({
       edge: "reviews",
       kind: "paginated",
-      target: "reviews",
+      targets: ["reviews"],
       first: 2,
       order: [{ field: "createdAt", direction: "desc" }],
     });

@@ -21,6 +21,7 @@ import * as P from "effect/Predicate";
 import type * as Schema from "effect/Schema";
 import { DuplicateNameError, UnknownCollectionError } from "./Errors.js";
 import * as FilterPolicy from "./FilterPolicy.js";
+import { fieldValue } from "./internal/EncodedField.js";
 import type { Predicate } from "./Predicate.js";
 import { RowId } from "./Protocol.js";
 
@@ -43,7 +44,7 @@ export { RowId };
  * The mapping is deliberately symmetric so both directions declare the same
  * shape; only `kind` and which side holds the key differ.
  */
-export interface Relationship {
+export interface KeyedRelationship {
   readonly name: string;
   readonly kind: "one" | "many" | "paginated";
   /** The foreign collection this relationship resolves against. */
@@ -81,6 +82,72 @@ export interface Relationship {
 }
 
 /**
+ * A declared relationship whose foreign rows may be of several collections,
+ * named by the references this collection's rows hold:
+ *
+ * - `"oneOf"`: the single foreign row whose collection is this row's
+ *   `typeField` value and whose key is its `localField` value.
+ * - `"links"`: the foreign rows this row's `localField` lists, each as
+ *   `{ type, id }`, in the list's order.
+ */
+export type LinkedRelationship =
+  | {
+      readonly name: string;
+      readonly kind: "oneOf";
+      readonly targets: ReadonlyArray<LinkTarget>;
+      readonly localField: string;
+      readonly typeField: string;
+    }
+  | {
+      readonly name: string;
+      readonly kind: "links";
+      readonly targets: ReadonlyArray<LinkTarget>;
+      readonly localField: string;
+    };
+
+/** One collection a {@link LinkedRelationship} may reach, and its rows' key field. */
+export interface LinkTarget {
+  readonly collection: string;
+  readonly foreignField: string;
+}
+
+/** A declared relationship: keyed to one collection, or linked to rows of several. */
+export type Relationship = KeyedRelationship | LinkedRelationship;
+
+/** Whether a relationship's rows are named by references its own rows hold. */
+export const isLinked = (relationship: Relationship): relationship is LinkedRelationship =>
+  relationship.kind === "oneOf" || relationship.kind === "links";
+
+/** A reference a row holds: the collection it names and the id in it. */
+export interface Link {
+  readonly type: string;
+  readonly id: string;
+}
+
+const isLink = (value: unknown): value is Link =>
+  P.isObject(value) && P.isString(fieldValue(value, "type")) && P.isString(fieldValue(value, "id"));
+
+/**
+ * The references a row holds for a linked relationship, in order. One to a
+ * collection the relationship does not declare is left out.
+ */
+export const linksOf = (
+  relationship: LinkedRelationship,
+  { value }: { readonly value: unknown }
+): ReadonlyArray<Link> => {
+  const held = fieldValue(value, relationship.localField);
+  const links =
+    relationship.kind === "oneOf"
+      ? [{ type: fieldValue(value, relationship.typeField), id: held }]
+      : Array.isArray(held)
+        ? held
+        : [];
+  return Arr.filter(links, isLink).filter((link) =>
+    relationship.targets.some((target) => target.collection === link.type)
+  );
+};
+
+/**
  * A per-parent selection: from one parent's rows (their values), the rows to
  * show. It returns some of the rows it is given, perhaps reordered, and must
  * be pure: it runs again whenever the parent's rows change. Read a row's
@@ -110,7 +177,7 @@ export const applySelect = <A extends { readonly value: unknown }>(
   );
 };
 
-/** The join hop of a through relationship ({@link Relationship.through}). */
+/** The join hop of a through relationship ({@link KeyedRelationship.through}). */
 export interface Through {
   /** The join collection. */
   readonly collection: string;
@@ -261,6 +328,14 @@ export const filterDeclarationOf = (collection: AnyCollection): FilterPolicy.Fil
  */
 export type CollectionRegistry = ReadonlyMap<string, AnyCollection>;
 
+/** The collections a relationship's rows are read from: a through relationship's join first. */
+export const collectionsReached = (relationship: Relationship): ReadonlyArray<string> => {
+  if (isLinked(relationship)) return relationship.targets.map((target) => target.collection);
+  return relationship.through === undefined
+    ? [relationship.collection]
+    : [relationship.through.collection, relationship.collection];
+};
+
 /**
  * Validate one collection's relationships against the built registry: a
  * duplicate relationship name within the collection, or a relationship pointing
@@ -276,21 +351,15 @@ const validateRelationships = (
       throw new DuplicateNameError({ kind: "relationship", duplicate: relationship.name });
     }
     MutableHashSet.add(seen, relationship.name);
-    const join = relationship.through?.collection;
-    if (join !== undefined && !map.has(join)) {
-      throw new UnknownCollectionError({
-        from: collection.name,
-        relationship: relationship.name,
-        collection: join,
-      });
-    }
-    if (!map.has(relationship.collection)) {
-      throw new UnknownCollectionError({
-        from: collection.name,
-        relationship: relationship.name,
-        collection: relationship.collection,
-      });
-    }
+    Arr.forEach(collectionsReached(relationship), (reached) => {
+      if (!map.has(reached)) {
+        throw new UnknownCollectionError({
+          from: collection.name,
+          relationship: relationship.name,
+          collection: reached,
+        });
+      }
+    });
   });
 };
 

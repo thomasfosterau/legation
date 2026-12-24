@@ -18,6 +18,7 @@
  * generic pipeline is shared.
  */
 
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
@@ -98,25 +99,25 @@ export const hydrate = (
  */
 const linkageStrategy = (names: ReadonlyArray<string>): Related.Strategy => ({
   targets: (baseRows) => {
-    const map = new Map<string, { field: string; ids: Set<string> }>();
     // SAFETY: the subset is of a JSON:API collection (this module's contract),
     // whose rows are `JsonApiRow`s (`Derive.collectionFor`'s schema).
     const links = baseRows.flatMap((row) =>
       names.flatMap((name) => linksOf(row.value as JsonApiRow, name))
     );
-    links.forEach((link) => {
-      const entry = map.get(link.type) ?? { field: "id", ids: new Set<string>() };
-      entry.ids.add(link.id);
-      map.set(link.type, entry);
-    });
-    return map;
+    return Related.targetsOf(
+      R.toEntries(Arr.groupBy(links, (link) => link.type)).map(([collection, linked]) => ({
+        collection,
+        field: "id",
+        ids: new Set(linked.map((link) => link.id)),
+      }))
+    );
   },
   resolveRow: (index, baseRow) => {
     // SAFETY: the indexed rows are of the JSON:API collections `targets` named,
     // whose rows are `JsonApiRow`s (`Derive.collectionFor`'s schema).
     const lookup: Lookup = (collection, id) =>
       Option.map(
-        Option.fromUndefinedOr(index.get(collection)?.get(id)?.[0]),
+        Option.fromUndefinedOr(index.get(Related.targetKey(collection, "id"))?.get(id)?.[0]),
         (row) => row.value as JsonApiRow
       );
     // SAFETY: the base row is of a JSON:API collection, as in `targets`.

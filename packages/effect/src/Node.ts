@@ -4,7 +4,8 @@
  * A typed resource (ADR-0022): scalar attributes plus {@link Edge}s to
  * other nodes. The Node definition is the single source of truth the rest
  * of the system derives from — its row schema (the identity attribute + its
- * attributes + the foreign-key fields its `one` edges declare), the
+ * attributes + the foreign-key fields its `one` and `oneOf` edges declare
+ * and the lists its `links` edges do), the
  * {@link Collection} the engine materializes, the joins and sync windows its
  * edges imply, and the fan-out **derivable set** (ADR-0023: `one`-edge keys
  * + declared `hintKeys`), and the **filterable set** (ADR-0028: the
@@ -36,6 +37,7 @@ import * as Defined from "./Defined.js";
 import * as Arr from "effect/Array";
 import type * as Brand from "effect/Brand";
 import * as HashSet from "effect/HashSet";
+import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
@@ -50,6 +52,7 @@ import {
 import * as FilterPolicy from "./FilterPolicy.js";
 import type { NoEdges } from "./internal/NoEdges.js";
 import * as Ids from "./internal/Ids.js";
+import * as Predicate from "./Predicate.js";
 import * as Subset from "./Subset.js";
 
 /**
@@ -74,17 +77,63 @@ export const Id = <const Type extends string>(type: Type): Id<Type> =>
     Schema.brand<`${Type}/id`>(`${type}/id` as Parameters<typeof Schema.brand<`${Type}/id`>>[0])
   );
 
-/** The foreign-key fields a node's `one` edges add to its row schema. */
+/** The branded ids of any of the node types in `Type`. */
+type AnyIdOf<Type extends string> = Type extends string ? Id<Type>["Type"] : never;
+
+/** One entry of a `links` list: a reference to a node of one of `Type`, its id branded by its type. */
+export type LinkOf<Type extends string> = Type extends string
+  ? { readonly type: Type; readonly id: Id<Type>["Type"] }
+  : never;
+
+/** A key field's schema: `null` is a value of it when the reference may be absent. */
+type KeyField<Schema_ extends Schema.Top, Optional extends boolean> = [Optional] extends [false]
+  ? Schema_
+  : Schema.NullOr<Schema_>;
+
+/** The schema of an id of any of the node types in `Type`. */
+export interface AnyId<Type extends string> extends Schema.Codec<AnyIdOf<Type>, string> {}
+
+/** The schema of one entry of a `links` list. */
+export interface Link<Type extends string> extends Schema.Codec<
+  LinkOf<Type>,
+  { readonly type: Type; readonly id: string }
+> {}
+
+/** The foreign-key fields a node's `one` and `oneOf` edges add to its row schema. */
 type ViaFields<Edges extends Record<string, Edge.Edge>> = {
   readonly [
-    K in keyof Edges as Edges[K] extends Edge.One<string, infer Via> ? Via : never
-  ]: Edges[K] extends Edge.One<infer Target> ? Id<Target> : never;
+    K in keyof Edges as Edges[K] extends Edge.One<string, infer Via>
+      ? Via
+      : Edges[K] extends Edge.OneOf<string, infer Via>
+        ? Via
+        : never
+  ]: Edges[K] extends Edge.One<infer Target, string, infer Optional>
+    ? KeyField<Id<Target>, Optional>
+    : Edges[K] extends Edge.OneOf<infer Target, string, string, infer Optional>
+      ? KeyField<AnyId<Target>, Optional>
+      : never;
+} & {
+  readonly [
+    K in keyof Edges as Edges[K] extends Edge.OneOf<string, string, infer TypeField>
+      ? TypeField
+      : never
+  ]: Edges[K] extends Edge.OneOf<infer Target, string, string, infer Optional>
+    ? KeyField<Schema.Literals<ReadonlyArray<Target>>, Optional>
+    : never;
+};
+
+/** The fields a node's `links` edges add to its row schema: each a list of references. */
+type LinkFields<Edges extends Record<string, Edge.Edge>> = {
+  readonly [
+    K in keyof Edges as Edges[K] extends Edge.Links<string, infer Via> ? Via : never
+  ]: Edges[K] extends Edge.Links<infer Target> ? Schema.$Array<Link<Target>> : never;
 };
 
 /**
  * The field names of a node's row: its identity attribute — the synthetic
  * `id` unless the definition names one of its own attributes — plus its
- * attributes and its `one`-edge keys.
+ * attributes and its reference keys (`one` and `oneOf` edges). The list a
+ * `links` edge adds is not among them: no filter or order reads it.
  */
 export type FieldName<
   Fields extends Schema.Struct.Fields,
@@ -107,8 +156,8 @@ export type Row<
   Edges extends Record<string, Edge.Edge>,
   IdField extends string | undefined = undefined,
 > = IdField extends string
-  ? Schema.Struct<Fields & ViaFields<Edges>>
-  : Schema.Struct<{ readonly id: Id<Type> } & Fields & ViaFields<Edges>>;
+  ? Schema.Struct<Fields & ViaFields<Edges> & LinkFields<Edges>>
+  : Schema.Struct<{ readonly id: Id<Type> } & Fields & ViaFields<Edges> & LinkFields<Edges>>;
 
 /** A node definition. */
 export interface Node<
@@ -249,29 +298,27 @@ export const make = <
   const id = Id(type);
   const identity = options.id ?? "id";
   if (options.id !== undefined) assertTextIdentity(type, options.id, options.attributes);
-  const viaFields: Record<string, Schema.Top> = {};
-  Arr.forEach(R.values(edges), (edge) => {
-    if (P.isTagged(edge, "one")) viaFields[edge.via] = Id(edge.target);
-  });
+  const { keys, lists } = edgeFields(edges);
   // SAFETY: `filterable` maps field names (strings) to `FilterableInput`s, and
   // `exactOptionalPropertyTypes` rules out an explicit `undefined` value.
   const declaration = FilterPolicy.resolve({
     collection: type,
     attributes: options.attributes,
     identity,
-    keyFields: [identity, ...R.keys(viaFields)],
+    keyFields: [identity, ...R.keys(keys)],
     filterable: options.filterable as Readonly<Record<string, FilterPolicy.FilterableInput>>,
     sortable: options.sortable,
   });
   // SAFETY: the struct holds the synthetic `id` exactly when no identity is
-  // declared, then the attributes and each `one` edge's via field, which is the
+  // declared, then the attributes and the fields its edges add, which is the
   // row type `Node` names; TypeScript cannot spread generic field records.
   const row = Schema.Struct({
     // A declared identity is already one of the attributes; only a node
     // without one gets the synthetic branded `id`.
     ...Defined.fields({ id: options.id === undefined ? id : undefined }),
     ...options.attributes,
-    ...viaFields,
+    ...keys,
+    ...lists,
   }) as Node<Type, Fields, Edges, IdField>["row"];
   // SAFETY: `identity` is `options.id` when `IdField` is a string, and `"id"`
   // when it is `undefined`, which is what `Node["id"]` names.
@@ -288,6 +335,32 @@ export const make = <
     Id: id,
     row,
   };
+};
+
+/**
+ * The fields a node's edges add to its rows: the keys its `one` and `oneOf`
+ * edges hold, which a client may filter by, and the lists its `links` edges
+ * hold, which it may not.
+ */
+const edgeFields = (edges: Readonly<Record<string, Edge.Edge>>) => {
+  const keys: Record<string, Schema.Top> = {};
+  const lists: Record<string, Schema.Top> = {};
+  Arr.forEach(R.values(edges), (edge) => {
+    if (P.isTagged(edge, "one")) {
+      const key = Id(edge.target);
+      keys[edge.via] = edge.optional ? Schema.NullOr(key) : key;
+    } else if (P.isTagged(edge, "oneOf")) {
+      const key = Collection.RowId;
+      const type = Schema.Literals(edge.targets);
+      keys[edge.via] = edge.optional ? Schema.NullOr(key) : key;
+      keys[edge.type] = edge.optional ? Schema.NullOr(type) : type;
+    } else if (P.isTagged(edge, "links")) {
+      lists[edge.via] = Schema.Array(
+        Schema.Struct({ type: Schema.Literals(edge.targets), id: Collection.RowId })
+      );
+    }
+  });
+  return { keys, lists };
 };
 
 /**
@@ -314,13 +387,14 @@ const assertTextIdentity = (
 
 /**
  * The fields of a node eligible for fine fan-out topics (ADR-0023): its
- * `one`-edge keys plus declared `hintKeys`. Declared on the node, so
- * topic registration and write-derivation cannot disagree.
+ * `one`- and `oneOf`-edge keys plus declared `hintKeys`. Declared on the
+ * node, so topic registration and write-derivation cannot disagree. A
+ * `oneOf` edge's type field is not one: its id is the finer topic.
  */
 export const derivableSet = (node: AnyNode): ReadonlySet<string> => {
   const fields = new Set<string>(node.hintKeys);
   Arr.forEach(R.values(node.edges), (edge) => {
-    if (P.isTagged(edge, "one")) fields.add(edge.via);
+    if (P.isTagged(edge, "one") || P.isTagged(edge, "oneOf")) fields.add(edge.via);
   });
   return fields;
 };
@@ -367,13 +441,43 @@ export type FieldOf<N extends AnyNode> = keyof StoredOf<N> & string;
 /** The edge names declared on a node. */
 export type EdgeOf<N extends AnyNode> = keyof N["edges"] & string;
 
+/** The key an edge holds back to one node: its field, and the condition that the key is that node's. */
+interface Reference {
+  readonly via: string;
+  readonly where: Option.Option<Predicate.Predicate>;
+}
+
+/**
+ * How `edge` references nodes of `target`: by its key alone when it is a
+ * `one` edge to it, by its key and its type when it is a `oneOf` edge that
+ * reaches it, and not at all otherwise.
+ */
+const referenceTo = (edge: Edge.Edge | undefined, target: string): Option.Option<Reference> => {
+  if (edge === undefined) return Option.none();
+  if (P.isTagged(edge, "one") && edge.target === target) {
+    return Option.some({ via: edge.via, where: Option.none() });
+  }
+  return P.isTagged(edge, "oneOf") && edge.targets.includes(target)
+    ? Option.some({ via: edge.via, where: Option.some(Predicate.eq(edge.type, target)) })
+    : Option.none();
+};
+
+/** An edge's own `where` and the condition its reference adds, as one predicate. */
+const whereOf = (
+  reference: Reference,
+  own: Option.Option<Predicate.Predicate>
+): Predicate.Predicate | undefined => {
+  const conditions = Arr.getSomes([reference.where, own]);
+  return Arr.isReadonlyArrayNonEmpty(conditions) ? Predicate.and(...conditions) : undefined;
+};
+
 /** Resolve a collection-valued edge's key field from its inverse. */
-const inverseVia = (
+const inverseOf = (
   node: AnyNode,
   name: string,
   edge: Edge.Many | Edge.Paginated,
   nodes: ReadonlyMap<string, AnyNode>
-): string => {
+): Reference => {
   const target = nodes.get(edge.target);
   if (target === undefined) {
     throw new UnknownCollectionError({
@@ -382,20 +486,21 @@ const inverseVia = (
       collection: edge.target,
     });
   }
-  const inverse = target.edges[edge.inverse];
-  if (inverse === undefined || !P.isTagged(inverse, "one") || inverse.target !== node.type) {
-    throw new UnknownCollectionError({
-      from: node.type,
-      relationship: `${name} (inverse "${edge.inverse}" is not a one-edge back to ${node.type})`,
-      collection: edge.target,
-    });
-  }
-  return inverse.via;
+  return Option.getOrThrowWith(
+    referenceTo(target.edges[edge.inverse], node.type),
+    () =>
+      new UnknownCollectionError({
+        from: node.type,
+        relationship: `${name} (inverse "${edge.inverse}" is not a one-edge back to ${node.type})`,
+        collection: edge.target,
+      })
+  );
 };
 
 /**
  * Resolve a through edge's two keys on its join node: the `from` edge must be
- * a `one` edge back to the declaring node, the `to` edge one to the target.
+ * a `one` or `oneOf` edge back to the declaring node, the `to` edge one to
+ * the target.
  */
 const throughVias = (
   node: AnyNode,
@@ -411,18 +516,23 @@ const throughVias = (
       collection: edge.join,
     });
   }
-  const hop = (edgeName: string, target: string, role: string): string => {
-    const declared = join.edges[edgeName];
-    if (declared === undefined || !P.isTagged(declared, "one") || declared.target !== target) {
-      throw new UnknownCollectionError({
-        from: node.type,
-        relationship: `${name} (${role} "${edgeName}" is not a one-edge of ${edge.join} to ${target})`,
-        collection: edge.join,
-      });
-    }
-    return declared.via;
+  const hop = (edgeName: string, target: string, role: string): Reference =>
+    Option.getOrThrowWith(
+      referenceTo(join.edges[edgeName], target),
+      () =>
+        new UnknownCollectionError({
+          from: node.type,
+          relationship: `${name} (${role} "${edgeName}" is not a one-edge of ${edge.join} to ${target})`,
+          collection: edge.join,
+        })
+    );
+  const from = hop(edge.from, node.type, "from");
+  const to = hop(edge.to, edge.target, "to");
+  return {
+    from: from.via,
+    to: to.via,
+    where: whereOf(from, Option.fromUndefinedOr(whereOf(to, Option.fromUndefinedOr(edge.where)))),
   };
-  return { from: hop(edge.from, node.type, "from"), to: hop(edge.to, edge.target, "to") };
 };
 
 /**
@@ -462,7 +572,7 @@ const toCollection = (
           collection: edge.join,
           parentField: vias.from,
           targetField: vias.to,
-          ...Defined.fields({ where: edge.where }),
+          ...Defined.fields({ where: vias.where }),
         },
         ...Defined.fields({ select: edge.select }),
       });
@@ -475,17 +585,28 @@ const toCollection = (
         // The join matches the TARGET's identity attribute.
         foreignField: identityOf(node, name, edge.target, nodes),
       });
+    } else if (P.isTagged(edge, "oneOf") || P.isTagged(edge, "links")) {
+      const targets = Arr.map(edge.targets, (target) => ({
+        collection: target,
+        foreignField: identityOf(node, name, target, nodes),
+      }));
+      relationships.push(
+        P.isTagged(edge, "oneOf")
+          ? { name, kind: "oneOf", targets, localField: edge.via, typeField: edge.type }
+          : { name, kind: "links", targets, localField: edge.via }
+      );
     } else {
+      const inverse = inverseOf(node, name, edge, nodes);
       relationships.push({
         name,
         kind: edge._tag,
         collection: edge.target,
         // The parent side of a dependent collection is this node's identity.
         localField: node.id,
-        foreignField: inverseVia(node, name, edge, nodes),
+        foreignField: inverse.via,
         ...Defined.fields({
           order: P.isTagged(edge, "paginated") ? Subset.parseOrder(edge.order) : undefined,
-          where: edge.where,
+          where: whereOf(inverse, Option.fromUndefinedOr(edge.where)),
           select: P.isTagged(edge, "many") ? edge.select : undefined,
         }),
       });
@@ -511,15 +632,15 @@ const toCollection = (
 };
 
 /**
- * Every field of a node's row: its identity attribute, its attributes, its
- * `one`-edge keys. A declared identity is one of the attributes already; an
+ * Every field of a node's row: its identity attribute, its attributes, the
+ * fields its edges add. A declared identity is one of the attributes already; an
  * undeclared one is the synthetic `id`.
  */
 const rowFields = (node: AnyNode): HashSet.HashSet<string> =>
   HashSet.fromIterable([
     node.id,
     ...R.keys(node.attributes),
-    ...Arr.flatMap(R.values(node.edges), (edge) => (P.isTagged(edge, "one") ? [edge.via] : [])),
+    ...Arr.flatMap(R.values(node.edges), Edge.fieldsOf),
   ]);
 
 /**
@@ -576,8 +697,8 @@ const checkEdgeWhere = (
 
 /**
  * Close and validate the node graph: unique types, every edge target
- * present, every collection-valued edge's `inverse` resolving to a `one`
- * edge back to the declaring node, every paginated edge's order over fields
+ * present, every collection-valued edge's `inverse` resolving to a `one` or
+ * `oneOf` edge back to the declaring node, every paginated edge's order over fields
  * its target carries. Returns the graph — each node's `sortable` widened by
  * the paginated edges ordering it — plus the derived engine
  * `CollectionRegistry`.
@@ -594,22 +715,24 @@ export const registry = <const Nodes extends AnyNode>(
   });
   Arr.forEach(definitions, (node) => {
     Arr.forEach(R.toEntries(node.edges), ([name, edge]) => {
-      if (!declared.has(edge.target)) {
-        throw new UnknownCollectionError({
-          from: node.type,
-          relationship: name,
-          collection: edge.target,
-        });
-      }
+      Arr.forEach(Edge.targetsOf(edge), (target) => {
+        if (!declared.has(target)) {
+          throw new UnknownCollectionError({
+            from: node.type,
+            relationship: name,
+            collection: target,
+          });
+        }
+      });
       if (P.isTagged(edge, "through")) {
         throughVias(node, name, edge, declared);
         checkEdgeWhere(node, name, edge, declared);
-      } else if (!P.isTagged(edge, "one")) {
-        inverseVia(node, name, edge, declared);
+      } else if (P.isTagged(edge, "many") || P.isTagged(edge, "paginated")) {
+        inverseOf(node, name, edge, declared);
         checkEdgeWhere(node, name, edge, declared);
       }
       // The server evaluates every synced edge and holds no local rows (ADR-0038 §2).
-      const reached = P.isTagged(edge, "through") ? [edge.join, edge.target] : [edge.target];
+      const reached = P.isTagged(edge, "through") ? [edge.join, edge.target] : Edge.targetsOf(edge);
       Arr.forEach(reached, (collection) => {
         if (!node.local && declared.get(collection)?.local === true) {
           throw new LocalCollectionError({

@@ -24,7 +24,7 @@ import * as P from "effect/Predicate";
 import * as R from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { Collection, CrudMutation } from "@thomasfosterau/legation";
+import { Collection, CrudMutation, Edge, Predicate } from "@thomasfosterau/legation";
 import type { Node } from "@thomasfosterau/legation";
 import { InvalidWriteArgs } from "./errors.js";
 import type { JsonApiBackendConfig, Write } from "./JsonApiBackend.js";
@@ -102,15 +102,38 @@ export type Target =
   | { readonly operation: "create"; readonly type: string }
   | { readonly operation: "update" | "delete"; readonly type: string; readonly id: string };
 
-/** The linkage of one relationship: a related id, `None` for `data: null`, or a refusal. */
+/** An edge whose references a node's own rows hold, so a write of the row can set them. */
+type HeldEdge = Edge.One | Edge.OneOf | Edge.Links;
+
+const isHeld = (edge?: Edge.Edge): edge is HeldEdge =>
+  edge !== undefined && Arr.isReadonlyArrayNonEmpty(Edge.fieldsOf(edge));
+
+/** A linkage value as a write is flattened: a `one` edge's bare id, any other edge's `{ type, id }`s. */
+type Linkage = string | Collection.Link | ReadonlyArray<Collection.Link>;
+
+/** One resource identifier of a type the edge reaches, or `None`. */
+const linkOf = (edge: HeldEdge, value: Schema.Json): Option.Option<Collection.Link> => {
+  if (!isRecord(value)) return Option.none();
+  const { id, type } = value;
+  return P.isString(id) && P.isString(type) && Edge.targetsOf(edge).includes(type)
+    ? Option.some({ type, id })
+    : Option.none();
+};
+
+const typesOf = (edge: HeldEdge): string =>
+  Edge.targetsOf(edge)
+    .map((type) => `"${type}"`)
+    .join(" or ");
+
+/** The linkage of one relationship: what its edge holds, `None` for `data: null`, or a refusal. */
 const linkageOf = (
   name: string,
   member: Schema.Json,
   node: Node.AnyNode
-): Effect.Effect<Option.Option<string>, Refusal> => {
+): Effect.Effect<Option.Option<Linkage>, Refusal> => {
   const pointer = `/data/relationships/${name}`;
   const edge = node.edges[name];
-  if (edge === undefined || !P.isTagged(edge, "one")) {
+  if (!isHeld(edge)) {
     return refuse({
       status: 422,
       code: "unsupported_relationship",
@@ -126,14 +149,26 @@ const linkageOf = (
     return invalid(`relationship "${name}" must be an object with a "data" member`, pointer);
   }
   const data = member["data"];
-  if (data === null) return Effect.succeedNone;
-  if (!isRecord(data) || !P.isString(data["id"]) || data["type"] !== edge.target) {
-    return invalid(
-      `relationship "${name}" must link one "${edge.target}" by type and id, or be null`,
-      `${pointer}/data`
-    );
+  if (P.isTagged(edge, "links")) {
+    const links = Array.isArray(data)
+      ? Option.all(Arr.map(data, (link: Schema.Json) => linkOf(edge, link)))
+      : Option.none();
+    return Option.isSome(links)
+      ? Effect.succeedSome(links.value)
+      : invalid(
+          `relationship "${name}" must be a list of ${typesOf(edge)} links, each a type and id`,
+          `${pointer}/data`
+        );
   }
-  return Effect.succeedSome(data["id"]);
+  if (data === null) return Effect.succeedNone;
+  return Option.match(linkOf(edge, data ?? null), {
+    onNone: () =>
+      invalid(
+        `relationship "${name}" must link one ${typesOf(edge)} by type and id, or be null`,
+        `${pointer}/data`
+      ),
+    onSome: (link) => Effect.succeedSome(P.isTagged(edge, "one") ? link.id : link),
+  });
 };
 
 /** The body's `data` member as an object, or the refusal for a body that has none. */
@@ -209,7 +244,8 @@ const memberOf = (
 
 /**
  * Decode a write's body structurally into a `Write` whose `relationships`
- * are flattened into `one`-edge ids by relationship name (`null` clears).
+ * are flattened by relationship name: a `one` edge's id, a `oneOf` edge's
+ * `{ type, id }` (`null` clears either), a `links` edge's list of them.
  * A `DELETE` reads no body. Fails with the {@link Refusal} the offline façade
  * answers with; a create without a client id is refused only once the rest
  * of its body has passed.
@@ -268,14 +304,27 @@ export interface Intent {
  * The intent mapping (ADR-0030 §5): a decoded `Write` to the mutation the
  * engine journals, or `None` when the write is not interceptable.
  * `relationships` arrive flattened by {@link decodeWrite}: relationship name
- * to related id (or `null`).
+ * to related id, `{ type, id }` for an edge that may reach several types (or
+ * `null`), or the list of them a `links` edge holds.
  */
 export type IntentOf = (write: Write) => Option.Option<Intent>;
+
+/** A flattened linkage as the row fields that hold it. */
+const heldFieldsOf = (
+  edge: HeldEdge,
+  related: NonNullable<Write["relationships"]>[string]
+): ReadonlyArray<readonly [string, unknown]> => {
+  if (!P.isTagged(edge, "oneOf")) return [[edge.via, related]];
+  return [
+    [edge.via, Predicate.fieldValue(related, "id") ?? null],
+    [edge.type, Predicate.fieldValue(related, "type") ?? null],
+  ];
+};
 
 /**
  * The default intent mapping: the graph-derived CRUD mutations
  * (`CrudMutation`), args in the graph row form — the attributes plus, per
- * `one` edge the payload links, its `via` key.
+ * edge the payload links, the fields the row holds it in.
  */
 export const graphIntentOf =
   (nodes: Node.NodeRegistry): IntentOf =>
@@ -288,9 +337,9 @@ export const graphIntentOf =
     }
     const linked = Arr.map(R.toEntries(write.relationships ?? {}), ([name, related]) => {
       const edge = node.edges[name];
-      return P.isTagged(edge, "one") ? Option.some([edge.via, related] as const) : Option.none();
+      return isHeld(edge) ? Option.some(heldFieldsOf(edge, related)) : Option.none();
     });
-    return Option.map(Option.all(linked), (vias) => ({
+    return Option.map(Option.map(Option.all(linked), Arr.flatten), (vias) => ({
       mutator,
       args: {
         type: write.type,
@@ -315,10 +364,18 @@ const decodeArgs = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, muta
     )
   );
 
+/** The linkage a write's row fields hold for an edge, as a relationship's `data`. */
+const heldLinkageOf = (edge: HeldEdge, attributes: CrudMutation.WriteArgs["attributes"]) => {
+  const held = attributes[edge.via];
+  if (P.isTagged(edge, "links")) return Array.isArray(held) ? held : [];
+  if (!P.isString(held)) return null;
+  return { type: P.isTagged(edge, "one") ? edge.target : attributes[edge.type], id: held };
+};
+
 /**
- * One graph-row write as a `JsonApiBackend` write: each `one` edge's `via` key
- * moves out of the attributes into `relationships[edge].data` (`null` linkage
- * when the key is `null`). A key the args do not carry leaves the relationship
+ * One graph-row write as a `JsonApiBackend` write: the fields an edge holds its
+ * references in move out of the attributes into `relationships[edge].data`
+ * (`null` linkage when a key is `null`). A key the args do not carry leaves the relationship
  * out, as a payload that did not link it.
  */
 const writeOf = (
@@ -326,23 +383,14 @@ const writeOf = (
   operation: "create" | "update",
   args: CrudMutation.WriteArgs
 ): Write => {
-  const oneEdges = R.toEntries(node.edges).flatMap(([name, edge]) =>
-    P.isTagged(edge, "one") ? [[name, edge] as const] : []
+  const held = R.toEntries(node.edges).flatMap(([name, edge]) =>
+    isHeld(edge) ? [[name, edge] as const] : []
   );
-  const vias = HashSet.fromIterable(oneEdges.map(([, edge]) => edge.via));
+  const vias = HashSet.fromIterable(held.flatMap(([, edge]) => Edge.fieldsOf(edge)));
   const relationships = R.fromEntries(
-    oneEdges.flatMap(([name, edge]) =>
+    held.flatMap(([name, edge]) =>
       Object.hasOwn(args.attributes, edge.via)
-        ? [
-            [
-              name,
-              {
-                data: P.isString(args.attributes[edge.via])
-                  ? { type: edge.target, id: args.attributes[edge.via] }
-                  : null,
-              },
-            ] as const,
-          ]
+        ? [[name, { data: heldLinkageOf(edge, args.attributes) }] as const]
         : []
     )
   );
