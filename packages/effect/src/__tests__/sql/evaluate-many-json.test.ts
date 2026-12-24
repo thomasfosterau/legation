@@ -146,6 +146,22 @@ describe("SqlBackend.evaluateMany on a Json dialect", () => {
 });
 
 describe("SqlBackend.evaluateMany names every inexact column", () => {
+  it.effect("scans a row holding a string of many megabytes", () =>
+    withWarnings((warnings) =>
+      Effect.gen(function* () {
+        const statements = yield* Ref.make(0);
+        const long = `${"x".repeat(20_000_000)}\\\\\\"9007199254740993\\\\`;
+        const backend = makeBackend(
+          [`{"id":"a","version":1,"note":"${long}","meta":{"note":9007199254740993}}`],
+          [{ id: "a", version: 1 }],
+          statements
+        );
+        yield* defined(backend.evaluateMany)(context, pull);
+        expect(warnings.map(({ column }) => column)).toEqual(["meta"]);
+      })
+    )
+  );
+
   it.effect("reports each inexact column of a row, its JSON escapes decoded", () =>
     withWarnings((warnings) =>
       Effect.gen(function* () {

@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Legation.Client;
@@ -38,15 +39,15 @@ public sealed class RpcTransport : ISyncTransport, IDisposable
 
     /// <inheritdoc />
     public async Task<PushResponse> PushAsync(PushRequest request, CancellationToken cancellationToken) =>
-        Wire.FromNode<PushResponse>(await CallAsync("push", Wire.ToNode(request), cancellationToken).ConfigureAwait(false));
+        await CallAsync<PushResponse>("push", Wire.ToNode(request), cancellationToken).ConfigureAwait(false);
 
     /// <inheritdoc />
     public async Task<PullResponse> PullAsync(PullRequest request, CancellationToken cancellationToken) =>
-        Wire.FromNode<PullResponse>(await CallAsync("pull", Wire.ToNode(request), cancellationToken).ConfigureAwait(false));
+        await CallAsync<PullResponse>("pull", Wire.ToNode(request), cancellationToken).ConfigureAwait(false);
 
     private string NextId() => Interlocked.Increment(ref _nextRequestId).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    private async Task<JsonNode?> CallAsync(string tag, JsonNode? payload, CancellationToken cancellationToken)
+    private async Task<T> CallAsync<T>(string tag, JsonNode? payload, CancellationToken cancellationToken)
     {
         var id = NextId();
         using var message = new HttpRequestMessage(HttpMethod.Post, _httpUrl)
@@ -76,19 +77,35 @@ public sealed class RpcTransport : ISyncTransport, IDisposable
             throw new SyncTransportException($"{tag}: timed out", error);
         }
 
-        foreach (var line in RpcCodec.ParseLines(body))
+        return Decode(tag, () =>
         {
-            switch ((string?)line["_tag"])
+            foreach (var line in RpcCodec.ParseLines(body))
             {
-                case "Exit" when (string?)line["requestId"] == id:
-                    return RpcCodec.ExitValue(line);
-                case "Defect":
-                    throw new SyncTransportException($"{tag}: the sync server failed");
-                case "ClientProtocolError":
-                    throw new ProtocolException($"{tag}: {line["error"]?.ToJsonString()}");
+                switch ((string?)line["_tag"])
+                {
+                    case "Exit" when (string?)line["requestId"] == id:
+                        return Wire.FromNode<T>(RpcCodec.ExitValue(line));
+                    case "Defect":
+                        throw new SyncTransportException($"{tag}: the sync server failed");
+                    case "ClientProtocolError":
+                        throw new ProtocolException($"{tag}: {line["error"]?.ToJsonString()}");
+                }
             }
+            throw new ProtocolException($"{tag}: the response carried no Exit");
+        });
+    }
+
+    /// <summary>Reads an answer, failing with a <see cref="ProtocolException"/> when it is not what the protocol says.</summary>
+    private static T Decode<T>(string tag, Func<T> read)
+    {
+        try
+        {
+            return read();
         }
-        throw new ProtocolException($"{tag}: the response carried no Exit");
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or NotSupportedException)
+        {
+            throw new ProtocolException($"{tag}: the answer could not be read: {error.Message}", error);
+        }
     }
 
     /// <inheritdoc />
@@ -130,18 +147,18 @@ public sealed class RpcTransport : ISyncTransport, IDisposable
 
             var text = pending.ToString();
             pending.Clear();
-            foreach (var line in RpcCodec.ParseLines(text))
+            foreach (var (line, tag, requestId) in Decode("pokes", () => ReadMessages(text)))
             {
-                switch ((string?)line["_tag"])
+                switch (tag)
                 {
-                    case "Chunk" when (string?)line["requestId"] == id:
-                        foreach (var value in line["values"] as JsonArray ?? [])
-                            yield return Wire.FromNode<Poke>(value ?? new JsonObject());
+                    case "Chunk" when requestId == id:
+                        foreach (var poke in Decode("pokes", () => ReadPokes(line)))
+                            yield return poke;
                         // The server holds the next chunk until this one is acknowledged.
                         await SendAsync(socket, RpcCodec.Ack(id), cancellationToken).ConfigureAwait(false);
                         break;
-                    case "Exit" when (string?)line["requestId"] == id:
-                        RpcCodec.ExitValue(line);
+                    case "Exit" when requestId == id:
+                        Decode("pokes", () => RpcCodec.ExitValue(line));
                         yield break;
                     case "Ping":
                         await SendAsync(socket, """{"_tag":"Pong"}""" + "\n", cancellationToken).ConfigureAwait(false);
@@ -152,6 +169,12 @@ public sealed class RpcTransport : ISyncTransport, IDisposable
             }
         }
     }
+
+    private static List<(JsonObject Line, string? Tag, string? RequestId)> ReadMessages(string text) =>
+        RpcCodec.ParseLines(text).Select(line => (line, (string?)line["_tag"], (string?)line["requestId"])).ToList();
+
+    private static List<Poke> ReadPokes(JsonObject chunk) =>
+        (chunk["values"] as JsonArray ?? []).Select(value => Wire.FromNode<Poke>(value ?? new JsonObject())).ToList();
 
     private static Task SendAsync(ClientWebSocket socket, string text, CancellationToken cancellationToken) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, cancellationToken);

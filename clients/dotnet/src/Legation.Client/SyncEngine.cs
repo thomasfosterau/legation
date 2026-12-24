@@ -270,6 +270,14 @@ public sealed class SyncEngine : IAsyncDisposable
                 backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, _options.MaxBackoff.Ticks));
                 SetStatus(SyncStatus.Offline);
             }
+#pragma warning disable CA1031 // Whatever a transport, a store or a handler threw, a loop that ended would stop sync for good.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                LastError = error;
+                backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, _options.MaxBackoff.Ticks));
+                SetStatus(SyncStatus.Offline);
+            }
         }
     }
 
@@ -290,7 +298,9 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 return;
             }
-            catch (SyncTransportException)
+#pragma warning disable CA1031 // As in the sync loop: any failure is one to reconnect after.
+            catch (Exception)
+#pragma warning restore CA1031
             {
                 // The interval pull still runs; reconnect after a pause.
             }

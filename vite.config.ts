@@ -460,6 +460,7 @@ export default defineConfig({
           "packages/effect/src/internal/RowDispatch.ts",
           "packages/effect/src/FractionalIndex.ts",
           "packages/effect/src/Hash.ts",
+          "packages/effect/src/sql/JsonScan.ts",
         ],
         rules: { "effect/imperative-loops": "off" },
       },

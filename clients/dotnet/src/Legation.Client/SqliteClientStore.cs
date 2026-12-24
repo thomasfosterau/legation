@@ -124,7 +124,7 @@ public sealed class SqliteClientStore : IClientStore, IDisposable
     }
 
     private static JsonNode? ParseOrNull(SqliteDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : JsonNode.Parse(reader.GetString(ordinal));
+        reader.IsDBNull(ordinal) ? null : Wire.Parse(reader.GetString(ordinal));
 
     private string? Meta(string key)
     {

@@ -347,12 +347,31 @@ const meets = (query: LinkageQuery, row: Related.SourcedRow): boolean =>
     onSome: (where) => Option.getOrElse(Predicate.evaluate(where, row.value), () => false),
   });
 
+/** Rows by an id: a map, because a client chooses its rows' ids and may name one `constructor`. */
+type Groups<A> = ReadonlyMap<string, ReadonlyArray<A>>;
+
+const groupById = <A>(rows: ReadonlyArray<A>, idOf: (row: A) => string): Groups<A> => {
+  const groups = new Map<string, Array<A>>();
+  rows.forEach((row) => {
+    const id = idOf(row);
+    const group = groups.get(id);
+    if (group === undefined) groups.set(id, [row]);
+    else group.push(row);
+  });
+  return groups;
+};
+
+const mapGroups = <A, B>(
+  groups: Groups<A>,
+  each: (rows: ReadonlyArray<A>) => ReadonlyArray<B>
+): Groups<B> => new Map(Arr.map([...groups], ([id, rows]) => [id, each(rows)] as const));
+
 /** A query's fetched rows, grouped by the parent they belong to, in fetch order. */
 const byParent = (
   query: LinkageQuery,
   fetched: ReadonlyArray<Related.SourcedRow>
-): Readonly<Record<string, ReadonlyArray<Related.SourcedRow>>> =>
-  Arr.groupBy(
+): Groups<Related.SourcedRow> =>
+  groupById(
     fetched.filter(
       (row) =>
         row.collection === query.collection &&
@@ -371,7 +390,7 @@ const hopKeys = (
     onNone: () => [],
     onSome: (hop) =>
       Arr.dedupe(
-        R.values(byParent(query, fetched)).flatMap((rows) =>
+        [...byParent(query, fetched).values()].flatMap((rows) =>
           rows.flatMap((row) => {
             const key = Predicate.fieldValue(row.value, hop.targetField);
             return P.isString(key) || P.isNumber(key) ? [key] : [];
@@ -406,23 +425,25 @@ const linkageOf = (
   query: LinkageQuery,
   fetched: ReadonlyArray<Related.SourcedRow>,
   targets: ReadonlyArray<Related.SourcedRow>
-): Readonly<Record<string, ReadonlyArray<unknown>>> => {
+): Groups<unknown> => {
   const grouped = Option.match(query.select, {
     onNone: () => byParent(query, fetched),
     onSome: (select) =>
-      R.map(byParent(query, fetched), (rows) => Collection.applySelect(rows, select)),
+      mapGroups(byParent(query, fetched), (rows) => Collection.applySelect(rows, select)),
   });
   return Option.match(query.hop, {
-    onNone: () => R.map(grouped, (rows) => rows.map((row) => row.value)),
+    onNone: () => mapGroups(grouped, (rows) => rows.map((row) => row.value)),
     onSome: (hop) => {
-      const byKey = Arr.groupBy(
+      const byKey = groupById(
         targets.filter((target) => target.collection === hop.target),
         (target) => String(Predicate.fieldValue(target.value, hop.key))
       );
-      return R.map(grouped, (joins) =>
+      return mapGroups(grouped, (joins) =>
         Arr.dedupeWith(
           joins.flatMap((join) => {
-            const target = byKey[String(Predicate.fieldValue(join.value, hop.targetField))]?.[0];
+            const target = byKey.get(
+              String(Predicate.fieldValue(join.value, hop.targetField))
+            )?.[0];
             return target === undefined ? [] : [target.value];
           }),
           (a, b) => a === b
@@ -449,7 +470,7 @@ const assignLinkage = (
   queries.forEach((query) => {
     const linked = linkageOf(query, fetched, targets);
     query.parents.forEach((parent) =>
-      bucket(query.type, parent, query.edge).push(...(linked[parent] ?? []))
+      bucket(query.type, parent, query.edge).push(...(linked.get(parent) ?? []))
     );
   });
   return linkage;

@@ -518,6 +518,51 @@ describe("RestHandlers over the read path", () => {
     )
   );
 
+  it.effect("serves rows whose ids are the names of an object's own members", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { getDocument, memory } = yield* makeWorld();
+        const odd = ["constructor", "toString", "__proto__"];
+        const rows: ReadonlyArray<Seed> = [
+          {
+            collection: "products",
+            id: "p-4",
+            value: { id: "p-4", categoryId: "c-audio", name: "Odd", priceCents: 1 },
+          },
+          ...odd.map((id) => ({
+            collection: "variants",
+            id,
+            value: { id, productId: "p-4", sku: id },
+          })),
+          {
+            collection: "offers",
+            id: "of-3",
+            value: { id: "of-3", variantId: "__proto__", priceCents: 5 },
+          },
+        ];
+        yield* memory.applyMutations(
+          { clientGroupId: Protocol.ClientGroupId.make("seed") },
+          rows.map((row, index) => ({
+            clientId: "odd",
+            mutationId: Protocol.MutationId.make(index + 1),
+            mutator: "seed/put",
+            args: row,
+            createdAt: 0,
+          }))
+        );
+        const { status, body } = yield* getDocument("/api/products/p-4?include=variants");
+        expect(status).toBe(200);
+        expect(
+          included(body).map((variant) => [variant.id, relationship(variant, "offers").data])
+        ).toEqual([
+          ["__proto__", [{ type: "offers", id: "of-3" }]],
+          ["constructor", []],
+          ["toString", []],
+        ]);
+      })
+    )
+  );
+
   it.effect("serves a paginated node edge under either declaration", () =>
     Effect.scoped(
       Effect.gen(function* () {

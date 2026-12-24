@@ -113,7 +113,18 @@ public static class Wire
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         AllowOutOfOrderMetadataProperties = true,
+        MaxDepth = WireText.ReaderDepth,
     };
+
+    /// <summary>
+    /// Parses JSON a server or a store holds. Half a surrogate pair reads as U+FFFD and a value
+    /// nested past 256 levels as null, so no row can make the replica unreadable.
+    /// </summary>
+    public static JsonNode? Parse(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        return JsonNode.Parse(WireText.Clean(json), documentOptions: new JsonDocumentOptions { MaxDepth = WireText.ReaderDepth });
+    }
 
     /// <summary>Serializes <paramref name="value"/> to a JSON node.</summary>
     public static JsonNode? ToNode<T>(T value) => JsonSerializer.SerializeToNode(value, Options);
