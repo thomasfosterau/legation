@@ -416,6 +416,9 @@ export type ViewChange =
  */
 const UNPULLED_LIMIT = 1024;
 
+/** The most mutations one push carries, whatever `unpulledLimit` is: under a server's own limit. */
+const MAX_PUSH = 512;
+
 /**
  * Whether a `lastMutationIds` watermark covers `mutation`: its client's
  * watermark is at or above the mutation's id.
@@ -1256,7 +1259,7 @@ export const make: (
   // The pull-ahead threshold, and the most mutations one push request carries. A push
   // that takes the tail to this many starts a pull ahead of the bound; a push larger than this goes
   // in chunks of this size, with a pull between them.
-  const pullAheadAt = Math.ceil(unpulledLimit / 2);
+  const pullAheadAt = Math.min(Math.ceil(unpulledLimit / 2), MAX_PUSH);
   const localCollections = LocalRows.collections(options.localCollections);
   const store = LocalRows.routed(yield* ClientStore, localCollections);
   const mutators = LocalRows.guarded(options.mutators, localCollections);

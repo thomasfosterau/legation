@@ -51,3 +51,19 @@ export const forgetBelow = <Id extends number>(
   });
   return Option.getOrElse(kept, () => clients);
 };
+
+/**
+ * The most rejections a ledger remembers for one client. A client has one push
+ * in flight, of fewer mutations than this, so any it has yet to hear of are among
+ * its newest.
+ */
+export const MAX_REMEMBERED = 2000;
+
+/**
+ * One client's rejections with only the {@link MAX_REMEMBERED} newest kept, by
+ * mutation id. Returns `ids` itself when there are no more than that.
+ */
+export const newest = <Id extends number>(ids: ReadonlyMap<Id, string>): ReadonlyMap<Id, string> =>
+  ids.size <= MAX_REMEMBERED
+    ? ids
+    : new Map([...ids].toSorted(([a], [b]) => a - b).slice(ids.size - MAX_REMEMBERED));

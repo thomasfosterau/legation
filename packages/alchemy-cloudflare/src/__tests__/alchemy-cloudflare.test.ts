@@ -148,6 +148,46 @@ describe("DurableCvrStore", () => {
   );
 });
 
+const keysOf = (storage: Workers.DurableObjectStorage) =>
+  Effect.map(inRuntime(storage.list({ prefix: "legation:cvr" })), (entries) => entries.size);
+
+describe("DurableCvrStore retention", () => {
+  const cvr: Cvr.Cvr = { rows: new Map() };
+
+  it.effect("deletes the CVRs unused for the ttl, and keeps one still read", () =>
+    Effect.gen(function* () {
+      const storage = makeStorage();
+      const store = yield* inRuntime(DurableCvrStore.make(storage, { ttl: "4 days" }));
+      yield* store.set("gone", cvr);
+      yield* store.set("read", cvr);
+      yield* TestClock.adjust("3 days");
+      yield* store.get("read");
+      yield* TestClock.adjust("2 days");
+      // A new instance reads when each was last used back from storage.
+      const next = yield* inRuntime(DurableCvrStore.make(storage, { ttl: "4 days" }));
+      yield* next.set("new", cvr);
+      expect(yield* next.get("gone")).toBeUndefined();
+      expect(yield* next.get("read")).toBeDefined();
+      // The two left, each with its last use.
+      expect(yield* keysOf(storage)).toBe(4);
+    })
+  );
+
+  it.effect("deletes the longest unused past the maximum", () =>
+    Effect.gen(function* () {
+      const store = yield* inRuntime(DurableCvrStore.make(makeStorage(), { max: 10 }));
+      yield* Effect.forEach(
+        Array.from({ length: 11 }, (_, n) => `cookie-${n}`),
+        (cookie) => Effect.andThen(TestClock.adjust("1 second"), store.set(cookie, cvr)),
+        { concurrency: 1, discard: true }
+      );
+      expect(yield* store.get("cookie-1")).toBeUndefined();
+      expect(yield* store.get("cookie-2")).toBeDefined();
+      expect(yield* store.get("cookie-10")).toBeDefined();
+    })
+  );
+});
+
 describe("FanoutShard", () => {
   it.effect("leases: keeps live rooms and drops expired ones", () =>
     Effect.gen(function* () {
@@ -179,6 +219,38 @@ describe("FanoutShard", () => {
       yield* inRuntime(fresh.register("room-a", 3000, 0));
       yield* inRuntime(fresh.register("room-a", 3000, 1001));
       expect(yield* inRuntime(FanoutShard.leases(renewed).live(3500))).toEqual(["room-a"]);
+    })
+  );
+
+  it.effect("its alarm deletes lapsed leases, and is set again only while one is held", () =>
+    Effect.gen(function* () {
+      const raw = makeRawStorage();
+      const storage = Workers.fromDurableObjectStorage(raw);
+      const build = yield* FanoutShard.make.pipe(
+        Effect.provideService(
+          Workers.DurableObjectState,
+          fakeBinding<Workers.DurableObjectState["Service"]>({ storage })
+        )
+      );
+      const shard = yield* build;
+      const rooms = Effect.map(
+        inRuntime(storage.list({ prefix: "legation:lease:" })),
+        (entries) => entries.size
+      );
+      // The platform clears an alarm as it runs its handler.
+      const fire = Effect.andThen(inRuntime(storage.deleteAlarm()), inRuntime(shard.alarm()));
+      yield* inRuntime(shard.register("room-a", 1000));
+      expect(yield* inRuntime(storage.getAlarm())).toBe(1000);
+      yield* TestClock.adjust("800 millis");
+      yield* inRuntime(shard.register("room-b", 1000));
+      yield* TestClock.adjust("200 millis");
+      yield* fire;
+      expect(yield* rooms).toBe(1);
+      expect(yield* inRuntime(storage.getAlarm())).toBe(1800);
+      yield* TestClock.adjust("800 millis");
+      yield* fire;
+      expect(yield* rooms).toBe(0);
+      expect(yield* inRuntime(storage.getAlarm())).toBeNull();
     })
   );
 
@@ -290,6 +362,25 @@ describe("routeSync", () => {
     Effect.gen(function* () {
       expect(Option.isNone(yield* route("/api/products"))).toBe(true);
       expect(Option.isNone(yield* route("/"))).toBe(true);
+    })
+  );
+
+  it.effect("413s a body that declares more than the limit, before it reaches a room", () =>
+    Effect.gen(function* () {
+      const answer = yield* routeSync({ rooms: stubRooms, roomIdOf, maxBodySize: "1 KiB" }).pipe(
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(
+            new Request(`https://app.example.com/sync${routes.pull}?user=u-1`, {
+              method: "POST",
+              body: "{}",
+              headers: { "content-length": "1025" },
+            })
+          )
+        ),
+        Effect.orDie
+      );
+      expect(defined(Option.getOrUndefined(answer)).status).toBe(413);
     })
   );
 
@@ -647,6 +738,7 @@ const makeShards = () =>
         Effect.map((built): Instance<FanoutShard.ShardObject> => ({
           ...built,
           object: {
+            ...built.object,
             register: (roomId, ttlMillis) =>
               Effect.tap(built.object.register(roomId, ttlMillis), () =>
                 calls.record({ shard: name, method: "register", roomId })
@@ -1236,7 +1328,33 @@ describe("Room per-request backend", () => {
   );
 });
 
+/** A response's status, or that the request failed without one. */
+const statusOf = (exit: Exit.Exit<Response, unknown>) =>
+  Exit.isSuccess(exit) ? exit.value.status : "refused";
+
 describe("Room HTTP routes", () => {
+  it.effect("reads no more of a body than its limit, whatever length it declares", () =>
+    Effect.gen(function* () {
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+      const room = yield* hungRoom("room-body", clock, (yield* makeHungShards()).namespace, {
+        maxBodySize: "1 KiB",
+      });
+      const post = (body: string, headers: Record<string, string>) =>
+        Effect.exit(
+          fetchOf(room)(
+            new Request(`https://room${routes.pull}`, { method: "POST", body, headers })
+          )
+        );
+      const small = encodeBody({
+        clientGroupId: Protocol.ClientGroupId.make("group-body"),
+        subscriptions: [Subset.make({ collection: "reviews" })],
+      });
+      expect(statusOf(yield* post(small, {}))).toBe(200);
+      expect(statusOf(yield* post(small, { "content-length": "1025" }))).toBe(413);
+      expect(statusOf(yield* post(small + " ".repeat(1025), {}))).not.toBe(200);
+    }).pipe(Effect.scoped)
+  );
+
   it.effect("answers a route by its last path segment, and 404s anything else", () =>
     Effect.gen(function* () {
       const clock = yield* TestClock.testClockWith(Effect.succeed);

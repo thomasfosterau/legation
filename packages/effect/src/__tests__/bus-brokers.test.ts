@@ -316,8 +316,13 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
       })
     );
 
-  // XREAD BLOCK <ms> STREAMS <stream> <lastId>
-  const xread = (stream: string, blockMs: number, lastId: string): Effect.Effect<unknown> =>
+  // XREAD COUNT <n> BLOCK <ms> STREAMS <stream> <lastId>
+  const xread = (
+    stream: string,
+    blockMs: number,
+    lastId: string,
+    count: number
+  ): Effect.Effect<unknown> =>
     Effect.scoped(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(signal);
@@ -331,7 +336,9 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
         );
         const loop = (): Effect.Effect<unknown> =>
           Effect.gen(function* () {
-            const slice = (yield* Ref.get(entries)).filter((e) => seqOf(e.id) > after);
+            const slice = (yield* Ref.get(entries))
+              .filter((e) => seqOf(e.id) > after)
+              .slice(0, count);
             if (Arr.isReadonlyArrayNonEmpty(slice)) {
               yield* Queue.offer(events, "delivered");
               return [[stream, slice.map((e) => [e.id, ["p", e.payload]])]];
@@ -385,7 +392,7 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
         : command === "XREVRANGE"
           ? xrevrange()
           : command === "XREAD"
-            ? xread(defined(args[3]), Number(args[1]), defined(args[4]))
+            ? xread(defined(args[5]), Number(args[3]), defined(args[6]), Number(args[1]))
             : Effect.die(new TestFailure({ message: `fake Redis: unhandled ${command}` }));
     }) as Effect.Effect<A, Redis.RedisError>) as Redis.Redis["Service"]["send"];
 

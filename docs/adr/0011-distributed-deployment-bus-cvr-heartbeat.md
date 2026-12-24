@@ -28,5 +28,5 @@ ADR-0009 made the invalidation bus and CVR storage pluggable seams "for distribu
 
 Neither store eviction nor app-side trimming existed, so both grew without bound.
 
-- **CVRs.** Each stored CVR names the cookie it was diffed against (`previous`). When a pull stores its new CVR, the server removes the presented CVR's own `previous`, so a lineage keeps its two newest CVRs: the latest, and the one before it for a client whose pull response was lost. A failed removal is logged, never fails the pull. CVR stores need no TTL or eviction. A client that re-presents an older cookie than that degrades to a reset, as an unknown cookie always has.
+- **CVRs.** Each stored CVR names the cookie it was diffed against (`previous`). When a pull stores its new CVR, the server removes the presented CVR's own `previous`, so a lineage keeps its two newest CVRs: the latest, and the one before it for a client whose pull response was lost. A failed removal is logged, never fails the pull. A store should still expire CVRs, for the groups that never come back (ADR-0046). A client that re-presents an older cookie than that degrades to a reset, as an unknown cookie always has.
 - **Redis Streams.** `makeRedisBroker` publishes with `XADD <stream> MAXLEN ~ <maxLen>` (default 10,000), so `"0"` replays at most about `maxLen` hints.

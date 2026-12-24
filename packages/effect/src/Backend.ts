@@ -72,6 +72,7 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as HashSet from "effect/HashSet";
+import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import type * as Scope from "effect/Scope";
@@ -304,11 +305,39 @@ const wrongLength = (what: string, got: number, want: number) =>
   new BackendError({ message: `${what} returned ${got} entry lists for ${want} subsets` });
 
 /**
+ * Ask `evaluate` for each distinct subset once, and give equal subsets the same
+ * answer: repeating a subset costs the caller nothing to send.
+ */
+const onceEach = <A>(
+  subsets: ReadonlyArray<Subset>,
+  evaluate: (distinct: ReadonlyArray<Subset>) => Effect.Effect<ReadonlyArray<A>, BackendError>
+): Effect.Effect<ReadonlyArray<A>, BackendError> => {
+  if (subsets.length < 2) return evaluate(subsets);
+  const keys = subsets.map(Subsets.hash);
+  // Each distinct subset's place in what is asked.
+  const places = MutableHashMap.empty<string, number>();
+  const distinct = Arr.filter(subsets, (_, index) => {
+    const key = keys[index] ?? "";
+    if (MutableHashMap.has(places, key)) return false;
+    MutableHashMap.set(places, key, MutableHashMap.size(places));
+    return true;
+  });
+  return Effect.map(evaluate(distinct), (answers) =>
+    Arr.flatMap(keys, (key) =>
+      Arr.fromOption(
+        Option.flatMap(MutableHashMap.get(places, key), (place) => Arr.get(answers, place))
+      )
+    )
+  );
+};
+
+/**
  * Evaluate `subsets` to their entries, one list per subset in order: through
  * the backend's {@link Backend.evaluateMany} when it provides one, else one
  * {@link Backend.evaluate} per subset, in sequence. An empty `subsets` makes
- * no backend call, and an `evaluateMany` that returns a different number of
- * lists than it was given subsets fails with a `BackendError`.
+ * no backend call, equal subsets are evaluated once, and an `evaluateMany`
+ * that returns a different number of lists than it was given subsets fails
+ * with a `BackendError`.
  *
  * @example
  * ```ts
@@ -332,14 +361,16 @@ export const evaluateAll = (
 ): Effect.Effect<ReadonlyArray<ReadonlyArray<SubsetEntry>>, BackendError> => {
   if (Arr.isReadonlyArrayEmpty(subsets)) return Effect.succeed([]);
   const many = backend.evaluateMany;
-  return many === undefined
-    ? Effect.forEach(subsets, (subset) => backend.evaluate(context, subset), { concurrency: 1 })
-    : many(context, subsets).pipe(
-        Effect.filterOrFail(
-          (lists) => lists.length === subsets.length,
-          (lists) => wrongLength("evaluateMany", lists.length, subsets.length)
+  return onceEach(subsets, (distinct) =>
+    many === undefined
+      ? Effect.forEach(distinct, (subset) => backend.evaluate(context, subset), { concurrency: 1 })
+      : many(context, distinct).pipe(
+          Effect.filterOrFail(
+            (lists) => lists.length === distinct.length,
+            (lists) => wrongLength("evaluateMany", lists.length, distinct.length)
+          )
         )
-      );
+  );
 };
 
 /**
@@ -367,10 +398,12 @@ export const evaluateCountedAll = (
       lists.map((entries) => ({ entries, total: undefined }))
     );
   }
-  return counted(context, subsets).pipe(
-    Effect.filterOrFail(
-      (answers) => answers.length === subsets.length,
-      (answers) => wrongLength("evaluateCounted", answers.length, subsets.length)
+  return onceEach(subsets, (distinct) =>
+    counted(context, distinct).pipe(
+      Effect.filterOrFail(
+        (answers) => answers.length === distinct.length,
+        (answers) => wrongLength("evaluateCounted", answers.length, distinct.length)
+      )
     )
   );
 };
@@ -715,11 +748,12 @@ export const transaction =
           bind(context, clientId, principal)
         );
       }
-      const batch = yield* steps.begin(context, RejectionMemory.floorsOf(mutations));
       // Ids start at 1 and a watermark at 0, so a non-positive id is never new:
-      // it opens nothing.
+      // it opens nothing, and it is no floor.
+      const numbered = mutations.filter((mutation) => mutation.mutationId > 0);
+      const batch = yield* steps.begin(context, RejectionMemory.floorsOf(numbered));
       const settled = yield* Effect.forEach(
-        mutations.filter((mutation) => mutation.mutationId > 0),
+        numbered,
         (mutation) =>
           settle(batch, mutation, 1).pipe(Effect.map((outcome) => ({ mutation, outcome }))),
         { concurrency: 1 }

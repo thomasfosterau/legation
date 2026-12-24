@@ -199,7 +199,27 @@ export interface SerializedBusOptions {
    * holding that region open. Default 5 seconds.
    */
   readonly timeout?: Duration.Input | undefined;
+  /**
+   * The most characters one published batch takes on the channel. A longer one is
+   * sent without its row values, and past that without its ids, so subscribers
+   * match it by collection and poke more groups than they need to: a client's
+   * write chooses how large its rows are. Default 65,536.
+   */
+  readonly maxPayload?: number;
 }
+
+const DEFAULT_MAX_PAYLOAD = 65_536;
+
+/** A batch as the channel carries it, with less beside each hint where it would be too long. */
+const payloadWithin = (hints: ReadonlyArray<ChangeHint>, max: number): string => {
+  const whole = Json.stringify(hints);
+  if (whole.length <= max) return whole;
+  const idsOnly = Json.stringify(hints.map(({ collection, ids }) => ({ collection, ids })));
+  if (idsOnly.length <= max) return idsOnly;
+  return Json.stringify(
+    Arr.dedupe(hints.map((hint) => hint.collection)).map((collection) => ({ collection, ids: [] }))
+  );
+};
 
 /**
  * An InvalidationBus over a {@link BusBroker}: hints are JSON-serialized
@@ -215,11 +235,12 @@ export const makeSerialized = <E>(
   options?: SerializedBusOptions
 ): InvalidationBus => {
   const timeout = options?.timeout ?? "5 seconds";
+  const maxPayload = options?.maxPayload ?? DEFAULT_MAX_PAYLOAD;
   return InvalidationBus.of({
     publish: (hints) =>
       Arr.isReadonlyArrayEmpty(hints)
         ? Effect.void
-        : broker.publish(Json.stringify(hints)).pipe(
+        : broker.publish(payloadWithin(hints, maxPayload)).pipe(
             Effect.catch((error) =>
               Effect.logWarning(
                 "InvalidationBus: broker publish failed; dropped (the next pull recovers it)",

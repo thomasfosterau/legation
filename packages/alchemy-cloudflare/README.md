@@ -27,6 +27,10 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   registration is bounded by `publishTimeout` (default 5 seconds): a hung shard
   is dropped with its poke, so it cannot hold a push open, and a lost poke only
   delays the next pull.
+  A request body over `maxBodySize` (default 10 MiB) is a 413, and `limits`
+  passes the sync server's request limits. A CVR nobody has read for 30 days is
+  deleted from the object's storage, as are the longest unused past 10,000
+  (`cvrs`).
 - **`FanoutShard`** — one Durable Object per topic (`getByName(topic)` is the
   shard function), with a typed RPC surface (`register`, `publish`). Rooms lease
   their topics on a heartbeat; a publish answers every live room, and the

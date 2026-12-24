@@ -13,8 +13,8 @@ import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { Node } from "../index.js";
-import { FanoutBroker, FanoutBus, Subset } from "../internal.js";
+import { Node, Predicate } from "../index.js";
+import { FanoutBroker, FanoutBus, FanoutTopics, Subset } from "../internal.js";
 import { TestFailure } from "./test-failure.js";
 import { RowId } from "../Protocol.js";
 
@@ -191,5 +191,42 @@ describe("FanoutBus broker timeouts", () => {
         yield* TestClock.adjust("10 seconds");
         expect(yield* Ref.get(registrations)).toBe(3);
       }).pipe(Effect.scoped)
+  );
+});
+
+const Review = Node.make("reviews", {
+  attributes: { productId: Schema.String },
+  hintKeys: ["productId"],
+});
+
+describe("FanoutBus topic bound", () => {
+  it.effect("leases the coarse topics once a client's filters name too many fine ones", () =>
+    Effect.gen(function* () {
+      const registered = yield* Ref.make<ReadonlyArray<string>>([]);
+      const broker: FanoutBroker.FanoutBroker = {
+        register: (_room, topics) => Ref.set(registered, [...topics]),
+        publish: () => Effect.void,
+        pokes: () => Effect.die(new TestFailure({ message: "unused" })),
+      };
+      const leasedFor = (ids: ReadonlyArray<string>) =>
+        FanoutBus.make({
+          roomId: "room-a",
+          broker,
+          nodes: Node.registry([Review]),
+          subsets: Effect.succeed(
+            ids.map((id) =>
+              Subset.make({ collection: "reviews", where: Predicate.eq("productId", id) })
+            )
+          ),
+          maxTopics: 3,
+        }).pipe(Effect.andThen(Ref.get(registered)));
+      expect(yield* leasedFor(["p-1", "p-2"])).toEqual([
+        FanoutTopics.fine("reviews", "productId", "p-1"),
+        FanoutTopics.fine("reviews", "productId", "p-2"),
+      ]);
+      expect(yield* leasedFor(["p-1", "p-2", "p-3", "p-4"])).toEqual([
+        FanoutTopics.coarse("reviews"),
+      ]);
+    }).pipe(Effect.scoped)
   );
 });

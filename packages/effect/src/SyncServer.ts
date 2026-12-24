@@ -93,6 +93,7 @@ import {
 import * as Predicate from "./Predicate.js";
 import * as Problems from "./Problems.js";
 import * as Query from "./Query.js";
+import * as RequestLimits from "./RequestLimits.js";
 import * as Telemetry from "./Telemetry.js";
 import * as Background from "./internal/Background.js";
 import * as SharedConversations from "./internal/SharedConversations.js";
@@ -136,6 +137,13 @@ const asRejection = (
       )(backendError),
     StoreError: refused("Unavailable"),
     SyncRejectedError: (rejection) => rejection,
+  });
+
+/** Refuse a request over a limit ({@link SyncServerOptions.limits}). */
+const withinLimits = (excess: RequestLimits.Excess): Effect.Effect<void, SyncRejectedError> =>
+  Option.match(excess, {
+    onNone: () => Effect.void,
+    onSome: (message) => Effect.fail(new SyncRejectedError({ reason: "Invalid", message })),
   });
 
 /**
@@ -558,6 +566,20 @@ export interface SyncServerOptions {
    */
   readonly groupIdleTtl?: Duration.Input;
   /**
+   * The most client groups the server keeps while nothing listens for their
+   * pokes. Past it the ones that pulled longest ago are forgotten, as after
+   * `groupIdleTtl`. A client chooses its group's id, so this bounds what one
+   * caller can make the server remember. Default 10,000.
+   */
+  readonly maxIdleGroups?: number;
+  /**
+   * How much one request may ask for: how many mutations, subscriptions, filter
+   * conditions and rows. A request over a limit is refused as `Invalid` before
+   * anything else is done with it. Each limit left out keeps its default
+   * (`RequestLimits.defaults`), and `Infinity` turns one off.
+   */
+  readonly limits?: Partial<RequestLimits.RequestLimits>;
+  /**
    * Shared anonymous pulls (ADR-0032), which `handleSharedPull` serves.
    * Absent, they still answer, with the defaults below.
    */
@@ -606,6 +628,9 @@ export interface StreamPatchesOptions {
 /** The default {@link SyncServerOptions.groupIdleTtl}. */
 const DEFAULT_GROUP_IDLE_TTL = Duration.minutes(15);
 
+/** The default {@link SyncServerOptions.maxIdleGroups}. */
+const DEFAULT_MAX_IDLE_GROUPS = 10_000;
+
 /** The default {@link StreamPatchesOptions.maxOps}. */
 const DEFAULT_STREAMED_MAX_OPS = 1000;
 
@@ -639,6 +664,27 @@ interface PullSession {
   readonly sent: string;
   /** The key of the identity the pull resolved to: the only listener its streamed patches reach. */
   readonly viewer: PokeHub.Viewer;
+}
+
+/** What the options let one caller ask for and leave behind. */
+const boundsOf = (options: SyncServerOptions | undefined) => ({
+  limits: { ...RequestLimits.defaults, ...options?.limits } satisfies RequestLimits.RequestLimits,
+  maxIdleGroups: options?.maxIdleGroups ?? DEFAULT_MAX_IDLE_GROUPS,
+});
+
+/**
+ * How many lineages of one identity a group keeps: its replica's, and those of
+ * the server renders and tabs that pulled beside it without a cookie.
+ */
+const MAX_LINEAGES = 8;
+/** How many lineages a group tracks over every identity; past it the oldest are only forgotten. */
+const MAX_TRACKED_LINEAGES = 64;
+
+/** One run of pulls, each from the last one's cookie: whose it is, and the cookies it holds. */
+interface Lineage {
+  /** The identity they were minted for, canonically serialised. */
+  readonly identity: string;
+  readonly cookies: ReadonlyArray<string>;
 }
 
 /** A pull's answer, and the key of the identity it was answered for (while streaming is on). */
@@ -874,6 +920,7 @@ export const makeWithIntrospectionWith: (
             message: `Schema version ${version ?? "(unset)"} is not supported by this server`,
           })
         );
+  const { limits, maxIdleGroups } = boundsOf(options);
   // The configured backend. Each push, pull and read runs against `forRequest`'s
   // acquisition of it, one per request; everything else here is per server.
   const configured = yield* Backend;
@@ -954,7 +1001,11 @@ export const makeWithIntrospectionWith: (
     sharedOptions
   );
 
-  const pokeHub = yield* PokeHub.make;
+  // When each group last pulled, for idle eviction: the groups this server serves.
+  const lastPulled = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
+  const pokeHub = yield* PokeHub.make((clientGroupId) =>
+    Effect.map(Ref.get(lastPulled), HashMap.has(clientGroupId))
+  );
   // A request's entries go to the server's own log, caused only by the server's
   // own entries: an in-process transport runs the handler in the client's fiber,
   // whose log and cause are the client's.
@@ -1127,9 +1178,6 @@ export const makeWithIntrospectionWith: (
           : HashMap.remove(all, request.clientGroupId)
       );
     });
-  // When each group last pulled, for idle eviction.
-  const lastPulled = yield* Ref.make(HashMap.empty<ClientGroupId, number>());
-
   // A cookie names what its holder has read, so it is random: no other client
   // can guess one and learn the row ids in its CVR.
   const freshCookie = Effect.sync(() => {
@@ -1178,6 +1226,7 @@ export const makeWithIntrospectionWith: (
     handleOptions?: HandleOptions
   ): Effect.Effect<PushResponse, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
+      Effect.andThen(withinLimits(RequestLimits.push(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
           const context = yield* contextFor(request.clientGroupId, handleOptions);
@@ -1448,6 +1497,7 @@ export const makeWithIntrospectionWith: (
       Effect.tap((served) => recordSession(request, Option.fromUndefinedOr(handleOptions), served)),
       Effect.map((served) => served.response),
       Effect.tap(() => evictIdle()),
+      Effect.tap(() => evictExcess()),
       Effect.tapError(failedWith(request.clientGroupId, "pull")),
       asServer(Option.none()),
       Effect.withSpan(Telemetry.span.serverPull)
@@ -1462,6 +1512,7 @@ export const makeWithIntrospectionWith: (
     handleOptions?: HandleOptions
   ): Effect.Effect<ServedPull, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
+      Effect.andThen(withinLimits(RequestLimits.pull(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
           const context = yield* contextFor(request.clientGroupId, handleOptions);
@@ -1534,6 +1585,8 @@ export const makeWithIntrospectionWith: (
             Option.fromUndefinedOr(checked.cookie),
             (presented) => unchanged && cookieEpochOf(presented) === epoch
           );
+          // The cookie this pull diffed against, unless the server no longer knows it.
+          const presented = Option.isSome(previous) ? checked.cookie : undefined;
           let cookie: string;
           if (Option.isSome(kept)) {
             cookie = kept.value;
@@ -1543,7 +1596,6 @@ export const makeWithIntrospectionWith: (
             // The new CVR names the cookie this pull diffed against, so the next pull
             // can drop that one's own predecessor: each lineage keeps its two newest
             // CVRs, the presented one surviving for a client whose response is lost.
-            const presented = Option.isSome(previous) ? checked.cookie : undefined;
             yield* cvrStore.set(cookie, {
               rows: next.rows,
               clientGroupId: request.clientGroupId,
@@ -1555,6 +1607,9 @@ export const makeWithIntrospectionWith: (
               }),
             });
             if (!streamed) yield* dropSuperseded(previous);
+          }
+          if (!streamed) {
+            yield* trackLineage(context, cookie, presented);
           }
           // Track this group's latest view so fan-out can match a delete against
           // the rows the group actually holds (CVR-precise deletes).
@@ -1619,6 +1674,39 @@ export const makeWithIntrospectionWith: (
           ),
       { concurrency: 1, discard: true }
     );
+
+  // The lineages of each group, newest first. A pull with no cookie, or an
+  // unknown one, starts a lineage beside the others, since the group's replica may
+  // still hold the last one's cookie (a server render pulls without one on every
+  // page load). Past `MAX_LINEAGES` the one used longest ago is removed, and only
+  // the pulling identity's own: anyone may name a group, and must not be able to
+  // reset another reader's.
+  const lineages = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<Lineage>>());
+  const trackLineage = (
+    context: SyncContext,
+    cookie: string,
+    presented: string | undefined
+  ): Effect.Effect<void> =>
+    Ref.modify(lineages, (all) => {
+      const identity = Hash.canonicalJson(context.identity ?? null);
+      const cookies =
+        presented === undefined || presented === cookie ? [cookie] : [presented, cookie];
+      const others = Option.getOrElse(HashMap.get(all, context.clientGroupId), () => []).filter(
+        (lineage) =>
+          lineage.identity !== identity || !lineage.cookies.some((held) => cookies.includes(held))
+      );
+      const abandoned = others
+        .filter((lineage) => lineage.identity === identity)
+        .slice(MAX_LINEAGES - 1);
+      const kept = [
+        { identity, cookies },
+        ...others.filter((lineage) => !abandoned.includes(lineage)),
+      ].slice(0, MAX_TRACKED_LINEAGES);
+      return [
+        abandoned.flatMap((lineage) => lineage.cookies),
+        HashMap.set(all, context.clientGroupId, kept),
+      ] as const;
+    }).pipe(Effect.flatMap(removeCvrs));
 
   // A client's own pull resets its session: the request and credentials it sent,
   // the cookie minted for it, and of the cookies it may have held, only the one
@@ -1810,6 +1898,7 @@ export const makeWithIntrospectionWith: (
         Ref.update(activeCvrs, HashMap.remove(clientGroupId)),
         Ref.update(lastPulled, HashMap.remove(clientGroupId)),
         Ref.update(sessions, HashMap.remove(clientGroupId)),
+        Ref.update(lineages, HashMap.remove(clientGroupId)),
         Ref.update(setCache, HashMap.remove(clientGroupId)),
         pokeHub.evict(clientGroupId),
       ],
@@ -1843,6 +1932,38 @@ export const makeWithIntrospectionWith: (
     );
   });
 
+  // Past `maxIdleGroups`, forget the groups that pulled longest ago and that
+  // nobody listens for, down to nine tenths of it, so the sort is paid once per
+  // many pulls. When listeners hold the count up, the next sweep waits until it
+  // has grown by another tenth.
+  const sweepAbove = yield* Ref.make(maxIdleGroups);
+  const evictExcess = Effect.fnUntraced(function* () {
+    const groups = yield* Ref.get(lastPulled);
+    if (HashMap.size(groups) <= (yield* Ref.get(sweepAbove))) return;
+    const running = yield* Ref.get(streamingNow);
+    const oldest = HashMap.toEntries(groups).toSorted(([, a], [, b]) => a - b);
+    const idle = yield* Effect.filter(
+      oldest,
+      ([clientGroupId]) =>
+        Effect.map(
+          pokeHub.subscribed(clientGroupId),
+          (listening) => !listening && !HashMap.has(running, clientGroupId)
+        ),
+      { concurrency: 1 }
+    );
+    const excess = idle.slice(0, Math.max(0, idle.length - Math.floor(maxIdleGroups * 0.9)));
+    yield* Effect.forEach(
+      excess,
+      ([clientGroupId]) =>
+        forget(clientGroupId).pipe(
+          Effect.andThen(note(() => ({ _tag: "ClientGroupEvicted", clientGroupId })))
+        ),
+      { concurrency: 1, discard: true }
+    );
+    const left = HashMap.size(groups) - excess.length;
+    yield* Ref.set(sweepAbove, Math.max(maxIdleGroups, Math.ceil(left * 1.1)));
+  });
+
   // The fallthrough read (ADR-0025): identity, then `readSubsets` — pull's
   // front half (filterable check, middleware, deny-by-default auth), then
   // evaluate + fetch. No cookie, no CVR read or write, no lastMutationIds:
@@ -1853,18 +1974,21 @@ export const makeWithIntrospectionWith: (
     handleOptions?: HandleOptions
   ): Effect.Effect<ReadResponse, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
+      Effect.andThen(withinLimits(RequestLimits.read(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
           const context = yield* contextFor(request.clientGroupId, handleOptions);
-          // `readSubsets` checks again; checking first classes a refusal as `Invalid`.
+          // `authorizeRead` checks again; checking first classes a refusal as `Invalid`.
           yield* checkClientSubsets(request.subsets);
-          const rows = yield* readSubsets(
-            { backend: configured, authPolicy, middleware },
-            context,
-            request
-          );
-          return { rows };
-        }).pipe(Effect.mapError(asRejection))
+          const deps: ReadDeps = { backend: configured, authPolicy, middleware };
+          const authorized = yield* authorizeRead(deps, context, request);
+          const backend = yield* forRequest(configured);
+          const evaluated = yield* evaluateAll(backend, context, authorized);
+          // Counted before a value is read: subsets that overlap return a row each.
+          const count = Arr.reduce(evaluated, 0, (sum, entries) => sum + entries.length);
+          yield* withinLimits(RequestLimits.over("rows to return", count, limits.readRows));
+          return { rows: yield* rowsOf(backend, context, authorized, evaluated) };
+        }).pipe(Effect.scoped, Effect.mapError(asRejection))
       ),
       Effect.tapError(failedWith(request.clientGroupId, "read")),
       asServer(Option.none()),
@@ -1880,6 +2004,7 @@ export const makeWithIntrospectionWith: (
     handleOptions?: HandleOptions
   ): Effect.Effect<SharedPullResponse, SyncRejectedError | VersionNotSupportedError> =>
     checkVersion(request.schemaVersion).pipe(
+      Effect.andThen(withinLimits(RequestLimits.sharedPull(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
           const context = yield* contextFor(SHARED_CLIENT_GROUP, handleOptions);
@@ -1971,17 +2096,22 @@ export const makeWithIntrospectionWith: (
   const presence = yield* presenceMembers(
     options?.presence ?? [],
     (request, channel, handleOptions) =>
-      Effect.flatMap(contextFor(request.clientGroupId, handleOptions), (context) =>
-        readSubsets({ backend: configured, authPolicy, middleware }, context, {
-          clientGroupId: request.clientGroupId,
-          subsets: [
-            Subsets.make({
-              collection: channel.collection,
-              where: Predicate.eq(channel.idField, request.id),
-              limit: 1,
-            }),
-          ],
-        })
+      Effect.flatMap(
+        Effect.andThen(
+          withinLimits(RequestLimits.group(limits, request.clientGroupId)),
+          contextFor(request.clientGroupId, handleOptions)
+        ),
+        (context) =>
+          readSubsets({ backend: configured, authPolicy, middleware }, context, {
+            clientGroupId: request.clientGroupId,
+            subsets: [
+              Subsets.make({
+                collection: channel.collection,
+                where: Predicate.eq(channel.idField, request.id),
+                limit: 1,
+              }),
+            ],
+          })
       )
   );
 
@@ -2004,14 +2134,17 @@ export const makeWithIntrospectionWith: (
             )
           )
         );
+  // A group no pull or push could name gets no stream.
   const pokes = (clientGroupId: ClientGroupId, pokeOptions?: PokeOptions) =>
-    pokeOptions?.viewer === undefined
-      ? Stream.unwrap(
-          Effect.map(pokeViewer(clientGroupId, pokeOptions), (viewer) =>
-            pokeHub.subscribe(clientGroupId, viewer)
+    Option.isSome(RequestLimits.group(limits, clientGroupId))
+      ? Stream.empty
+      : pokeOptions?.viewer === undefined
+        ? Stream.unwrap(
+            Effect.map(pokeViewer(clientGroupId, pokeOptions), (viewer) =>
+              pokeHub.subscribe(clientGroupId, viewer)
+            )
           )
-        )
-      : pokeHub.subscribe(clientGroupId, pokeOptions.viewer);
+        : pokeHub.subscribe(clientGroupId, pokeOptions.viewer);
 
   const handler = ServerHandler.of({
     handlePush,

@@ -15,9 +15,8 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import * as Iterable from "effect/Iterable";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
 import type { RowId, RowVersion } from "./Collection.js";
@@ -103,7 +102,9 @@ export interface CvrStore {
   readonly set: (cookie: string, cvr: Cvr) => Effect.Effect<void, StoreError>;
   /**
    * Forget a CVR the server no longer needs. The server calls it after each
-   * pull for the CVR two steps behind, so a store holds about two per lineage.
+   * pull for the CVR two steps behind, so a store holds about two per lineage. A
+   * client that never returns leaves its two behind, so a store must bound or
+   * expire what it holds; a missing CVR costs its client a reset patch.
    */
   readonly remove: (cookie: string) => Effect.Effect<void, StoreError>;
 }
@@ -111,19 +112,75 @@ export interface CvrStore {
 /** The {@link CvrStore} service the sync server keeps CVRs in. */
 export const CvrStore = Context.Service<CvrStore>("@thomasfosterau/legation/CvrStore");
 
-/** In-memory CVR store (tests, single-instance servers, sync rooms). */
-export const makeMemoryStore: Effect.Effect<CvrStore> = Effect.gen(function* () {
-  const state = yield* Ref.make(HashMap.empty<string, Cvr>());
-  return CvrStore.of({
-    get: (cookie) =>
-      Ref.get(state).pipe(Effect.map((m) => Option.getOrUndefined(HashMap.get(m, cookie)))),
-    set: (cookie, cvr) => Ref.update(state, HashMap.set(cookie, cvr)),
-    remove: (cookie) => Ref.update(state, HashMap.remove(cookie)),
-  });
-}).pipe(Effect.withSpan("legation/Cvr.makeMemoryStore"));
+/**
+ * How much an in-memory CVR store holds. Over either, it drops the CVR read or
+ * written longest ago; a client that comes back to a dropped one gets a reset patch.
+ */
+export interface MemoryStoreOptions {
+  /** The most CVRs. A client group being pulled holds about two. Default 20,000. */
+  readonly maxCvrs?: number;
+  /** The most rows in all of them together. Default 2,000,000. */
+  readonly maxRows?: number;
+}
+
+const DEFAULT_MAX_CVRS = 20_000;
+const DEFAULT_MAX_ROWS = 2_000_000;
+
+/** What a CVR costs to keep, in rows: its own, and those of the answers beside them. */
+const weightOf = (cvr: Cvr): number =>
+  Arr.reduce(Arr.fromIterable(cvr.rows.values()), 0, (sum, rows) => sum + rows.size) +
+  (cvr.subsets === undefined
+    ? 0
+    : HashMap.reduce(cvr.subsets, 0, (sum, answer) => sum + answer.entries.length));
+
+/** {@link makeMemoryStore} with its bounds given. */
+export const makeMemoryStoreWith = (options?: MemoryStoreOptions): Effect.Effect<CvrStore> =>
+  Effect.sync(() => {
+    const maxCvrs = options?.maxCvrs ?? DEFAULT_MAX_CVRS;
+    const maxRows = options?.maxRows ?? DEFAULT_MAX_ROWS;
+    // Insertion order is the order of use: a read or write moves its CVR to the end.
+    const held = new Map<string, { readonly cvr: Cvr; readonly weight: number }>();
+    let rows = 0;
+    const drop = (cookie: string) => {
+      rows -= held.get(cookie)?.weight ?? 0;
+      held.delete(cookie);
+    };
+    // The newest is always kept, however large: its client holds the cookie.
+    const isOver = () => held.size > 1 && (held.size > maxCvrs || rows > maxRows);
+    const trim = () => Iterable.forEach(Iterable.takeWhile(held.keys(), isOver), drop);
+    return CvrStore.of({
+      get: (cookie) =>
+        Effect.sync(() => {
+          const found = held.get(cookie);
+          if (found === undefined) return undefined;
+          held.delete(cookie);
+          held.set(cookie, found);
+          return found.cvr;
+        }),
+      set: (cookie, cvr) =>
+        Effect.sync(() => {
+          drop(cookie);
+          const weight = weightOf(cvr);
+          held.set(cookie, { cvr, weight });
+          rows += weight;
+          trim();
+        }),
+      remove: (cookie) => Effect.sync(() => drop(cookie)),
+    });
+  }).pipe(Effect.withSpan("legation/Cvr.makeMemoryStore"));
+
+/**
+ * In-memory CVR store (tests, single-instance servers, sync rooms), bounded by
+ * {@link MemoryStoreOptions}'s defaults.
+ */
+export const makeMemoryStore: Effect.Effect<CvrStore> = makeMemoryStoreWith();
 
 /** A layer providing {@link makeMemoryStore}. */
 export const layerMemoryStore: Layer.Layer<CvrStore> = Layer.effect(CvrStore)(makeMemoryStore);
+
+/** A layer providing {@link makeMemoryStoreWith}. */
+export const layerMemoryStoreWith = (options?: MemoryStoreOptions): Layer.Layer<CvrStore> =>
+  Layer.effect(CvrStore)(makeMemoryStoreWith(options));
 
 // ─── Shared-storage CVR store (distributed) ──────────────────────────────────
 
@@ -210,7 +267,9 @@ const storeError = (message: string) => (cause: unknown) => new StoreError({ mes
  * every server instance reads the same client view records, so a client can
  * present a cookie minted by one instance and pull a minimal patch from
  * another. The server removes superseded CVRs itself (two per lineage are
- * kept), so the backing store needs no TTL.
+ * kept), but it never learns that a client is gone for good, so give the
+ * backing store an expiry of a few weeks: a client that returns after its CVR
+ * expired gets a reset patch.
  */
 export const makeKeyValueStore: (
   options?: KeyValueCvrOptions

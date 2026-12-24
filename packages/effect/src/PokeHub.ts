@@ -110,97 +110,120 @@ export interface PokeHub {
  * would have replayed are gone, so its client pulls once. The hub remembers at
  * most {@link MAX_EVICTED} evicted groups; past that, one it forgets loses only
  * that poke's latency (a pull still converges).
+ *
+ * `retained` says whether the server still serves a group. Anyone may subscribe
+ * under any group id, so when the last listener of a group it does not serve
+ * leaves, the group's hub goes too: no eviction would ever reach it.
  */
-export const make: Effect.Effect<PokeHub, never, Scope.Scope> = Effect.gen(function* () {
-  const hubs = yield* Ref.make(HashMap.empty<ClientGroupId, PubSub.PubSub<Delivery>>());
-  const lock = yield* Semaphore.make(1);
-  // Evicted groups whose next hub starts with a poke.
-  const evicted = yield* Ref.make(HashSet.empty<ClientGroupId>());
-  // The viewer of each subscription a group has running.
-  const listeners = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<Viewer>>());
-  const viewersOf = (
-    all: HashMap.HashMap<ClientGroupId, ReadonlyArray<Viewer>>,
-    id: ClientGroupId
-  ) => Option.getOrElse(HashMap.get(all, id), () => Arr.empty<Viewer>());
-  const join = (clientGroupId: ClientGroupId, viewer: Viewer) =>
-    Ref.update(listeners, (all) =>
-      HashMap.set(all, clientGroupId, [...viewersOf(all, clientGroupId), viewer])
-    );
-  const leave = (clientGroupId: ClientGroupId, viewer: Viewer) =>
-    Ref.update(listeners, (all) => {
-      const current = viewersOf(all, clientGroupId);
-      const at = current.indexOf(viewer);
-      const next = current.filter((_, index) => index !== at);
-      return Arr.isReadonlyArrayNonEmpty(next)
-        ? HashMap.set(all, clientGroupId, next)
-        : HashMap.remove(all, clientGroupId);
+export const make: (
+  retained: (clientGroupId: ClientGroupId) => Effect.Effect<boolean>
+) => Effect.Effect<PokeHub, never, Scope.Scope> = Effect.fn("legation/PokeHub.make")(
+  function* (retained) {
+    const hubs = yield* Ref.make(HashMap.empty<ClientGroupId, PubSub.PubSub<Delivery>>());
+    const lock = yield* Semaphore.make(1);
+    // Evicted groups whose next hub starts with a poke.
+    const evicted = yield* Ref.make(HashSet.empty<ClientGroupId>());
+    // The viewer of each subscription a group has running.
+    const listeners = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<Viewer>>());
+    const viewersOf = (
+      all: HashMap.HashMap<ClientGroupId, ReadonlyArray<Viewer>>,
+      id: ClientGroupId
+    ) => Option.getOrElse(HashMap.get(all, id), () => Arr.empty<Viewer>());
+    const join = (clientGroupId: ClientGroupId, viewer: Viewer) =>
+      Ref.update(listeners, (all) =>
+        HashMap.set(all, clientGroupId, [...viewersOf(all, clientGroupId), viewer])
+      );
+    const leave = (clientGroupId: ClientGroupId, viewer: Viewer) =>
+      Ref.update(listeners, (all) => {
+        const current = viewersOf(all, clientGroupId);
+        const at = current.indexOf(viewer);
+        const next = current.filter((_, index) => index !== at);
+        return Arr.isReadonlyArrayNonEmpty(next)
+          ? HashMap.set(all, clientGroupId, next)
+          : HashMap.remove(all, clientGroupId);
+      });
+    // Shut a group's hub down unless someone listens for it: whether it did. Under the lock.
+    const drop = Effect.fnUntraced(function* (clientGroupId: ClientGroupId) {
+      if (HashMap.has(yield* Ref.get(listeners), clientGroupId)) return false;
+      const hub = HashMap.get(yield* Ref.get(hubs), clientGroupId);
+      if (Option.isNone(hub)) return false;
+      yield* Ref.update(hubs, HashMap.remove(clientGroupId));
+      yield* PubSub.shutdown(hub.value);
+      return true;
     });
-  // One finalizer shuts every group's hub down when the scope closes.
-  yield* Effect.addFinalizer(() =>
-    Ref.get(hubs).pipe(
-      Effect.flatMap((map) =>
-        Effect.forEach(HashMap.values(map), (hub) => PubSub.shutdown(hub), { concurrency: 1 })
-      ),
-      Effect.asVoid
-    )
-  );
-  // Get-or-create a group's `sliding(1)` hub; the lock makes creation
-  // single-flight so concurrent publish/subscribe for a new group share one hub.
-  const hubFor = (
-    clientGroupId: ClientGroupId,
-    first: Option.Option<Delivery>
-  ): Effect.Effect<PubSub.PubSub<Delivery>> =>
-    Semaphore.withPermit(
-      lock,
-      Effect.gen(function* () {
-        const existing = HashMap.get(yield* Ref.get(hubs), clientGroupId);
-        if (Option.isSome(existing)) return existing.value;
-        const hub = yield* PubSub.sliding<Delivery>({ capacity: 1, replay: 1 });
-        const wasEvicted = HashSet.has(yield* Ref.get(evicted), clientGroupId);
-        if (wasEvicted && Option.isSome(first)) {
-          yield* Ref.update(evicted, HashSet.remove(clientGroupId));
-          yield* PubSub.publish(hub, first.value);
-        }
-        yield* Ref.update(hubs, HashMap.set(clientGroupId, hub));
-        return hub;
-      })
-    );
-  return {
-    publish: (clientGroupId, poke, viewer = Option.none()) =>
-      hubFor(clientGroupId, Option.none()).pipe(
-        Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, { poke, viewer })))
-      ),
-    subscribe: (clientGroupId, viewer = Option.none()) =>
-      Stream.unwrap(
-        Effect.acquireRelease(join(clientGroupId, viewer), () => leave(clientGroupId, viewer)).pipe(
-          Effect.andThen(
-            hubFor(
-              clientGroupId,
-              Option.some({ poke: { reason: undefined }, viewer: Option.none() })
-            )
-          ),
-          Effect.map((hub) => Stream.map(Stream.fromPubSub(hub), seenBy(viewer)))
+    // Drop a group's hub once nobody listens for it and the server does not serve it.
+    const release = (clientGroupId: ClientGroupId) =>
+      Semaphore.withPermit(
+        lock,
+        Effect.flatMap(retained(clientGroupId), (kept) =>
+          kept ? Effect.void : Effect.asVoid(drop(clientGroupId))
         )
-      ),
-    listening: (clientGroupId, viewer) =>
-      Effect.map(Ref.get(listeners), (all) =>
-        Arr.some(viewersOf(all, clientGroupId), (listener) => sameViewer(listener, viewer))
-      ),
-    subscribed: (clientGroupId) =>
-      Effect.map(Ref.get(listeners), (all) => HashMap.has(all, clientGroupId)),
-    evict: (clientGroupId) =>
+      );
+    // One finalizer shuts every group's hub down when the scope closes.
+    yield* Effect.addFinalizer(() =>
+      Ref.get(hubs).pipe(
+        Effect.flatMap((map) =>
+          Effect.forEach(HashMap.values(map), (hub) => PubSub.shutdown(hub), { concurrency: 1 })
+        ),
+        Effect.asVoid
+      )
+    );
+    // Get-or-create a group's `sliding(1)` hub; the lock makes creation
+    // single-flight so concurrent publish/subscribe for a new group share one hub.
+    const hubFor = (
+      clientGroupId: ClientGroupId,
+      first: Option.Option<Delivery>
+    ): Effect.Effect<PubSub.PubSub<Delivery>> =>
       Semaphore.withPermit(
         lock,
         Effect.gen(function* () {
-          if (HashMap.has(yield* Ref.get(listeners), clientGroupId)) return;
-          const hub = HashMap.get(yield* Ref.get(hubs), clientGroupId);
-          if (Option.isNone(hub)) return;
-          yield* Ref.update(hubs, HashMap.remove(clientGroupId));
-          yield* Ref.update(evicted, (all) =>
-            HashSet.add(HashSet.size(all) >= MAX_EVICTED ? dropOne(all) : all, clientGroupId)
-          );
-          yield* PubSub.shutdown(hub.value);
+          const existing = HashMap.get(yield* Ref.get(hubs), clientGroupId);
+          if (Option.isSome(existing)) return existing.value;
+          const hub = yield* PubSub.sliding<Delivery>({ capacity: 1, replay: 1 });
+          const wasEvicted = HashSet.has(yield* Ref.get(evicted), clientGroupId);
+          if (wasEvicted && Option.isSome(first)) {
+            yield* Ref.update(evicted, HashSet.remove(clientGroupId));
+            yield* PubSub.publish(hub, first.value);
+          }
+          yield* Ref.update(hubs, HashMap.set(clientGroupId, hub));
+          return hub;
         })
-      ),
-  } satisfies PokeHub;
-}).pipe(Effect.withSpan("legation/PokeHub.make"));
+      );
+    return {
+      publish: (clientGroupId, poke, viewer = Option.none()) =>
+        hubFor(clientGroupId, Option.none()).pipe(
+          Effect.flatMap((hub) => Effect.asVoid(PubSub.publish(hub, { poke, viewer })))
+        ),
+      subscribe: (clientGroupId, viewer = Option.none()) =>
+        Stream.unwrap(
+          Effect.acquireRelease(join(clientGroupId, viewer), () =>
+            Effect.andThen(leave(clientGroupId, viewer), release(clientGroupId))
+          ).pipe(
+            Effect.andThen(
+              hubFor(
+                clientGroupId,
+                Option.some({ poke: { reason: undefined }, viewer: Option.none() })
+              )
+            ),
+            Effect.map((hub) => Stream.map(Stream.fromPubSub(hub), seenBy(viewer)))
+          )
+        ),
+      listening: (clientGroupId, viewer) =>
+        Effect.map(Ref.get(listeners), (all) =>
+          Arr.some(viewersOf(all, clientGroupId), (listener) => sameViewer(listener, viewer))
+        ),
+      subscribed: (clientGroupId) =>
+        Effect.map(Ref.get(listeners), (all) => HashMap.has(all, clientGroupId)),
+      evict: (clientGroupId) =>
+        Semaphore.withPermit(
+          lock,
+          Effect.gen(function* () {
+            if (!(yield* drop(clientGroupId))) return;
+            yield* Ref.update(evicted, (all) =>
+              HashSet.add(HashSet.size(all) >= MAX_EVICTED ? dropOne(all) : all, clientGroupId)
+            );
+          })
+        ),
+    } satisfies PokeHub;
+  }
+);

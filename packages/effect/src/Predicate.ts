@@ -416,6 +416,36 @@ const evaluateCompare = (predicate: CompareNode, row: unknown): Option.Option<bo
   return ordered === undefined ? UNKNOWN : definite(holds(predicate.op, ordered));
 };
 
+/** A list's members, and which types of literal are among them. */
+interface ListMembers {
+  readonly members: ReadonlySet<unknown>;
+  readonly strings: boolean;
+  readonly numbers: boolean;
+  readonly booleans: boolean;
+}
+
+// Built once per list: a filter is tested against every row, and a client chooses its length.
+const listMembers = new WeakMap<ReadonlyArray<Literal>, ListMembers>();
+
+const listOf = (values: ReadonlyArray<Literal>): ListMembers => {
+  const known = listMembers.get(values);
+  if (known !== undefined) return known;
+  const built: ListMembers = {
+    members: new Set<unknown>(values),
+    strings: values.some(P.isString),
+    numbers: values.some(P.isNumber),
+    booleans: values.some(P.isBoolean),
+  };
+  listMembers.set(values, built);
+  return built;
+};
+
+/** Whether the list holds a literal of `left`'s type, which {@link compareLiterals} can order it against. */
+const comparable = (left: unknown, list: ListMembers): boolean =>
+  (list.strings && P.isString(left)) ||
+  (list.numbers && P.isNumber(left)) ||
+  (list.booleans && P.isBoolean(left));
+
 /**
  * `In` / `NotIn` over a present field and a non-empty list: `Some(onMatch)`
  * on a match; unknown when no listed literal matches and one of them is
@@ -427,11 +457,10 @@ const membership = (
   values: ReadonlyArray<Literal>,
   onMatch: boolean
 ): Option.Option<boolean> => {
-  const listed: ReadonlyArray<unknown> = values;
-  if (listed.includes(left)) return definite(onMatch);
-  if (values.includes(null)) return UNKNOWN;
-  if (!values.some((value) => compareLiterals(left, value) !== undefined)) return UNKNOWN;
-  return definite(!onMatch);
+  const list = listOf(values);
+  if (list.members.has(left)) return definite(onMatch);
+  if (list.members.has(null)) return UNKNOWN;
+  return comparable(left, list) ? definite(!onMatch) : UNKNOWN;
 };
 
 /**

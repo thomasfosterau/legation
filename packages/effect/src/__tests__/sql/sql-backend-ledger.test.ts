@@ -13,6 +13,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as ClientOwner from "../../ClientOwner.js";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,7 @@ import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
 import { Backend, BackendError, MutationRejected, Mutation } from "@thomasfosterau/legation";
 import * as SqlBackend from "../../sql/SqlBackend.js";
+import * as RejectionMemory from "../../RejectionMemory.js";
 import { ClientGroupId, MutationId, RowId } from "../../Protocol.js";
 
 const CLIENT_GROUP = ClientGroupId.make("g");
@@ -165,6 +167,9 @@ const countOf = (sql: SqlClient, table: string) =>
   );
 
 const context = { clientGroupId: CLIENT_GROUP };
+const JsonRecord = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
+const encodeJson = Schema.encodeSync(JsonRecord);
+const decodeRecord = Schema.decodeSync(JsonRecord);
 
 describe("SqlBackend ledger on SQLite", () => {
   it.effect(
@@ -681,5 +686,102 @@ describe("SqlBackend.ledgerMigrations on SQLite", () => {
         schema
       );
     })
+  );
+});
+
+const storedOf = (sql: SqlClient) =>
+  sql
+    .unsafe<{ rejections: string }>(
+      `SELECT rejections FROM sync_mutations WHERE client_group_id = ? AND client_id = ?`,
+      [CLIENT_GROUP, CLIENT]
+    )
+    .pipe(
+      Effect.map((rows) => rows[0]?.rejections ?? ""),
+      Effect.orDie
+    );
+
+describe("SqlBackend rejections in one push", () => {
+  const rejecting = {
+    "todo/reject": () => Effect.fail(new MutationRejected({ reason: "Forbidden" })),
+  } satisfies Record<string, SqlBackend.SqlHandler>;
+
+  it.effect("writes the remembered rejections once, however many the push has", () =>
+    withDatabase((sql) =>
+      Effect.gen(function* () {
+        const statements = yield* Ref.make<ReadonlyArray<string>>([]);
+        const plain = makeExecutor(sql, true);
+        const counted = (tx: SqlBackend.SqlExecutor): SqlBackend.SqlExecutor => ({
+          ...tx,
+          query: (fragment) =>
+            Ref.update(statements, (all) => [...all, fragment.text]).pipe(
+              Effect.andThen(tx.query(fragment))
+            ),
+          run: (fragment) =>
+            Ref.update(statements, (all) => [...all, fragment.text]).pipe(
+              Effect.andThen(tx.run(fragment))
+            ),
+        });
+        const backend = SqlBackend.make({
+          executor: counted(plain),
+          tables: { todos: { table: "todos" } },
+          mutators,
+          handlers: rejecting,
+        });
+        const push = Arr.makeBy(50, (n) => mutation(n + 1, "todo/reject"));
+        const result = yield* backend.applyMutations(context, push);
+        expect(result.rejected).toHaveLength(50);
+        const touching = (yield* Ref.get(statements)).filter((text) => text.includes("rejections"));
+        // Read when the push begins and written when it ends.
+        expect(touching.length).toBeLessThanOrEqual(3);
+        // The push sent again is answered with the same rejections.
+        const again = yield* backend.applyMutations(context, push);
+        expect(again.rejected?.map((rejection) => rejection.mutationId)).toEqual(
+          push.map((sent) => sent.mutationId)
+        );
+      })
+    )
+  );
+
+  it.effect("answers a copy of a rejected mutation later in the same push", () =>
+    withDatabase((sql) =>
+      Effect.gen(function* () {
+        const backend = backendWith(sql, rejecting);
+        const result = yield* backend.applyMutations(context, [
+          mutation(1, "todo/reject"),
+          mutation(1, "todo/reject"),
+        ]);
+        expect(result.lastMutationIds).toEqual({ [CLIENT]: 1 });
+        expect(result.rejected?.map((rejection) => rejection.mutationId)).toContain(1);
+      })
+    )
+  );
+
+  it.effect.each([true, false])(
+    "remembers only the newest rejections (transactional: %s)",
+    (transactional) =>
+      withDatabase((sql) =>
+        Effect.gen(function* () {
+          const backend = backendWith(sql, rejecting, transactional);
+          const old = Object.fromEntries(
+            Arr.makeBy(RejectionMemory.MAX_REMEMBERED, (n) => [String(n + 1), "Forbidden"])
+          );
+          const last = RejectionMemory.MAX_REMEMBERED;
+          yield* sql.unsafe(`INSERT INTO sync_mutations VALUES (?, ?, ?, ?, NULL)`, [
+            CLIENT_GROUP,
+            CLIENT,
+            last,
+            encodeJson(old),
+          ]).unprepared;
+          // The replay of id 1 keeps every remembered id at or above the push's floor.
+          yield* backend.applyMutations(context, [
+            mutation(1, "todo/reject"),
+            mutation(last + 1, "todo/reject"),
+          ]);
+          const kept = Object.keys(decodeRecord(yield* storedOf(sql)));
+          expect(kept).toHaveLength(RejectionMemory.MAX_REMEMBERED);
+          expect(kept).toContain(String(last + 1));
+          expect(kept).not.toContain("1");
+        })
+      )
   );
 });

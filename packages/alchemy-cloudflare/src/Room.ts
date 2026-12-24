@@ -56,6 +56,7 @@ import * as Workers from "@alchemy.run/cloudflare/Workers";
 import type { HttpEffect } from "alchemy/Http";
 import { RuntimeContext, type BaseRuntimeContext } from "alchemy/RuntimeContext";
 import * as Arr from "effect/Array";
+import type * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -84,6 +85,7 @@ import {
 } from "@thomasfosterau/legation/internal";
 import * as DurableCvrStore from "./DurableCvrStore.js";
 import { answer } from "./internal/Answer.js";
+import { bodyTooLarge, declaresOver, limitOf } from "./internal/BodyLimit.js";
 import * as DurableFanoutBroker from "./DurableFanoutBroker.js";
 import type * as FanoutShard from "./FanoutShard.js";
 import {
@@ -247,6 +249,21 @@ export interface RoomConfig<R = never> {
    * Default `false`; every refusal is logged with its message either way.
    */
   readonly exposeErrorMessages?: boolean | undefined;
+  /**
+   * The largest request body the room reads; a larger one is a 413, before it is
+   * held in the object's memory. Default 10 MiB.
+   */
+  readonly maxBodySize?: ByteSize.Input;
+  /** How much one request may ask for (`SyncServerOptions.limits`). */
+  readonly limits?: SyncServer.SyncServerOptions["limits"];
+  /** How long the room remembers a client group that stopped pulling (`SyncServerOptions.groupIdleTtl`). */
+  readonly groupIdleTtl?: Duration.Input;
+  /** How many client groups nobody listens for the room remembers (`SyncServerOptions.maxIdleGroups`). */
+  readonly maxIdleGroups?: number;
+  /** How long, and how many, client view records the room keeps in its storage. */
+  readonly cvrs?: DurableCvrStore.CvrRetention;
+  /** The most topics the room leases one by one (`FanoutBus.MakeOptions.maxTopics`). */
+  readonly maxTopics?: number;
   /**
    * Shared anonymous pulls (ADR-0032), answered on the `GET`
    * `routes.sharedPull` (`SyncServer.SharedPullOptions`). Their `maxAge` is
@@ -468,6 +485,7 @@ export const make = <R>(
               heartbeat,
               timeout: config.publishTimeout,
               carryHints: config.carryHints ?? false,
+              ...Defined.fields({ maxTopics: config.maxTopics }),
             });
             const beat = Duration.toMillis(Duration.fromInputUnsafe(heartbeat));
             /** Arm the alarm one beat from now, unless one is already set. */
@@ -485,10 +503,15 @@ export const make = <R>(
             );
             const hasSockets = Effect.map(state.getWebSockets(), Arr.isReadonlyArrayNonEmpty);
             if (yield* hasSockets) yield* armAlarm;
-            const cvrs = yield* DurableCvrStore.make(state.storage);
+            const cvrs = yield* DurableCvrStore.make(state.storage, config.cvrs);
             let build = SyncServer.makeWithIntrospectionWith({
               streamPatches: config.streamPatches ?? true,
-              ...Defined.fields({ shared: config.shared }),
+              ...Defined.fields({
+                shared: config.shared,
+                limits: config.limits,
+                groupIdleTtl: config.groupIdleTtl,
+                maxIdleGroups: config.maxIdleGroups,
+              }),
             }).pipe(
               Effect.provideService(Backend.Backend, yield* config.backend),
               Effect.provideService(Authorization.AuthPolicy, yield* config.policy),
@@ -504,6 +527,7 @@ export const make = <R>(
               build = build.pipe(Effect.provideService(Query.QueryResolver, yield* config.queries));
             }
             const { handler, introspection } = yield* build;
+            const maxBodySize = limitOf(config.maxBodySize);
             const answerOptions = { exposeErrorMessages: config.exposeErrorMessages ?? false };
             if (config.hints !== undefined) {
               yield* HintSource.run(yield* config.hints).pipe(
@@ -644,6 +668,7 @@ export const make = <R>(
               Option.fromUndefinedOr(config.clock),
               Effect.gen(function* () {
                 const request = yield* HttpServerRequest.HttpServerRequest;
+                if (declaresOver(request, maxBodySize)) return bodyTooLarge;
                 const route = routeOf(new URL(request.url, "https://room").pathname);
                 // The request's headers are its credentials (ADR-0035): the room's
                 // IdentityResolver, and nothing else, sees the cookie or API key the
@@ -715,7 +740,7 @@ export const make = <R>(
                   );
                 }
                 return notFound;
-              })
+              }).pipe(Effect.provideService(HttpServerRequest.MaxBodySize, maxBodySize))
             );
 
             return {

@@ -80,6 +80,13 @@ export interface MakeOptions {
    */
   readonly timeout?: Duration.Input | undefined;
   /**
+   * The most topics the bus leases. A client's filters choose the fine ones, and
+   * each is a call to the broker at every renewal; past this many the bus leases
+   * each collection's coarse topic instead, which every write to it publishes, so
+   * the host is poked more often than it needs to be and misses nothing. Default 1,000.
+   */
+  readonly maxTopics?: number;
+  /**
    * Carry a write's change hints (ids and values, never old values) in the pokes its publish
    * sends, so a receiving room matches them against its groups' predicates as it does its own
    * writes, instead of pulling for every group on a poked collection. Values stay server-side:
@@ -102,6 +109,9 @@ const hintsOfPoke = (poke: FanoutBroker.Poke): ReadonlyArray<ChangeHint> =>
       return Arr.isReadonlyArrayNonEmpty(on) ? on : [{ collection, ids: [] }];
     }
   );
+
+/** The default {@link MakeOptions.maxTopics}. */
+const DEFAULT_MAX_TOPICS = 1000;
 
 /** A topic set's identity, whatever its order. */
 const keyOf = (topics: ReadonlySet<string>): string => [...topics].toSorted().join("\u0000");
@@ -143,15 +153,22 @@ export const makeLeased: (options: MakeOptions) => Effect.Effect<Leased, never, 
 
     const halfBeat = Duration.toMillis(Duration.fromInputUnsafe(heartbeat)) / 2;
     const extraTopics = options.extraTopics ?? Effect.succeed([]);
+    const maxTopics = options.maxTopics ?? DEFAULT_MAX_TOPICS;
     const leasedTopics = Effect.map(
       Effect.all([options.subsets, extraTopics], { concurrency: 1 }),
-      ([subsets, extra]) =>
-        new Set([
+      ([subsets, extra]) => {
+        const topics = new Set([
           ...subsets.map((subset) =>
             FanoutTopics.topicForSubset(subset, derivable.get(subset.collection))
           ),
           ...extra,
-        ])
+        ]);
+        return topics.size <= maxTopics
+          ? topics
+          : new Set(
+              [...topics].map((topic) => FanoutTopics.coarse(FanoutTopics.collectionOf(topic)))
+            );
+      }
     );
     // The topic set last registered and when, so a publish renews only what
     // the heartbeat has not: a new topic, or a lease older than half a beat.
