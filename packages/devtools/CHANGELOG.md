@@ -1,5 +1,29 @@
 # @thomasfosterau/legation-devtools
 
+## 0.16.0
+
+### Minor Changes
+
+- f36ef19: effect-ext's query engine is in the core (ADR-0044). `Reads` turns a LINQ-style `Query` into a read for `client.query` and `client.observe`, or a named query's subset, and refuses a filter it cannot translate exactly (`Reads.Untranslatable`). `Live` runs a differential `Dataflow` over live reads, so joins, counts and windows are updated from the rows that changed.
+
+  Breaking: `@thomasfosterau/effect-ext` (`>=0.6.0 <0.15.0`) is a new required peer of every package. Install it beside `effect`.
+
+  Breaking: `Derive` and `Incremental` are removed from `@thomasfosterau/legation/internal`. Build the same view in `Live.rows({ name: stream }, ({ name }) => ...)`: `filter`, `map`, `distinct` and `join` are `Dataflow`'s; a left `join` is a `Dataflow.join` with a `Dataflow.antijoin`; `groupBy` is `Dataflow.reduce` or `count`; `orderedWindow` is `Dataflow.query` with the `order` option; `atom` is `Atom.make`; `observed` is `client.observe`. `Live` outputs records rather than `{ id, value }` rows.
+
+### Patch Changes
+
+- Updated dependencies [06ba54f]
+- Updated dependencies [632ef6f]
+- Updated dependencies [60610fe]
+- Updated dependencies [555624c]
+- Updated dependencies [79dea71]
+- Updated dependencies [f36ef19]
+- Updated dependencies [b7345c4]
+- Updated dependencies [247522e]
+- Updated dependencies [a05205f]
+- Updated dependencies [7fe6aa8]
+  - @thomasfosterau/legation@0.16.0
+
 ## 0.15.0
 
 ### Minor Changes

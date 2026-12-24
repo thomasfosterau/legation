@@ -1,5 +1,104 @@
 # @thomasfosterau/legation-jsonapi
 
+## 0.16.0
+
+### Minor Changes
+
+- 06ba54f: Refuse what an app leaves unsaid about access (ADR-0048).
+
+  **Breaking:**
+
+  - `Authorization.policy` without `collections` lets clients filter and sort by `id` alone. Pass the node registry's `collections`, or `Authorization.filtersUnchecked` to allow any field. `Room.make` fills them in from its `nodes`. A client's `Exists` is always refused.
+  - A `SyncMiddleware` without `onRead` runs fallthrough reads through `onPull`, and `Authorization.passthroughMiddleware` no longer has an `onRead`.
+  - `JsonApiBackend.make` requires `authorizeWrite`: a rule asked about each write before it is sent, or `JsonApiBackend.upstreamAuthorizes` when the upstream sees the caller's own credentials.
+  - `Worker.routeSync` answers shared pulls only with `sharedCache` or `sharedPulls: true`, a room answers them only with `shared`, and an anonymous caller's push is a 401 unless `anonymousWrites` is `true`.
+  - `Authorization.namedSet` fails, and so binds nothing, when a member is not text, a number or a boolean, or when no row has the member field.
+
+  **Fixed:**
+
+  - `JsonApiBackend` reads every page of a listing, and fails one that stays incomplete instead of answering with its first page.
+  - `JsonApiBackend` answers a request with the row values it evaluated, not ones cached since.
+  - `SqlBackend` hides rows by a tombstone compared with a boolean when the database returns `0` / `1`, and keeps an `Exists` in SQL when its foreign values have no literal form (`bigint`).
+  - `MaintainedView` drops a window that missed a change instead of applying the next change to it.
+
+- 632ef6f: One request can no longer make the server do or keep an unbounded amount of work (ADR-0046).
+
+  **Refused by default.** The sync server refuses these as `Invalid`, before it resolves an identity or calls the backend. Raise any of them with `limits` in the server's options:
+
+  - a push of more than 1,000 mutations (the client now sends at most 512 at a time)
+  - a pull or read of more than 500 subsets, or a read of more than 100,000 rows
+  - a filter of more than 1,000 predicates, or 10,000 in one request
+  - more than 100,000 values in one request's `in` lists, or 16 sort terms in a subset
+  - a client, group or cookie id longer than 1,024 characters
+
+  `JsonApiQuery.PageSize` gains `maxOffset`: a `page[offset]` past 10,000 is a 400. On Cloudflare, a request body over 10 MiB is a 413 (`maxBodySize` on the room and on `routeSync`).
+
+  **Bounded memory and storage.**
+
+  - The server keeps at most 10,000 client groups that nobody listens for (`maxIdleGroups`), and at most eight CVR lineages per user in each: a group that keeps pulling without a cookie loses the oldest.
+  - The in-memory CVR store holds 20,000 CVRs or 2 million rows, and drops the longest unused (`Cvr.makeMemoryStoreWith`). If you back `Cvr.makeKeyValueStore` with your own store, give it an expiry.
+  - A Cloudflare room deletes CVRs unused for 30 days, and the longest unused past 10,000 (`cvrs`). It records when each was last used under new `legation:cvr-used:` keys; stored CVRs need no migration.
+  - A Cloudflare fan-out shard sets an alarm that deletes lapsed leases, so its surface (`FanoutShard.ShardObject`) gains `alarm`. A shard class that spreads what `FanoutShard.make` returns needs no change.
+  - A room leases at most 1,000 topics (`maxTopics`), and whole collections past that.
+  - A client's 2,000 newest rejections are remembered.
+
+  **Less work per request.** Equal subsets are evaluated once, a sort that repeats a field no longer makes the SQL grow with the square of its terms, a push of many rejections writes the SQL ledger once, a JSON:API push binds its clients in one ledger write, and an `atomic:operations` batch that keeps being refused is sent in smaller parts after eight rounds.
+
+  An invalidation too long for the channel (64 KiB, `maxPayload`) is sent without its row values, then without its ids, and receivers match it by collection.
+
+- 60610fe: A client id belongs to the first signed-in user who pushes with it, and a push under it from anyone else is refused as `Forbidden`. Before, anyone who learned a client's ids could push as that client and make its next writes be skipped as already applied (ADR-0045).
+
+  **Action required (SQL backend): the ledger table gains an `owner` column.** Run `SqlBackend.ledgerMigrations`, or add it by hand before upgrading. A ledger without it fails each push with a `BackendError` that names this migration, and writes nothing. Existing clients go to the first signed-in user who pushes with them.
+
+  ```sql
+  ALTER TABLE sync_mutations ADD COLUMN owner TEXT;
+  ```
+
+  - **A client that several people use needs an `identity`** (`Client.make({ identity })` or the store's `identity`, and `client.reset` when the session changes), so each of them gets a client id of their own. Without one, the second person's pushes are now refused.
+  - `IdentityResolver` takes an optional `principal`, which returns the user's id from the identity it resolved. A string or number identity needs none. An identity object without it is not protected, and the server warns once.
+  - `SyncContext.principal` carries that id. Set it if you call `Backend.applyMutations` with a context you build yourself.
+  - A backend built with `Backend.transaction` should add the `bind` step, and one written without it must refuse such a push with `ClientOwner.make` (on `./internal`): `BackendContract` rule 19 checks it.
+  - `JsonApiBackend`'s ledger store keeps the owners in `GroupLedger.owners`: a store you wrote must keep the field.
+
+- 79dea71: An edge can point to rows of several types, and a row can hold a list of links.
+
+  - `Edge.oneOf(["books", "films"], { via: "subjectId", type: "subjectType" })` reaches several node types: the row holds the target's id in `via` and its type in `type`. Each target can declare the inverse `Edge.many`.
+  - `Edge.links(["people", "places"], { via: "entities" })` reads a to-many relationship from a list of `{ type, id }` on the row. It has no inverse and cannot be filtered by.
+  - `Edge.one(target, { via, optional: true })` declares a key that may be `null`.
+  - `NodeBridge` turns a relationship to an effect-jsonapi `Resource.family` into an edge to several types. Its new `links` and `through` options declare a many-to-many relationship as a list on the row or over a join resource, and its `edges` option takes several targets with a `type` field, for a dependent resource that names its parent by type and id.
+  - JSON:API documents, includes and writes answered from the replica cover all of these.
+
+  Breaking: `NodeBridge` gives a `Relationship.optional` a nullable key. It declared a required one before, so a row with no target failed to decode.
+
+  Breaking, on `./internal`: `Collection.Relationship` is a union of keyed and linked relationships (`Collection.isLinked` tells them apart); a query plan's edge has `targets` instead of `target`; and `Related`'s join engine names each foreign set by a key made of its collection and field, with the collection in `ObservedTarget.collection`.
+
+- f36ef19: effect-ext's query engine is in the core (ADR-0044). `Reads` turns a LINQ-style `Query` into a read for `client.query` and `client.observe`, or a named query's subset, and refuses a filter it cannot translate exactly (`Reads.Untranslatable`). `Live` runs a differential `Dataflow` over live reads, so joins, counts and windows are updated from the rows that changed.
+
+  Breaking: `@thomasfosterau/effect-ext` (`>=0.6.0 <0.15.0`) is a new required peer of every package. Install it beside `effect`.
+
+  Breaking: `Derive` and `Incremental` are removed from `@thomasfosterau/legation/internal`. Build the same view in `Live.rows({ name: stream }, ({ name }) => ...)`: `filter`, `map`, `distinct` and `join` are `Dataflow`'s; a left `join` is a `Dataflow.join` with a `Dataflow.antijoin`; `groupBy` is `Dataflow.reduce` or `count`; `orderedWindow` is `Dataflow.query` with the `order` option; `atom` is `Atom.make`; `observed` is `client.observe`. `Live` outputs records rather than `{ id, value }` rows.
+
+- 247522e: Keep one user's rows from stopping another user's sync.
+
+  - `Sql.d1` binds an `In` / `NotIn` list of more than 10 values as one JSON array, so a pull whose rows other users add to never passes D1's limit of 100 parameters. A dialect of your own opts in with `Dialect.jsonList`. `SqlBackend.getRows` splits its ids to stay within the dialect's limit.
+  - `SqlBackend` on PostgreSQL reads a row holding a text value of many megabytes, which used to fail every pull it was in.
+  - **Changed:** `JsonApiBackend` rejects an update or delete whose row the upstream refuses for good to show (a 404 or another permanent 4xx, or a document with no resource) and goes on with the push. It used to fail the push, which held back everything the client wrote afterwards. The mutation is reported on `rejected`.
+  - The derived JSON:API handlers serve a row whose id is the name of an object's own member, such as `constructor`.
+
+### Patch Changes
+
+- Updated dependencies [06ba54f]
+- Updated dependencies [632ef6f]
+- Updated dependencies [60610fe]
+- Updated dependencies [555624c]
+- Updated dependencies [79dea71]
+- Updated dependencies [f36ef19]
+- Updated dependencies [b7345c4]
+- Updated dependencies [247522e]
+- Updated dependencies [a05205f]
+- Updated dependencies [7fe6aa8]
+  - @thomasfosterau/legation@0.16.0
+
 ## 0.15.0
 
 ### Minor Changes

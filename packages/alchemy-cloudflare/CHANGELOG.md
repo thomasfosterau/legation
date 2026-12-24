@@ -1,5 +1,104 @@
 # @thomasfosterau/legation-alchemy-cloudflare
 
+## 0.16.0
+
+### Minor Changes
+
+- 06ba54f: Refuse what an app leaves unsaid about access (ADR-0048).
+
+  **Breaking:**
+
+  - `Authorization.policy` without `collections` lets clients filter and sort by `id` alone. Pass the node registry's `collections`, or `Authorization.filtersUnchecked` to allow any field. `Room.make` fills them in from its `nodes`. A client's `Exists` is always refused.
+  - A `SyncMiddleware` without `onRead` runs fallthrough reads through `onPull`, and `Authorization.passthroughMiddleware` no longer has an `onRead`.
+  - `JsonApiBackend.make` requires `authorizeWrite`: a rule asked about each write before it is sent, or `JsonApiBackend.upstreamAuthorizes` when the upstream sees the caller's own credentials.
+  - `Worker.routeSync` answers shared pulls only with `sharedCache` or `sharedPulls: true`, a room answers them only with `shared`, and an anonymous caller's push is a 401 unless `anonymousWrites` is `true`.
+  - `Authorization.namedSet` fails, and so binds nothing, when a member is not text, a number or a boolean, or when no row has the member field.
+
+  **Fixed:**
+
+  - `JsonApiBackend` reads every page of a listing, and fails one that stays incomplete instead of answering with its first page.
+  - `JsonApiBackend` answers a request with the row values it evaluated, not ones cached since.
+  - `SqlBackend` hides rows by a tombstone compared with a boolean when the database returns `0` / `1`, and keeps an `Exists` in SQL when its foreign values have no literal form (`bigint`).
+  - `MaintainedView` drops a window that missed a change instead of applying the next change to it.
+
+- 632ef6f: One request can no longer make the server do or keep an unbounded amount of work (ADR-0046).
+
+  **Refused by default.** The sync server refuses these as `Invalid`, before it resolves an identity or calls the backend. Raise any of them with `limits` in the server's options:
+
+  - a push of more than 1,000 mutations (the client now sends at most 512 at a time)
+  - a pull or read of more than 500 subsets, or a read of more than 100,000 rows
+  - a filter of more than 1,000 predicates, or 10,000 in one request
+  - more than 100,000 values in one request's `in` lists, or 16 sort terms in a subset
+  - a client, group or cookie id longer than 1,024 characters
+
+  `JsonApiQuery.PageSize` gains `maxOffset`: a `page[offset]` past 10,000 is a 400. On Cloudflare, a request body over 10 MiB is a 413 (`maxBodySize` on the room and on `routeSync`).
+
+  **Bounded memory and storage.**
+
+  - The server keeps at most 10,000 client groups that nobody listens for (`maxIdleGroups`), and at most eight CVR lineages per user in each: a group that keeps pulling without a cookie loses the oldest.
+  - The in-memory CVR store holds 20,000 CVRs or 2 million rows, and drops the longest unused (`Cvr.makeMemoryStoreWith`). If you back `Cvr.makeKeyValueStore` with your own store, give it an expiry.
+  - A Cloudflare room deletes CVRs unused for 30 days, and the longest unused past 10,000 (`cvrs`). It records when each was last used under new `legation:cvr-used:` keys; stored CVRs need no migration.
+  - A Cloudflare fan-out shard sets an alarm that deletes lapsed leases, so its surface (`FanoutShard.ShardObject`) gains `alarm`. A shard class that spreads what `FanoutShard.make` returns needs no change.
+  - A room leases at most 1,000 topics (`maxTopics`), and whole collections past that.
+  - A client's 2,000 newest rejections are remembered.
+
+  **Less work per request.** Equal subsets are evaluated once, a sort that repeats a field no longer makes the SQL grow with the square of its terms, a push of many rejections writes the SQL ledger once, a JSON:API push binds its clients in one ledger write, and an `atomic:operations` batch that keeps being refused is sent in smaller parts after eight rounds.
+
+  An invalidation too long for the channel (64 KiB, `maxPayload`) is sent without its row values, then without its ids, and receivers match it by collection.
+
+- f36ef19: effect-ext's query engine is in the core (ADR-0044). `Reads` turns a LINQ-style `Query` into a read for `client.query` and `client.observe`, or a named query's subset, and refuses a filter it cannot translate exactly (`Reads.Untranslatable`). `Live` runs a differential `Dataflow` over live reads, so joins, counts and windows are updated from the rows that changed.
+
+  Breaking: `@thomasfosterau/effect-ext` (`>=0.6.0 <0.15.0`) is a new required peer of every package. Install it beside `effect`.
+
+  Breaking: `Derive` and `Incremental` are removed from `@thomasfosterau/legation/internal`. Build the same view in `Live.rows({ name: stream }, ({ name }) => ...)`: `filter`, `map`, `distinct` and `join` are `Dataflow`'s; a left `join` is a `Dataflow.join` with a `Dataflow.antijoin`; `groupBy` is `Dataflow.reduce` or `count`; `orderedWindow` is `Dataflow.query` with the `order` option; `atom` is `Atom.make`; `observed` is `client.observe`. `Live` outputs records rather than `{ id, value }` rows.
+
+- b7345c4: Switching users on one device no longer carries anything of the last user over to the next (ADR-0047).
+
+  - **Requests in flight.** A pull or push still running when `client.reset` changes the identity is stopped, its answer is dropped, and it runs again as the new user. Before, a late answer could put the last user's rows into the new user's replica.
+  - **Connections.** `ClientTransport` gains an optional `renew`, which the engine calls on every change of identity. `RpcTransport.fromOrigin` and `RoomTransport` re-dial their sockets, which were still authenticated as the last user. **If you wrote a transport that holds an authenticated connection, implement it**, or build the transport with the new `Transport.renewable`. A wrapper around another transport must forward it.
+  - **Attachments.** The queue keeps the replica's identity beside its files, and gains `adopt` and `discard`. When someone else signs in, unsent uploads and deletes are set aside until their owner is back, and other files are deleted from the device. Files already stored go to whoever the replica belongs to at the next start. `Client.make({ attachments })` wires this up. **If you build the engine yourself, pass `identityScoped: Attachment.identityScoped(queue)` beside `pushGate`.**
+  - **`ElectedHost.run` requires `identity`**: an Effect that reads who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in. A tab opened by one user no longer mirrors another user's tab, and a tab left open since before a sign-in no longer hosts: it reports an `ElectedHost.IdentityChanged` problem and needs a reload. The channel name now ends with the identity (`ElectedHost.channelNameFor`).
+
+  The attachment queue's stored records gain an optional `heldFor` field and an `identity` key. Existing records need no migration.
+
+- a05205f: Refuse sync requests from other websites, and stop streaming rows after a session ends (ADR-0049).
+
+  **Breaking:**
+
+  - `RpcTransport.layerHandlers` and `layerHandlersWith` require an `OriginGuard`. Wrap each RPC protocol in `RpcTransport.sameOrigin(...)`, which answers a request from another website's page with a 403, or provide `RpcTransport.originUnchecked` when no browser reaches the server.
+  - `Worker.routeSync` answers a request from another website's page with a 403. Name any other origin your pages are served from in `allowedOrigins`.
+  - `Room.RoomObject` has a `disconnect` method, so a hand-written room implements it.
+
+  **Added:**
+
+  - `pokeIdentityTtl` (default 30 seconds): how long a poke stream's identity is trusted before a streamed patch resolves it again.
+  - `Room.make` takes `maxSocketAge` (default 15 minutes), after which a poke socket is closed and its client dials again, and `maxSockets` (default 10,000). `disconnect()` on a room closes its sockets at once, for when you revoke a user's sessions.
+  - `RequestOrigin` on `./internal`, for a carrier of your own.
+
+- 7fe6aa8: Security fixes to the sync tier.
+
+  - A streamed patch reaches only a poke stream whose credentials resolve to the identity that pulled. Before, anyone who knew a client group's id could open its poke stream and read its rows. `ServerHandler.pokes` takes the request's options as a second argument: a carrier you wrote must pass its credentials, or its pokes are contentless and clients pull instead. The Cloudflare room does the same per socket.
+  - Cookies are random and valid only for the client group they were issued to; another group's cookie resets like an unknown one. **Stored format:** a CVR now records its `clientGroupId`. One stored before this release is not used, so each client is reset once, with no loss of pending writes.
+  - A presence peer's id no longer contains its client group's id, which every co-viewer could read, and only the group that created a peer can change it.
+  - Shared anonymous pulls keep at most 1,000 conversations and never cache an answer per made-up cookie, so an anonymous caller can't grow the server's memory.
+  - A mutator or filter field named after an inherited object property (`constructor`) is refused as unknown instead of failing the server.
+  - `Attachments` serves files with `nosniff` and a sandboxing `Content-Security-Policy`, downloads all but plain text and common raster images, and refuses an oversized `content-length` before reading the body.
+  - The devtools server's status page refuses a `Host` that isn't loopback.
+
+### Patch Changes
+
+- Updated dependencies [06ba54f]
+- Updated dependencies [632ef6f]
+- Updated dependencies [60610fe]
+- Updated dependencies [555624c]
+- Updated dependencies [79dea71]
+- Updated dependencies [f36ef19]
+- Updated dependencies [b7345c4]
+- Updated dependencies [247522e]
+- Updated dependencies [a05205f]
+- Updated dependencies [7fe6aa8]
+  - @thomasfosterau/legation@0.16.0
+
 ## 0.15.0
 
 ### Minor Changes

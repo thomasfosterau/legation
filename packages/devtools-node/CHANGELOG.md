@@ -1,5 +1,40 @@
 # @thomasfosterau/legation-devtools-node
 
+## 0.16.0
+
+### Minor Changes
+
+- f36ef19: effect-ext's query engine is in the core (ADR-0044). `Reads` turns a LINQ-style `Query` into a read for `client.query` and `client.observe`, or a named query's subset, and refuses a filter it cannot translate exactly (`Reads.Untranslatable`). `Live` runs a differential `Dataflow` over live reads, so joins, counts and windows are updated from the rows that changed.
+
+  Breaking: `@thomasfosterau/effect-ext` (`>=0.6.0 <0.15.0`) is a new required peer of every package. Install it beside `effect`.
+
+  Breaking: `Derive` and `Incremental` are removed from `@thomasfosterau/legation/internal`. Build the same view in `Live.rows({ name: stream }, ({ name }) => ...)`: `filter`, `map`, `distinct` and `join` are `Dataflow`'s; a left `join` is a `Dataflow.join` with a `Dataflow.antijoin`; `groupBy` is `Dataflow.reduce` or `count`; `orderedWindow` is `Dataflow.query` with the `order` option; `atom` is `Atom.make`; `observed` is `client.observe`. `Live` outputs records rather than `{ id, value }` rows.
+
+- 7fe6aa8: Security fixes to the sync tier.
+
+  - A streamed patch reaches only a poke stream whose credentials resolve to the identity that pulled. Before, anyone who knew a client group's id could open its poke stream and read its rows. `ServerHandler.pokes` takes the request's options as a second argument: a carrier you wrote must pass its credentials, or its pokes are contentless and clients pull instead. The Cloudflare room does the same per socket.
+  - Cookies are random and valid only for the client group they were issued to; another group's cookie resets like an unknown one. **Stored format:** a CVR now records its `clientGroupId`. One stored before this release is not used, so each client is reset once, with no loss of pending writes.
+  - A presence peer's id no longer contains its client group's id, which every co-viewer could read, and only the group that created a peer can change it.
+  - Shared anonymous pulls keep at most 1,000 conversations and never cache an answer per made-up cookie, so an anonymous caller can't grow the server's memory.
+  - A mutator or filter field named after an inherited object property (`constructor`) is refused as unknown instead of failing the server.
+  - `Attachments` serves files with `nosniff` and a sandboxing `Content-Security-Policy`, downloads all but plain text and common raster images, and refuses an oversized `content-length` before reading the body.
+  - The devtools server's status page refuses a `Host` that isn't loopback.
+
+### Patch Changes
+
+- Updated dependencies [06ba54f]
+- Updated dependencies [632ef6f]
+- Updated dependencies [60610fe]
+- Updated dependencies [555624c]
+- Updated dependencies [79dea71]
+- Updated dependencies [f36ef19]
+- Updated dependencies [b7345c4]
+- Updated dependencies [247522e]
+- Updated dependencies [a05205f]
+- Updated dependencies [7fe6aa8]
+  - @thomasfosterau/legation@0.16.0
+  - @thomasfosterau/legation-devtools@0.16.0
+
 ## 0.15.0
 
 ### Patch Changes
