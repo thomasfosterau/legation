@@ -203,7 +203,8 @@ const authorsWithPosts$ =
 Cross-cutting concerns wrap a seam rather than a fetcher. On the client, decorate
 the `ClientTransport` (push/pull/pokes); on the server, implement a
 `SyncMiddleware` whose `onPush`/`onPull` intercept requests (the home for
-tenancy, cost control, telemetry).
+tenancy, cost control, telemetry). `onPull` covers fallthrough reads too, unless
+you give them an `onRead` of their own.
 
 ```ts
 // Client: a logging transport decorator.

@@ -51,14 +51,17 @@ const server = Effect.fn("server")(function* () {
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({
-        posts: (context) =>
-          Effect.succeed(
-            context.identity === undefined
-              ? Predicate.eq("published", true)
-              : Authorization.AllowAll
-          ),
-      })
+      Authorization.policy(
+        {
+          posts: (context) =>
+            Effect.succeed(
+              context.identity === undefined
+                ? Predicate.eq("published", true)
+                : Authorization.AllowAll
+            ),
+        },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Authorization.IdentityResolver, {
       resolve: () => Effect.map(Ref.get(signedIn), (yes) => (yes ? "ada" : undefined)),

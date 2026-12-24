@@ -314,6 +314,7 @@ const makeBackend = (
     const store: Store = options.store ?? MutableHashMap.empty();
     const { client, requests } = yield* makeInProcessClient(store);
     const backend = yield* JsonApiBackend.make({
+      authorizeWrite: JsonApiBackend.upstreamAuthorizes,
       baseUrl: "http://contract.test",
       resources,
       mutators,

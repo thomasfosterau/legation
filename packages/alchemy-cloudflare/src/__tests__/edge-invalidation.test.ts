@@ -216,7 +216,12 @@ describeWrapped("InvalidationSink.run over a server's bus", (it) => {
       );
       const server = yield* Server.make({
         backend,
-        auth: { policy: Authorization.policy({ posts: Authorization.allowAll }) },
+        auth: {
+          policy: Authorization.policy(
+            { posts: Authorization.allowAll },
+            { collections: Authorization.filtersUnchecked }
+          ),
+        },
         bus,
       });
       const deleted: Array<string> = [];

@@ -57,7 +57,10 @@ const setup = (
       Effect.provideService(Backend, backend),
       Effect.provideService(
         Authorization.AuthPolicy,
-        Authorization.policy({ todos: Authorization.allowAll })
+        Authorization.policy(
+          { todos: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       ),
       Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
       Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
@@ -166,7 +169,10 @@ describe("Introspection.fromMirror", () => {
       const backend = yield* MemoryBackend.make(backendHandlers);
       const handler = yield* SyncServer.make.pipe(
         Effect.provideService(Backend, backend),
-        Effect.provideService(Authorization.AuthPolicy, Authorization.policy({})),
+        Effect.provideService(
+          Authorization.AuthPolicy,
+          Authorization.policy({}, { collections: Authorization.filtersUnchecked })
+        ),
         Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
         Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
       );

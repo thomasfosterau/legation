@@ -74,7 +74,10 @@ const sharedServer = Effect.fn("sharedServer")(function* () {
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ posts: postsFilter, drafts: Authorization.allowAll })
+      Authorization.policy(
+        { posts: postsFilter, drafts: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Authorization.IdentityResolver, {
       resolve: () => Effect.map(Ref.get(signedIn), (yes) => (yes ? "ada" : undefined)),
@@ -110,16 +113,19 @@ describe("Authorization.shareableCollections", () => {
   it.effect("shares only filters that are a constant for the anonymous identity", () =>
     Effect.gen(function* () {
       const shareable = yield* Authorization.shareableCollections(
-        Authorization.policy({
-          open: Authorization.allowAll,
-          published: () => Effect.succeed(Predicate.eq("published", true)),
-          byIdentity: postsFilter,
-          denied: () => Effect.succeed(Authorization.Deny),
-          sets: () =>
-            Effect.succeed(Authorization.filter(Predicate.inSet("author", "following"), {})),
-          perGroup: (context) => Effect.succeed(Predicate.eq("group", context.clientGroupId)),
-          failing: () => Effect.fail(new AuthorizationError({ message: "no anonymous access" })),
-        }),
+        Authorization.policy(
+          {
+            open: Authorization.allowAll,
+            published: () => Effect.succeed(Predicate.eq("published", true)),
+            byIdentity: postsFilter,
+            denied: () => Effect.succeed(Authorization.Deny),
+            sets: () =>
+              Effect.succeed(Authorization.filter(Predicate.inSet("author", "following"), {})),
+            perGroup: (context) => Effect.succeed(Predicate.eq("group", context.clientGroupId)),
+            failing: () => Effect.fail(new AuthorizationError({ message: "no anonymous access" })),
+          },
+          { collections: Authorization.filtersUnchecked }
+        ),
         { identity: undefined }
       );
       expect(Arr.sort(Arr.fromIterable(shareable), Order.String)).toEqual([

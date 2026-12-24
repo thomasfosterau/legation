@@ -59,7 +59,10 @@ const backendHandlers = {
     Effect.asVoid(writer.put("todos", Protocol.RowId.make(decodeIdentified(args).id), args)),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({ todos: Authorization.allowAll });
+const authPolicy = Authorization.policy(
+  { todos: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 
 const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
   Transport.ServerHandler,

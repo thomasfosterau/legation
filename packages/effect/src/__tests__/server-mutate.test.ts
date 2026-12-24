@@ -64,7 +64,10 @@ const makeBackendSeeing = (seen: Ref.Ref<ReadonlyArray<unknown>>) =>
 
 const makeBackend = Ref.make<ReadonlyArray<unknown>>([]).pipe(Effect.flatMap(makeBackendSeeing));
 
-const policy = Authorization.policy({ counters: Authorization.allowAll });
+const policy = Authorization.policy(
+  { counters: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 
 const rowsOf = (backend: Backend.Backend, clientGroupId: string, id: string) =>
   backend

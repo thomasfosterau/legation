@@ -72,7 +72,10 @@ const makeServer = (resolve?: Authorization.IdentityResolver["resolve"]) =>
     const backend = yield* MemoryBackend.make(handlers);
     const handler = yield* SyncServer.make.pipe(
       Effect.provideService(Backend, backend),
-      Effect.provideService(Authorization.AuthPolicy, Authorization.policy({ todos: filter })),
+      Effect.provideService(
+        Authorization.AuthPolicy,
+        Authorization.policy({ todos: filter }, { collections: Authorization.filtersUnchecked })
+      ),
       Effect.provideService(Authorization.IdentityResolver, identity),
       Effect.provideService(Authorization.SyncMiddleware, middleware),
       Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),

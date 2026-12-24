@@ -108,10 +108,13 @@ const makeHandler = Effect.fn("makeHandler")(function* () {
     Effect.provideService(Backend.Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({
-        products: Authorization.allowAll,
-        reviews: Authorization.allowAll,
-      })
+      Authorization.policy(
+        {
+          products: Authorization.allowAll,
+          reviews: Authorization.allowAll,
+        },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)

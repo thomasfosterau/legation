@@ -659,8 +659,12 @@ export interface ScopedCollection extends Omit<MappingOptions, "collection"> {
 export interface PolicyOptions {
   /** Auth filters for collections effect-auth does not scope (a public collection's `allowAll`). */
   readonly filters?: Readonly<Record<string, Authorization.AuthFilter>>;
-  /** The collection registry whose filterable sets the policy enforces (`Authorization.policy`'s `collections`). */
-  readonly collections?: Collection.CollectionRegistry;
+  /**
+   * The collection registry whose filterable sets the policy enforces
+   * (`Authorization.policy`'s `collections`). Without it a client may filter
+   * and sort by `id` alone.
+   */
+  readonly collections?: Collection.CollectionRegistry | typeof Authorization.filtersUnchecked;
 }
 
 /**

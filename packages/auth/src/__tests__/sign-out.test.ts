@@ -64,7 +64,10 @@ const recordingTransport = Effect.fn("recordingTransport")(function* () {
     Effect.provideService(Backend.Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ notes: Authorization.allowAll })
+      Authorization.policy(
+        { notes: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)

@@ -74,7 +74,10 @@ const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ todos: Authorization.allowAll })
+      Authorization.policy(
+        { todos: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
@@ -122,7 +125,10 @@ describe("canonical arg keys", () => {
               Layer.provide(MemoryBackend.layer(backendHandlers)),
               Layer.provide(
                 Layer.succeed(Authorization.AuthPolicy)(
-                  Authorization.policy({ todos: Authorization.allowAll })
+                  Authorization.policy(
+                    { todos: Authorization.allowAll },
+                    { collections: Authorization.filtersUnchecked }
+                  )
                 )
               )
             )

@@ -4,6 +4,7 @@
  * serve a local collection.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as P from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { Authorization, Collection, Edge, LocalCollectionError, Node } from "../index.js";
 
@@ -68,7 +69,7 @@ describe("Local nodes", () => {
       { posts: Authorization.allowAll },
       { collections: graph.collections }
     );
-    expect(served.declarations?.has("drafts")).toBe(false);
-    expect(served.declarations?.has("posts")).toBe(true);
+    const { declarations } = served;
+    expect(P.isSymbol(declarations) ? [] : [...(declarations?.keys() ?? [])]).toEqual(["posts"]);
   });
 });

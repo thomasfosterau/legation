@@ -86,7 +86,10 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
   const backend = yield* MemoryBackend.make({});
   const handler = yield* SyncServer.make.pipe(
     Effect.provideService(Backend, backend),
-    Effect.provideService(Authorization.AuthPolicy, Authorization.policy({})),
+    Effect.provideService(
+      Authorization.AuthPolicy,
+      Authorization.policy({}, { collections: Authorization.filtersUnchecked })
+    ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
   );

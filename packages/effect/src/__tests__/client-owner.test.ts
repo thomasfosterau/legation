@@ -47,7 +47,10 @@ const makeServer = (principal?: Authorization.IdentityResolver["principal"]) =>
       Effect.provideService(Backend.Backend, backend),
       Effect.provideService(
         Authorization.AuthPolicy,
-        Authorization.policy({ notes: Authorization.allowAll })
+        Authorization.policy(
+          { notes: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       ),
       Effect.provideService(
         Authorization.IdentityResolver,

@@ -209,11 +209,14 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(Backend.Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({
-        products: Authorization.allowAll,
-        reviews: Authorization.allowAll,
-        categories: Authorization.allowAll,
-      })
+      Authorization.policy(
+        {
+          products: Authorization.allowAll,
+          reviews: Authorization.allowAll,
+          categories: Authorization.allowAll,
+        },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)

@@ -55,7 +55,10 @@ const makeServer = Effect.fn("makeServer")(function* (options?: SyncServer.SyncS
     }),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ todos: Authorization.allowAll })
+      Authorization.policy(
+        { todos: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Authorization.IdentityResolver, {
       resolve: ({ clientGroupId }) =>

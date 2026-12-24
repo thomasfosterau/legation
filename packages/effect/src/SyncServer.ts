@@ -429,6 +429,25 @@ export const readSubsets: (
   }
 );
 
+/** A read's subsets as the middleware leaves them: `onRead`'s, else `onPull`'s for the same ones. */
+const throughMiddleware = (
+  middleware: SyncMiddleware | undefined,
+  context: SyncContext,
+  request: ReadRequest
+): Effect.Effect<ReadonlyArray<Subset>, AuthorizationError> => {
+  if (middleware === undefined) return Effect.succeed(request.subsets);
+  if (middleware.onRead !== undefined) {
+    return Effect.map(middleware.onRead(context, request), ({ subsets }) => subsets);
+  }
+  return Effect.map(
+    middleware.onPull(context, {
+      clientGroupId: request.clientGroupId,
+      subscriptions: request.subsets,
+    }),
+    ({ subscriptions }) => subscriptions
+  );
+};
+
 /**
  * A read's front half, shared by {@link readSubsets}, {@link readSubsetsCounted}
  * and {@link readTotal}: the filterable check on the request as it arrived,
@@ -443,10 +462,9 @@ const authorizeRead = Effect.fnUntraced(function* (
     concurrency: 1,
     discard: true,
   });
-  const onRead = deps.middleware?.onRead;
-  const checked = onRead === undefined ? request : yield* onRead(context, request);
+  const subsets = yield* throughMiddleware(deps.middleware, context, request);
   return yield* Effect.forEach(
-    checked.subsets,
+    subsets,
     (subset) => authorize(deps.authPolicy, context, subset, "server"),
     { concurrency: 1 }
   );

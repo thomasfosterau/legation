@@ -78,7 +78,10 @@ describe("shared CVR store across instances", () => {
           ])
         );
         const cvrStore = yield* Cvr.makeKeyValueStore();
-        const authPolicy = Authorization.policy({ todos: Authorization.allowAll });
+        const authPolicy = Authorization.policy(
+          { todos: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        );
 
         const instance: Effect.Effect<ServerHandler, never, Scope.Scope> = SyncServer.make.pipe(
           Effect.provideService(Backend, backend),
@@ -158,7 +161,10 @@ const serverOver = Effect.fn("serverOver")(function* (cvrStore: Cvr.CvrStore) {
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ todos: Authorization.allowAll })
+      Authorization.policy(
+        { todos: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)

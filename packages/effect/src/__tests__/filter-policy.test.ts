@@ -480,15 +480,49 @@ describe("FilterPolicy: authorize", () => {
     })
   );
 
-  it.effect("a policy built without collections keeps the open surface", () =>
+  it.effect("a policy built without collections admits the id alone, and says why", () =>
     Effect.gen(function* () {
-      const open = Authorization.policy({ products: Authorization.allowAll });
+      const bare = Authorization.policy({ products: Authorization.allowAll });
+      yield* Authorization.authorize(bare, context, products({ where: Predicate.eq("id", "p-1") }));
+      const error = yield* denied(products({ where: Predicate.eq("rating", 5) }), bare);
+      expect(error.message).toMatch(/field "rating" is not filterable \(filterable: id\)/);
+      expect(error.message).toContain("`collections`");
+
+      // A host that knows the graph fills the declarations in, but never over the policy's own.
+      const Rated = Node.make("products", {
+        attributes: { rating: Schema.Finite },
+        filterable: { rating: ["eq"] },
+      });
+      const { collections } = Node.registry([Rated]);
+      const filled = Authorization.declaring(bare, collections);
+      yield* Authorization.authorize(
+        filled,
+        context,
+        products({ where: Predicate.eq("rating", 5) })
+      );
+      expect(Authorization.declaring(filled, new Map())).toBe(filled);
+    })
+  );
+
+  it.effect("filtersUnchecked opens every field, but never another collection", () =>
+    Effect.gen(function* () {
+      const open = Authorization.policy(
+        { products: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      );
       const admitted = yield* Authorization.authorize(
         open,
         context,
         products({ where: Predicate.eq("rating", 5) })
       );
       expect(admitted.collection).toBe("products");
+      const inCategory = Predicate.exists({
+        collection: "categories",
+        localField: "categoryId",
+        foreignField: "id",
+      });
+      const error = yield* denied(products({ where: Predicate.not(inCategory) }), open);
+      expect(error.message).toContain('"Exists" is not allowed');
     })
   );
 });
@@ -687,6 +721,46 @@ describe("FilterPolicy: on SyncServer", () => {
         );
         expect(causeOf(error).message).toMatch(/field "rating" is not filterable/);
         expect(yield* Ref.get(evaluations)).toBe(2);
+      })
+    )
+  );
+
+  it.effect("a rule written in onPull holds for reads when there is no onRead", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { backend, evaluations } = yield* recordingBackend();
+        const seen = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
+        const tenant = Predicate.eq("rating", 5);
+        const server = yield* Server.make({
+          backend: {
+            ...backend,
+            evaluate: (syncContext, subset) =>
+              Ref.update(seen, (all) => [...all, subset]).pipe(
+                Effect.andThen(backend.evaluate(syncContext, subset))
+              ),
+          },
+          auth: { policy: policy() },
+          middleware: {
+            ...Authorization.passthroughMiddleware,
+            onPull: (_context, request) =>
+              Effect.succeed({
+                ...request,
+                subscriptions: request.subscriptions.map((subset) => ({
+                  ...subset,
+                  where: Predicate.and(tenant, subset.where),
+                })),
+              }),
+          },
+        });
+        const where = Predicate.eq("categoryId", "c-1");
+        yield* server.handler.handleRead({
+          clientGroupId: ClientGroupId.make("g"),
+          subsets: [products({ where })],
+        });
+        expect(yield* Ref.get(evaluations)).toBe(1);
+        expect((yield* Ref.get(seen)).map((subset) => subset.where)).toEqual([
+          Predicate.and(tenant, where),
+        ]);
       })
     )
   );

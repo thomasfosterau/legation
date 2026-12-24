@@ -50,7 +50,10 @@ describe("SyncServer.handlePush and interruption", () => {
         Effect.provideService(Backend, parked),
         Effect.provideService(
           Authorization.AuthPolicy,
-          Authorization.policy({ todos: Authorization.allowAll })
+          Authorization.policy(
+            { todos: Authorization.allowAll },
+            { collections: Authorization.filtersUnchecked }
+          )
         ),
         Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
         Effect.provideService(InvalidationBus.InvalidationBus, bus)

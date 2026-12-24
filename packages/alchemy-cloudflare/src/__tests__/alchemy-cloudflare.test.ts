@@ -415,11 +415,13 @@ describe("routeSync", () => {
   const routeAnonymous = (
     path: string,
     cookie: Option.Option<string>,
-    anonymousRoomOf?: RouterConfig["anonymousRoomOf"]
+    anonymousRoomOf?: RouterConfig["anonymousRoomOf"],
+    options: Pick<RouterConfig, "anonymousWrites" | "sharedPulls"> = {}
   ) =>
     routeSync({
       rooms: stubRooms,
       roomIdOf,
+      ...options,
       ...Defined.fields({ anonymousRoomOf }),
     }).pipe(
       Effect.provideService(
@@ -505,6 +507,31 @@ describe("routeSync", () => {
       })
   );
 
+  it.effect("refuses an anonymous push unless the router allows anonymous writes", () =>
+    Effect.gen(function* () {
+      const cookie = Option.some("legation-client-group=group-1");
+      const push = `/sync${routes.push}`;
+      const room = expect.stringContaining(anonymousRoomPrefix);
+      expect(yield* routeAnonymous(push, cookie, anonymousShards)).toBe(401);
+      expect(
+        yield* routeAnonymous(push, cookie, anonymousShards, { anonymousWrites: true })
+      ).toEqual(room);
+      // Reads need no permission, and a signed-in caller's push goes to their room.
+      expect(yield* routeAnonymous(`/sync${routes.read}`, cookie, anonymousShards)).toEqual(room);
+      expect(yield* routeAnonymous(`${push}?user=u-1`, cookie, anonymousShards)).toBe("u-1");
+    })
+  );
+
+  it.effect("answers a shared pull only when the router opts in", () =>
+    Effect.gen(function* () {
+      const path = `/sync${routes.sharedPull}?s=e30`;
+      expect(yield* routeAnonymous(path, Option.none())).toBe(404);
+      expect(yield* routeAnonymous(path, Option.none(), undefined, { sharedPulls: true })).toBe(
+        sharedRoomName
+      );
+    })
+  );
+
   it.effect("refuses an identified room id inside the anonymous namespace", () =>
     Effect.gen(function* () {
       expect(
@@ -587,6 +614,21 @@ describe("Room shared pulls", () => {
         cookie: expect.any(String),
       });
       expect((yield* send(new Request(url, { method: "POST" }))).status).toBe(405);
+    }).pipe(Effect.scoped)
+  );
+
+  it.live("answers nothing without the room's own opt-in", () =>
+    Effect.gen(function* () {
+      const room = yield* hungRoom(
+        "room-unshared",
+        yield* TestClock.make(),
+        (yield* makeHungShards()).namespace,
+        {}
+      );
+      const url = SharedPullHttp.url(`https://room/sync${routes.sharedPull}`, {
+        subscription: Subset.make({ collection: "products" }),
+      });
+      expect((yield* fetchOf(room)(new Request(url))).status).toBe(404);
     }).pipe(Effect.scoped)
   );
 });
@@ -686,10 +728,13 @@ const roomTransport = (
 };
 
 const publishPolicy = Effect.succeed(
-  Authorization.policy({
-    products: Authorization.allowAll,
-    reviews: Authorization.allowAll,
-  })
+  Authorization.policy(
+    {
+      products: Authorization.allowAll,
+      reviews: Authorization.allowAll,
+    },
+    { collections: Authorization.filtersUnchecked }
+  )
 );
 
 const backendOf = () =>

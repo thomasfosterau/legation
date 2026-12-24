@@ -110,7 +110,12 @@ const makeServer = Effect.fn("makeServer")(function* () {
   );
   return yield* Server.make({
     backend,
-    auth: { policy: Authorization.policy({ counters: Authorization.allowAll }) },
+    auth: {
+      policy: Authorization.policy(
+        { counters: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      ),
+    },
   });
 });
 

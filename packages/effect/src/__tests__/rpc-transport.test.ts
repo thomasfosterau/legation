@@ -63,7 +63,10 @@ const backendLayer = MemoryBackend.layer(
   ])
 );
 const authLayer = Layer.succeed(Authorization.AuthPolicy)(
-  Authorization.policy({ todos: Authorization.allowAll })
+  Authorization.policy(
+    { todos: Authorization.allowAll },
+    { collections: Authorization.filtersUnchecked }
+  )
 );
 
 /** One sync room, its ServerHandler, fresh per provided layer. */

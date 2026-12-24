@@ -121,7 +121,10 @@ const policyOver = (backend: Backend, source: string, gate: Effect.Effect<void> 
       )
     );
   };
-  return Authorization.policy({ posts, follows: Authorization.allowAll });
+  return Authorization.policy(
+    { posts, follows: Authorization.allowAll },
+    { collections: Authorization.filtersUnchecked }
+  );
 };
 
 const PutArgs = Schema.Struct({
@@ -389,7 +392,10 @@ describe("session-resolved read scopes", () => {
     Effect.gen(function* () {
       const scope = Authorization.filter(Predicate.inSet("ownerId", "undeclared"));
       const authorized = yield* Authorization.authorize(
-        Authorization.policy({ posts: () => Effect.succeed(scope) }),
+        Authorization.policy(
+          { posts: () => Effect.succeed(scope) },
+          { collections: Authorization.filtersUnchecked }
+        ),
         { clientGroupId: ClientGroupId.make("g") },
         Subset.make({ collection: "posts" }),
         "server"
@@ -455,16 +461,19 @@ describe("session-resolved read scopes", () => {
   it.effect("keeps two collections' sets of one name apart", () =>
     Effect.gen(function* () {
       const { pull, write } = yield* setupWith("follows", () =>
-        Authorization.policy({
-          posts: () =>
-            Effect.succeed(
-              Authorization.filter(Predicate.inSet("ownerId", "ids"), { ids: setOf(["bob"]) })
-            ),
-          notes: () =>
-            Effect.succeed(
-              Authorization.filter(Predicate.inSet("ownerId", "ids"), { ids: setOf(["alice"]) })
-            ),
-        })
+        Authorization.policy(
+          {
+            posts: () =>
+              Effect.succeed(
+                Authorization.filter(Predicate.inSet("ownerId", "ids"), { ids: setOf(["bob"]) })
+              ),
+            notes: () =>
+              Effect.succeed(
+                Authorization.filter(Predicate.inSet("ownerId", "ids"), { ids: setOf(["alice"]) })
+              ),
+          },
+          { collections: Authorization.filtersUnchecked }
+        )
       );
       yield* write(put("notes", { id: "note-alice", ownerId: "alice" }));
       yield* write(put("notes", { id: "note-bob", ownerId: "bob" }));

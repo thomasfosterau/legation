@@ -83,7 +83,10 @@ const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
     Effect.provideService(Backend.Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ todos: Authorization.allowAll })
+      Authorization.policy(
+        { todos: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideService(InvalidationBus.InvalidationBus, bus)
@@ -343,7 +346,12 @@ const makeTallyServer = Effect.fn("makeTallyServer")(function* () {
   );
   const server = yield* Server.make({
     backend,
-    auth: { policy: Authorization.policy({ tallies: Authorization.allowAll }) },
+    auth: {
+      policy: Authorization.policy(
+        { tallies: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      ),
+    },
   });
   return { backend, server };
 });
@@ -566,7 +574,10 @@ describe("request credentials (ADR-0035)", () => {
     const server = yield* Server.make({
       backend,
       auth: {
-        policy: Authorization.policy({ tallies: Authorization.allowAll }),
+        policy: Authorization.policy(
+          { tallies: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        ),
         identity: {
           resolve: ({ credentials }) =>
             Effect.sync(() => {

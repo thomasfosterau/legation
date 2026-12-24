@@ -31,6 +31,7 @@ import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as R from "effect/Record";
+import * as Result from "effect/Result";
 import * as Str from "effect/String";
 import { AuthorizationError, LocalCollectionError } from "./Errors.js";
 import { type Backend, forRequest, type SyncContext } from "./Backend.js";
@@ -86,24 +87,33 @@ export interface NamedSetOptions {
    */
   readonly where: (context: SyncContext) => Option.Option<Predicate>;
   /**
-   * The field of each matching row that is a member. A row whose field is
-   * absent, `null` or not a scalar (text, number, boolean) contributes nothing.
+   * The field of each matching row that is a member: text, a number or a
+   * boolean. A row whose field is absent or `null` contributes nothing. A
+   * value of any other type (a `bigint`, a date), or a field no row has, fails
+   * the resolution, so a deny rule never works from part of its set: have the
+   * read relation cast the column.
    */
   readonly member: string;
   /** How long a resolution is served before the set is resolved again ({@link NamedSet.maxAge}). */
   readonly maxAge: Duration.Input;
 }
 
-/** A row's field as a set member: text, a number or a boolean; anything else is none. */
-const memberOf =
-  (field: string) =>
-  ({ value }: { readonly value: unknown }): Option.Option<Predicates.Literal> => {
-    if (!P.hasProperty(value, field)) return Option.none();
-    const member = value[field];
-    return P.isString(member) || P.isNumber(member) || P.isBoolean(member)
-      ? Option.some(member)
-      : Option.none();
-  };
+/** The `field` of every row as set members, or why they are not the whole set. */
+const membersOf = (
+  field: string,
+  rows: ReadonlyArray<{ readonly value: unknown }>
+): Result.Result<ReadonlyArray<Predicates.Literal>, string> => {
+  const present = rows.flatMap(({ value }) => (P.hasProperty(value, field) ? [value[field]] : []));
+  if (Arr.isReadonlyArrayEmpty(present) && Arr.isReadonlyArrayNonEmpty(rows)) {
+    return Result.fail(`no row has the member field "${field}"`);
+  }
+  const members = present.filter(P.isNotNullish);
+  return members.every(Predicates.isLiteral)
+    ? Result.succeed(Arr.dedupe(members.filter(Predicates.isLiteral)))
+    : Result.fail(
+        `its member field "${field}" holds a value that is not text, a number or a boolean`
+      );
+};
 
 /**
  * A {@link NamedSet} whose members are read through the backend: the distinct
@@ -118,7 +128,12 @@ const memberOf =
  */
 export const namedSet = (backend: Backend, options: NamedSetOptions): NamedSet => {
   const { source } = options;
-  const toMember = memberOf(options.member);
+  const unreadable = (why: string, cause?: unknown) =>
+    new AuthorizationError({
+      message: `named set over "${source}" could not be read${why}`,
+      collection: source,
+      ...Defined.fields({ cause }),
+    });
   return {
     source,
     maxAge: options.maxAge,
@@ -140,14 +155,11 @@ export const namedSet = (backend: Backend, options: NamedSetOptions): NamedSet =
               )
             )
           ).pipe(
-            Effect.map((rows) => Arr.dedupe(Arr.getSomes(Arr.map(rows, toMember)))),
-            Effect.mapError(
-              (error) =>
-                new AuthorizationError({
-                  message: `named set over "${source}" could not be read`,
-                  collection: source,
-                  cause: error,
-                })
+            Effect.mapError((error) => unreadable("", error)),
+            Effect.flatMap((rows) =>
+              Effect.fromResult(membersOf(options.member, rows)).pipe(
+                Effect.mapError((why) => unreadable(`: ${why}`))
+              )
             )
           ),
       }),
@@ -229,15 +241,27 @@ export interface AuthPolicy {
   readonly filters: ReadonlyMap<string, AuthFilter>;
   /**
    * The filterable set per collection, from the collection registry
-   * the policy was built with. When present, every client-authored subset
-   * is checked against its collection's declaration — a collection the
-   * registry does not know gets {@link FilterPolicy.bare} (`id` by `eq` /
-   * `in`, sortable by `id`). Absent (a policy built without `collections`),
-   * the filter surface is not enforced, for policies that never see a Node
-   * graph.
+   * the policy was built with. Every client-authored subset is checked
+   * against its collection's declaration: a collection the registry does not
+   * know, or any collection of a policy built without `collections`, gets
+   * {@link FilterPolicy.bare} (`id` by `eq` / `in`, sortable by `id`).
+   * {@link filtersUnchecked} turns the check off, but for an `Exists`, which
+   * reads another collection and is never a client's to write.
    */
-  readonly declarations?: ReadonlyMap<string, FilterPolicy.FilterDeclaration>;
+  readonly declarations?:
+    | ReadonlyMap<string, FilterPolicy.FilterDeclaration>
+    | typeof filtersUnchecked;
 }
+
+/**
+ * The opt-out from the filterable set: a client may filter and sort by any
+ * field of a collection it can read, **columns its rows never show included**.
+ * For a server whose clients are trusted with every column, such as one that
+ * runs in the client itself.
+ */
+export const filtersUnchecked: unique symbol = Symbol.for(
+  "@thomasfosterau/legation/filtersUnchecked"
+);
 
 /** The {@link AuthPolicy} service the sync server authorizes every request against. */
 export const AuthPolicy = Context.Service<AuthPolicy>("@thomasfosterau/legation/AuthPolicy");
@@ -246,10 +270,11 @@ export const AuthPolicy = Context.Service<AuthPolicy>("@thomasfosterau/legation/
 export interface PolicyOptions {
   /**
    * The collection registry (`Node.registry(...).collections`) whose
-   * `filterable` / `sortable` declarations `authorize` enforces. Pass it:
-   * without it, nothing bounds what a client may filter or sort by.
+   * `filterable` / `sortable` declarations `authorize` enforces. Without it a
+   * client may filter and sort by `id` alone. {@link filtersUnchecked} lets it
+   * use any field.
    */
-  readonly collections?: Collection.CollectionRegistry;
+  readonly collections?: Collection.CollectionRegistry | typeof filtersUnchecked;
 }
 
 /**
@@ -261,24 +286,31 @@ export const policy = (
   options?: PolicyOptions
 ): AuthPolicy => {
   const collections = options?.collections;
-  if (collections !== undefined) refuseLocal(filters, collections);
+  const built = { filters: new Map(R.toEntries(filters)) };
+  if (collections === undefined) return built;
+  if (collections === filtersUnchecked) return { ...built, declarations: filtersUnchecked };
+  return declaring(built, collections);
+};
+
+/**
+ * `authPolicy` with the filterable sets of `collections`, unless it already
+ * says what clients may filter by. For a host that knows the node graph the
+ * policy was written for.
+ */
+export const declaring = (
+  authPolicy: AuthPolicy,
+  collections: Collection.CollectionRegistry
+): AuthPolicy => {
+  if (authPolicy.declarations !== undefined) return authPolicy;
+  refuseLocal(authPolicy.filters, collections);
   return {
-    filters: new Map(R.toEntries(filters)),
-    ...Defined.fields({
-      declarations:
-        collections === undefined
-          ? undefined
-          : new Map(
-              Arr.map(
-                Arr.filter(
-                  [...collections.values()],
-                  (collection) => !Collection.isLocal(collection)
-                ),
-                (collection) =>
-                  [collection.name, Collection.filterDeclarationOf(collection)] as const
-              )
-            ),
-    }),
+    ...authPolicy,
+    declarations: new Map(
+      Arr.map(
+        Arr.filter([...collections.values()], (collection) => !Collection.isLocal(collection)),
+        (collection) => [collection.name, Collection.filterDeclarationOf(collection)] as const
+      )
+    ),
   };
 };
 
@@ -287,10 +319,10 @@ export const policy = (
  * is a definition bug, thrown when the policy is built.
  */
 const refuseLocal = (
-  filters: Readonly<Record<string, AuthFilter>>,
+  filters: AuthPolicy["filters"],
   collections: Collection.CollectionRegistry
 ): void => {
-  Arr.forEach(R.keys(filters), (name) => {
+  filters.forEach((_filter, name) => {
     const collection = collections.get(name);
     if (collection !== undefined && Collection.isLocal(collection)) {
       throw new LocalCollectionError({ collection: name, refusedBy: "the server's auth policy" });
@@ -361,16 +393,30 @@ export type SubsetOrigin = "client" | "server";
 /**
  * Admit a client subset's `where` / `orderBy` against its collection's
  * filterable set, or fail naming the collection, field and operator.
- * A no-op for a policy without declarations.
+ * Without declarations that set is the row id alone.
  */
 export const checkFilterable = (
   authPolicy: AuthPolicy,
   subset: Subset
 ): Effect.Effect<void, AuthorizationError> => {
-  if (authPolicy.declarations === undefined) return Effect.void;
-  const declaration = authPolicy.declarations.get(subset.collection) ?? FilterPolicy.bare;
-  const failure = FilterPolicy.check(subset.collection, declaration, subset);
-  return failure === undefined ? Effect.void : Effect.fail(failure);
+  const { declarations } = authPolicy;
+  const failure =
+    declarations === filtersUnchecked
+      ? FilterPolicy.checkReach(subset.collection, subset.where)
+      : FilterPolicy.check(
+          subset.collection,
+          declarations?.get(subset.collection) ?? FilterPolicy.bare,
+          subset
+        );
+  if (failure === undefined) return Effect.void;
+  return Effect.fail(
+    declarations === undefined
+      ? new AuthorizationError({
+          collection: subset.collection,
+          message: `${failure.message}; the policy was built without \`collections\``,
+        })
+      : failure
+  );
 };
 
 /**
@@ -458,8 +504,9 @@ export interface SyncMiddleware {
     request: PullRequest
   ) => Effect.Effect<PullRequest, AuthorizationError>;
   /**
-   * Around fallthrough reads (ADR-0025). Optional — absent means
-   * passthrough — so middleware written before the read tier keeps working.
+   * Around fallthrough reads (ADR-0025). Absent, a read goes through
+   * {@link SyncMiddleware.onPull} as a pull of the same subsets, so a rule
+   * written there holds for both.
    */
   readonly onRead?: (
     context: SyncContext,
@@ -472,11 +519,13 @@ export const SyncMiddleware = Context.Service<SyncMiddleware>(
   "@thomasfosterau/legation/SyncMiddleware"
 );
 
-/** The identity middleware (no interception). */
+/**
+ * The identity middleware (no interception). It has no `onRead`, so an `onPull`
+ * laid over it covers reads too.
+ */
 export const passthroughMiddleware: SyncMiddleware = {
   onPush: (_context, request) => Effect.succeed(request),
   onPull: (_context, request) => Effect.succeed(request),
-  onRead: (_context, request) => Effect.succeed(request),
 };
 
 /**

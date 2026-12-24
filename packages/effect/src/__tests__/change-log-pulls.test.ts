@@ -31,9 +31,11 @@ const put = Mutator.make(
 
 const todos = Subset.make({ collection: "todos", limit: 1 });
 const notes = Subset.make({ collection: "notes" });
-const ownersWithNotes = Subset.make({
-  collection: "owners",
-  where: Predicate.exists({ collection: "notes", localField: "id", foreignField: "owner" }),
+const owners = Subset.make({ collection: "owners" });
+const withNotes = Predicate.exists({
+  collection: "notes",
+  localField: "id",
+  foreignField: "owner",
 });
 
 /** A memory backend whose evaluations record the collections they read. */
@@ -70,11 +72,14 @@ const countingServer = Effect.fn("countingServer")(function* (options: {
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({
-        todos: Authorization.allowAll,
-        notes: Authorization.allowAll,
-        owners: Authorization.allowAll,
-      })
+      Authorization.policy(
+        {
+          todos: Authorization.allowAll,
+          notes: Authorization.allowAll,
+          owners: () => Effect.succeed(withNotes),
+        },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideServiceEffect(Cvr.CvrStore, Cvr.makeKeyValueStore()),
     Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)
@@ -152,12 +157,12 @@ describe("change-log pulls", () => {
       Effect.gen(function* () {
         const { server, takeEvaluated } = yield* countingServer({ changeLog: true });
         yield* seed(server);
-        const first = yield* pull(server, Option.none(), [todos, ownersWithNotes]);
+        const first = yield* pull(server, Option.none(), [todos, owners]);
         yield* takeEvaluated;
         expect(putIds(first.patch)).toEqual(["todos/t1"]);
 
         yield* write(server, "notes", "n1", "o2");
-        const second = yield* pull(server, Option.some(first.cookie), [todos, ownersWithNotes]);
+        const second = yield* pull(server, Option.some(first.cookie), [todos, owners]);
         expect(yield* takeEvaluated).toEqual(["owners"]);
         expect(putIds(second.patch)).toEqual(["owners/o2"]);
       })

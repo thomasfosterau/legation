@@ -243,11 +243,14 @@ describe("a bridged registry over a real engine", () => {
         const server = yield* Server.make({
           backend,
           auth: {
-            policy: Authorization.policy({
-              products: Authorization.allowAll,
-              reviews: Authorization.allowAll,
-              categories: Authorization.allowAll,
-            }),
+            policy: Authorization.policy(
+              {
+                products: Authorization.allowAll,
+                reviews: Authorization.allowAll,
+                categories: Authorization.allowAll,
+              },
+              { collections: Authorization.filtersUnchecked }
+            ),
           },
         });
         const store = yield* ClientStore.makeMemory;

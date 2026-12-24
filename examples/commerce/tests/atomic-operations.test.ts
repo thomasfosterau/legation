@@ -409,6 +409,7 @@ const cartItemCreate = (id: string, variantId: string, qty: number) => ({
 const makeBackend = (client: HttpClient.HttpClient, atomic = true) => {
   const inspected = JsonApiSync.inspect(api);
   return JsonApiBackend.make({
+ authorizeWrite: JsonApiBackend.upstreamAuthorizes,
     baseUrl: BASE_URL,
     resources: inspected.resources,
     mutators: inspected.registry.mutators,

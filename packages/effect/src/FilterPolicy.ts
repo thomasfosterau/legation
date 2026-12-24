@@ -31,7 +31,7 @@ import * as SchemaAST from "effect/SchemaAST";
 import { AuthorizationError, FilterDeclarationError } from "./Errors.js";
 import * as Defined from "./Defined.js";
 import * as Json from "./internal/Json.js";
-import type { Literal, Predicate } from "./Predicate.js";
+import { hasExists, setNames, type Literal, type Predicate } from "./Predicate.js";
 import type { OrderBy } from "./Subset.js";
 
 // ─── Vocabulary ──────────────────────────────────────────────────────────────
@@ -485,6 +485,20 @@ const checkNode = Match.fn(
     )
   )
 );
+
+/**
+ * What a client predicate may never do, whatever a policy leaves unchecked:
+ * name a server's set or reach into another collection with an `Exists`.
+ */
+export const checkReach = (
+  collection: string,
+  where: Predicate
+): AuthorizationError | undefined => {
+  if (hasExists(where)) return deny(collection, `"Exists" is not allowed in a client predicate`);
+  return Arr.isReadonlyArrayEmpty(setNames(where))
+    ? undefined
+    : deny(collection, `predicate node "InSet" is not allowed in a client predicate`);
+};
 
 type CompareNode = Extract<Predicate, { readonly _tag: "Compare" }>;
 

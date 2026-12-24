@@ -63,10 +63,13 @@ const makeServer = Effect.fnUntraced(function* () {
   return yield* Server.make({
     backend,
     auth: {
-      policy: Authorization.policy({
-        products: Authorization.allowAll,
-        reviews: Authorization.allowAll,
-      }),
+      policy: Authorization.policy(
+        {
+          products: Authorization.allowAll,
+          reviews: Authorization.allowAll,
+        },
+        { collections: Authorization.filtersUnchecked }
+      ),
     },
   });
 });

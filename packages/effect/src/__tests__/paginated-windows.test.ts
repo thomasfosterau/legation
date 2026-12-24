@@ -87,10 +87,13 @@ const makeServer = Effect.fn("makeServer")(function* () {
   const server = yield* Server.make({
     backend,
     auth: {
-      policy: Authorization.policy({
-        products: Authorization.allowAll,
-        reviews: Authorization.allowAll,
-      }),
+      policy: Authorization.policy(
+        {
+          products: Authorization.allowAll,
+          reviews: Authorization.allowAll,
+        },
+        { collections: Authorization.filtersUnchecked }
+      ),
     },
   });
   return { backend, server };

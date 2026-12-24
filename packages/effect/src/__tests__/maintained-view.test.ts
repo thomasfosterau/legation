@@ -165,6 +165,19 @@ describe("MaintainedView", () => {
     })
   );
 
+  it.effect("does not fold a later change into a window that missed an earlier one", () =>
+    Effect.gen(function* () {
+      const { view, load, write, model } = yield* setup({ grouped: false, capacity: 5 });
+      yield* write("a", link("t", 1));
+      // "a" turns private while the load that read it public is under way.
+      const racing = (count: number) =>
+        load()(count).pipe(Effect.tap(() => write("a", link("t", 1, false))));
+      yield* view.read({ limit: 5 }, racing);
+      yield* write("b", link("t", 2));
+      expect(yield* view.read({ limit: 5 }, load())).toEqual(scratch(model));
+    })
+  );
+
   it.effect("moves rows between groups, and drops them on delete", () =>
     Effect.gen(function* () {
       const { view, loads, load, write, remove, model } = yield* setup({

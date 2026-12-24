@@ -680,7 +680,10 @@ describe("TableMapping.readRelation", () => {
 });
 
 describe("tombstones and fail-closed relations across a pull", () => {
-  const allowTodos = Authorization.policy({ todos: Authorization.allowAll });
+  const allowTodos = Authorization.policy(
+    { todos: Authorization.allowAll },
+    { collections: Authorization.filtersUnchecked }
+  );
   const allTodos = [Subset.make({ collection: "todos" })];
 
   it.effect("a row matching the tombstone predicate patches as a delete, not a put", () =>

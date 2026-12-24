@@ -42,6 +42,7 @@ const recordingBackend = Effect.fnUntraced(function* () {
     )
   );
   const backend = yield* JsonApiBackend.make({
+    authorizeWrite: JsonApiBackend.upstreamAuthorizes,
     baseUrl: "http://api.test/v1",
     resources: inspected.resources,
     mutators: inspected.registry.mutators,

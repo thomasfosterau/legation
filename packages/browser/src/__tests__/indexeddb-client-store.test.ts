@@ -260,7 +260,10 @@ describe("IndexedDbClientStore: the unpulled tail", () => {
     "counter/inc": (args, writer) => incrementCounter(writer, decodeIdentified(args).id),
   } satisfies Record<string, MemoryBackend.BackendHandler>;
   const countersSubset = Subset.make({ collection: "counters" });
-  const authPolicy = Authorization.policy({ counters: Authorization.allowAll });
+  const authPolicy = Authorization.policy(
+    { counters: Authorization.allowAll },
+    { collections: Authorization.filtersUnchecked }
+  );
 
   const makeServer = Effect.fn("makeServer")(function* () {
     const backend = yield* MemoryBackend.make(backendHandlers);

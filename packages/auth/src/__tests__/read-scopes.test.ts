@@ -320,7 +320,7 @@ const authorizeWith = (
   principal: Principal.Principal = principalOf("user-alice")
 ) =>
   Authorization.authorize(
-    Authorization.policy({ posts: filter }),
+    Authorization.policy({ posts: filter }, { collections: Authorization.filtersUnchecked }),
     contextOf(principal),
     Subset.make({ collection: "posts" }),
     "server"
@@ -463,7 +463,7 @@ describe("ReadScopes: roles and undeclared collections", () => {
         where: Predicate.eq("visibility", "public"),
       });
       const authorized = yield* Authorization.authorize(
-        Authorization.policy({ posts: filter }),
+        Authorization.policy({ posts: filter }, { collections: Authorization.filtersUnchecked }),
         contextOf(principalOf("user-mod")),
         subset,
         "server"
@@ -559,7 +559,13 @@ describe("ReadScopes behind SyncServer", () => {
       );
       const server = yield* SyncServer.make.pipe(
         Effect.provideService(Backend.Backend, backend),
-        Effect.provideService(Authorization.AuthPolicy, Authorization.policy({ posts: recording })),
+        Effect.provideService(
+          Authorization.AuthPolicy,
+          Authorization.policy(
+            { posts: recording },
+            { collections: Authorization.filtersUnchecked }
+          )
+        ),
         Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
         Effect.provideService(
           InvalidationBus.InvalidationBus,

@@ -94,10 +94,13 @@ const makeServer = (policy?: Authorization.AuthPolicy) =>
       auth: {
         policy:
           policy ??
-          Authorization.policy({
-            products: Authorization.allowAll,
-            reviews: Authorization.allowAll,
-          }),
+          Authorization.policy(
+            {
+              products: Authorization.allowAll,
+              reviews: Authorization.allowAll,
+            },
+            { collections: Authorization.filtersUnchecked }
+          ),
       },
     });
     return { backend, server };
@@ -221,10 +224,13 @@ describe("the server tier", () => {
     Effect.scoped(
       Effect.gen(function* () {
         const { server } = yield* makeServer(
-          Authorization.policy({
-            products: Authorization.allowAll,
-            reviews: () => Effect.succeed(Predicate.eq("body", "r-2")),
-          })
+          Authorization.policy(
+            {
+              products: Authorization.allowAll,
+              reviews: () => Effect.succeed(Predicate.eq("body", "r-2")),
+            },
+            { collections: Authorization.filtersUnchecked }
+          )
         );
         yield* seed(server.handler);
 

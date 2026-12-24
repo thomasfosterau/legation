@@ -159,6 +159,8 @@ the room's per-instance phase, where the object's state and Alchemy's
 `RuntimeContext` are available, so a backend over D1 (or any other binding)
 is built there. A request reaches the room with its base path intact, and the
 room answers by the path's last segment (`/sync/push` is the `push` route).
+Clients may filter and sort by what `nodes` declares, unless the policy names
+its own `collections`.
 
 ### Anonymous readers
 
@@ -186,6 +188,10 @@ sets it) gets a 401. Changing `shards` moves most groups, whose next pull is
 then a reset. The room's policy sees these callers as anonymous, so it must
 allow only the public collections to the anonymous identity.
 
+These callers read only: their push is a 401. `anonymousWrites: true` lets it
+through, and then every mutation handler runs for a caller with no identity, so
+each must refuse what a stranger may not do.
+
 ### Shared pulls
 
 A client with the engine's `sharedPulls` option pulls a public subscription as
@@ -196,6 +202,11 @@ whoever asks, and its `sharedCache` keeps the answers at the edge:
 ```ts
 Worker.routeSync({ rooms, roomIdOf: resolveSession, sharedCache: caches.default });
 ```
+
+Both sides opt in. Without `sharedCache` (or `sharedPulls: true`, for a router
+with no cache) the route is a 404, and so it is in a room without `shared`. An
+answer never asks `roomIdOf`, so once both are on **anyone may read a collection
+whose auth filter is the same for every anonymous reader**, `allowAll` included.
 
 The room's `shared` option sets how long an answer may be served
 (`maxAge`, default 1 second, also its `Cache-Control` `max-age`). The shared

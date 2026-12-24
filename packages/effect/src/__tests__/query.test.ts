@@ -82,7 +82,10 @@ const serverOver = <A, E, R>(make: Effect.Effect<A, E, R>) =>
       Effect.provideService(Backend, backend),
       Effect.provideService(
         Authorization.AuthPolicy,
-        Authorization.policy({ todos: Authorization.allowAll })
+        Authorization.policy(
+          { todos: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       ),
       Effect.provideService(Cvr.CvrStore, cvrStore),
       Effect.provideService(InvalidationBus.InvalidationBus, bus)

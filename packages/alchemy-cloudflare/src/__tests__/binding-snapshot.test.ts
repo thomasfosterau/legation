@@ -132,7 +132,10 @@ interface Api {
  */
 const makeApi = Effect.fn("makeApi")(function* (): Effect.fn.Return<Api, never, Scope.Scope> {
   const backend = yield* MemoryBackend.make(backendHandlers);
-  const policy = Authorization.policy({ products: Authorization.allowAll });
+  const policy = Authorization.policy(
+    { products: Authorization.allowAll },
+    { collections: Authorization.filtersUnchecked }
+  );
   const handlers = MutableHashMap.empty<string, Transport.ServerHandler>();
   const served = MutableHashSet.empty<string>();
   const scope = yield* Effect.scope;

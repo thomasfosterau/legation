@@ -180,6 +180,7 @@ describe("a JsonApiBackend over a node-graph app", () => {
         ],
       ]);
       const backend = yield* JsonApiBackend.make({
+        authorizeWrite: JsonApiBackend.upstreamAuthorizes,
         baseUrl: "http://api.test",
         resources,
         mutators: CrudMutation.registry(nodes).mutators,
