@@ -139,6 +139,10 @@ const collectPokes = Effect.fnUntraced(function* (
 const titles = (response: PullResponse) =>
   response.patch.flatMap((op) => (P.isTagged(op, "Put") ? [titleOf(op.value)] : []));
 
+/** The titles every streamed patch in `pokes` put. */
+const patches = (pokes: ReadonlyArray<Poke>) =>
+  pokes.flatMap((poke) => (poke.streamed === undefined ? [] : titles(poke.streamed.response)));
+
 describe("streamed patches: the server", () => {
   it.effect("sends a listening group its pull on the poke, from the cookie it last pulled", () =>
     Effect.scoped(
@@ -359,6 +363,38 @@ describe("streamed patches: the server", () => {
     )
   );
 
+  it.effect("a stream whose session has ended sees no more patches, and others still do", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const stolen = yield* Ref.make(Option.some("ada"));
+        const { handler } = yield* makeServer(
+          { streamPatches: true, pokeIdentityTtl: "1 minute" },
+          {
+            resolve: ({ credentials }) => {
+              const session = Option.getOrUndefined(credentials.header("Authorization"));
+              return session === "stolen"
+                ? Effect.map(Ref.get(stolen), Option.getOrUndefined)
+                : Effect.succeed(session);
+            },
+          }
+        );
+        const ada = signedInAs("ada");
+        yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] }, ada);
+        const own = yield* collectPokes(handler, reader, ada);
+        const thief = yield* collectPokes(handler, reader, signedInAs("stolen"));
+        yield* write(handler, "1", "while signed in");
+        yield* advanceUntil(thief.seen, (all) => patches(all).includes("while signed in"));
+
+        yield* Ref.set(stolen, Option.none());
+        yield* TestClock.adjust("1 minute");
+        yield* write(handler, "2", "after the sign-out", 2);
+        yield* advanceUntil(own.seen, (all) => patches(all).includes("after the sign-out"));
+        const seen = yield* advanceUntil(thief.seen, (all) => all.at(-1)?.streamed === undefined);
+        expect(patches(seen)).toEqual(["while signed in"]);
+      })
+    )
+  );
+
   it.effect("pokes a group nobody is listening to, and streams nothing for it", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -539,7 +575,8 @@ describe("streamed patches: the wire", () => {
         const { handler } = yield* makeServer({ streamPatches: true });
         const rpc = yield* Layer.build(
           RpcTransport.layerHandlers.pipe(
-            Layer.provide(Layer.succeed(Transport.ServerHandler)(handler))
+            Layer.provide(Layer.succeed(Transport.ServerHandler)(handler)),
+            Layer.provide(RpcTransport.originUnchecked)
           )
         );
         const client = yield* RpcTest.makeClient(RpcTransport.SyncRpcs).pipe(

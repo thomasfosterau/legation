@@ -27,6 +27,10 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   registration is bounded by `publishTimeout` (default 5 seconds): a hung shard
   is dropped with its poke, so it cannot hold a push open, and a lost poke only
   delays the next pull.
+  A poke socket is closed after `maxSocketAge` (default 15 minutes) and its
+  client dials again, so its session is checked again. When you revoke a user's
+  sessions, call the room's `disconnect()` to do that at once. A room holds at
+  most `maxSockets` (default 10,000); the next is a 503.
   A request body over `maxBodySize` (default 10 MiB) is a 413, and `limits`
   passes the sync server's request limits. A CVR nobody has read for 30 days is
   deleted from the object's storage, as are the longest unused past 10,000
@@ -44,7 +48,10 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   caller's identity to their room (or, opted in, an anonymous caller to a shared
   anonymous room), forwards the request to the room's stub
   (WebSocket upgrades included), and answers `Option.none()` for everything
-  else, so it composes inside any existing handler.
+  else, so it composes inside any existing handler. A request from another
+  website's page is a 403 (ADR-0049): list any other origin your pages are
+  served from in `allowedOrigins`. A room behind a router of your own has no
+  such check, so make it there.
 - **`Attachments`** — the R2 side of offline attachments (ADR-0039): a Worker
   route answering `PUT`, `GET` and `DELETE` on `{basePath}/{id}` (default
   `/attachments`) over an Alchemy R2 bucket client, which
@@ -80,7 +87,9 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   (`env.API.fetch`), for the two-Worker shape where the Worker rendering the
   page is not the Worker holding the backend. It forwards the inbound cookie
   and origin, so the bound Worker resolves the same caller — and therefore the
-  same room — that the browser will reach on its own first pull. Its calls
+  same room — that the browser will reach on its own first pull. With an absolute
+  `path` on another host, name the page's origin in the bound Worker's
+  `allowedOrigins`. Its calls
   take the same `requestTimeout`.
 
 ## Install

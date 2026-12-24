@@ -104,6 +104,8 @@ import {
   routes,
   viewerOfTags,
   viewerTag,
+  openedOfTags,
+  openedTag,
 } from "./RoomProtocol.js";
 
 /** What the room's per-instance phase runs with: the object's state and runtime context. */
@@ -130,6 +132,13 @@ export interface RoomObject extends DurableFanoutBroker.PokeSurface {
   readonly alarm: (
     alarmInfo?: Workers.AlarmInvocationInfo
   ) => Effect.Effect<void, never, RuntimeContext>;
+  /**
+   * Close every poke socket of the room. Call it (`rooms.getByName(id).disconnect()`)
+   * when a user's sessions are revoked: a client that is still signed in dials again
+   * at once, and any other is refused. Without the call, a revoked session's socket
+   * lasts until {@link RoomConfig.maxSocketAge}. `reason` is the close frame's.
+   */
+  readonly disconnect: (reason?: string) => Effect.Effect<void, never, RuntimeContext>;
   /**
    * The poke channel is one-way; inbound frames are ignored. A client's
    * liveness `ping` never reaches it: the runtime answers it (see {@link make}).
@@ -258,6 +267,19 @@ export interface RoomConfig<R = never> {
    * held in the object's memory. Default 10 MiB.
    */
   readonly maxBodySize?: ByteSize.Input;
+  /**
+   * How long a poke socket stays open before the room closes it. The client dials
+   * again at once, so its session is checked again: a socket whose session has
+   * ended sees the user's streamed changes for this long at most. Checked before
+   * each streamed patch and on every `heartbeat`. Default 15 minutes.
+   */
+  readonly maxSocketAge?: Duration.Input;
+  /**
+   * The most poke sockets the room holds open. The next is a 503, and its client
+   * goes on syncing over HTTP while it tries again. Default 10,000, well inside
+   * what the platform lets one object hold.
+   */
+  readonly maxSockets?: number;
   /** How much one request may ask for (`SyncServerOptions.limits`). */
   readonly limits?: SyncServer.SyncServerOptions["limits"];
   /** How long the room remembers a client group that stopped pulling (`SyncServerOptions.groupIdleTtl`). */
@@ -331,6 +353,13 @@ const reciprocateClose = (socket: Workers.WebSocket, code: number, reason: strin
   socket
     .close(Arr.contains(reservedCloseCodes, code) ? 1000 : code, reason)
     .pipe(Effect.ignoreCause({ log: "Debug", message: "room: poke socket close failed" }));
+
+/** Close a socket whose client is to dial again, and be asked who it is again. */
+const closeSocket = (socket: Workers.WebSocket, reason = "dial again") =>
+  reciprocateClose(socket, 1000, reason);
+
+/** The most poke sockets a room holds when its `maxSockets` names none. */
+const DEFAULT_MAX_SOCKETS = 10_000;
 
 /**
  * Send one socket a poke frame. Each send stands alone: a socket whose `send`
@@ -587,6 +616,28 @@ export const make = <R>(
             // Forwarders live in memory only: after an eviction, the next delivery
             // starts them again from the sockets' tags.
             const forwarders = yield* Ref.make(HashMap.empty<string, Fiber.Fiber<void>>());
+            const maxSocketAge = Duration.toMillis(
+              Duration.fromInputUnsafe(config.maxSocketAge ?? "15 minutes")
+            );
+            const maxSockets = config.maxSockets ?? DEFAULT_MAX_SOCKETS;
+            /** Of `sockets`, those young enough to serve; the others are closed. */
+            const closeExpired = Effect.fnUntraced(function* (
+              sockets: ReadonlyArray<Workers.WebSocket>
+            ) {
+              const now = yield* Clock.currentTimeMillis;
+              const [live, expired] = yield* Effect.partition(sockets, (socket) =>
+                Effect.flatMap(state.getTags(socket.ws), (tags) =>
+                  Option.exists(openedOfTags(tags), (at) => now - at < maxSocketAge)
+                    ? Effect.succeed(socket)
+                    : Effect.fail(socket)
+                )
+              );
+              yield* Effect.forEach(expired, (socket) => closeSocket(socket), {
+                concurrency: "unbounded",
+                discard: true,
+              });
+              return live;
+            });
             const socketsOf = (feed: Feed, tag: string) =>
               Effect.flatMap(state.getWebSockets(tag), (sockets) =>
                 Effect.filter(sockets, (socket) =>
@@ -600,7 +651,7 @@ export const make = <R>(
               Stream.runForEach(
                 handler.pokes(feed.clientGroupId, { viewer: feed.viewer }),
                 (poke) =>
-                  Effect.flatMap(socketsOf(feed, tag), (sockets) => {
+                  Effect.flatMap(Effect.flatMap(socketsOf(feed, tag), closeExpired), (sockets) => {
                     const frame = encodePokeFrame(pokeFrameOf(poke));
                     return Effect.forEach(sockets, (socket) => sendFrame(socket, frame), {
                       concurrency: "unbounded",
@@ -686,6 +737,9 @@ export const make = <R>(
                   credentials: Option.some(Authorization.credentialsFromHeaders(request.headers)),
                 };
                 if (route === routes.socket) {
+                  if ((yield* state.getWebSockets()).length >= maxSockets) {
+                    return HttpServerResponse.text("too many sockets", { status: 503 });
+                  }
                   // The poke channel: accept under the hibernation API, tagged
                   // with the client group it serves, if it names one, and who opened
                   // it, and hold no per-socket state, so eviction costs nothing.
@@ -703,14 +757,17 @@ export const make = <R>(
                       return Effect.map(resolved, (viewer) => ({ tag, clientGroupId, viewer }));
                     })
                   );
-                  const [response] = yield* Workers.upgrade(
-                    Option.match(feed, {
-                      onNone: () => ({}),
-                      onSome: ({ tag, viewer }) => ({
-                        tags: [tag, ...Arr.fromOption(Option.map(viewer, viewerTag))],
-                      }),
-                    })
-                  );
+                  const opened = openedTag(yield* Clock.currentTimeMillis);
+                  const [response] = yield* Workers.upgrade({
+                    tags: Option.match(feed, {
+                      onNone: () => [opened],
+                      onSome: ({ tag, viewer }) => [
+                        opened,
+                        tag,
+                        ...Arr.fromOption(Option.map(viewer, viewerTag)),
+                      ],
+                    }),
+                  });
                   if (Option.isSome(feed)) yield* ensureForwarder(feed.value);
                   yield* armAlarm;
                   return response;
@@ -770,10 +827,20 @@ export const make = <R>(
                     // With no socket to poke, leases buy nothing: let them lapse and the
                     // room hibernate. The next socket re-arms the alarm.
                     if (!(yield* hasSockets)) return;
+                    yield* Effect.flatMap(state.getWebSockets(), closeExpired).pipe(
+                      Effect.provideService(RuntimeContext, runtime)
+                    );
                     yield* renew;
                     yield* armAlarm;
                   })
                 ),
+              disconnect: (reason) =>
+                Effect.flatMap(state.getWebSockets(), (sockets) =>
+                  Effect.forEach(sockets, (socket) => closeSocket(socket, reason), {
+                    concurrency: "unbounded",
+                    discard: true,
+                  })
+                ).pipe(Effect.provideService(RuntimeContext, runtime)),
               webSocketMessage: () => Effect.void,
               webSocketClose: (socket, code, reason) =>
                 reciprocateClose(socket, code, reason).pipe(

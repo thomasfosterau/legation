@@ -74,7 +74,8 @@ const carrier = (
 ) =>
   RpcServer.layer(RpcTransport.SyncRpcs, { disableFatalDefects: true }).pipe(
     Layer.provide(RpcTransport.layerHandlers),
-    Layer.provide(protocol),
+    // Another site's page could otherwise push and pull with a visitor's cookies.
+    Layer.provide(RpcTransport.sameOrigin(protocol)),
     Layer.provide(RpcSerialization.layerNdjson)
   );
 

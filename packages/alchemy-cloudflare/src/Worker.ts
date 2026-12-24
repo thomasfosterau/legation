@@ -38,13 +38,14 @@
 import type * as Workers from "@alchemy.run/cloudflare/Workers";
 import type * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
+import * as Headers from "effect/http/Headers";
 import type { HttpServerError } from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
-import { Hash } from "@thomasfosterau/legation/internal";
+import { Hash, RequestOrigin } from "@thomasfosterau/legation/internal";
 import { bodyTooLarge, declaresOver, limitOf } from "./internal/BodyLimit.js";
 import type * as Room from "./Room.js";
 import { routeOf, routes } from "./RoomProtocol.js";
@@ -73,6 +74,15 @@ export interface RouterConfig<R = never> {
   readonly anonymousRoomOf?: (
     request: HttpServerRequest.HttpServerRequest
   ) => Effect.Effect<Option.Option<string>, never, R>;
+  /**
+   * The web origins whose pages may push, pull, read and open the poke socket
+   * beside the Worker's own (`https://app.example.com`). A request whose
+   * `Origin` is another is a 403: the browser would send the user's cookies with
+   * it. Name the page's origin when it differs from the URL this Worker sees,
+   * as over a `BindingTransport` with an absolute `path`. `"any"` is only for
+   * rooms that read no cookie. Default: none.
+   */
+  readonly allowedOrigins?: RequestOrigin.AllowedOrigins;
   /**
    * Let an anonymous caller write: a push {@link RouterConfig.anonymousRoomOf}
    * routes reaches the room, and its mutation handlers run with no identity.
@@ -225,8 +235,27 @@ export const routeSync: <R = never>(
     );
   }
 
+  if (!isOwnOrigin(config, request)) {
+    return Option.some(HttpServerResponse.text("origin not allowed", { status: 403 }));
+  }
+
   return Option.some(yield* callerRoom(config, request, routeOf(pathname) === routes.push));
 });
+
+/** Whether the page a request comes from, if any, may use the caller's cookies. */
+const isOwnOrigin = <R>(
+  config: RouterConfig<R>,
+  { headers, originalUrl }: HttpServerRequest.HttpServerRequest
+): boolean => {
+  const { host } = new URL(originalUrl, "https://worker.invalid");
+  return RequestOrigin.isAllowed(
+    {
+      origin: Headers.get(headers, "origin"),
+      host: host === "worker.invalid" ? Headers.get(headers, "host") : Option.some(host),
+    },
+    config.allowedOrigins
+  );
+};
 
 /**
  * Forward a request to the caller's room: its own, or the anonymous room
