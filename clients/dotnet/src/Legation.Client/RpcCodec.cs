@@ -44,7 +44,7 @@ public static class RpcCodec
         foreach (var line in body.Split('\n'))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            yield return JsonNode.Parse(line) as JsonObject
+            yield return Wire.Parse(line) as JsonObject
                 ?? throw new ProtocolException($"expected a JSON object per line, got {Truncate(line)}");
         }
     }

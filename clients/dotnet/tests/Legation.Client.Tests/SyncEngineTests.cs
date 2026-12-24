@@ -161,6 +161,40 @@ public sealed class SyncEngineTests
     }
 
     [Fact]
+    public void A_live_query_leaves_out_a_row_its_type_cannot_hold()
+    {
+        var store = new MemoryClientStore();
+        store.CommitPull("1", [
+            PatchOp.Put(Todos.Collection, "a", 1, Wire.ToNode(new Todo("a", "fine", false, 1))),
+            PatchOp.Put(Todos.Collection, "b", 1, new JsonObject { ["id"] = "b", ["title"] = new JsonObject() }),
+        ], store.Load().ClientId, 0);
+        var (engine, _, _) = World(store);
+        using var open = engine.Query(done: false);
+        engine.Mutate("todo/set", new Todo("c", "also fine", false, 3));
+        Assert.Equal(["a", "c"], open.Items.Select(t => t.Id));
+    }
+
+    [Fact]
+    public async Task The_sync_loop_outlives_a_failure_that_is_not_the_transports()
+    {
+        var (engine, server, _) = World();
+        server.PullFailure = new InvalidOperationException("a row it could not read");
+        server.Apply("todo/set", Wire.ToNode(new Todo("a", "after it", false, 1)));
+        var failure = new TaskCompletionSource<Exception?>();
+        var online = new TaskCompletionSource();
+        engine.StatusChanged += (_, _) =>
+        {
+            if (engine.Status == SyncStatus.Offline) failure.TrySetResult(engine.LastError);
+            if (engine.Status == SyncStatus.Online) online.TrySetResult();
+        };
+        engine.Start();
+        Assert.IsType<InvalidOperationException>(await failure.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        await online.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal("after it", Read(engine, "a").Title);
+        await engine.DisposeAsync();
+    }
+
+    [Fact]
     public async Task The_sync_loop_pulls_and_reports_online()
     {
         var (engine, server, _) = World();

@@ -6,15 +6,17 @@
 import { describe, expect, layer } from "@effect/vitest";
 import { PreparedStatement, type QueryDatabaseClient } from "@alchemy.run/cloudflare/D1";
 import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { type Backend, MutationRejected, Mutation } from "@thomasfosterau/legation";
+import { type Backend, MutationRejected, Mutation, Predicate } from "@thomasfosterau/legation";
 import { Protocol, Subset } from "@thomasfosterau/legation/internal";
-import { SqlBackend } from "@thomasfosterau/legation/sql";
+import { Sql, SqlBackend } from "@thomasfosterau/legation/sql";
 import * as D1Executor from "../D1Executor.js";
+import { defined } from "./defined.js";
 import { runtimeContext } from "./harness.js";
 import { TestFailure } from "./test-failure.js";
 
@@ -77,8 +79,8 @@ const setTodo = Mutation.make("todo/set", TodoArgs);
 const rejectTodo = Mutation.make("todo/reject", TodoArgs);
 
 const DDL = [
-  `CREATE TABLE todos (id TEXT PRIMARY KEY, title TEXT)`,
-  `CREATE TABLE sync_mutations (client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL, rejections TEXT, owner TEXT, PRIMARY KEY (client_group_id, client_id))`,
+  `CREATE TABLE IF NOT EXISTS todos (id TEXT PRIMARY KEY, title TEXT)`,
+  `CREATE TABLE IF NOT EXISTS sync_mutations (client_group_id TEXT NOT NULL, client_id TEXT NOT NULL, last_mutation_id INTEGER NOT NULL, rejections TEXT, owner TEXT, PRIMARY KEY (client_group_id, client_id))`,
 ];
 
 const write: SqlBackend.SqlHandler = (raw, tx) => {
@@ -101,6 +103,7 @@ const backendOver = Effect.fn("backendOver")(function* (db: D1Database) {
   );
   return SqlBackend.make({
     executor,
+    dialect: Sql.d1,
     tables: { todos: { table: "todos" } },
     mutators: new Map<string, Mutation.AnyMutator>([
       [setTodo.name, setTodo],
@@ -154,6 +157,26 @@ describe("D1Executor on Miniflare's D1", () => {
           Protocol.RowId.make("1"),
           Protocol.RowId.make("3"),
         ]);
+      })
+    );
+
+    it.effect("reads more rows by id than a statement binds parameters", () =>
+      Effect.gen(function* () {
+        const db = yield* LocalD1;
+        const backend = yield* backendOver(db);
+        yield* runRaw(
+          db,
+          `INSERT INTO todos (id, title) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) SELECT 'many-' || i, 'title' FROM n`
+        );
+        const ids = Arr.makeBy(250, (i) => Protocol.RowId.make(`many-${i + 1}`));
+        const rows = yield* backend.getRows(context, "todos", ids);
+        expect(rows).toHaveLength(250);
+
+        const listed = Subset.make({ collection: "todos", where: Predicate.isIn("id", ids) });
+        const all = Subset.make({ collection: "todos", where: Predicate.eq("title", "title") });
+        const [byId, byTitle] = yield* defined(backend.evaluateMany)(context, [listed, all]);
+        expect(byId).toHaveLength(250);
+        expect(byTitle).toEqual(byId);
       })
     );
 

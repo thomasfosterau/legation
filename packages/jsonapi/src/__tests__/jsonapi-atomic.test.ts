@@ -1040,79 +1040,42 @@ Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
         })
     );
 
-    it.effect("a 2xx read whose document names no resource fails the push and sends no write", () =>
-      Effect.gen(function* () {
-        const server = makeServer(bareWrites(mode), { readDocuments: [{ data: null }] });
-        const backend = yield* makeModeBackend(mode, server);
+    // Another user may have deleted the row, or taken it out of this caller's reach.
+    Arr.forEach(
+      [
+        ["HTTP 403", { rows: { "1": before }, readStatuses: [403] }],
+        ["HTTP 404", { rows: { "1": before }, readStatuses: [404] }],
+        ["returned no resource", { readDocuments: [{ data: null }] }],
+      ] as const,
+      ([why, answers]) => {
+        it.effect(`a row the server won't show (${why}) rejects its write and no other`, () =>
+          Effect.gen(function* () {
+            const server = makeServer(bareWrites(mode), answers);
+            const backend = yield* makeModeBackend(mode, server);
 
-        const failure = yield* Effect.flip(
-          backend.applyMutations(context, [
-            mutation(1, "todos/update", { type: "todos", id: "1", attributes: { title: "after" } }),
-          ])
-        );
-        // A read with no row cannot supply the old value, so the update is not sent without one.
-        expect(failure._tag).toBe("BackendError");
-        expect(failure.message).toContain("returned no resource");
-        expect(readsOf(server, "/todos/1")).toHaveLength(1);
-        expect(writesOf(server)).toHaveLength(0);
-        expect(yield* backend.lastMutationIds(context)).toEqual({});
-      })
-    );
-
-    Arr.forEach([403, 404], (status) => {
-      it.effect(`a read refused with HTTP ${status} fails the push and writes nothing`, () =>
-        Effect.gen(function* () {
-          const server = makeServer(bareWrites(mode), {
-            rows: { "1": before },
-            readStatuses: [status],
-          });
-          const backend = yield* makeModeBackend(mode, server);
-
-          const failure = yield* Effect.flip(
-            backend.applyMutations(context, [
+            const result = yield* backend.applyMutations(context, [
               mutation(1, "todos/update", {
                 type: "todos",
                 id: "1",
                 attributes: { title: "after" },
               }),
-            ])
-          );
-          // The read is the one thing that decides whether the write may go: a refused read
-          // stops the push, so the server is not written and the ledger does not move.
-          expect(failure._tag).toBe("BackendError");
-          expect(failure.message).toContain(`HTTP ${status}`);
-          expect(writesOf(server)).toHaveLength(0);
-          expect(yield* backend.lastMutationIds(context)).toEqual({});
-        })
-      );
-
-      it.effect(
-        `a read refused with HTTP ${status} after an earlier write: atomic writes nothing, per-resource keeps that write`,
-        () =>
-          Effect.gen(function* () {
-            const server = makeServer(bareWrites(mode), {
-              rows: { "1": before },
-              readStatuses: [status],
-            });
-            const backend = yield* makeModeBackend(mode, server);
-            const push = [
-              mutation(1, "todos/create", { type: "todos", id: "2", attributes: { title: "new" } }),
-              mutation(2, "todos/update", {
-                type: "todos",
-                id: "1",
-                attributes: { title: "after" },
-              }),
-            ];
-
-            const failure = yield* Effect.flip(backend.applyMutations(context, push));
-            expect(failure._tag).toBe("BackendError");
-            expect(writesOf(server)).toHaveLength(mode === "atomic" ? 0 : 1);
-            expect(yield* backend.lastMutationIds(context)).toEqual(
-              mode === "atomic" ? {} : { "client-1": 1 }
-            );
+              mutation(2, "todos/create", { type: "todos", id: "2", attributes: { title: "new" } }),
+            ]);
+            expect(result.lastMutationIds).toEqual({ "client-1": 2 });
+            expect(result.rejected).toEqual([
+              {
+                clientId: "client-1",
+                mutationId: Protocol.MutationId.make(1),
+                reason: expect.stringContaining(why),
+              },
+            ]);
+            // The refused write is not sent, and the one queued behind it is.
+            expect(writesOf(server)).toHaveLength(1);
+            expect(result.hints.map((hint) => hint.ids)).toEqual([["2"]]);
           })
-      );
-    });
+        );
+      }
+    );
   });
 });
 
@@ -1185,7 +1148,7 @@ describe("JsonApiBackend atomic batch after a refused create", () => {
     })
   );
 
-  Arr.forEach([503, 404], (status) => {
+  Arr.forEach([503, 429], (status) => {
     it.effect(
       `a read of the refused create's row failing with HTTP ${status} fails the push, sends no resend, and a retry applies it`,
       () =>
@@ -1223,6 +1186,27 @@ describe("JsonApiBackend atomic batch after a refused create", () => {
         })
     );
   });
+
+  it.effect("a refused create's row the server won't show rejects the later writes of it", () =>
+    Effect.gen(function* () {
+      const server = makeServer(refusedCreate, { rows: { "1": before }, readStatuses: [404] });
+      const backend = yield* makeModeBackend("atomic", server);
+
+      const result = yield* backend.applyMutations(context, [
+        mutation(1, "todos/create", { type: "todos", id: "1", attributes: { title: "again" } }),
+        mutation(2, "todos/update", { type: "todos", id: "1", attributes: { title: "after" } }),
+        mutation(3, "todos/create", { type: "todos", id: "2", attributes: { title: "new" } }),
+      ]);
+
+      expect(sequenceOf(server)).toEqual(["POST /operations", "GET /todos/1", "POST /operations"]);
+      expect(result.rejected?.map(({ mutationId, reason }) => [mutationId, reason])).toEqual([
+        [1, "exists"],
+        [2, "JSON:API read of todos/1 returned HTTP 404"],
+      ]);
+      expect(result.lastMutationIds).toEqual({ "client-1": 3 });
+      expect(result.hints.map((hint) => hint.ids)).toEqual([["2"]]);
+    })
+  );
 
   it.effect("a refused create with no later write of its row is not read", () =>
     Effect.gen(function* () {

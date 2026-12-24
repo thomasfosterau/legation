@@ -112,6 +112,7 @@ The body's `error` field is the message (the room sends the fixed message per `r
 - `subscriptions` is the full set each time; the server diffs it against the CVR and sends `Del`s for rows no subscription covers any more.
 - `version` is a string or a number, opaque to the client. `value` is the whole row, id included.
 - `lastMutationIds` holds the group's clients. Drop journal entries with `mutationId <= lastMutationIds[clientId]`; settle those listed in `rejected` as rejected.
+- A row's strings and nesting are whatever another user wrote. JavaScript writes half a surrogate pair as an escape (`"\ud800"`), which many JSON readers refuse, and nests as deep as it is given. Read such a string with U+FFFD in its place and drop a value nested past your reader's limit, rather than fail the pull: the same patch comes back until it is applied. The sync loop outlives any failure, whatever threw it.
 - `totals` (optional) is each subscription's match count, ignoring its window.
 
 ## Subsets and predicates

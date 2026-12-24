@@ -202,11 +202,9 @@ const makeEngine = (
 });
 
 /** SQLite on `:memory:` through the Effect SQL client. */
-export const makeSqlite = Effect.fn("makeSqlite")(function* (): Effect.fn.Return<
-  Engine,
-  never,
-  Scope.Scope
-> {
+export const makeSqlite = Effect.fn("makeSqlite")(function* (
+  dialect: Sql.Dialect = Sql.sqlite
+): Effect.fn.Return<Engine, never, Scope.Scope> {
   // effect-sql-sqlite-node 4.0.2 reports database setup failures as a typed SqlError;
   // a failed in-memory setup is a broken test environment, so it dies here.
   const context = yield* Layer.build(SqliteClient.layer({ filename: ":memory:" })).pipe(
@@ -218,8 +216,8 @@ export const makeSqlite = Effect.fn("makeSqlite")(function* (): Effect.fn.Return
     query: <Row extends IdRow>(text: string, params: ReadonlyArray<unknown>) =>
       sql.unsafe<Row>(text, params).pipe(Effect.orDie),
   };
-  yield* runner.exec(createText(Sql.sqlite, columnTypes.sqlite));
-  return makeEngine("sqlite", Sql.sqlite, encodeSqlite, runner);
+  yield* runner.exec(createText(dialect, columnTypes.sqlite));
+  return makeEngine("sqlite", dialect, encodeSqlite, runner);
 });
 
 /** Postgres in-process via PGlite: text `COLLATE "C"`, instants `timestamptz`. */

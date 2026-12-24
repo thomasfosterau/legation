@@ -157,6 +157,7 @@ import {
   UnknownMutator,
 } from "../internal.js";
 import * as ChangeLogTable from "./changeLog.js";
+import { inexactColumns } from "./JsonScan.js";
 import * as Sql from "./Sql.js";
 
 // Decode pushed args against the mutator's schema (untrusted input).
@@ -755,82 +756,12 @@ export class InexactJsonNumber extends Schema.TaggedClass<
   }
 }
 
-/**
- * A JSON number's decimal value, as `<sign><digits>e<scale>` with the digits'
- * leading and trailing zeros dropped (the value is `0.<digits> × 10^scale`),
- * so two spellings of one value (`1.50`, `15e-1`) give the same key.
- */
-const decimalKey = (token: string): string => {
-  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token);
-  if (match === null) return token;
-  const [, sign = "", whole = "", fraction = "", exponent = "0"] = match;
-  const digits = `${whole}${fraction}`;
-  const significant = digits.replace(/^0+/, "");
-  const trimmed = significant.replace(/0+$/, "");
-  if (trimmed === "") return "0";
-  const scale = whole.length - (digits.length - significant.length) + Number(exponent);
-  return `${sign}${trimmed}e${scale}`;
-};
+/** The most ids `getRows` names in one statement, whatever its dialect can bind. */
+const MAX_IDS_PER_STATEMENT = 10_000;
 
-/**
- * Whether `JSON.parse` reads a JSON number token as exactly the value it
- * spells, and as a number the driver would also give: its decimal value equals
- * the double it parses to, and that double is not an integer past
- * ±(2^53 − 1) (which the driver reads as text).
- */
-const isExactJsonNumber = (token: string): boolean => {
-  const value = Number(token);
-  return (
-    (!Number.isInteger(value) || Number.isSafeInteger(value)) &&
-    decimalKey(token) === decimalKey(String(value))
-  );
-};
-
-/** JSON's tokens, for {@link inexactColumns}: strings, numbers and punctuation. */
-const JSON_TOKEN = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\]:,]/g;
-
-/**
- * Whether a JSON number token may be one `JSON.parse` cannot carry exactly. A
- * token under 16 characters with no exponent has at most 15 significant
- * digits and a magnitude under 10^15, which a double always holds exactly, so
- * only a longer one or one with an exponent is checked.
- */
-const isInexactNumberToken = (token: string): boolean =>
-  (token.length >= 16 || token.includes("e") || token.includes("E")) && !isExactJsonNumber(token);
-
-/** A JSON string token's value (a column name, escapes decoded). */
-const decodeJsonString = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String));
-
-/**
- * The columns of a JSON row whose values hold a number JSON cannot carry
- * exactly (see {@link InexactJsonNumber}), nested values included: each
- * distinct top-level key such a number sits under, in order. One pass over
- * the tokens, run on every row of a pull, so it keeps no per-token state.
- */
-const inexactColumns = (text: string): ReadonlyArray<string> => {
-  // One pass over the tokens: depth, the last top-level key, and the columns
-  // holding an inexact number, nested or not.
-  const scan = Arr.reduce(
-    text.matchAll(JSON_TOKEN),
-    { depth: 0, key: "", previous: "", found: MutableHashSet.empty<string>() },
-    (state, [token]) => {
-      const first = token.charCodeAt(0);
-      if (token === "{" || token === "[") state.depth += 1;
-      else if (token === "}" || token === "]") state.depth -= 1;
-      else if (token === ":") {
-        if (state.depth === 1) {
-          const previous = state.previous;
-          state.key = Option.getOrElse(decodeJsonString(previous), () => previous);
-        }
-      } else if ((first === 45 || (first >= 48 && first <= 57)) && isInexactNumberToken(token)) {
-        MutableHashSet.add(state.found, state.key);
-      }
-      state.previous = token;
-      return state;
-    }
-  );
-  return Arr.fromIterable(scan.found);
-};
+/** The most ids one statement reads rows by: one parameter each, unless the list binds as JSON. */
+const idsPerStatement = ({ jsonList, maxParams = MAX_IDS_PER_STATEMENT }: Sql.Dialect) =>
+  jsonList === undefined ? Math.min(MAX_IDS_PER_STATEMENT, maxParams) : MAX_IDS_PER_STATEMENT;
 
 /** An instant already in the fixed `Date#toISOString` format. */
 const CANONICAL_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -1632,11 +1563,13 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   ): Effect.Effect<ReadonlyArray<SqlRow>, BackendError> => {
     const mapping = config.tables[collection];
     if (mapping === undefined || Arr.isReadonlyArrayEmpty(ids)) return Effect.succeed([]);
-    return executor
-      .query(
+    // How many rows a pull puts is other users' doing, so the ids are split to
+    // keep each statement within the dialect's limit.
+    const read = (chunk: ReadonlyArray<string>) =>
+      executor.query(
         Sql.compileSelect({
           table: readTableOf(mapping),
-          where: Predicate.isIn(idOf(collection), [...ids]),
+          where: Predicate.isIn(idOf(collection), [...chunk]),
           dialect,
           kinds: mapping.kinds,
           ...Option.match(projected ? readColumnsOf(mapping) : Option.none(), {
@@ -1644,12 +1577,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             onSome: (columns) => ({ columns }),
           }),
         })
-      )
-      .pipe(
-        Effect.map((rows) =>
-          rows.map((row) => decodeRow(collection, row)).filter((row) => isLive(collection, row))
-        )
       );
+    return Effect.forEach(Arr.chunksOf(ids, idsPerStatement(dialect)), read, {
+      concurrency: 1,
+    }).pipe(
+      Effect.map((chunks) =>
+        chunks
+          .flat()
+          .map((row) => decodeRow(collection, row))
+          .filter((row) => isLive(collection, row))
+      )
+    );
   };
 
   const getRows: Backend.Backend["getRows"] = (_context, collection, ids) =>

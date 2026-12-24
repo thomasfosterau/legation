@@ -75,6 +75,7 @@ import * as Arr from "effect/Array";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+import * as Schema from "effect/Schema";
 
 /** A SQL fragment plus its ordered bind parameters. */
 export interface SqlFragment {
@@ -134,6 +135,21 @@ export interface Dialect {
    * number.
    */
   readonly maxCompoundTerms?: number | undefined;
+  /**
+   * How to bind a long `In` / `NotIn` list as one parameter. A list's length can
+   * be other users' doing (the ids of the rows a view shows), so on a dialect
+   * with a low `maxParams` a list bound value by value would fail the pull of
+   * whoever reads them. Absent, every value is a parameter.
+   */
+  readonly jsonList?: JsonList | undefined;
+}
+
+/** A dialect's list bound as one JSON array (`Dialect.jsonList`). */
+export interface JsonList {
+  /** The longest list still bound value by value. */
+  readonly over: number;
+  /** The subquery that yields the values of the JSON array bound at `placeholder`. */
+  readonly values: (placeholder: string) => string;
 }
 
 /**
@@ -247,9 +263,17 @@ export const postgres: Dialect = {
 
 /**
  * Cloudflare D1 and Durable Object SQLite storage: {@link sqlite} with their
- * limit of 100 bind parameters per statement.
+ * limit of 100 bind parameters per statement, and so a list of more than 10
+ * values bound as one JSON array.
  */
-export const d1: Dialect = { ...sqlite, maxParams: 100 };
+export const d1: Dialect = {
+  ...sqlite,
+  maxParams: 100,
+  jsonList: {
+    over: 10,
+    values: (placeholder) => `SELECT value FROM json_each(${placeholder})`,
+  },
+};
 
 const comparators: Record<Predicate.Comparison, string> = {
   eq: "=",
@@ -310,11 +334,16 @@ const operand = (compilation: Compilation, field: string): string => {
  * itself (booleans as the dialect stores them), a cross-type literal as
  * `NULL` (unknown, rule (d)).
  */
-const bindLiteral = (compilation: Compilation, field: string, value: Predicate.Literal): string => {
-  const { params, dialect } = compilation;
-  if (!conforms(kindOf(compilation, field), value)) return params.bind(null);
-  return params.bind(P.isBoolean(value) ? dialect.boolean(value) : value);
-};
+const bindLiteral = (compilation: Compilation, field: string, value: Predicate.Literal): string =>
+  compilation.params.bind(
+    conforms(kindOf(compilation, field), value) ? stored(compilation.dialect, value) : null
+  );
+
+/** A literal as the dialect stores it. */
+const stored = (dialect: Dialect, value: Predicate.Literal) =>
+  P.isBoolean(value) ? dialect.boolean(value) : value;
+
+const encodeList = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /**
  * The literals of an `In`/`NotIn` list that can bind under the declared
@@ -343,10 +372,20 @@ const compileCompare = (node: CompareNode, compilation: Compilation): string =>
 /** `In` / `NotIn`: an empty list is the constant `FALSE` / `TRUE` (ADR-0028 §3). */
 const compileList = (node: ListNode, compilation: Compilation): string => {
   if (Arr.isReadonlyArrayEmpty(node.values)) return P.isTagged(node, "In") ? "1 = 0" : "1 = 1";
-  const placeholders = bindableList(compilation, node.field, node.values)
-    .map((value) => bindLiteral(compilation, node.field, value))
-    .join(", ");
-  return `${operand(compilation, node.field)} ${P.isTagged(node, "In") ? "IN" : "NOT IN"} (${placeholders})`;
+  const { dialect, params } = compilation;
+  const values = bindableList(compilation, node.field, node.values);
+  const list = Option.match(
+    Option.filter(
+      Option.fromUndefinedOr(dialect.jsonList),
+      (jsonList) => values.length > jsonList.over
+    ),
+    {
+      onNone: () => values.map((value) => bindLiteral(compilation, node.field, value)).join(", "),
+      onSome: (jsonList) =>
+        jsonList.values(params.bind(encodeList(values.map((value) => stored(dialect, value))))),
+    }
+  );
+  return `${operand(compilation, node.field)} ${P.isTagged(node, "In") ? "IN" : "NOT IN"} (${list})`;
 };
 
 /**

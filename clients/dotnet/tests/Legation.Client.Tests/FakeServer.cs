@@ -20,6 +20,9 @@ internal sealed class FakeServer(MutatorRegistry handlers) : ISyncTransport
     /// <summary>When set, every call fails as an unreachable server would.</summary>
     public bool Offline { get; set; }
 
+    /// <summary>When set, the next pull throws it.</summary>
+    public Exception? PullFailure { get; set; }
+
     /// <summary>Mutators the server refuses permanently.</summary>
     public HashSet<string> Refuse { get; } = [];
 
@@ -59,6 +62,11 @@ internal sealed class FakeServer(MutatorRegistry handlers) : ISyncTransport
 
     public Task<PullResponse> PullAsync(PullRequest request, CancellationToken cancellationToken)
     {
+        if (PullFailure is { } failure)
+        {
+            PullFailure = null;
+            throw failure;
+        }
         if (Offline) throw new SyncTransportException("offline");
         lock (_gate)
         {

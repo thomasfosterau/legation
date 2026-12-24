@@ -49,15 +49,14 @@
  * `GET /{type}/{id}` before its write, once per row per push. A row the push
  * creates was absent before the push, so it is not read (`enterBatchCreate`),
  * unless the server refuses the create and a later write of the row needs its
- * value (`readRefusedCreates`). Every failed read fails the push with
- * BackendError, a 4xx and a 404 included, and so does a 2xx with no resource, so
- * an update or delete is either sent with its old value or not sent. On the
- * atomic path nothing has been written by then, so the retry reads again. On the
+ * value (`readRefusedCreates`). An update or delete is either sent with its old
+ * value or not sent: a row the server refuses for good to show (a 404 or
+ * another permanent 4xx, or a 2xx with no resource) rejects the mutation, and
+ * any other failed read fails the push with BackendError. On the atomic path nothing has been written by then, so the retry reads again. On the
  * per-resource path the writes before the failed read have already applied and
  * been acknowledged, so the retry does not resend them
  * and their hints are lost: the at-least-once delivery described below, as for
- * any transient write failure there. A read the server refuses (a 4xx) stalls
- * that client's queue until the refusal is resolved. A resource that receives
+ * any transient write failure there. A resource that receives
  * updates or deletes needs a `getOne` route: without one each of its updates
  * and deletes fails its push, before anything is written. The new value of a
  * create or update is the server's returned document when it sends one, else
@@ -710,7 +709,7 @@ type AtomicOutcome =
 /**
  * Enter a row an atomic batch creates, before the batch's one request. The row
  * was absent before the push, so it needs no read: a later update or delete of
- * it in the same batch must not GET it, since that 404 would fail the push. An
+ * it in the same batch must not GET it, since that 404 would reject the write. An
  * entry already present (an earlier delete in the batch read the row) is kept.
  * A create the server refuses is the one case where the row may exist; the
  * resend reads it then (`readRefusedCreates`).
@@ -938,14 +937,17 @@ export const make: (
     );
 
   /**
-   * Read a row before the push writes it: the value the server holds now. Every
-   * failed read fails the push with BackendError, a 404 and any other 4xx
-   * included, and so does a 2xx whose document carries no resource: an update
-   * or delete that went out without its old value would hint no `oldValues`, so
-   * it is not sent instead. On the atomic path every read precedes the one
-   * request, so nothing is written on a read the push cannot complete. On the
-   * per-resource path the writes before the failed read have already applied,
-   * and their hints are lost (see the module header's delivery note).
+   * Read a row before the push writes it: the value the server holds now. A
+   * read the server answers for good (a 404 and any other permanent 4xx, or a
+   * 2xx whose document carries no resource) is a MutationRejected, as the write
+   * itself would be: another user may have deleted the row, and a push that
+   * failed on it would hold back everything its client wrote since. The write is
+   * not sent, because without its old value it would hint no `oldValues`. Any
+   * other failure fails the push with BackendError. On the atomic path every
+   * read precedes the one request, so nothing is written on a read the push
+   * cannot complete. On the per-resource path the writes before the failed read
+   * have already applied, and their hints are lost (see the module header's
+   * delivery note).
    *
    * The cache is never consulted here: it has no freshness signal for a write
    * made elsewhere (a version token would be needed), and this backend's own
@@ -954,26 +956,26 @@ export const make: (
   const readBefore = Effect.fnUntraced(function* (
     type: string,
     id: string
-  ): Effect.fn.Return<JsonApiRow, BackendError> {
+  ): Effect.fn.Return<JsonApiRow, BackendError | MutationRejected> {
     const getOne = yield* getOneFor(type);
     const document = yield* exchange(
       getRequest(yield* urlFor(config.baseUrl, getOne.path, id)),
       `Failed to read ${type}/${id} before writing it`,
-      (response) =>
-        response.status < 200 || response.status >= 300
-          ? Effect.fail(
-              new BackendError({
-                message: `JSON:API read of ${type}/${id} returned HTTP ${response.status}`,
-              })
-            )
-          : parseResponse(response).pipe(
-              Effect.mapError(backendError(`Invalid JSON:API resource ${type}/${id}`))
-            )
+      (response): Effect.Effect<JsonApiDocument, BackendError | MutationRejected> => {
+        if (response.status >= 200 && response.status < 300)
+          return parseResponse(response).pipe(
+            Effect.mapError(backendError(`Invalid JSON:API resource ${type}/${id}`))
+          );
+        const message = `JSON:API read of ${type}/${id} returned HTTP ${response.status}`;
+        return isPermanentStatus(response.status)
+          ? Effect.fail(new MutationRejected({ reason: message }))
+          : Effect.fail(new BackendError({ message }));
+      }
     );
     const resource = documentToRows(document).rows[0]?.value;
     if (resource === undefined)
-      return yield* new BackendError({
-        message: `JSON:API read of ${type}/${id} returned no resource`,
+      return yield* new MutationRejected({
+        reason: `JSON:API read of ${type}/${id} returned no resource`,
       });
     return toRow(resource);
   });
@@ -986,7 +988,10 @@ export const make: (
    * row: its row is entered when the create applies, or up front for the
    * atomic path's batch (`enterBatchCreate`).
    */
-  const enterRow = (acc: WriteAccumulator, write: Write): Effect.Effect<void, BackendError> => {
+  const enterRow = (
+    acc: WriteAccumulator,
+    write: Write
+  ): Effect.Effect<void, BackendError | MutationRejected> => {
     if (write.operation === "create" || Option.isSome(entryOf(acc, write.type, write.id)))
       return Effect.void;
     return readBefore(write.type, write.id).pipe(
@@ -1011,7 +1016,7 @@ export const make: (
   const enterBatchWrite = (
     acc: WriteAccumulator,
     write: Write
-  ): Effect.Effect<void, BackendError> =>
+  ): Effect.Effect<void, BackendError | MutationRejected> =>
     write.operation === "create"
       ? Effect.sync(() => enterBatchCreate(acc, write))
       : enterRow(acc, write);
@@ -1024,29 +1029,38 @@ export const make: (
    * now, before the resend, so that write carries its pre-push value. Each row
    * is read at most once, and a row no remaining update or delete touches is
    * not read, so a create that applies never makes a read that can fail the push.
+   * A row the server will not show is `rejected` instead, with each write the
+   * batch still holds of it, up to one that creates it again.
    */
   const readRefusedCreates = (
     acc: WriteAccumulator,
     refused: ReadonlyArray<BatchEntry>,
-    remaining: ReadonlyArray<BatchEntry>
+    remaining: ReadonlyArray<BatchEntry>,
+    reject: (entry: BatchEntry, reason: string) => void
   ): Effect.Effect<void, BackendError> =>
     Effect.forEach(
       refused.filter((entry) => entry.write.operation === "create"),
       (create) => {
         const { type, id } = create.write;
-        const laterWrite = remaining.some(
-          (entry) =>
-            entry.index > create.index &&
-            entry.write.operation !== "create" &&
-            entry.write.type === type &&
-            entry.write.id === id
+        const later = Arr.takeWhile(
+          remaining.filter(
+            (entry) =>
+              entry.index > create.index && entry.write.type === type && entry.write.id === id
+          ),
+          (entry) => entry.write.operation !== "create"
         );
         const entry = entryOf(acc, type, id);
-        if (!laterWrite || Option.exists(entry, (known) => Option.isSome(known.before)))
+        if (
+          Arr.isReadonlyArrayEmpty(later) ||
+          Option.exists(entry, (known) => Option.isSome(known.before))
+        )
           return Effect.void;
         return readBefore(type, id).pipe(
           Effect.map((row) =>
             setEntry(acc, type, id, { before: Option.some(row), current: Option.some(row) })
+          ),
+          Effect.catchTag("MutationRejected", ({ reason }) =>
+            Effect.sync(() => later.forEach((write) => reject(write, reason)))
           )
         );
       },
@@ -1659,14 +1673,16 @@ export const make: (
           const write = Option.isSome(decodedWrite)
             ? decodedWrite.value
             : yield* writeFor(mutation);
-          yield* enterRow(acc, write);
-          // A write the caller may not make, or a permanent HTTP rejection (4xx), skips this mutation but still bumps
-          // its id, so it is acknowledged and never poisons the queue. A
-          // transient failure propagates and aborts the push.
-          const allowed = yield* isAllowed(context, write, currentOf(acc, write));
-          const send = allowed
-            ? applyOne(write)
-            : Effect.fail(new MutationRejected({ reason: NOT_ALLOWED }));
+          // A row the server won't show, a write the caller may not make, or a permanent HTTP
+          // rejection (4xx) skips this mutation but still bumps its id, so it is acknowledged
+          // and never poisons the queue. A transient failure propagates and aborts the push.
+          const send = Effect.gen(function* () {
+            yield* enterRow(acc, write);
+            const allowed = yield* isAllowed(context, write, currentOf(acc, write));
+            return allowed
+              ? yield* applyOne(write)
+              : yield* new MutationRejected({ reason: NOT_ALLOWED });
+          });
           const outcome = yield* send.pipe(
             Effect.map((document) => ({ _tag: "applied", document }) as const),
             Effect.catchTag("MutationRejected", (error) =>
@@ -1761,13 +1777,23 @@ export const make: (
       rejected: [],
       rows: new Map(),
     };
-    yield* Effect.forEach(batch, ({ write }) => enterBatchWrite(acc, write), {
-      concurrency: 1,
-      discard: true,
-    });
-
-    // Batch index → rejection reason; each round trip drops at least one.
+    // Batch index → rejection reason: a row the server won't show here, then at
+    // least one with each round trip that settles nothing.
     const rejectedAt = MutableHashMap.empty<number, string>();
+    const reject = ({ index }: { readonly index: number }, reason: string) => {
+      MutableHashMap.set(rejectedAt, index, reason);
+    };
+    yield* Effect.forEach(
+      batch,
+      ({ write }, index) =>
+        enterBatchWrite(acc, write).pipe(
+          Effect.catchTag("MutationRejected", ({ reason }) =>
+            Effect.sync(() => reject({ index }, reason))
+          )
+        ),
+      { concurrency: 1, discard: true }
+    );
+
     type Pending = ReadonlyArray<(typeof batch)[number] & { readonly index: number }>;
     const indexed: Pending = batch.map(({ mutation, write }, index) => ({
       mutation,
@@ -1789,8 +1815,8 @@ export const make: (
       // Checked before every send: a refused write changes the row a later one finds.
       const denied = yield* deniedOf(context, acc, pending);
       if (Arr.isReadonlyArrayNonEmpty(denied)) {
-        denied.forEach(({ index }) => MutableHashMap.set(rejectedAt, index, NOT_ALLOWED));
-        yield* readRefusedCreates(acc, denied, unrefused(indexed));
+        denied.forEach((entry) => reject(entry, NOT_ALLOWED));
+        yield* readRefusedCreates(acc, denied, unrefused(indexed), reject);
         return yield* round(unrefused(pending), rounds);
       }
       if (rounds < 1) return Option.none();
@@ -1807,11 +1833,11 @@ export const make: (
       });
       outcome.rejections.forEach(({ index, reason }) => {
         const entry = pending[index];
-        if (entry !== undefined) MutableHashMap.set(rejectedAt, entry.index, reason);
+        if (entry !== undefined) reject(entry, reason);
       });
       // A create the server refused may have left its row in place: read it
       // before the resend when a later write of it still needs the old value.
-      yield* readRefusedCreates(acc, refused, unrefused(indexed));
+      yield* readRefusedCreates(acc, refused, unrefused(indexed), reject);
       return yield* round(unrefused(pending), rounds - 1);
     });
 

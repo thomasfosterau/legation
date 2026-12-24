@@ -38,6 +38,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import { describe, expect, layer } from "@effect/vitest";
+import * as Sql from "../../sql/Sql.js";
+import { defined } from "../defined.js";
 import { type Engine, makePostgres, makeSqlite, type Verdict } from "./differential/engines.js";
 import * as Env from "../env.js";
 import { TestFailure } from "../test-failure.js";
@@ -293,6 +295,8 @@ interface Differential {
   readonly restrictedQ: FilterCorpus.Corpus;
   readonly js: Leg;
   readonly sqlite: Leg;
+  /** SQLite with every list bound as one JSON array, as D1 binds a long one. */
+  readonly jsonLists: Leg;
   readonly postgres: Leg;
 }
 const Differential = Context.Service<Differential>("test/sql/Differential");
@@ -309,11 +313,16 @@ const differentialLayer = Layer.effect(Differential)(
     });
     const restrictedQ = prefixedCorpus("q", restricted);
     const sqliteEngine = yield* makeSqlite();
+    const jsonListsEngine = yield* makeSqlite({
+      ...Sql.d1,
+      jsonList: { ...defined(Sql.d1.jsonList), over: 0 },
+    });
     const postgresEngine = yield* makePostgres();
     // Both SQL legs hold the union of every row set used below; ids are
     // disjoint across corpora and focused cases, so restriction is exact.
     const loaded = [...full.rows, ...restrictedQ.rows, ...focusedRows];
     yield* sqliteEngine.load(loaded);
+    yield* jsonListsEngine.load(loaded);
     yield* postgresEngine.load(loaded);
     return {
       full,
@@ -324,6 +333,12 @@ const differentialLayer = Layer.effect(Differential)(
         where: sqlWhere(sqliteEngine),
         order: sqlOrder(sqliteEngine),
         judge: sqlJudge(sqliteEngine),
+      },
+      jsonLists: {
+        name: "sqlite with JSON lists",
+        where: sqlWhere(jsonListsEngine),
+        order: sqlOrder(jsonListsEngine),
+        judge: sqlJudge(jsonListsEngine),
       },
       postgres: {
         name: "postgres",
@@ -369,6 +384,15 @@ layer(differentialLayer, { timeout: "120 seconds" })(
           Effect.gen(function* () {
             const { full, sqlite, postgres } = yield* Differential;
             yield* checkVerdicts(full, sqlite, postgres);
+          }),
+        60_000
+      );
+      it.effect(
+        "agree on every per-row verdict with lists bound as JSON (full corpus)",
+        () =>
+          Effect.gen(function* () {
+            const { full, jsonLists, postgres } = yield* Differential;
+            yield* checkVerdicts(full, jsonLists, postgres);
           }),
         60_000
       );

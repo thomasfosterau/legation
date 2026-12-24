@@ -1,5 +1,8 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Legation.Client;
 
@@ -46,11 +49,27 @@ public sealed class LiveQuery<T> : INotifyPropertyChanged, IDisposable
         var rows = new List<T>();
         foreach (var (_, value) in _engine.Rows(_collection))
         {
-            var row = Wire.FromNode<T>(value);
+            // Another client may have written a row this app's T cannot hold: leave it out,
+            // rather than lose the whole list.
+            if (!TryRead(value, out var row)) continue;
             if (_where is null || _where(row)) rows.Add(row);
         }
         if (_orderBy is not null) rows.Sort(_orderBy);
         return rows;
+    }
+
+    private static bool TryRead(JsonNode value, [MaybeNullWhen(false)] out T row)
+    {
+        try
+        {
+            row = Wire.FromNode<T>(value);
+            return true;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or NotSupportedException or ProtocolException)
+        {
+            row = default;
+            return false;
+        }
     }
 
     private void OnChanged(object? sender, EventArgs e)

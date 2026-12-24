@@ -115,7 +115,7 @@ implementations to them; the Worker hosting them provides both layers.
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";
 import { Authorization } from "@thomasfosterau/legation";
-import { SqlBackend } from "@thomasfosterau/legation/sql";
+import { Sql, SqlBackend } from "@thomasfosterau/legation/sql";
 import { D1Executor, FanoutShard, Room } from "@thomasfosterau/legation-alchemy-cloudflare";
 
 export class LegationShard extends Cloudflare.DurableObject<
@@ -135,7 +135,9 @@ export const LegationRoomLive = LegationRoom.make(
     const db = yield* Cloudflare.D1.QueryDatabase(AppDatabase);
     return yield* Room.make({
       nodes,
-      backend: Effect.map(D1Executor.make(db), (executor) => SqlBackend.make({ executor, nodes })),
+      backend: Effect.map(D1Executor.make(db), (executor) =>
+        SqlBackend.make({ executor, dialect: Sql.d1, nodes })
+      ),
       policy: Effect.succeed(Authorization.policy({/* … */})),
       shards: LegationShard,
     });
