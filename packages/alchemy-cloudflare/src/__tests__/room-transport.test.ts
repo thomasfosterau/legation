@@ -365,6 +365,25 @@ describe("RoomTransport poke socket", () => {
     })
   );
 
+  it.effect("a renewal closes the socket and dials the next without waiting", () =>
+    Effect.gen(function* () {
+      const run = yield* runPokes();
+      const first = run.last();
+      first.open();
+      yield* settle;
+      yield* run.room.renew ?? Effect.void;
+      yield* settle;
+      expect(first.readyState).toBe(3);
+      expect(run.sockets).toHaveLength(2);
+      // A session that changes again during the dial replaces that socket too.
+      yield* run.room.renew ?? Effect.void;
+      run.last().open();
+      yield* settle;
+      expect(run.sockets).toHaveLength(3);
+      yield* Fiber.interrupt(run.fiber);
+    })
+  );
+
   it.effect("caps the backoff at maxReconnectDelay", () =>
     Effect.gen(function* () {
       const run = yield* runPokes({ maxReconnectDelay: Duration.millis(1500) });

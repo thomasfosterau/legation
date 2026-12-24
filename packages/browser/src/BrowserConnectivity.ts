@@ -49,7 +49,7 @@
  */
 
 import { Transport } from "@thomasfosterau/legation";
-import type { Protocol } from "@thomasfosterau/legation/internal";
+import { Defined, type Protocol } from "@thomasfosterau/legation/internal";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -220,6 +220,7 @@ export const withBrowserConnectivity: (
   });
 
   return {
+    ...Defined.fields({ renew: transport.renew }),
     push: transport.push,
     pull: transport.pull,
     pokes: Stream.merge(transport.pokes, focusPokes),

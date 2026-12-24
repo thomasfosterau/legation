@@ -382,22 +382,28 @@ export const fromOrigin: (
   const wsUrl = `${options.origin.replace(/^http/, "ws")}${options.wsPath ?? "/sync-ws"}`;
   // Layer.build ties each protocol's resources to the enclosing scope
   // (Effect.provide here would finalize them on return).
-  const wsContext = yield* Layer.build(
+  // Both are renewable: the socket, and the HTTP carrier's open poke stream, keep
+  // the cookies of the request that opened them.
+  const carrier = (protocol: Layer.Layer<RpcClient.Protocol>) =>
+    Transport.renewable(
+      Effect.flatMap(Layer.build(protocol), (context) =>
+        make({ clientGroupId: options.clientGroupId }).pipe(Effect.provide(context))
+      )
+    );
+  const ws = yield* carrier(
     RpcClient.layerProtocolSocket().pipe(
       Layer.provide(Socket.layerWebSocket(wsUrl)),
       Layer.provide(Socket.layerWebSocketConstructorGlobal),
       Layer.provide(RpcSerialization.layerNdjson)
     )
   );
-  const ws = yield* make({ clientGroupId: options.clientGroupId }).pipe(Effect.provide(wsContext));
-  const httpContext = yield* Layer.build(
-    RpcClient.layerProtocolHttp({ url: httpUrl }).pipe(
-      Layer.provide(RpcSerialization.layerNdjson),
-      Layer.provide(fetchWithoutPropagation)
-    )
-  );
   const http = withCallTimeout(
-    yield* make({ clientGroupId: options.clientGroupId }).pipe(Effect.provide(httpContext)),
+    yield* carrier(
+      RpcClient.layerProtocolHttp({ url: httpUrl }).pipe(
+        Layer.provide(RpcSerialization.layerNdjson),
+        Layer.provide(fetchWithoutPropagation)
+      )
+    ),
     Duration.fromInputUnsafe(options.requestTimeout ?? Duration.seconds(30))
   );
   // primaryTimeout: a hanging WebSocket must not stall sync — time it

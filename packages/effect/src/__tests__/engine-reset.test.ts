@@ -2,6 +2,7 @@
  * Unit tests for the extracted identity boundary (`internal/engine/Reset.ts`),
  * over a real overlay and an in-memory store.
  */
+import * as IdentityGate from "../internal/IdentityGate.js";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -45,6 +46,9 @@ const setup = Effect.fn("setup")(function* (options: { readonly clearFails: bool
   const log = yield* Ref.make<ReadonlyArray<string>>([]);
   const note = (step: string) => Ref.update(log, (steps) => [...steps, step]);
   const reset = EngineReset.make({
+    gate: yield* IdentityGate.make,
+    renewTransport: Effect.void,
+    adoptBeside: () => Effect.void,
     store,
     overlay,
     clearConfirmedRows: options.clearFails

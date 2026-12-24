@@ -10,11 +10,14 @@
 
 import * as P from "effect/Predicate";
 import * as Defined from "./Defined.js";
+import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -110,6 +113,14 @@ export interface ClientTransport {
    * read `status`.
    */
   readonly statusChanges: Stream.Stream<ConnectionStatus>;
+  /**
+   * Drop every connection opened so far, so the next call and the poke stream open new ones. A
+   * connection can carry the session it was opened under (a WebSocket keeps its upgrade request's
+   * cookies), so the engine renews its transport when the signed-in user changes. Optional: a
+   * carrier that sends its credentials with each call has nothing to renew. {@link renewable}
+   * adds it to any other.
+   */
+  readonly renew?: Effect.Effect<void>;
 }
 
 /** The {@link ClientTransport} service a Client syncs over. */
@@ -266,6 +277,7 @@ export const makeInMemory: (
 )(function* (handler, clientGroupId, options) {
   const status = yield* SubscriptionRef.make<ConnectionStatus>("connected");
   const offline = yield* Ref.make(false);
+  const renewals = yield* SubscriptionRef.make(0);
   const given = options?.credentials ?? Option.none();
   const credentials = Effect.isEffect(given) ? given : Effect.succeed(given);
   const gate = failWhileOffline(Ref.get(offline), "in-memory transport offline");
@@ -294,9 +306,17 @@ export const makeInMemory: (
           ? undefined
           : presenceFrames(clientGroupId),
     }),
-    pokes: Stream.unwrap(
-      Effect.map(credentials, (current) => handler.pokes(clientGroupId, { credentials: current }))
+    // Resubscribed on a renewal, so the pokes too are the current session's.
+    pokes: SubscriptionRef.changes(renewals).pipe(
+      Stream.switchMap(() =>
+        Stream.unwrap(
+          Effect.map(credentials, (current) =>
+            handler.pokes(clientGroupId, { credentials: current })
+          )
+        )
+      )
     ),
+    renew: SubscriptionRef.update(renewals, (n) => n + 1),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status),
     setStatus: (next) => SubscriptionRef.set(status, next),
@@ -323,6 +343,111 @@ const presenceOf = (
     ? {}
     : { presence: (request) => wrap(presence(request)), presenceFrames: frames };
 };
+
+/** A renewal of every one of `transports` that has one; none when no carrier does. */
+const renewOf = (...transports: ReadonlyArray<ClientTransport>): Pick<ClientTransport, "renew"> => {
+  const renewals = Arr.getSomes(
+    transports.map((transport) => Option.fromUndefinedOr(transport.renew))
+  );
+  return Arr.isReadonlyArrayEmpty(renewals)
+    ? {}
+    : { renew: Effect.all(renewals, { concurrency: 1, discard: true }) };
+};
+
+const unsupported = (what: string) => new TransportError({ message: `the carrier has no ${what}` });
+
+/** One build of a {@link renewable} transport: open until a renewal replaces it. */
+interface Connection {
+  readonly transport: ClientTransport;
+  readonly scope: Scope.Closeable;
+  /** Fails once the connection is replaced. */
+  readonly replaced: Deferred.Deferred<never, TransportError>;
+}
+
+/**
+ * Give a carrier a {@link ClientTransport.renew} that builds it again. `build` opens the carrier
+ * in its scope; a renewal closes that scope and runs `build` once more, so a WebSocket is dialled
+ * again with the browser's current cookies. A call in flight then fails with a `TransportError`,
+ * and so does the poke stream, which the sync loop subscribes to again. `RpcTransport.fromOrigin`
+ * is built this way; wrap your own WebSocket carrier in it if users can switch without a reload.
+ */
+export const renewable: <R>(
+  build: Effect.Effect<ClientTransport, never, R>
+) => Effect.Effect<ClientTransport, never, R | Scope.Scope> = Effect.fn(
+  "legation/Transport.renewable"
+)(function* <R>(build: Effect.Effect<ClientTransport, never, R>) {
+  const context = yield* Effect.context<R>();
+  const parent = yield* Effect.scope;
+  const connect = Effect.fnUntraced(function* () {
+    const scope = yield* Scope.fork(parent);
+    const transport = yield* build.pipe(Scope.provide(scope), Effect.provideContext(context));
+    return {
+      transport,
+      scope,
+      replaced: yield* Deferred.make<never, TransportError>(),
+    } satisfies Connection;
+  });
+  const first = yield* connect();
+  const current = yield* SubscriptionRef.make<Connection>(first);
+  const call = <A>(f: (transport: ClientTransport) => Effect.Effect<A, CallError>) =>
+    Effect.flatMap(SubscriptionRef.get(current), ({ transport, replaced }) =>
+      Effect.raceFirst(f(transport), Deferred.await(replaced))
+    );
+  const subscribe = <A>(f: (transport: ClientTransport) => Stream.Stream<A, TransportError>) =>
+    Stream.unwrap(
+      Effect.map(SubscriptionRef.get(current), ({ transport, replaced }) =>
+        Stream.interruptWhen(f(transport), Deferred.await(replaced))
+      )
+    );
+  const { read, sharedPull, presence, presenceFrames } = first.transport;
+  return {
+    push: (request) => call((transport) => transport.push(request)),
+    pull: (request) => call((transport) => transport.pull(request)),
+    ...Defined.fields({
+      read:
+        read === undefined
+          ? undefined
+          : (request: ReadRequest) =>
+              call((transport) => transport.read?.(request) ?? Effect.fail(unsupported("read"))),
+      sharedPull:
+        sharedPull === undefined
+          ? undefined
+          : (request: SharedPullRequest) =>
+              call(
+                (transport) =>
+                  transport.sharedPull?.(request) ?? Effect.fail(unsupported("shared pull"))
+              ),
+      presence:
+        presence === undefined
+          ? undefined
+          : (request: PresenceRequest) =>
+              call(
+                (transport) => transport.presence?.(request) ?? Effect.fail(unsupported("presence"))
+              ),
+      presenceFrames:
+        presenceFrames === undefined
+          ? undefined
+          : subscribe(
+              (transport) => transport.presenceFrames ?? Stream.fail(unsupported("presence"))
+            ),
+    }),
+    pokes: subscribe((transport) => transport.pokes),
+    status: Effect.flatMap(SubscriptionRef.get(current), ({ transport }) => transport.status),
+    statusChanges: SubscriptionRef.changes(current).pipe(
+      Stream.switchMap(({ transport }) => transport.statusChanges)
+    ),
+    renew: Effect.uninterruptible(
+      Effect.gen(function* () {
+        const old = yield* SubscriptionRef.getAndSet(current, yield* connect());
+        yield* Deferred.fail(
+          old.replaced,
+          new TransportError({ message: "the connection was renewed for a new session" })
+        );
+        yield* Scope.close(old.scope, Exit.void);
+      })
+    ),
+  } satisfies ClientTransport;
+});
 
 /**
  * The no-server transport: every wire call fails with a `TransportError`,
@@ -415,6 +540,7 @@ export const simulateOffline: (
           : (request: SharedPullRequest) => gate(sharedPull(request)),
     }),
     ...presenceOf(transport, gate),
+    ...renewOf(transport),
     pokes: transport.pokes,
     status,
     statusChanges,
@@ -460,6 +586,7 @@ export const withInferredStatus: (
           : (request: SharedPullRequest) => observe(sharedPull(request)),
     }),
     ...presenceOf(transport),
+    ...renewOf(transport),
     pokes: transport.pokes,
     status: SubscriptionRef.get(status),
     // Dedup consecutive repeats so a burst of successful calls doesn't spam
@@ -674,6 +801,7 @@ export const withFallback: (
     pull: (request) => call((transport) => transport.pull(request)),
     // Presence is lossy and re-announced (ADR-0043): the first leg that carries it serves it.
     ...(primary.presence === undefined ? presenceOf(fallback) : presenceOf(primary)),
+    ...renewOf(primary, fallback),
     pokes: fallbackPokes(primary.pokes, fallback.pokes, primarySuspect, pokeRetry),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status).pipe(Stream.changesWith((a, b) => a === b)),
