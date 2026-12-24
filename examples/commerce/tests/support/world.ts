@@ -17,6 +17,7 @@ import { migrate } from "../../server/db.js";
 import { jsonApiLive } from "../../server/jsonapi.js";
 import { CommerceSync, syncLayer } from "../../server/runtime.js";
 import { type Calls, countedBackend } from "./counted.js";
+import { cookieOf, seedSessions } from "./sessions.js";
 
 export type Json = any;
 
@@ -57,6 +58,7 @@ export const makeWorld = Effect.gen(function* () {
   const sql = Context.get(context, SqlClient);
   yield* migrate.pipe(Effect.provideService(SqlClient, sql));
   yield* seedPrivateRows(sql);
+  yield* seedSessions(sql, ["u1", "u2", "u3"]);
 
   const calls: Calls = { n: 0 };
   const sync = countedBackend(Context.get(context, CommerceSync), calls);
@@ -75,7 +77,7 @@ export const makeWorld = Effect.gen(function* () {
         new Request(`http://commerce.test${path}`, {
           headers: {
             accept: "application/vnd.api+json",
-            ...(user === undefined ? {} : { "x-commerce-user": user }),
+            ...(user === undefined ? {} : { cookie: cookieOf(user) }),
           },
         })
       );

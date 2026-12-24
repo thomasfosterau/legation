@@ -49,6 +49,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { carriers } from "../../server/carriers.js";
 import { clientLayer, migrate } from "../../server/db.js";
 import { jsonApiLive } from "../../server/jsonapi.js";
+import { bodyLimit, websocket } from "../../server/limits.js";
 import { CommerceSync, syncLayer } from "../../server/runtime.js";
 import { appDir as app } from "./build.js";
 import { type Calls, countedBackend } from "./counted.js";
@@ -110,7 +111,8 @@ const syncServer = (dbPath: string, calls: Calls) => {
     disableListenLog: true,
     disableLogger: true,
   }).pipe(
-    Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
+    Layer.provide(bodyLimit),
+    Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1", websocket })),
     Layer.provideMerge(syncLayer),
     Layer.provideMerge(database)
   ) as Layer.Layer<HttpServer.HttpServer | SqlClient, unknown>;

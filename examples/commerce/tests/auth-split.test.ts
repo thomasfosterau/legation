@@ -1,12 +1,11 @@
 /**
  * The public/private auth split over the real stack (SyncServer + SqlBackend
- * over the Effect SQL sqlite client + IdentityResolver from the client-group
- * binding):
+ * over the Effect SQL sqlite client + IdentityResolver from the session cookie):
  *
  * - anonymous clients sync the public catalog and get an EMPTY result — not
  *   an error — for private subsets (the deliberate `allowAll` opt-in against
  *   deny-by-default, plus the empty allow-set for anonymous identity);
- * - a bound client group syncs exactly its own private rows, and a
+ * - a signed-in client syncs exactly its own private rows, and a
  *   subscription for another user's rows yields nothing (client predicates
  *   only narrow what the auth filter allows);
  * - a push claiming another user's id is permanently rejected (identity is
@@ -21,6 +20,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { Client, ClientStore, Transport } from "@thomasfosterau/legation";
@@ -35,7 +35,8 @@ import {
   productPage,
 } from "../src/lib/domain.js";
 import { migrate } from "../server/db.js";
-import { bindClientGroup, syncLayer } from "../server/runtime.js";
+import { syncLayer } from "../server/runtime.js";
+import { credentialsOf, seedSessions } from "./support/sessions.js";
 
 const makeWorld = Effect.fnUntraced(function* () {
   const context = yield* Layer.build(
@@ -43,16 +44,22 @@ const makeWorld = Effect.fnUntraced(function* () {
   );
   const sql = Context.get(context, SqlClient);
   yield* migrate.pipe(Effect.provideService(SqlClient, sql));
-  const bind = (clientGroupId: string, userId: string | undefined) =>
-    bindClientGroup(clientGroupId, userId).pipe(Effect.provideService(SqlClient, sql));
-  return { sql, bind, handler: Context.get(context, Transport.ServerHandler) };
+  yield* seedSessions(sql, ["u1", "u2"]);
+  return { sql, handler: Context.get(context, Transport.ServerHandler) };
 });
 
-const makeClient = (handler: Transport.ServerHandler, clientId: string, group: string) =>
+const makeClient = (
+  handler: Transport.ServerHandler,
+  clientId: string,
+  group: string,
+  signedInAs?: string
+) =>
   Effect.gen(function* () {
     const clientGroupId = Client.ClientGroupId.make(group);
     const store = yield* ClientStore.makeMemory;
-    const transport = yield* Transport.makeInMemory(handler, clientGroupId);
+    const transport = yield* Transport.makeInMemory(handler, clientGroupId, {
+      credentials: signedInAs === undefined ? Option.none() : credentialsOf(signedInAs),
+    });
     const engine = yield* ClientEngine.make({ clientId, clientGroupId, mutators }).pipe(
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
@@ -79,15 +86,14 @@ describe("public/private auth split", () => {
     )
   );
 
-  it.effect("a bound group syncs exactly its own rows; foreign subsets yield nothing", () =>
+  it.effect("a signed-in client syncs exactly its own rows; foreign subsets yield nothing", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { sql, bind, handler } = yield* makeWorld();
+        const { sql, handler } = yield* makeWorld();
         yield* sql`INSERT INTO cartItems (id, userId, variantId, qty)
           VALUES ('ci-1', 'u1', 'v-01a', 1), ('ci-2', 'u2', 'v-02a', 2)`;
-        yield* bind("group-u1", "u1");
 
-        const { engine, client } = yield* makeClient(handler, "c-u1", "group-u1");
+        const { engine, client } = yield* makeClient(handler, "c-u1", "group-u1", "u1");
         yield* client.subscribe(myCartItems("u1"));
         yield* client.subscribe(myCartItems("u2")); // someone else's
         yield* engine.pull;
@@ -100,12 +106,38 @@ describe("public/private auth split", () => {
     )
   );
 
+  it.effect("knowing someone's client group, with no session or an ended one, gives none of their rows", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { sql, handler } = yield* makeWorld();
+        yield* sql`INSERT INTO cartItems (id, userId, variantId, qty) VALUES ('ci-1', 'u1', 'v-01a', 1)`;
+        const cartOf = (clientId: string, signedInAs?: string) =>
+          Effect.gen(function* () {
+            const { engine, client } = yield* makeClient(handler, clientId, "group-u1", signedInAs);
+            yield* client.subscribe(myCartItems("u1"));
+            yield* engine.pull;
+            return (yield* client.query(myCartItems("u1"))).map((row) => row.id);
+          });
+        expect(yield* cartOf("c-u1", "u1")).toEqual(["ci-1"]);
+        expect(yield* cartOf("c-stranger")).toEqual([]);
+        expect(yield* cartOf("c-u2", "u2")).toEqual([]);
+
+        yield* sql`UPDATE session SET expiresAt = '2020-01-01T00:00:00.000Z' WHERE userId = 'u1'`;
+        expect(yield* cartOf("c-expired", "u1")).toEqual([]);
+        yield* sql`DELETE FROM session WHERE userId = 'u1'`;
+        expect(yield* cartOf("c-revoked", "u1")).toEqual([]);
+        // Better Auth has not created its tables yet: everyone is anonymous.
+        yield* sql`DROP TABLE session`;
+        expect(yield* cartOf("c-early", "u1")).toEqual([]);
+      })
+    )
+  );
+
   it.live("a push claiming another user's id is permanently rejected", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { sql, bind, handler } = yield* makeWorld();
-        yield* bind("group-u1", "u1");
-        const { engine, store, client } = yield* makeClient(handler, "c-u1", "group-u1");
+        const { sql, handler } = yield* makeWorld();
+        const { engine, store, client } = yield* makeClient(handler, "c-u1", "group-u1", "u1");
         yield* client.subscribe(myCartItems("u2"));
 
         // Client.mutateWithAck resolves with the backend outcome, which only
@@ -114,7 +146,7 @@ describe("public/private auth split", () => {
         const acknowledged = yield* Effect.forkScoped(
           client.mutateWithAck("cart/add", {
             id: "ci-forged",
-            userId: "u2", // forged — the resolver says this group is u1
+            userId: "u2", // forged — the session is u1's
             variantId: "v-01a",
             qty: 1,
           })
@@ -142,9 +174,8 @@ describe("public/private auth split", () => {
   it.live("order/place round-trips: server recomputes, stock decrements, cart clears", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { bind, handler } = yield* makeWorld();
-        yield* bind("group-u1", "u1");
-        const { engine, client } = yield* makeClient(handler, "c-u1", "group-u1");
+        const { handler } = yield* makeWorld();
+        const { engine, client } = yield* makeClient(handler, "c-u1", "group-u1", "u1");
         yield* client.subscribe(myCartItems("u1"));
         yield* client.subscribe(myOrders("u1"));
         yield* client.subscribe(myOrderItems("u1"));

@@ -161,13 +161,8 @@ const makeRest = Effect.gen(function* () {
     nodes,
     backend: Context.get(context, CommerceSync).backend,
     policy: authPolicy,
-    context: (request) => {
-      const user = request.headers["x-commerce-user"];
-      return Effect.succeed({
-        clientGroupId: Client.ClientGroupId.make("http"),
-        ...(typeof user === "string" && user.length > 0 ? { identity: user } : {}),
-      });
-    },
+    context: () =>
+      Effect.succeed({ clientGroupId: Client.ClientGroupId.make("http"), identity: USER }),
     prefix: "/jsonapi",
   });
   const { handler } = yield* Effect.acquireRelease(
@@ -186,7 +181,7 @@ const makeRest = Effect.gen(function* () {
     Effect.promise(async () => {
       const response = await handler(
         new Request(`http://commerce.test${path}`, {
-          headers: { accept: "application/vnd.api+json", "x-commerce-user": USER },
+          headers: { accept: "application/vnd.api+json" },
         })
       );
       return { status: response.status, body: (await response.json()) as Json };
@@ -237,7 +232,6 @@ const makeReplica = (rows: ReadonlyArray<{ readonly collection: string; readonly
       backend,
       auth: {
         policy: authPolicy,
-        // The replica's client group is the signed-in user's (the `client_groups` binding).
         identity: { resolve: ({ clientGroupId }) => Effect.succeed(clientGroupId === GROUP ? USER : undefined) },
       },
     });
@@ -253,7 +247,12 @@ const makeReplica = (rows: ReadonlyArray<{ readonly collection: string; readonly
     );
     const view = ClientView.fromEngine(engine);
     const client = Client.fromView(nodes, view);
-    yield* Effect.forEach(shellReads(USER), (read) => client.subscribe(read), { discard: true });
+    // The shell's pins, and those of the two product pages whose reviews are read below.
+    yield* Effect.forEach(
+      [...shellReads(USER), productReviews("p-01"), productReviews("p-03")],
+      (read) => client.subscribe(read),
+      { discard: true }
+    );
     yield* engine.pull;
     // The shell's reads with an `include` reconcile their narrowed foreign
     // windows in the background and pull them on a forked fiber (`Related`), so

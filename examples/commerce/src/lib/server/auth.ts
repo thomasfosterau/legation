@@ -5,11 +5,11 @@
  * `auth.api.*` server-side and still set the browser's cookies, which keeps
  * the no-JS baseline intact.
  *
- * Identity flows from here into the sync engine via the `client_groups`
- * binding (hooks.server.ts): Better Auth authenticates the browser; the
- * binding ties the browser's client group to the authenticated user; the
- * engine's `IdentityResolver` consults the binding on every push and pull.
- * The client never asserts its own identity anywhere.
+ * The sync server reads the `session` table kept here: its
+ * `IdentityResolver` and its JSON:API look up the session cookie each request
+ * carries (`server/session.ts`), so signing out, expiry and revocation end
+ * sync access with the session. That depends on Better Auth's defaults: its
+ * `better-auth` cookie prefix, and sessions in the database.
  */
 import Database from "better-sqlite3";
 import { betterAuth } from "better-auth";

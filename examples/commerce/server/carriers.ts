@@ -9,9 +9,10 @@
  */
 import * as Layer from "effect/Layer";
 import type { HttpRouter } from "effect/http";
-import { RpcSerialization, RpcServer } from "effect/rpc";
+import { type RpcSerialization, RpcServer } from "effect/rpc";
 import type { Transport } from "@thomasfosterau/legation";
 import { RpcTransport } from "@thomasfosterau/legation/internal";
+import { serialization } from "./limits.js";
 
 const carrier = (
   protocol: Layer.Layer<
@@ -26,7 +27,7 @@ const carrier = (
     Layer.provide(RpcTransport.layerHandlers),
     // Another site's page could otherwise push and pull with a visitor's cookies.
     Layer.provide(RpcTransport.sameOrigin(protocol)),
-    Layer.provide(RpcSerialization.layerNdjson)
+    Layer.provide(serialization)
   );
 
 /** WebSockets at `/sync-ws` (the live path) and HTTP POST at `/sync` (the fallback). */

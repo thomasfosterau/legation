@@ -13,8 +13,9 @@ import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { Simulation } from "@thomasfosterau/legation/testing";
 import { migrate } from "../server/db.js";
-import { CommerceSync, bindClientGroup, syncLayer } from "../server/runtime.js";
+import { CommerceSync, syncLayer } from "../server/runtime.js";
 import { myCartItems, mutators, nodes } from "../src/lib/domain.js";
+import { credentialsOf, seedSessions } from "./support/sessions.js";
 
 /** Clients 0 and 1 are one shopper's two devices; client 2 is another shopper. */
 const users = ["u1", "u1", "u2"] as const;
@@ -26,16 +27,7 @@ const server = Effect.gen(function* () {
   );
   const sql = Context.get(context, SqlClient);
   yield* Effect.orDie(migrate.pipe(Effect.provideService(SqlClient, sql)));
-  yield* Effect.forEach(
-    users,
-    (user, index) =>
-      Effect.orDie(
-        bindClientGroup(Simulation.clientGroupId(index), user).pipe(
-          Effect.provideService(SqlClient, sql)
-        )
-      ),
-    { discard: true }
-  );
+  yield* Effect.orDie(seedSessions(sql, ["u1", "u2"]));
   return Context.get(context, CommerceSync).server;
 });
 
@@ -51,6 +43,7 @@ describe("commerce convergence", () => {
         mutations: mutators,
         issue: ["cart/add", "cart/setQty", "cart/remove"],
         server,
+        credentials: (client) => credentialsOf(userOf(client)),
         subscriptions: (client) => [myCartItems(userOf(client))],
         args: {
           "cart/add": (client) =>

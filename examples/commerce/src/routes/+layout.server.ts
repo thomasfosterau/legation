@@ -15,5 +15,5 @@ export const load: LayoutServerLoad = async ({ cookies, locals }) => ({
   user: locals.user,
   clientGroupId: clientGroupId(cookies),
   identity: await identityOf(locals.user?.id),
-  snapshot: await shellSnapshot(cookies, locals.user?.id),
+  snapshot: await shellSnapshot(cookies, { userId: locals.user?.id, session: locals.session }),
 });

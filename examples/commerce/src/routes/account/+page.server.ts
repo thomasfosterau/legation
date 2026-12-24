@@ -2,9 +2,8 @@
  * Sign-up/in/out as plain form actions over Better Auth — the app's auth
  * boundary and part of the no-JS baseline. `auth.api.*` runs server-side;
  * the `sveltekitCookies` plugin sets the session cookies on the response.
- * The sync engine never sees any of this directly: hooks.server.ts aligns
- * the `client_groups` binding with the session on the next request, which
- * is what the engine's `IdentityResolver` consults.
+ * The sync engine never sees any of this directly: its `IdentityResolver`
+ * looks up the session cookie each request carries (`server/session.ts`).
  */
 import type { Actions } from "./$types";
 import { fail, redirect } from "@sveltejs/kit";
@@ -20,16 +19,24 @@ const submitted = async (request: Request) => {
   };
 };
 
+/**
+ * What every refused sign-up says. Better Auth's own message tells a stranger
+ * which addresses have an account. An address that is free still signs up at
+ * once: a real shop would confirm it by email first, so the two look alike.
+ */
+const signUpRefused =
+  "That account could not be created. Check the details, or sign in if you already have one.";
+
 export const actions: Actions = {
   signup: async ({ request }) => {
     const { email, password, name } = await submitted(request);
     try {
       await auth.api.signUpEmail({
-        body: { email, password, name: name === "" ? email : name },
+        body: { email, password, name: name === "" ? "Customer" : name },
         headers: request.headers,
       });
     } catch (error) {
-      if (error instanceof APIError) return fail(400, { error: error.message });
+      if (error instanceof APIError) return fail(400, { error: signUpRefused });
       throw error;
     }
     redirect(303, "/");

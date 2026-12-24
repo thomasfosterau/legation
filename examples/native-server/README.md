@@ -6,4 +6,4 @@ The todo domain (`todos`: `id`, `title`, `done`, `createdAt`; mutators `todo/set
 pnpm --filter legation-native-server start    # PORT, default 8787
 ```
 
-State is in memory: a restart answers every client's next pull with a `Clear` patch.
+Anyone who can reach it may read and write, so run it on a network you trust. It takes at most 4 MiB per HTTP body or WebSocket message, and a todo's title at most 1,000 characters. State is in memory: a restart answers every client's next pull with a `Clear` patch.

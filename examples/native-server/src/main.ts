@@ -3,10 +3,11 @@
  * the stock RPC carriers, NDJSON-framed, as an app's carriers do. State is
  * in memory; restarting the process resets every client to a `Clear` patch.
  */
+import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { HttpRouter } from "effect/http";
+import { HttpIncomingMessage, HttpRouter } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -23,13 +24,22 @@ import { Protocol, RpcTransport } from "@thomasfosterau/legation/internal";
 
 const PORT = Number(process.env.PORT ?? 8787);
 
+/**
+ * How much one request may send. The server reads a body, or a WebSocket
+ * message, into memory before anything looks at it, and anyone may call this one.
+ */
+const maxRequest = ByteSize.mebibytes(4);
+const maxRequestBytes = Number(maxRequest);
+
+const Id = Schema.String.check(Schema.isMaxLength(128));
+
 const Todo = Schema.Struct({
-  id: Schema.String,
-  title: Schema.String,
+  id: Id,
+  title: Schema.String.check(Schema.isMaxLength(1000)),
   done: Schema.Boolean,
   createdAt: Schema.Number,
 });
-const RemoveArgs = Schema.Struct({ id: Schema.String });
+const RemoveArgs = Schema.Struct({ id: Id });
 
 const { id: _id, ...attributes } = Todo.fields;
 const nodes = Node.registry([
@@ -76,7 +86,7 @@ const carrier = (
     Layer.provide(RpcTransport.layerHandlers),
     // Another site's page could otherwise push and pull with a visitor's cookies.
     Layer.provide(RpcTransport.sameOrigin(protocol)),
-    Layer.provide(RpcSerialization.layerNdjson)
+    Layer.provide(RpcSerialization.layerNdjsonWith({ maxBufferSize: maxRequestBytes }))
   );
 
 const carriers = Layer.mergeAll(
@@ -86,7 +96,10 @@ const carriers = Layer.mergeAll(
 
 HttpRouter.serve(carriers).pipe(
   Layer.provide(handler),
-  Layer.provide(NodeHttpServer.layer(createServer, { port: PORT })),
+  Layer.provide(Layer.succeed(HttpIncomingMessage.MaxBodySize)(maxRequest)),
+  Layer.provide(
+    NodeHttpServer.layer(createServer, { port: PORT, websocket: { maxPayload: maxRequestBytes } })
+  ),
   Layer.tap(() => Effect.log(`native sync server on :${PORT} (http POST /sync, ws /sync-ws)`)),
   Layer.launch,
   NodeRuntime.runMain

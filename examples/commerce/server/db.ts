@@ -86,10 +86,6 @@ const DDL: ReadonlyArray<string> = [
     id TEXT PRIMARY KEY, orderId TEXT NOT NULL, userId TEXT NOT NULL,
     variantId TEXT NOT NULL, qty INTEGER NOT NULL, priceCents INTEGER NOT NULL
   )`,
-  // The browser's client group → authenticated user binding (IdentityResolver).
-  `CREATE TABLE IF NOT EXISTS client_groups (
-    clientGroupId TEXT PRIMARY KEY, userId TEXT NOT NULL
-  )`,
 ];
 
 const createSchema = Effect.gen(function* () {
@@ -141,12 +137,49 @@ const seedCatalog = Effect.gen(function* () {
 });
 
 /**
+ * Quantities and stock the tables themselves refuse, behind the rules
+ * (`rules.ts`), and no trace of the old client group binding: who a request is
+ * from is its session. SQLite adds a `CHECK` only by rebuilding the table, and
+ * rows already breaking it are dropped (a cart line) or raised to zero (stock).
+ */
+const CONSTRAINTS: ReadonlyArray<string> = [
+  `CREATE TABLE cartItems_checked (
+    id TEXT PRIMARY KEY, userId TEXT NOT NULL, variantId TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK (typeof(qty) = 'integer' AND qty > 0)
+  )`,
+  `INSERT INTO cartItems_checked (id, userId, variantId, qty)
+    SELECT id, userId, variantId, qty FROM cartItems WHERE typeof(qty) = 'integer' AND qty > 0`,
+  `DROP TABLE cartItems`,
+  `ALTER TABLE cartItems_checked RENAME TO cartItems`,
+  `CREATE TABLE variants_checked (
+    id TEXT PRIMARY KEY, productId TEXT NOT NULL, sku TEXT NOT NULL,
+    name TEXT NOT NULL, priceCents INTEGER NOT NULL, stock INTEGER NOT NULL CHECK (stock >= 0)
+  )`,
+  `INSERT INTO variants_checked (id, productId, sku, name, priceCents, stock)
+    SELECT id, productId, sku, name, priceCents, MAX(0, stock) FROM variants`,
+  `DROP TABLE variants`,
+  `ALTER TABLE variants_checked RENAME TO variants`,
+  `DROP TABLE IF EXISTS client_groups`,
+];
+
+const constrain = Effect.gen(function* () {
+  const sql = yield* SqlClientService;
+  for (const statement of CONSTRAINTS) {
+    yield* sql.unsafe(statement).unprepared;
+  }
+});
+
+/**
  * Create the schema and seed the catalog once, each step in a transaction, then
  * the sync ledger (`SqlBackend.ledgerMigrations`, recorded in its own table).
  */
 export const migrate = Effect.gen(function* () {
   yield* Migrator.make({})({
-    loader: Migrator.fromRecord({ "1_schema": createSchema, "2_seed": seedCatalog }),
+    loader: Migrator.fromRecord({
+      "1_schema": createSchema,
+      "2_seed": seedCatalog,
+      "3_constraints": constrain,
+    }),
   });
   yield* Migrator.make({})({
     loader: SqlBackend.ledgerMigrations(),

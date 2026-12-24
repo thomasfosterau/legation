@@ -16,7 +16,7 @@ import { CartItem } from "../../lib/resources.js";
 export const load = (async ({ locals }) => {
   if (locals.user === undefined) return { lines: [], variants: [] };
   const cart = await Effect.runPromise(
-    readCollection(locals.user.id, CartItem.collection(), myCartItems(locals.user.id))
+    readCollection(locals.session, CartItem.collection(), myCartItems(locals.user.id))
   );
   return { lines: cart.data, variants: cart.included ?? [] };
 }) satisfies PageServerLoad;
@@ -24,14 +24,14 @@ export const load = (async ({ locals }) => {
 export const actions: Actions = {
   remove: async ({ request, locals }) => {
     if (locals.user === undefined) redirect(303, "/account");
-    const api = await Effect.runPromise(apiFor(locals.user.id));
+    const api = await Effect.runPromise(apiFor(locals.session));
     const form = await request.formData();
     await run(api.cartItems.delete({ params: { id: cartItemId(String(form.get("id") ?? "")) } }));
     redirect(303, "/cart");
   },
   placeOrder: async ({ locals }) => {
     if (locals.user === undefined) redirect(303, "/account");
-    const api = await Effect.runPromise(apiFor(locals.user.id));
+    const api = await Effect.runPromise(apiFor(locals.session));
     await Effect.runPromise(
       api.orders
         .create({

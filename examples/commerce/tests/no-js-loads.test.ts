@@ -11,8 +11,8 @@
  * category, the product detail with its variants and seller, the reviews
  * newest first, the cart lines with their variants, the orders newest
  * first — and that the read proxy the universal load calls
- * (`src/routes/jsonapi/[...path]/+server.ts`) vouches for the session and
- * for nothing else. Rendering the Svelte markup itself needs the Kit
+ * (`src/routes/jsonapi/[...path]/+server.ts`) forwards the session and
+ * nothing else. Rendering the Svelte markup itself needs the Kit
  * runtime and stays a manual check (`pnpm run dev`, JavaScript off).
  */
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { isHttpError } from "@sveltejs/kit";
+import { cookieOf } from "./support/sessions.js";
 import { makeWorld, type World } from "./support/world.js";
 
 let world: World;
@@ -63,7 +64,7 @@ const event = (input: {
   readonly params?: Record<string, string>;
 }) =>
   ({
-    locals: { user: input.user },
+    locals: { user: input.user, session: input.user && cookieOf(input.user.id) },
     url: new URL(input.url ?? "http://app.test/"),
     params: input.params ?? {},
     fetch: apiFetch,
@@ -148,7 +149,7 @@ describe("the SvelteKit loads (the no-JS baseline) over the derived JSON:API", (
     expect(await load(event({}))).toEqual({ orders: [] });
   });
 
-  it("the read proxy: forwards a URL as the session user, never as the header the client sent", async () => {
+  it("the read proxy: forwards a URL under the session the hook verified, never the client's own headers", async () => {
     const { GET } = await import("../src/routes/jsonapi/[...path]/+server.js");
     const cart = "/jsonapi/cartItems?filter[userId]=u1&include=variant";
     const proxied = (user: typeof u1 | undefined, path: string) =>
@@ -157,9 +158,13 @@ describe("the SvelteKit loads (the no-JS baseline) over the derived JSON:API", (
         url: new URL(`http://app.test${path}`),
         request: new Request(`http://app.test${path}`, {
           // A client asserting an identity: dropped, not forwarded.
-          headers: { accept: "application/vnd.api+json", "x-commerce-user": "u1" },
+          headers: {
+            accept: "application/vnd.api+json",
+            cookie: cookieOf("u1"),
+            "x-commerce-user": "u1",
+          },
         }),
-        locals: { user },
+        locals: { user, session: user && cookieOf(user.id) },
       } as never);
     const mine = await proxied(u1, cart);
     expect(mine.status).toBe(200);
