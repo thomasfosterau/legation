@@ -153,7 +153,10 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(Backend.Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ todos: Authorization.allowAll, users: Authorization.allowAll })
+      Authorization.policy(
+        { todos: Authorization.allowAll, users: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
@@ -873,7 +876,10 @@ const makeEnginePair = Effect.fn("makeEnginePair")(function* () {
     Effect.provideService(Backend.Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ todos: Authorization.allowAll, users: Authorization.allowAll })
+      Authorization.policy(
+        { todos: Authorization.allowAll, users: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)

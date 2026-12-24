@@ -48,12 +48,15 @@ const handlers = {
 const makeServer = Effect.fn("makeServer")(function* () {
   const hideAll = yield* Ref.make(false);
   const backend = yield* MemoryBackend.make(handlers);
-  const policy = Authorization.policy({
-    docs: () =>
-      Effect.map(Ref.get(hideAll), (hidden) =>
-        hidden ? Predicate.eq("id", "nothing") : Predicate.eq("open", true)
-      ),
-  });
+  const policy = Authorization.policy(
+    {
+      docs: () =>
+        Effect.map(Ref.get(hideAll), (hidden) =>
+          hidden ? Predicate.eq("id", "nothing") : Predicate.eq("open", true)
+        ),
+    },
+    { collections: Authorization.filtersUnchecked }
+  );
   const handler = yield* SyncServer.makeWith({ presence: [Cursor] }).pipe(
     Effect.provideService(Backend, backend),
     Effect.provideService(Authorization.AuthPolicy, policy),

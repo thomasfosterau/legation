@@ -71,7 +71,10 @@ const backendHandlers = {
   "counter/inc": (args, writer) => incrementCounter(writer, idOf(args)),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({ counters: Authorization.allowAll });
+const authPolicy = Authorization.policy(
+  { counters: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 const countersSubset = Subset.make({ collection: "counters" });
 
 // The bound the tests that push past it run with. The default bound (1024) is left to the one test

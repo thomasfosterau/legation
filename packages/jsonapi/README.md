@@ -176,6 +176,39 @@ const writes = new Map<string, JsonApiBackend.Expression>([
 `FacadeWrites.writesOf(nodes)` builds this map for the graph-derived CRUD
 mutations.
 
+### Who may write
+
+The sync server's auth filters govern reads. A write goes upstream with whatever
+credentials the `HttpClient` attaches, so `JsonApiBackend.make` requires an
+`authorizeWrite`, asked about each write before it is sent, with the pushing
+`context`, the `write`, and the row's `current` value:
+
+```ts
+JsonApiBackend.make({
+  // …
+  authorizeWrite: ({ context, write, current }) =>
+    Effect.succeed(
+      Option.match(current, {
+        onNone: () => write.attributes?.ownerId === context.identity, // a create
+        onSome: (row) =>
+          row.ownerId === context.identity && write.attributes?.ownerId === undefined,
+      })
+    ),
+});
+```
+
+A write answered `false` is rejected as an upstream 4xx is: acknowledged, and
+rolled back on the client. Pass `JsonApiBackend.upstreamAuthorizes` only when the
+upstream sees the caller's own credentials, as `JsonApiSync.layer` does; with a
+service credential it would let any caller make any write the service may.
+
+### Paged listings
+
+A listing with a `links.next` is read to its end, or until it fills the subset's
+window, on `baseUrl`'s own origin whatever host the link names. One that stays
+incomplete, by its next link or its `meta.total`, fails the pull instead of
+answering with part of a set.
+
 ### The ledger across restarts
 
 The backend keeps a ledger for each client group: the highest acknowledged

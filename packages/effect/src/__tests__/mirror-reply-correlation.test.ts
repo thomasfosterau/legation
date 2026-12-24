@@ -72,7 +72,10 @@ const makeHost = Effect.fn("makeHost")(function* () {
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ notes: Authorization.allowAll })
+      Authorization.policy(
+        { notes: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)

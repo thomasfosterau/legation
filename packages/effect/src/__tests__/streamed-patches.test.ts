@@ -73,7 +73,10 @@ const makeServer = Effect.fnUntraced(function* (
     Layer.mergeAll(
       MemoryBackend.layer(handlers),
       Layer.succeed(Authorization.AuthPolicy)(
-        Authorization.policy({ todos: Authorization.allowAll })
+        Authorization.policy(
+          { todos: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       ),
       Layer.succeed(Cvr.CvrStore)(cvrs),
       InvalidationBus.layerInProcess,

@@ -85,10 +85,13 @@ const backendHandlers = {
   "todo/reject": () => Effect.fail(new MutationRejected({ reason: "refused by the backend" })),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({
-  todos: Authorization.allowAll,
-  counters: Authorization.allowAll,
-});
+const authPolicy = Authorization.policy(
+  {
+    todos: Authorization.allowAll,
+    counters: Authorization.allowAll,
+  },
+  { collections: Authorization.filtersUnchecked }
+);
 
 const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
   ServerHandler,

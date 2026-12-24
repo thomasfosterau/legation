@@ -79,7 +79,10 @@ const room = (activePokes: Ref.Ref<number>) =>
     ),
     Layer.provide(
       Layer.succeed(Authorization.AuthPolicy)(
-        Authorization.policy({ todos: Authorization.allowAll })
+        Authorization.policy(
+          { todos: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       )
     )
   );

@@ -119,7 +119,10 @@ describe("PollingHintSource", () => {
         Effect.provideService(Backend.Backend, backend),
         Effect.provideService(
           Authorization.AuthPolicy,
-          Authorization.policy({ todos: Authorization.allowAll })
+          Authorization.policy(
+            { todos: Authorization.allowAll },
+            { collections: Authorization.filtersUnchecked }
+          )
         ),
         Effect.provideService(Cvr.CvrStore, cvrStore),
         Effect.provideService(InvalidationBus.InvalidationBus, bus)

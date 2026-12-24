@@ -251,14 +251,25 @@ export const make = <A, I>(
     added: ReadonlyArray<Row<A>>
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
+      const previous = yield* Effect.all([get(generationKey), get(tokenKey(group))], {
+        concurrency: "unbounded",
+      });
       const token = yield* bump(tokenKey(group));
       const stored = yield* readWindow(group);
       if (Option.isNone(stored)) return;
-      if (Option.isNone(token)) {
+      const window = stored.value;
+      // A window a racing load stored holds rows from before a change it never saw: folding
+      // this one in would make it current. It goes, and the next read loads.
+      const [generation, last] = previous;
+      const isFoldable =
+        Option.isSome(token) &&
+        Option.isSome(generation) &&
+        Option.isSome(last) &&
+        isCurrent(window, generation.value, last.value, 0);
+      if (!isFoldable) {
         yield* dropWindow(group);
         return;
       }
-      const window = stored.value;
       const start = LiveView.make<A>(
         subset,
         window.rows.map((row) => ({ id: Ids.rowId(row.id), value: row.value }))

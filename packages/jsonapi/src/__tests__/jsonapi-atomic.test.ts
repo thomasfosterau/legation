@@ -209,6 +209,7 @@ const storeWrite = (rows: Record<string, StoredRow>, request: Recorded): void =>
 const { resources, registry, operations } = JsonApiSync.inspect(api);
 const makeBackend = (server: ReturnType<typeof makeServer>) =>
   JsonApiBackend.make({
+    authorizeWrite: JsonApiBackend.upstreamAuthorizes,
     baseUrl: "http://api.test",
     resources,
     mutators: registry.mutators,
@@ -606,6 +607,7 @@ const modeServer = (mode: HintMode, rows: Rows = {}) =>
 
 const makeModeBackend = (mode: HintMode, server: ReturnType<typeof makeServer>) =>
   JsonApiBackend.make({
+    authorizeWrite: JsonApiBackend.upstreamAuthorizes,
     baseUrl: "http://api.test",
     resources,
     mutators: registry.mutators,
@@ -1268,6 +1270,7 @@ describe("JsonApiBackend checks getOne for the whole push before its first write
           const inspected = JsonApiSync.inspect(mixed);
           const server = makeServer(bareWrites(mode));
           const backend = yield* JsonApiBackend.make({
+            authorizeWrite: JsonApiBackend.upstreamAuthorizes,
             baseUrl: "http://api.test",
             resources: inspected.resources,
             mutators: inspected.registry.mutators,
@@ -1308,6 +1311,7 @@ describe("JsonApiBackend without a getOne route for updated or deleted resources
         const inspected = JsonApiSync.inspect(writeOnly);
         const server = makeServer(bareWrites(mode));
         const backend = yield* JsonApiBackend.make({
+          authorizeWrite: JsonApiBackend.upstreamAuthorizes,
           baseUrl: "http://api.test",
           resources: inspected.resources,
           mutators: inspected.registry.mutators,
@@ -1336,6 +1340,7 @@ describe("JsonApiBackend without a getOne route for updated or deleted resources
       const inspected = JsonApiSync.inspect(createOnly);
       const server = makeServer(() => empty(204));
       const backend = yield* JsonApiBackend.make({
+        authorizeWrite: JsonApiBackend.upstreamAuthorizes,
         baseUrl: "http://api.test",
         resources: inspected.resources,
         mutators: inspected.registry.mutators,
@@ -1549,6 +1554,7 @@ const rejectingOps = (mode: HintMode) => {
 
 const makeRejectingBackend = (mode: HintMode, server: ReturnType<typeof rejectingOps>) =>
   JsonApiBackend.make({
+    authorizeWrite: JsonApiBackend.upstreamAuthorizes,
     baseUrl: "http://api.test",
     resources,
     mutators: registry.mutators,
@@ -1824,6 +1830,7 @@ const recordingBackend = (answer: (request: HttpClientRequest.HttpClientRequest)
   );
   const inspected = JsonApiSync.inspect(plainApi);
   return JsonApiBackend.make({
+    authorizeWrite: JsonApiBackend.upstreamAuthorizes,
     baseUrl: "http://api.test",
     resources: inspected.resources,
     mutators: inspected.registry.mutators,

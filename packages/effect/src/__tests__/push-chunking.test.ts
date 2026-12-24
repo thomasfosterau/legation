@@ -58,7 +58,10 @@ const backendHandlers = {
   "counter/inc": (args, writer) => counterWrite(writer, idOf(args)),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({ counters: Authorization.allowAll });
+const authPolicy = Authorization.policy(
+  { counters: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 const countersSubset = Subset.make({ collection: "counters" });
 
 // With a bound of 8 the threshold is 4; with 16 it is 8. The cases below avoid a push that ends on a

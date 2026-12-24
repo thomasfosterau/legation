@@ -370,7 +370,10 @@ describe("Resolver behind SyncServer", () => {
           Effect.provideService(Backend.Backend, backend),
           Effect.provideService(
             Authorization.AuthPolicy,
-            Authorization.policy({ posts: recording })
+            Authorization.policy(
+              { posts: recording },
+              { collections: Authorization.filtersUnchecked }
+            )
           ),
           Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
           Effect.provideService(

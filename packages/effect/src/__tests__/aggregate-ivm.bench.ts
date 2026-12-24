@@ -56,7 +56,10 @@ const makeServer = Effect.fnUntraced(function* () {
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ rows: Authorization.allowAll })
+      Authorization.policy(
+        { rows: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideService(InvalidationBus.InvalidationBus, bus)

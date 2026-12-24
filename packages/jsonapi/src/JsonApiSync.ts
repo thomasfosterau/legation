@@ -151,7 +151,8 @@ export const inspect = <Id extends string, Groups extends HttpApiGroup.Constrain
 /** Every resource collection is readable; the REST API enforces real auth. */
 const authPolicy = (resources: ResourceMap): Authorization.AuthPolicy =>
   Authorization.policy(
-    R.fromEntries([...resources.keys()].map((type) => [type, Authorization.allowAll]))
+    R.fromEntries([...resources.keys()].map((type) => [type, Authorization.allowAll])),
+    { collections: Authorization.filtersUnchecked }
   );
 
 /**
@@ -198,6 +199,8 @@ export const layer = <Id extends string, Groups extends HttpApiGroup.Constraint>
 
   const backendLayer = Layer.effect(Backend.Backend)(
     JsonApiBackend.make({
+      // The client is the user's own, so the REST API sees the user's credentials.
+      authorizeWrite: JsonApiBackend.upstreamAuthorizes,
       baseUrl: options.baseUrl,
       resources,
       mutators: registry.mutators,

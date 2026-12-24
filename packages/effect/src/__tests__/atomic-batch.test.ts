@@ -693,7 +693,10 @@ const backendHandlers = {
   "counter/inc": (args, writer) => incrementCounter(writer, idOf(args)),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({ counters: Authorization.allowAll });
+const authPolicy = Authorization.policy(
+  { counters: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 const countersSubset = Subset.make({ collection: "counters" });
 
 const serverOver = (backend: Backend) =>

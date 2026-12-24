@@ -52,7 +52,10 @@ const backendHandlers = {
   "todo/set": (args, writer) => Effect.asVoid(writer.put("todos", RowId.make(idOf(args)), args)),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({ todos: Authorization.allowAll });
+const authPolicy = Authorization.policy(
+  { todos: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 const allTodos = Subset.make({ collection: "todos" });
 
 /** Provide the four server services around any server-building effect. */

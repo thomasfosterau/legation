@@ -48,13 +48,16 @@ const server = Effect.fn("server")(function* () {
     Effect.provideService(Backend, backend),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({
-        posts: Authorization.allowAll,
-        drafts: (context) =>
-          Effect.succeed(
-            context.identity === undefined ? Authorization.Deny : Predicate.eq("author", "ada")
-          ),
-      })
+      Authorization.policy(
+        {
+          posts: Authorization.allowAll,
+          drafts: (context) =>
+            Effect.succeed(
+              context.identity === undefined ? Authorization.Deny : Predicate.eq("author", "ada")
+            ),
+        },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Authorization.IdentityResolver, {
       resolve: (credentials) =>

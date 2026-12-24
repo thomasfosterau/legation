@@ -35,7 +35,7 @@ ReadResponse = { rows: { collection, id, version, value }[] }
 
 Server-side it is pull's front half with the continuity stripped out: the
 same identity resolution, the same middleware seam (a new optional
-`onRead` hook, passthrough by default), the same deny-by-default auth
+`onRead` hook; without one the read goes through `onPull`, see ADR-0048), the same deny-by-default auth
 filters AND-ed into every subset — then `Backend.evaluate` + `getRows`,
 and nothing else. **No cookie, no CVR read or write, no
 `lastMutationIds`.** A fallthrough read can never perturb sync state; the

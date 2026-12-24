@@ -365,7 +365,12 @@ layer(BackendContract.layerParkGates)("Backend.perRequest over SqlBackend", (gat
         const { backend, opened, released, log } = yield* makePerRequestContractBackend();
         const server = yield* Server.make({
           backend,
-          auth: { policy: Authorization.policy({ __contract: Authorization.allowAll }) },
+          auth: {
+            policy: Authorization.policy(
+              { __contract: Authorization.allowAll },
+              { collections: Authorization.filtersUnchecked }
+            ),
+          },
         });
         const pushed = yield* server.handler.handlePush({
           clientGroupId: ClientGroupId.make("g"),
@@ -417,7 +422,12 @@ layer(BackendContract.layerParkGates)("Server.mutate over SqlBackend", (gated) =
     );
     const server = yield* Server.make({
       backend,
-      auth: { policy: Authorization.policy({ __contract: Authorization.allowAll }) },
+      auth: {
+        policy: Authorization.policy(
+          { __contract: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        ),
+      },
     });
     return { backend, server };
   });
@@ -554,7 +564,10 @@ describe("paced compaction against SqlBackend", () => {
           Effect.provideService(Backend.Backend, backend),
           Effect.provideService(
             Authorization.AuthPolicy,
-            Authorization.policy({ todos: Authorization.allowAll })
+            Authorization.policy(
+              { todos: Authorization.allowAll },
+              { collections: Authorization.filtersUnchecked }
+            )
           ),
           Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
           Effect.provideService(

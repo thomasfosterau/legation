@@ -54,7 +54,10 @@ const makeBackend = Effect.fn("makeBackend")(function* () {
   return { backend, calls: () => calls };
 });
 
-const policy = Authorization.policy({ products: Authorization.allowAll });
+const policy = Authorization.policy(
+  { products: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 const context = { clientGroupId: ClientGroupId.make("g") };
 
 /** Every product, ordered by name. */
@@ -126,10 +129,13 @@ describe("SyncServer.readSubsets", () => {
       const rows = yield* SyncServer.readSubsets(
         {
           backend,
-          authPolicy: Authorization.policy({
-            products: Authorization.allowAll,
-            notes: Authorization.allowAll,
-          }),
+          authPolicy: Authorization.policy(
+            {
+              products: Authorization.allowAll,
+              notes: Authorization.allowAll,
+            },
+            { collections: Authorization.filtersUnchecked }
+          ),
         },
         context,
         {

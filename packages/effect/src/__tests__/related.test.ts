@@ -127,11 +127,14 @@ const backendHandlers = {
   "person/set": (args, writer) => Effect.asVoid(writer.put("people", RowId.make(idOf(args)), args)),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({
-  issues: Authorization.allowAll,
-  comments: Authorization.allowAll,
-  people: Authorization.allowAll,
-});
+const authPolicy = Authorization.policy(
+  {
+    issues: Authorization.allowAll,
+    comments: Authorization.allowAll,
+    people: Authorization.allowAll,
+  },
+  { collections: Authorization.filtersUnchecked }
+);
 
 const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
   ServerHandler,

@@ -74,8 +74,23 @@ export interface RouterConfig<R = never> {
     request: HttpServerRequest.HttpServerRequest
   ) => Effect.Effect<Option.Option<string>, never, R>;
   /**
+   * Let an anonymous caller write: a push {@link RouterConfig.anonymousRoomOf}
+   * routes reaches the room, and its mutation handlers run with no identity.
+   * Set it only when every handler refuses what a stranger may not do.
+   * Default `false`: such a push is a 401.
+   */
+  readonly anonymousWrites?: boolean;
+  /**
+   * Answer shared pulls (ADR-0032), which reach the shared room **without
+   * {@link RouterConfig.roomIdOf} being asked**: anyone may read every
+   * collection whose auth filter is the same for all anonymous readers,
+   * `Authorization.allowAll` included. The room needs its own `shared` too.
+   * Default: whether {@link RouterConfig.sharedCache} is set; off, the route is a 404.
+   */
+  readonly sharedPulls?: boolean;
+  /**
    * An edge cache for shared pulls, keyed by their URL: `caches.default` in a
-   * Worker. A cached answer is served without reaching the room; a fresh
+   * Worker. Setting it turns {@link RouterConfig.sharedPulls} on. A cached answer is served without reaching the room; a fresh
    * `200` is stored for its `Cache-Control` `max-age`. Unset, every shared
    * pull reaches the room.
    */
@@ -203,19 +218,25 @@ export const routeSync: <R = never>(
   }
 
   if (routeOf(pathname) === routes.sharedPull) {
-    return Option.some(yield* sharedPull(config, request));
+    return Option.some(
+      (config.sharedPulls ?? config.sharedCache !== undefined)
+        ? yield* sharedPull(config, request)
+        : HttpServerResponse.text("not found", { status: 404 })
+    );
   }
 
-  return Option.some(yield* callerRoom(config, request));
+  return Option.some(yield* callerRoom(config, request, routeOf(pathname) === routes.push));
 });
 
 /**
  * Forward a request to the caller's room: its own, or the anonymous room
- * {@link RouterConfig.anonymousRoomOf} names, else a 401.
+ * {@link RouterConfig.anonymousRoomOf} names, else a 401. An anonymous write
+ * needs {@link RouterConfig.anonymousWrites}.
  */
 const callerRoom = <R>(
   config: RouterConfig<R>,
-  request: HttpServerRequest.HttpServerRequest
+  request: HttpServerRequest.HttpServerRequest,
+  isWrite: boolean
 ): Effect.Effect<HttpServerResponse.HttpServerResponse, HttpServerError, R> =>
   Effect.gen(function* () {
     const identified = yield* config.roomIdOf(request);
@@ -229,7 +250,7 @@ const callerRoom = <R>(
       return yield* config.rooms.getByName(identified.value).fetch(request);
     }
     const anonymous =
-      config.anonymousRoomOf === undefined
+      config.anonymousRoomOf === undefined || (isWrite && config.anonymousWrites !== true)
         ? Option.none<string>()
         : yield* config.anonymousRoomOf(request);
     if (Option.isNone(anonymous)) {

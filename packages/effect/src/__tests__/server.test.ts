@@ -110,7 +110,12 @@ describe("Server", () => {
         };
         const server = yield* Server.make({
           backend,
-          auth: { policy: Authorization.policy({ products: Authorization.allowAll }) },
+          auth: {
+            policy: Authorization.policy(
+              { products: Authorization.allowAll },
+              { collections: Authorization.filtersUnchecked }
+            ),
+          },
           bus,
         });
 
@@ -196,7 +201,12 @@ describe("Server", () => {
         );
         const server = yield* Server.make({
           backend,
-          auth: { policy: Authorization.policy({ products: Authorization.allowAll }) },
+          auth: {
+            policy: Authorization.policy(
+              { products: Authorization.allowAll },
+              { collections: Authorization.filtersUnchecked }
+            ),
+          },
         });
 
         const pushDebounce = Duration.millis(10);

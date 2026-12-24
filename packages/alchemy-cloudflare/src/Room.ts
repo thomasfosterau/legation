@@ -177,7 +177,11 @@ export interface RoomConfig<R = never> {
    * would give a CVR a stale view.
    */
   readonly backend: Effect.Effect<Backend.Backend, never, RoomServices | Scope.Scope>;
-  /** Deny-by-default per-collection filters, built in the per-instance phase. */
+  /**
+   * Deny-by-default per-collection filters, built in the per-instance phase.
+   * Clients may filter by what `nodes` declares, unless the policy names its
+   * own `collections`.
+   */
   readonly policy: Effect.Effect<Authorization.AuthPolicy, never, RoomServices>;
   /**
    * Resolve a request's identity from its credentials and client group. The
@@ -269,7 +273,9 @@ export interface RoomConfig<R = never> {
    * `routes.sharedPull` (`SyncServer.SharedPullOptions`). Their `maxAge` is
    * also the answer's `Cache-Control` `max-age`. `Worker.routeSync` sends every
    * shared pull to one room, which hears no other room's writes, so `maxAge`
-   * is how stale an answer can be.
+   * is how stale an answer can be. **Unset, the route is a 404.** Set, anyone may
+   * read a collection whose auth filter is the same for every anonymous
+   * reader, `Authorization.allowAll` included.
    */
   readonly shared?: SyncServer.SharedPullOptions;
 }
@@ -514,7 +520,10 @@ export const make = <R>(
               }),
             }).pipe(
               Effect.provideService(Backend.Backend, yield* config.backend),
-              Effect.provideService(Authorization.AuthPolicy, yield* config.policy),
+              Effect.provideService(
+                Authorization.AuthPolicy,
+                Authorization.declaring(yield* config.policy, config.nodes.collections)
+              ),
               Effect.provideService(Cvr.CvrStore, cvrs),
               Effect.provideService(InvalidationBus.InvalidationBus, bus)
             );
@@ -707,9 +716,13 @@ export const make = <R>(
                   return response;
                 }
                 if (route === routes.sharedPull) {
+                  // Anyone may ask, so a room answers only when it was told to.
+                  if (config.shared === undefined) {
+                    return notFound;
+                  }
                   return yield* SharedPullHttp.serve({
                     ...answerOptions,
-                    ...Defined.fields({ maxAge: config.shared?.maxAge }),
+                    ...Defined.fields({ maxAge: config.shared.maxAge }),
                   }).pipe(Effect.provideService(Transport.ServerHandler, handler));
                 }
                 if (route === routes.push) {

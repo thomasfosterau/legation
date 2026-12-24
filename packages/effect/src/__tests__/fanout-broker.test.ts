@@ -385,7 +385,10 @@ const makeRoom = (roomId: string, backend: Backend.Backend, broker: FanoutBroker
       Effect.provideService(Backend.Backend, backend),
       Effect.provideService(
         Authorization.AuthPolicy,
-        Authorization.policy({ products: Authorization.allowAll, reviews: Authorization.allowAll })
+        Authorization.policy(
+          { products: Authorization.allowAll, reviews: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       ),
       Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
       Effect.provideService(InvalidationBus.InvalidationBus, bus)

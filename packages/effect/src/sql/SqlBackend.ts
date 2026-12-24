@@ -373,6 +373,29 @@ const rowFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string> =
     Match.exhaustive
   );
 
+/** The fields a predicate compares with a boolean, which SQLite reads back as `0` or `1`. */
+const booleanFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string> =
+  Match.type<Predicate.Predicate>().pipe(
+    Match.tag("Compare", (node) => (P.isBoolean(node.value) ? [node.field] : [])),
+    Match.tag("In", "NotIn", (node) => (node.values.some(P.isBoolean) ? [node.field] : [])),
+    Match.tag("And", "Or", (node) => node.predicates.flatMap(booleanFieldsOf)),
+    Match.tag("Not", (node) => booleanFieldsOf(node.predicate)),
+    Match.tag("True", "IsNull", "InSet", "Exists", () => []),
+    Match.exhaustive
+  );
+
+/** `row` with the `0` / `1` of `fields` as booleans; the row itself when there are none. */
+const withBooleans = (row: SqlRow, fields: ReadonlyArray<string>): SqlRow => {
+  let decoded: SqlRow | undefined;
+  Arr.forEach(fields, (field) => {
+    const value = row[field];
+    if (value !== 0 && value !== 1) return;
+    decoded ??= { ...row };
+    decoded[field] = value === 1;
+  });
+  return decoded ?? row;
+};
+
 /**
  * Whether a kind's SQL order (a declared `text` column under the code-point
  * collation) is `Subset.comparator`'s, so a window over it can be ordered and
@@ -897,10 +920,18 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         : versionOf(projectRow(collection, row));
   };
   // Whether a decoded row is a live row, not a tombstone: no mapping or no
-  // declared predicate means every row is live.
+  // declared predicate means every row is live. A column the tombstone compares
+  // with a boolean is read as one here, whether or not `kinds` declares it, as
+  // the statement compares it.
+  const tombstoneBooleans = R.map(config.tables, ({ tombstone }) =>
+    tombstone === undefined ? [] : booleanFieldsOf(tombstone)
+  );
   const isLive = (collection: string, value: SqlRow): boolean => {
     const tombstone = config.tables[collection]?.tombstone;
-    return tombstone === undefined || !Predicate.test(tombstone, value);
+    return (
+      tombstone === undefined ||
+      !Predicate.test(tombstone, withBooleans(value, tombstoneBooleans[collection] ?? []))
+    );
   };
 
   // Every mapping's declared kinds, keyed by collection, for the inner
@@ -943,20 +974,15 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // column stays exactly as the driver returned it, and a row with nothing to
   // decode is returned as is (no copy).
   const decodeRow = (collection: string, row: SqlRow): SqlRow => {
+    const booleans = withBooleans(row, booleanColumns[collection] ?? []);
     let decoded: SqlRow | undefined;
-    Arr.forEach(booleanColumns[collection] ?? [], (field) => {
-      const value = row[field];
-      if (value !== 0 && value !== 1) return;
-      decoded ??= { ...row };
-      decoded[field] = value === 1;
-    });
     Arr.forEach(instantColumns[collection] ?? [], (field) => {
       Option.map(instantText(row[field]), (text) => {
-        decoded ??= { ...row };
+        decoded ??= { ...booleans };
         decoded[field] = text;
       });
     });
-    return decoded ?? row;
+    return decoded ?? booleans;
   };
 
   // Resolve a correlated Exists to its allow-set via a DISTINCT subquery.
@@ -966,12 +992,14 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // tombstoned foreign row is excluded the same way: a soft-deleted row
   // never satisfies a correlation. `Predicate.resolveExists` hands this a
   // node whose `where` is already resolved, so a nested `Exists` reads its
-  // own mapping here too and never reaches `Sql.compileExists`.
+  // own mapping here too and never reaches `Sql.compileExists`. `None` when a
+  // foreign value has no literal form (a driver's `bigint`): a list without it
+  // would admit rows under a `Not`, so the node stays a subquery.
   const resolveExistsNode = (
     node: Predicate.ExistsNode
-  ): Effect.Effect<ReadonlyArray<Predicate.Literal>, BackendError> => {
+  ): Effect.Effect<Option.Option<ReadonlyArray<Predicate.Literal>>, BackendError> => {
     const mapping = config.tables[node.collection];
-    if (mapping === undefined) return Effect.succeed([]);
+    if (mapping === undefined) return Effect.succeedSome([]);
     const where = Sql.compileWhere(node.where, dialect, compileOptions(mapping));
     // The tombstone is tested on the rows read back, so its columns are
     // selected beside the foreign field.
@@ -985,16 +1013,18 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         params: where.params,
       })
       .pipe(
-        Effect.map((rows) =>
-          rows.flatMap((row) => {
-            const decoded = decodeRow(node.collection, row);
-            if (!isLive(node.collection, decoded)) return [];
-            const value = decoded[node.foreignField];
-            return Predicate.isLiteral(value) ? [value] : [];
-          })
-        ),
-        // Several tombstone columns can repeat a foreign value.
-        Effect.map(Arr.dedupe)
+        Effect.map((rows) => {
+          const values = rows
+            .map((row) => decodeRow(node.collection, row))
+            .filter((row) => isLive(node.collection, row))
+            .map((row) => row[node.foreignField])
+            .filter(P.isNotNullish);
+          const literals = values.filter(Predicate.isLiteral);
+          // Several tombstone columns can repeat a foreign value.
+          return literals.length === values.length
+            ? Option.some(Arr.dedupe(literals))
+            : Option.none();
+        })
       );
   };
 
@@ -1008,7 +1038,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
 
   // A subset's `where` with its `Exists` nodes resolved, innermost first, as
   // `Predicate.resolveExists` resolves them: to an `In` over the values they
-  // matched, or, past `inlineCap`, kept as an `Exists` that `Sql.compileWhere`
+  // matched, or, past `inlineCap` or with a value no literal holds, kept as an `Exists` that `Sql.compileWhere`
   // writes as a subquery against the mapped relation. `memory` is the
   // predicate to window the selected rows by in memory: the same, or, when an
   // `Exists` was kept (which `Predicate.evaluate` cannot answer), `always`,
@@ -1022,9 +1052,13 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           const inner = yield* resolveNode(node.where);
           const resolved = { ...node, where: inner.sql };
           const values = yield* resolveExistsNode(resolved);
-          return values.length <= inlineCap
-            ? { sql: Predicate.isIn(node.localField, values), kept: false }
-            : { sql: resolved, kept: true };
+          return Option.match(
+            Option.filter(values, ({ length }) => length <= inlineCap),
+            {
+              onNone: () => ({ sql: resolved, kept: true }),
+              onSome: (inline) => ({ sql: Predicate.isIn(node.localField, inline), kept: false }),
+            }
+          );
         })
       ),
       Match.tag("And", "Or", (node) =>

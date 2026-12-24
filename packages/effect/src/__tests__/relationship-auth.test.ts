@@ -69,7 +69,10 @@ const handler = Effect.fn("handler")(function* () {
   const bus = yield* InvalidationBus.makeInProcess;
   return yield* SyncServer.make.pipe(
     Effect.provideService(Backend, backend),
-    Effect.provideService(Authorization.AuthPolicy, Authorization.policy({ issues: issuesAuth })),
+    Effect.provideService(
+      Authorization.AuthPolicy,
+      Authorization.policy({ issues: issuesAuth }, { collections: Authorization.filtersUnchecked })
+    ),
     Effect.provideService(Authorization.IdentityResolver, identityResolver),
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideService(InvalidationBus.InvalidationBus, bus)

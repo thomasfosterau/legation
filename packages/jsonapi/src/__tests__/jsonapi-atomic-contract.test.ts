@@ -570,6 +570,7 @@ const makeBackend = (
     const { client, requests } = yield* makeInProcessClient(store, probe);
     const atomic = yield* Effect.fromOption(Convention.reflectAtomic(api));
     const backend = yield* JsonApiBackend.make({
+      authorizeWrite: JsonApiBackend.upstreamAuthorizes,
       baseUrl: "http://contract.test",
       resources: Convention.reflectResources(api),
       mutators: omitted === undefined ? mutators : without(mutators, omitted),

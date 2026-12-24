@@ -76,7 +76,10 @@ const makeEngine = Effect.fn("makeEngine")(function* (): Effect.fn.Return<
     Effect.provideService(Backend, yield* MemoryBackend.make(backendHandlers)),
     Effect.provideService(
       Authorization.AuthPolicy,
-      Authorization.policy({ todos: Authorization.allowAll, notes: Authorization.allowAll })
+      Authorization.policy(
+        { todos: Authorization.allowAll, notes: Authorization.allowAll },
+        { collections: Authorization.filtersUnchecked }
+      )
     ),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)

@@ -45,10 +45,13 @@ const handlers = {
   "todo/remove": (args, writer) => writer.del("todos", RowId.make(idOf(args))),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({ todos: Authorization.allowAll });
+const allowingTodos = (filter: Authorization.AuthFilter) =>
+  Authorization.policy({ todos: filter }, { collections: Authorization.filtersUnchecked });
 
 /** A server exposing its bus so tests can publish raw (value-less) hints. */
-const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
+const makeServer = Effect.fn("makeServer")(function* (
+  filter = Authorization.allowAll
+): Effect.fn.Return<
   { readonly handler: ServerHandler; readonly bus: InvalidationBus.InvalidationBus },
   never,
   Scope.Scope
@@ -58,7 +61,7 @@ const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
   const bus = yield* InvalidationBus.makeInProcess;
   const handler = yield* SyncServer.make.pipe(
     Effect.provideService(Backend, backend),
-    Effect.provideService(Authorization.AuthPolicy, authPolicy),
+    Effect.provideService(Authorization.AuthPolicy, allowingTodos(filter)),
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideService(InvalidationBus.InvalidationBus, bus)
   );
@@ -186,16 +189,13 @@ describe("predicate-aware fan-out matching", () => {
 
   it.effect("an Exists predicate is poked on any change to its collection", () =>
     Effect.gen(function* () {
-      const { handler } = yield* makeServer();
-      const withExists = Subset.make({
-        collection: "todos",
-        where: Predicate.exists({
-          collection: "tenants",
-          localField: "tenantId",
-          foreignField: "id",
-        }),
+      const inTenant = Predicate.exists({
+        collection: "tenants",
+        localField: "tenantId",
+        foreignField: "id",
       });
-      yield* subscribe(handler, "group-e", withExists);
+      const { handler } = yield* makeServer(() => Effect.succeed(inTenant));
+      yield* subscribe(handler, "group-e", allTodos);
 
       // A single row can't decide an Exists, so the group is poked regardless
       // of the row's value (conservative match), never suppressed.

@@ -28,11 +28,15 @@ const follows: ReadonlyArray<Seed> = [
   { id: "f-2", value: { follower: "alice", followee: "carol" } },
   // A second edge to bob: one member, not two.
   { id: "f-3", value: { follower: "alice", followee: "bob" } },
-  // No member value, or one that is not a scalar: no member.
+  // No member value: no member.
   { id: "f-4", value: { follower: "alice", followee: null } },
-  { id: "f-5", value: { follower: "alice", followee: { id: "dave" } } },
   { id: "f-6", value: { follower: "alice" } },
   { id: "f-7", value: { follower: "bob", followee: "alice" } },
+  // A value no predicate literal holds, beside one that is.
+  { id: "f-8", value: { follower: "dave", followee: "bob" } },
+  { id: "f-9", value: { follower: "dave", followee: { id: "carol" } } },
+  // Rows, but none with the member field.
+  { id: "f-10", value: { follower: "frank", followed: "bob" } },
 ];
 
 const putFollow = Mutator.make(
@@ -98,6 +102,28 @@ describe("Authorization.namedSet", () => {
       expect(members).toEqual(["bob", "carol"]);
       expect(yield* following.resolve(viewer("bob"))).toEqual(["alice"]);
       expect(yield* following.resolve(viewer("erin"))).toEqual([]);
+    })
+  );
+
+  it.effect("fails rather than return part of a set whose members it cannot read", () =>
+    Effect.gen(function* () {
+      const { backend } = yield* makeBackend();
+      const following = followingOver(backend);
+      yield* Effect.forEach(
+        ["dave", "frank"],
+        Effect.fnUntraced(function* (user) {
+          const error = yield* Effect.flip(following.resolve(viewer(user)));
+          expect(error.message).toContain('member field "followee"');
+          const bound = yield* Authorization.resolveSet(
+            viewer(user),
+            "posts",
+            "following",
+            following
+          );
+          expect(bound).toEqual(Option.none());
+        }),
+        { concurrency: 1, discard: true }
+      );
     })
   );
 

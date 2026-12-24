@@ -7,9 +7,10 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as P from "effect/Predicate";
 import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { BackendError, Mutation, Predicate } from "@thomasfosterau/legation";
+import { BackendError, Collection, Mutation, Predicate } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { ClientGroupId } from "../../Protocol.js";
@@ -41,6 +42,20 @@ const executorOf = (sql: SqlClient): SqlBackend.SqlExecutor => ({
     ),
   transaction: (effect) => effect,
 });
+
+/** An executor whose driver reads the `blocked` column as a `bigint`, which no predicate literal holds. */
+const bigintBlocked = (sql: SqlClient): SqlBackend.SqlExecutor => {
+  const inner = executorOf(sql);
+  return {
+    ...inner,
+    query: (fragment) =>
+      Effect.map(inner.query(fragment), (rows) =>
+        rows.map((row) =>
+          P.isNumber(row["blocked"]) ? { ...row, blocked: BigInt(row["blocked"]) } : row
+        )
+      ),
+  };
+};
 
 const withBackend = <A, E>(
   use: (backend: ReturnType<typeof SqlBackend.make>) => Effect.Effect<A, E>
@@ -154,5 +169,59 @@ describe("SqlBackend nested Exists", () => {
         expect(many.map(idsOf)).toEqual(single.map(idsOf));
       })
     )
+  );
+});
+
+describe("SqlBackend rows it reads back", () => {
+  const setup = Effect.fnUntraced(function* (ddl: ReadonlyArray<string>) {
+    const built = yield* Layer.build(SqliteClient.layer({ filename: ":memory:" }));
+    const sql = Context.get(built, SqlClient);
+    yield* Effect.forEach(ddl, (statement) => sql.unsafe(statement).unprepared, {
+      concurrency: 1,
+      discard: true,
+    });
+    return sql;
+  });
+
+  it.effect("a boolean tombstone hides its rows without a declared kind", () =>
+    Effect.gen(function* () {
+      const sql = yield* setup([
+        `CREATE TABLE notes (id TEXT PRIMARY KEY, deleted INTEGER NOT NULL)`,
+        `INSERT INTO notes (id, deleted) VALUES ('live', 0), ('gone', 1)`,
+      ]);
+      const backend = SqlBackend.make({
+        executor: executorOf(sql),
+        tables: { notes: { table: "notes", tombstone: Predicate.eq("deleted", true) } },
+        mutators: Mutation.registry([]).mutators,
+        handlers: {},
+      });
+      const ids = ["live", "gone"].map((id) => Collection.RowId.make(id));
+      const rows = yield* backend.getRows(context, "notes", ids);
+      expect(idsOf(rows)).toEqual(["live"]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a negated Exists keeps the foreign values a literal cannot hold", () =>
+    Effect.gen(function* () {
+      const sql = yield* setup([
+        `CREATE TABLE posts (id TEXT PRIMARY KEY, author INTEGER NOT NULL)`,
+        `CREATE TABLE blocks (id TEXT PRIMARY KEY, blocked INTEGER)`,
+        `INSERT INTO posts (id, author) VALUES ('p1', 1), ('p2', 2)`,
+        `INSERT INTO blocks (id, blocked) VALUES ('b1', 1), ('b2', NULL)`,
+      ]);
+      const backend = SqlBackend.make({
+        executor: bigintBlocked(sql),
+        tables: { posts: { table: "posts" }, blocks: { table: "blocks" } },
+        mutators: Mutation.registry([]).mutators,
+        handlers: {},
+      });
+      const unblocked = Subset.make({
+        collection: "posts",
+        where: Predicate.not(
+          Predicate.exists({ collection: "blocks", localField: "author", foreignField: "blocked" })
+        ),
+      });
+      expect(idsOf(yield* backend.evaluate(context, unblocked))).toEqual(["p2"]);
+    }).pipe(Effect.scoped)
   );
 });

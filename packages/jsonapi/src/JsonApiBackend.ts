@@ -15,11 +15,15 @@
  *   never match skips the request) and applying predicate, order and limit
  *   locally with `Subset.apply` — the window is local, and re-running the
  *   filter is redundancy over an exact server answer, not correction.
+ *   A paged listing is followed through its `links.next` until it is complete
+ *   or the window is full; one that stays incomplete fails, so no rule is
+ *   decided on part of a set.
  *   With `includes`, it adds `?include=...` and harvests the compound document's
  *   related rows, serving auto-subscribed `id IN (...)` subsets from that cache.
- * - `getRows` serves row values from the cache `evaluate` populates and this
- *   backend's own writes keep current (the sync server always evaluates before
- *   fetching put rows in the same pull), falling back to `GET /{type}/{id}`.
+ * - `getRows` serves the values the same request's `evaluate` admitted, so a
+ *   row changed since is never sent under the old value's authorization. A row
+ *   the request did not evaluate comes from the cache `evaluate` populates and
+ *   this backend's own writes keep current, or `GET /{type}/{id}`.
  *   The cache reflects this instance's own writes only, so a deployment runs
  *   one JsonApiBackend per server and writes the server only through it:
  *   another writer's changes go unseen, and `getRows` can serve a
@@ -172,6 +176,33 @@ export interface Write {
  */
 export type Expression = (args: unknown) => Result.Result<Write, InvalidWriteArgs>;
 
+/** One write waiting to be sent upstream, as {@link JsonApiBackendConfig.authorizeWrite} is asked about it. */
+export interface WriteRequest {
+  /** Who pushed it: `identity` is what the server's `identity` resolved, absent for an anonymous caller. */
+  readonly context: Backend.SyncContext;
+  /** The write as it would be sent, its `attributes` and `relationships` included. */
+  readonly write: Write;
+  /**
+   * The row as the write would find it: read from the upstream, with this
+   * push's earlier writes laid over it. `None` for a row the push does not
+   * know, which a create's is.
+   */
+  readonly current: Option.Option<JsonApiRow>;
+}
+
+/** Whether a caller may make a write. A failure fails the push, which the client then retries. */
+export type AuthorizeWrite = (request: WriteRequest) => Effect.Effect<boolean, BackendError>;
+
+/**
+ * Says that the upstream decides each write itself, by credentials the
+ * `HttpClient` attaches for **the caller**: a client that runs in the caller's
+ * own browser, or one that forwards their session. Never use it with a service
+ * credential, which would let any caller make any write the service may.
+ */
+export const upstreamAuthorizes: unique symbol = Symbol.for(
+  "@thomasfosterau/legation-jsonapi/upstreamAuthorizes"
+);
+
 /** Configuration for {@link make}. */
 export interface JsonApiBackendConfig {
   /** Base URL the resource paths are resolved against (no trailing slash). */
@@ -189,6 +220,16 @@ export interface JsonApiBackendConfig {
    * args it cannot express by returning an {@link InvalidWriteArgs} failure.
    */
   readonly writes?: ReadonlyMap<string, Expression>;
+  /**
+   * Whether the caller may make a write, asked before it is sent. The sync
+   * server's auth filters govern reads only, so nothing else stops a caller
+   * from writing any row the `HttpClient`'s credentials can. Check both
+   * `current` (whose row it is) and `write` (whose it would become). A write
+   * answered `false` is rejected as the upstream's own 4xx is: acknowledged,
+   * and rolled back on the client. {@link upstreamAuthorizes} leaves the
+   * decision to the upstream.
+   */
+  readonly authorizeWrite: AuthorizeWrite | typeof upstreamAuthorizes;
   /**
    * The server's JSON:API Atomic Operations endpoint (`POST {path}`), when it
    * has one. With it set, `applyMutations` pushes a whole batch as one
@@ -385,6 +426,10 @@ const entryOf = (
   collection: string,
   id: Collection.RowId
 ): Option.Option<RowEntry> => Option.fromUndefinedOr(acc.rows.get(collection)?.get(id));
+
+/** A row's value after the push's writes so far: `None` when absent, or not entered. */
+const currentOf = (acc: WriteAccumulator, write: Write): Option.Option<JsonApiRow> =>
+  Option.flatMap(entryOf(acc, write.type, write.id), (entry) => entry.current);
 
 /** Enter a row under (collection, id) (mutates `acc`). */
 const setEntry = (
@@ -681,6 +726,9 @@ const enterBatchCreate = (acc: WriteAccumulator, write: Write): void => {
  */
 const MAX_KEPT_GROUPS = 10_000;
 
+/** Why a write `authorizeWrite` refused was rejected, as its client is told. */
+const NOT_ALLOWED = "not allowed";
+
 /** The most requests one push makes for its whole atomic batch before it splits it. */
 const MAX_ATOMIC_ROUNDS = 8;
 
@@ -732,6 +780,35 @@ const reportedTotal = (document: JsonApiDocument): Option.Option<number> => {
     : Option.none();
 };
 
+/** The `links.next` a page names: `None` on the last page. */
+const nextLink = (document: JsonApiDocument): Option.Option<string> => {
+  const next = document.links?.["next"];
+  const href = P.hasProperty(next, "href") ? next.href : next;
+  return Option.map(Option.fromNullishOr(href), String);
+};
+
+/**
+ * A page link as a URL on the API's own origin, whatever host the link names:
+ * the request carries the API's credentials. `None` when it is not a URL.
+ */
+const pageUrl = (from: string, link: string): Option.Option<string> => {
+  // A relative `baseUrl` has no origin to resolve against, so it borrows one.
+  const placeholder = "http://relative.invalid";
+  return Result.getSuccess(
+    Result.try(() => {
+      const base = new URL(from, placeholder);
+      const { pathname, search } = new URL(link, base);
+      return `${base.origin === placeholder ? "" : base.origin}${pathname}${search}`;
+    })
+  );
+};
+
+/** The most pages one listing is followed through. */
+const MAX_PAGES = 1000;
+
+/** The rows one request's evaluations admitted, by collection, then id. */
+type Served = Map<string, Map<string, JsonApiRow>>;
+
 // A subset's entries and total from the rows a listing (or the
 // include cache) holds: the window is cut here, so the total is the
 // matching rows before the cut, unless the listing reported its own
@@ -739,12 +816,16 @@ const reportedTotal = (document: JsonApiDocument): Option.Option<number> => {
 const countedFrom = (
   values: ReadonlyArray<JsonApiRow>,
   subset: Subset.Subset,
-  reported: Option.Option<number>
+  reported: Option.Option<number>,
+  served: Served
 ): Backend.CountedEntries => {
   const { rows, total } = Subset.applyCounted(
     values.map((value) => ({ id: Collection.RowId.make(value.id), value })),
     subset
   );
+  const admitted = served.get(subset.collection) ?? new Map<string, JsonApiRow>();
+  rows.forEach(({ value }) => admitted.set(value.id, value));
+  served.set(subset.collection, admitted);
   return {
     entries: rows.map((row) => ({ id: row.id, version: versionOf(row.value) })),
     total: Option.getOrElse(reported, () => total),
@@ -987,7 +1068,7 @@ export const make: (
    * applied, so `getRows` never serves a value the push has superseded.
    */
   const cacheApplied = (acc: WriteAccumulator, write: Write) => {
-    const current = Option.flatMap(entryOf(acc, write.type, write.id), (entry) => entry.current);
+    const current = currentOf(acc, write);
     return Ref.update(cache, (rows) => {
       const next = new Map(rows);
       const map = new Map(next.get(write.type) ?? []);
@@ -1023,8 +1104,73 @@ export const make: (
 
   const NO_ROWS: Backend.CountedEntries = { entries: [], total: 0 };
 
+  /**
+   * A subset's listing, page after page: its rows, and the total it reports.
+   * It stops once the rows fill the subset's window. A listing that ends short
+   * of its own total, or whose next page cannot be named, fails.
+   */
+  const listAll = Effect.fnUntraced(function* (
+    subset: Subset.Subset,
+    first: string
+  ): Effect.fn.Return<
+    { readonly values: ReadonlyArray<JsonApiRow>; readonly total: Option.Option<number> },
+    BackendError
+  > {
+    const { collection, limit } = subset;
+    const incomplete = (why: string) =>
+      new BackendError({ message: `The listing of "${collection}" is incomplete: ${why}` });
+    // By id: a row that moved between pages while they were read counts once.
+    const values = new Map<string, JsonApiRow>();
+    const isFull = () =>
+      limit !== undefined &&
+      Subset.applyCounted(
+        Arr.map([...values.values()], (value) => ({ id: Collection.RowId.make(value.id), value })),
+        subset
+      ).rows.length >= limit;
+    const visit = Effect.fnUntraced(function* (
+      url: string,
+      seen: HashSet.HashSet<string>
+    ): Effect.fn.Return<Option.Option<number>, BackendError> {
+      const document = yield* exchange(
+        getRequest(url),
+        `Failed to list "${collection}"`,
+        (response) =>
+          parseResponse(response).pipe(
+            Effect.mapError(backendError(`Invalid JSON:API listing "${collection}"`))
+          )
+      );
+      const loaded = documentToRows(document);
+      const page = loaded.rows.map((row) => toRow(row.value));
+      page.forEach((value) => values.set(value.id, value));
+      yield* cacheRows(collection, page);
+      yield* harvestIncluded(
+        loaded.included.map((row) =>
+          Object.assign(toRow(row.value), { $collection: row.collection })
+        )
+      );
+      const total = reportedTotal(document);
+      const link = nextLink(document);
+      if (Option.isNone(link)) {
+        if (Option.exists(total, (count) => count > values.size) && !isFull())
+          return yield* incomplete("it reports more rows than it returned, and no next page");
+        return total;
+      }
+      if (isFull()) return total;
+      const next = pageUrl(url, link.value);
+      if (Option.isNone(next)) return yield* incomplete("its next page link is not a URL");
+      if (HashSet.has(seen, next.value))
+        return yield* incomplete("its next page link names a page already read");
+      if (HashSet.size(seen) >= MAX_PAGES)
+        return yield* incomplete(`it has more than ${MAX_PAGES} pages`);
+      return yield* visit(next.value, HashSet.add(seen, next.value));
+    });
+    const total = yield* visit(first, HashSet.make(first));
+    return { values: [...values.values()], total };
+  });
+
   const evaluateOne = Effect.fnUntraced(function* (
-    subset: Subset.Subset
+    subset: Subset.Subset,
+    served: Served
   ): Effect.fn.Return<Backend.CountedEntries, BackendError> {
     const list = endpointOf(subset.collection, "list");
     if (Option.isNone(list)) return NO_ROWS;
@@ -1047,7 +1193,7 @@ export const make: (
       if (complete !== undefined && [...ids].every((id) => complete.has(id))) {
         const cached = (yield* Ref.get(cache)).get(subset.collection);
         if (cached !== undefined && [...ids].every((id) => cached.has(id))) {
-          return countedFrom([...cached.values()], subset, Option.none());
+          return countedFrom([...cached.values()], subset, Option.none(), served);
         }
       }
     }
@@ -1065,65 +1211,48 @@ export const make: (
       includeParam === "" ? "" : `include=${encodeURIComponent(includeParam)}`
     );
     const url = (yield* urlFor(config.baseUrl, list.value.path)) + query;
-    const document = yield* exchange(
-      getRequest(url),
-      `Failed to list "${subset.collection}"`,
-      (response) =>
-        parseResponse(response).pipe(
-          Effect.mapError(backendError(`Invalid JSON:API listing "${subset.collection}"`))
-        )
-    );
-    const loaded = documentToRows(document);
-    const values = loaded.rows.map((row) => toRow(row.value));
-    yield* cacheRows(subset.collection, values);
-    yield* harvestIncluded(
-      loaded.included.map((row) => Object.assign(toRow(row.value), { $collection: row.collection }))
-    );
-    return countedFrom(values, subset, reportedTotal(document));
+    const { values, total } = yield* listAll(subset, url);
+    return countedFrom(values, subset, total, served);
   });
 
-  const evaluate: Backend.Backend["evaluate"] = (_context, subset) =>
-    Effect.map(evaluateOne(subset), (answer) => answer.entries);
-
-  // Each subset is the listing `evaluate` makes; the total comes with it.
-  const evaluateCounted: NonNullable<Backend.Backend["evaluateCounted"]> = (_context, subsets) =>
-    Effect.forEach(subsets, evaluateOne, { concurrency: 1 });
-
-  const getRows: Backend.Backend["getRows"] = Effect.fn("legation-jsonapi/JsonApiBackend.getRows")(
-    function* (_context, collection, ids) {
-      const cached = (yield* Ref.get(cache)).get(collection);
-      const getOne = endpointOf(collection, "getOne");
-      const found = yield* Effect.forEach(
-        ids,
-        (id) =>
-          Effect.gen(function* () {
-            const hit = cached?.get(id);
-            if (hit !== undefined) return [{ id, version: versionOf(hit), value: hit }];
-            // An id no URL can name is no resource upstream: absent.
-            if (Option.isNone(getOne) || !isPathSafe(id)) return [];
-            const document = yield* exchange(
-              getRequest(yield* urlFor(config.baseUrl, getOne.value.path, id)),
-              `Failed to fetch ${collection}/${id}`,
-              (response) =>
-                // A 404 is an absent row: omitted, as the contract requires.
-                response.status === 404
-                  ? Effect.succeedNone
-                  : parseResponse(response).pipe(
-                      Effect.asSome,
-                      Effect.mapError(backendError(`Invalid JSON:API resource ${collection}/${id}`))
-                    )
-            );
-            if (Option.isNone(document)) return [];
-            const resource = documentToRows(document.value).rows[0]?.value;
-            if (resource === undefined) return [];
-            const value = toRow(resource);
-            return [{ id, version: versionOf(value), value }];
-          }),
-        { concurrency: 1 }
-      );
-      return found.flat();
-    }
-  );
+  const getRows = Effect.fn("legation-jsonapi/JsonApiBackend.getRows")(function* (
+    collection: string,
+    ids: ReadonlyArray<Collection.RowId>,
+    served: Served
+  ): Effect.fn.Return<Effect.Success<ReturnType<Backend.Backend["getRows"]>>, BackendError> {
+    const admitted = served.get(collection);
+    const cached = (yield* Ref.get(cache)).get(collection);
+    const getOne = endpointOf(collection, "getOne");
+    const found = yield* Effect.forEach(
+      ids,
+      (id) =>
+        Effect.gen(function* () {
+          const hit = admitted?.get(id) ?? cached?.get(id);
+          if (hit !== undefined) return [{ id, version: versionOf(hit), value: hit }];
+          // An id no URL can name is no resource upstream: absent.
+          if (Option.isNone(getOne) || !isPathSafe(id)) return [];
+          const document = yield* exchange(
+            getRequest(yield* urlFor(config.baseUrl, getOne.value.path, id)),
+            `Failed to fetch ${collection}/${id}`,
+            (response) =>
+              // A 404 is an absent row: omitted, as the contract requires.
+              response.status === 404
+                ? Effect.succeedNone
+                : parseResponse(response).pipe(
+                    Effect.asSome,
+                    Effect.mapError(backendError(`Invalid JSON:API resource ${collection}/${id}`))
+                  )
+          );
+          if (Option.isNone(document)) return [];
+          const resource = documentToRows(document.value).rows[0]?.value;
+          if (resource === undefined) return [];
+          const value = toRow(resource);
+          return [{ id, version: versionOf(value), value }];
+        }),
+      { concurrency: 1 }
+    );
+    return found.flat();
+  });
 
   /** Decode a pushed mutation's args and express it as one JSON:API write. */
   const writeFor = Effect.fnUntraced(function* (
@@ -1439,6 +1568,58 @@ export const make: (
     return pending;
   });
 
+  /** Whether the caller may make a write, given the row's value as the push has it. */
+  const isAllowed = (
+    context: Backend.SyncContext,
+    write: Write,
+    current: Option.Option<JsonApiRow>
+  ): Effect.Effect<boolean, BackendError> => {
+    const { authorizeWrite } = config;
+    return authorizeWrite === upstreamAuthorizes
+      ? Effect.succeed(true)
+      : authorizeWrite({ context, write, current });
+  };
+
+  /**
+   * The writes of an unsent batch the caller may not make, each checked against
+   * its row as the batch's earlier writes would leave it. What follows a denied
+   * write of the same row is left for the next check: it was to find a row the
+   * denied write will not make.
+   */
+  const deniedOf = Effect.fnUntraced(function* <Entry extends BatchEntry>(
+    context: Backend.SyncContext,
+    acc: WriteAccumulator,
+    pending: ReadonlyArray<Entry>
+  ): Effect.fn.Return<ReadonlyArray<Entry>, BackendError> {
+    if (config.authorizeWrite === upstreamAuthorizes) return [];
+    const predicted = MutableHashMap.empty<string, Option.Option<JsonApiRow>>();
+    const denied = new Map<string, Entry>();
+    yield* Effect.forEach(
+      pending,
+      Effect.fnUntraced(function* (entry) {
+        const { write } = entry;
+        const key = encodeJson([write.type, write.id]);
+        if (denied.has(key)) return;
+        const current = Option.getOrElse(MutableHashMap.get(predicted, key), () =>
+          currentOf(acc, write)
+        );
+        if (!(yield* isAllowed(context, write, current))) {
+          denied.set(key, entry);
+          return;
+        }
+        MutableHashMap.set(
+          predicted,
+          key,
+          write.operation === "delete"
+            ? Option.none()
+            : Option.some(rowAfter(write, current, Option.none()))
+        );
+      }),
+      { concurrency: 1, discard: true }
+    );
+    return [...denied.values()];
+  });
+
   /**
    * Replay each write as its own request (at-least-once, in order). Before the
    * first request, each pending mutation that decodes is checked for a `getOne`
@@ -1479,10 +1660,14 @@ export const make: (
             ? decodedWrite.value
             : yield* writeFor(mutation);
           yield* enterRow(acc, write);
-          // A permanent HTTP rejection (4xx) skips this mutation but still bumps
+          // A write the caller may not make, or a permanent HTTP rejection (4xx), skips this mutation but still bumps
           // its id, so it is acknowledged and never poisons the queue. A
           // transient failure propagates and aborts the push.
-          const outcome = yield* applyOne(write).pipe(
+          const allowed = yield* isAllowed(context, write, currentOf(acc, write));
+          const send = allowed
+            ? applyOne(write)
+            : Effect.fail(new MutationRejected({ reason: NOT_ALLOWED }));
+          const outcome = yield* send.pipe(
             Effect.map((document) => ({ _tag: "applied", document }) as const),
             Effect.catchTag("MutationRejected", (error) =>
               Effect.succeed({ _tag: "rejected", reason: error.reason } as const)
@@ -1601,6 +1786,13 @@ export const make: (
       BackendError
     > {
       if (Arr.isReadonlyArrayEmpty(pending)) return Option.some({ pending, results: [] });
+      // Checked before every send: a refused write changes the row a later one finds.
+      const denied = yield* deniedOf(context, acc, pending);
+      if (Arr.isReadonlyArrayNonEmpty(denied)) {
+        denied.forEach(({ index }) => MutableHashMap.set(rejectedAt, index, NOT_ALLOWED));
+        yield* readRefusedCreates(acc, denied, unrefused(indexed));
+        return yield* round(unrefused(pending), rounds);
+      }
       if (rounds < 1) return Option.none();
       const outcome = yield* sendAtomic(
         atomic.path,
@@ -1700,13 +1892,18 @@ export const make: (
       : yield* applyAtomic(context, mutations, atomicEndpoint.value);
   });
 
-  return Backend.Backend.of({
+  // One instance per request, so `getRows` answers with what that request evaluated.
+  const requestBackend = (served: Served): Backend.Backend => ({
     applyMutations,
     lastMutationIds: lastMutationIdsOf,
     rejections: rememberedRejections,
     ledger: (context) => readGroup(context.clientGroupId).pipe(Effect.map(ledgerOf)),
-    evaluate,
-    evaluateCounted,
-    getRows,
+    evaluate: (_context, subset) =>
+      Effect.map(evaluateOne(subset, served), (answer) => answer.entries),
+    // Each subset is the listing `evaluate` makes; the total comes with it.
+    evaluateCounted: (_context, subsets) =>
+      Effect.forEach(subsets, (subset) => evaluateOne(subset, served), { concurrency: 1 }),
+    getRows: (_context, collection, ids) => getRows(collection, ids, served),
   });
+  return yield* Backend.perRequest(Effect.sync(() => requestBackend(new Map())));
 });

@@ -57,7 +57,10 @@ const engineLayer = ClientEngineModule.layer({
           Layer.provide(Layer.effect(Backend)(MemoryBackend.make(handlers))),
           Layer.provide(
             Layer.succeed(Authorization.AuthPolicy)(
-              Authorization.policy({ todos: Authorization.allowAll })
+              Authorization.policy(
+                { todos: Authorization.allowAll },
+                { collections: Authorization.filtersUnchecked }
+              )
             )
           )
         )

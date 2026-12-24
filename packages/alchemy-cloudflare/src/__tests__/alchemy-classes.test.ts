@@ -31,7 +31,12 @@ describe("Alchemy Durable Object classes", () => {
         nodes,
         // Never run: the layer is only built.
         backend: Effect.die("unused"),
-        policy: Effect.succeed(Authorization.policy({ products: Authorization.allowAll })),
+        policy: Effect.succeed(
+          Authorization.policy(
+            { products: Authorization.allowAll },
+            { collections: Authorization.filtersUnchecked }
+          )
+        ),
         shards: LegationShard,
       })
     );

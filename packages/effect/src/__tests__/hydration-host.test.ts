@@ -97,7 +97,10 @@ const setup = (
       Effect.provideService(Backend, backend),
       Effect.provideService(
         Authorization.AuthPolicy,
-        Authorization.policy({ todos: Authorization.allowAll })
+        Authorization.policy(
+          { todos: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       ),
       Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
       Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)

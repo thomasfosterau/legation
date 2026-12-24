@@ -115,10 +115,13 @@ export const engineLayer = ClientEngine.layer({
           Layer.provide(Layer.effect(Backend.Backend)(MemoryBackend.make(handlers))),
           Layer.provide(
             Layer.succeed(Authorization.AuthPolicy)(
-              Authorization.policy({
-                todos: Authorization.allowAll,
-                users: Authorization.allowAll,
-              })
+              Authorization.policy(
+                {
+                  todos: Authorization.allowAll,
+                  users: Authorization.allowAll,
+                },
+                { collections: Authorization.filtersUnchecked }
+              )
             )
           )
         )
@@ -201,10 +204,13 @@ const countingEngineLayer = (pulls: Array<RecordedPull>): typeof engineLayer =>
                 Layer.provide(Layer.effect(Backend.Backend)(MemoryBackend.make(handlers))),
                 Layer.provide(
                   Layer.succeed(Authorization.AuthPolicy)(
-                    Authorization.policy({
-                      todos: Authorization.allowAll,
-                      users: Authorization.allowAll,
-                    })
+                    Authorization.policy(
+                      {
+                        todos: Authorization.allowAll,
+                        users: Authorization.allowAll,
+                      },
+                      { collections: Authorization.filtersUnchecked }
+                    )
                   )
                 )
               )

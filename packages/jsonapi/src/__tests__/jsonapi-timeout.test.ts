@@ -32,6 +32,7 @@ const hungServer = HttpClient.make(() => Effect.never);
 
 const backendWith = (config: Partial<JsonApiBackend.JsonApiBackendConfig>) =>
   JsonApiBackend.make({
+    authorizeWrite: JsonApiBackend.upstreamAuthorizes,
     baseUrl: "http://api.test",
     resources: inspected.resources,
     mutators: inspected.registry.mutators,

@@ -62,7 +62,10 @@ const backendHandlers = {
   "todo/remove": (args, writer) => Effect.asVoid(writer.del("todos", RowId.make(idOf(args)))),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const authPolicy = Authorization.policy({ todos: Authorization.allowAll });
+const authPolicy = Authorization.policy(
+  { todos: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 
 const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
   ServerHandler,

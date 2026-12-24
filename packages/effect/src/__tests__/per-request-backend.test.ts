@@ -39,7 +39,10 @@ const counts = (ledger: Ledger) =>
 /** A service the acquisition below reads, provided where the backend is built. */
 const Store = Context.Service<Backend.Backend>("test/PerRequestStore");
 
-const policy = Authorization.policy({ __contract: Authorization.allowAll });
+const policy = Authorization.policy(
+  { __contract: Authorization.allowAll },
+  { collections: Authorization.filtersUnchecked }
+);
 
 const put = (mutationId: number, id: string) => ({
   clientId: "c1",

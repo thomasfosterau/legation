@@ -156,6 +156,7 @@ describeWrapped("JsonApiBackend rejection memory bound", (it) => {
   it.effect("a rejection at a push's floor is kept, and forgotten once a push starts past it", () =>
     Effect.gen(function* () {
       const backend = yield* JsonApiBackend.make({
+        authorizeWrite: JsonApiBackend.upstreamAuthorizes,
         baseUrl: "http://api.test",
         resources: boundInspected.resources,
         mutators: boundInspected.registry.mutators,
@@ -210,6 +211,7 @@ describeWrapped("JsonApiBackend ledger writes", (it) => {
         write: (_clientGroupId, ledger) => Ref.update(writes, (all) => [...all, ledger]),
       };
       const backend = yield* JsonApiBackend.make({
+        authorizeWrite: JsonApiBackend.upstreamAuthorizes,
         baseUrl: "http://api.test",
         resources: boundInspected.resources,
         mutators: boundInspected.registry.mutators,

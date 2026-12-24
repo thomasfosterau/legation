@@ -62,7 +62,10 @@ const serverLayer = (failing: boolean) =>
     Layer.provide(backendLayer(failing)),
     Layer.provide(
       Layer.succeed(Authorization.AuthPolicy)(
-        Authorization.policy({ todos: Authorization.allowAll })
+        Authorization.policy(
+          { todos: Authorization.allowAll },
+          { collections: Authorization.filtersUnchecked }
+        )
       )
     )
   );
