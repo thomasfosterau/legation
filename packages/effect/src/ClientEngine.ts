@@ -89,7 +89,9 @@ import type {
   PatchOp,
   PullResponse,
   PushResponse,
+  ReadRequest,
   ReadResponse,
+  SharedPullRequest,
 } from "./Protocol.js";
 import * as Query from "./Query.js";
 import * as RowChange from "./RowChange.js";
@@ -643,9 +645,23 @@ export interface ClientEngineOptions {
   /**
    * What the app keeps on the device beside the replica, which must change hands with it: told
    * the replica's identity as the engine starts, and each one a {@link ClientEngine.reset} adopts.
-   * `Attachment.identityScoped(queue)` is one, for offline attachments.
+   * `Attachment.identityScoped(queue)` is one, for offline attachments, and the browser package's
+   * `CacheApiHttpCache.identityScoped(cache)` another, for cached responses.
    */
-  readonly identityScoped?: IdentityScoped;
+  readonly identityScoped?: IdentityScoped | ReadonlyArray<IdentityScoped>;
+  /**
+   * {@link Identity.TransitionOptions.keepAnonymous}, for {@link ClientEngine.reset}. Give the
+   * store and `Attachment.identityScoped` the same value.
+   */
+  readonly keepAnonymous?: boolean;
+}
+
+/** A count of the replica's changes of identity ({@link ClientEngine.identityEpoch}). */
+export interface IdentityEpoch {
+  /** Every `Upgrade` and `Reset`: each gives the engine another client id. */
+  readonly changes: number;
+  /** The `Reset`s alone. */
+  readonly resets: number;
 }
 
 /** Something kept on the device that belongs to one identity, as the replica does. */
@@ -1053,10 +1069,32 @@ export interface ClientEngine {
    * acknowledged and skipped by the backend's exactly-once ledger when it is
    * released, never applied twice. The transport's connection is renewed
    * (`ClientTransport.renew`), as it may carry the old session.
+   *
+   * A reset that fails leaves the engine shut, since whose data the store then holds is not
+   * known: views read as empty, mutations fail with a `StoreError`, and pushes and pulls wait.
+   * Call it again until it succeeds. A mutation made while a reset runs fails the same way.
    */
   readonly reset: (identity: Identity.Fingerprint) => Effect.Effect<ResetOutcome, StoreError>;
   /** The fingerprint this replica is stamped with, if any (see {@link reset}). */
   readonly identity: Effect.Effect<Identity.Fingerprint | undefined, StoreError>;
+  /** What {@link reset} would do to the replica to adopt `identity`. */
+  readonly transitionTo: (
+    identity: Identity.Fingerprint
+  ) => Effect.Effect<Identity.Transition, StoreError>;
+  /**
+   * How often the replica has changed hands since the engine was built. Anything that holds a
+   * user's input or a mutation id outside the engine compares it, as `Paced` and `Undo` do: a
+   * mutation id is stale once `changes` moves, and what a user typed once `resets` does.
+   */
+  readonly identityEpoch: Effect.Effect<IdentityEpoch>;
+  /**
+   * For the scope's life, run `check` before each push, pull and read: the request waits for it,
+   * and fails with its error. A host that can tell the signed-in user is not the one the replica
+   * belongs to stops its requests with it.
+   */
+  readonly guardRequests: (
+    check: Effect.Effect<void, TransportError>
+  ) => Effect.Effect<void, never, Scope.Scope>;
   /** Fingerprints currently holding quarantined write intents. */
   readonly quarantines: Effect.Effect<ReadonlyArray<Identity.Fingerprint>, StoreError>;
   /** The entries quarantined under a fingerprint, in causal order. */
@@ -1260,12 +1298,40 @@ const isVersionNotSupported = (error: {
   readonly _tag: string;
 }): error is VersionNotSupportedError => P.isTagged(error, "VersionNotSupportedError");
 
-/** An app that keeps nothing beside the replica. */
-const NOTHING_BESIDE: IdentityScoped = {
-  adopt: () => Effect.void,
-  discard: () => Effect.void,
+/** Everything the app keeps beside the replica, as one. */
+const besideOf = ({ identityScoped = [] }: ClientEngineOptions): IdentityScoped => {
+  const each = (act: (kept: IdentityScoped) => Effect.Effect<void, StoreError>) =>
+    Effect.forEach(Arr.ensure(identityScoped), act, { concurrency: 1, discard: true });
+  return {
+    adopt: (identity) => each((kept) => kept.adopt(identity)),
+    discard: (identity) => each((kept) => kept.discard(identity)),
+  };
 };
-const besideOf = (options: ClientEngineOptions) => options.identityScoped ?? NOTHING_BESIDE;
+
+/** `transport`, running `check` before each request. */
+const checkedBefore = (
+  transport: ClientTransport,
+  check: Effect.Effect<void, TransportError>
+): ClientTransport => {
+  const { push, pull, read, sharedPull } = transport;
+  return {
+    ...transport,
+    push: (request) => Effect.andThen(check, push(request)),
+    pull: (request) => Effect.andThen(check, pull(request)),
+    ...Defined.fields({
+      read: read && ((request: ReadRequest) => Effect.andThen(check, read(request))),
+      sharedPull:
+        sharedPull && ((request: SharedPullRequest) => Effect.andThen(check, sharedPull(request))),
+    }),
+  };
+};
+
+/** The refusal of a write an identity reset overtook. */
+const overtaken = () =>
+  new StoreError({
+    message:
+      "ClientEngine: the replica is changing hands, or its last identity reset failed; the mutation was not made",
+  });
 
 /** A carrier with nothing to renew authenticates each request. */
 const renewalOf = (transport: ClientTransport): Effect.Effect<void> =>
@@ -1295,7 +1361,19 @@ export const make: (
   const localCollections = LocalRows.collections(options.localCollections);
   const store = LocalRows.routed(yield* ClientStore, localCollections);
   const mutators = LocalRows.guarded(options.mutators, localCollections);
-  const transport = yield* ClientTransport;
+  const checks = yield* Ref.make<ReadonlyArray<Effect.Effect<void, TransportError>>>([]);
+  const guardRequests: ClientEngine["guardRequests"] = (check) =>
+    Effect.acquireRelease(
+      Ref.update(checks, (all) => [...all, check]),
+      () => Ref.update(checks, (all) => all.filter((held) => held !== check))
+    );
+  const transport = checkedBefore(
+    yield* ClientTransport,
+    Effect.flatMap(Ref.get(checks), (all) => Effect.all(all, { concurrency: 1, discard: true }))
+  );
+  // What a request brings back stays with the identity it was sent under.
+  const gate = yield* IdentityGate.make;
+  const identityEpoch = yield* Ref.make<IdentityEpoch>({ changes: 0, resets: 0 });
   // Read once, as Effect UI's runtime reads its `MessageLog`: off unless the app provides one.
   const activity = yield* ActivityLog.ActivityLog;
   // The keyed mutation-state map, seeded from the journal so a
@@ -1747,12 +1825,28 @@ export const make: (
     );
   });
 
-  // What a request brings back stays with the identity it was sent under.
-  const gate = yield* IdentityGate.make;
+  const boundaryTo = (next: Identity.Fingerprint) =>
+    Effect.map(store.getIdentity, (held) => {
+      const current = held ?? Identity.unstamped;
+      return {
+        current,
+        transition: Identity.transitionOf(
+          current,
+          next,
+          Defined.fields({ keepAnonymous: options.keepAnonymous })
+        ),
+      };
+    });
   // The identity boundary at runtime: `internal/engine/Reset`.
   const reset: ClientEngine["reset"] = EngineReset.make({
     store,
     gate,
+    transitionTo: boundaryTo,
+    countChange: (transition) =>
+      Ref.update(identityEpoch, (epoch) => ({
+        changes: epoch.changes + 1,
+        resets: transition === "Reset" ? epoch.resets + 1 : epoch.resets,
+      })),
     renewTransport: renewalOf(transport),
     adoptBeside: beside.adopt,
     overlay,
@@ -2823,7 +2917,7 @@ export const make: (
   // against the confirmed rows, writes its local rows in one batch and
   // reveals them, with no id, journal entry or push. The lock keeps the
   // cached overlay's local maps in step with the store.
-  const journal = (
+  const journalNow = (
     mutator: string,
     encoded: unknown,
     decodedArgs: unknown,
@@ -2907,6 +3001,13 @@ export const make: (
             return mutationId;
           })
         );
+  // A write is made for whoever the replica belongs to as it is called, or not at all: one that a
+  // reset overtook would otherwise be journaled, and pushed, as the next user.
+  const written = <A, E>(write: Effect.Effect<A, E>) =>
+    gate
+      .writing(write)
+      .pipe(Effect.catchIf(IdentityGate.isSuperseded, () => Effect.fail(overtaken())));
+  const journal = (...args: Parameters<typeof journalNow>) => written(journalNow(...args));
   // Validate the decoded args now (fail fast at the call site) and produce the
   // journal's encoded (wire/persistence) form — shared by `mutate` and
   // `mutateWithAck`.
@@ -2996,13 +3097,13 @@ export const make: (
     beginFormMutation: (form, mutator, args) =>
       refuseLocalForm(mutator).pipe(
         Effect.andThen(encodeFor(mutator, args)),
-        Effect.flatMap((encoded) => forms.begin(form, mutator, { encoded, decoded: args }))
+        Effect.flatMap((encoded) => written(forms.begin(form, mutator, { encoded, decoded: args })))
       ),
     beginFormMutationEncoded: (form, mutator, args) =>
       // Decoding validates the encoded form; the tail keeps it as-is.
       refuseLocalForm(mutator).pipe(
         Effect.andThen(decodeFor(mutator, args)),
-        Effect.flatMap((decoded) => forms.begin(form, mutator, { encoded: args, decoded }))
+        Effect.flatMap((decoded) => written(forms.begin(form, mutator, { encoded: args, decoded })))
       ),
     subscribe: subscribeSubset,
     hydrate,
@@ -3045,6 +3146,9 @@ export const make: (
     dropIfPending,
     reset,
     identity: store.getIdentity,
+    transitionTo: (identity) => Effect.map(boundaryTo(identity), ({ transition }) => transition),
+    identityEpoch: Ref.get(identityEpoch),
+    guardRequests,
     quarantines: store.quarantines,
     quarantinedMutations: store.quarantinedMutations,
     discardQuarantine: (identity) =>

@@ -55,11 +55,17 @@ export interface IndexedDbClientStoreOptions {
    * fingerprint. Unset leaves the boundary off.
    */
   readonly identity?: Identity.Fingerprint;
+  /** `Identity.TransitionOptions.keepAnonymous`: `false` where strangers share the browser. */
+  readonly keepAnonymous?: boolean;
 }
 
 /** The store options that reach core, absent keys left absent. */
 const keyValueOptions = (options?: IndexedDbClientStoreOptions): ClientStore.KeyValueOptions => ({
-  ...Defined.fields({ prefix: options?.prefix, identity: options?.identity }),
+  ...Defined.fields({
+    prefix: options?.prefix,
+    identity: options?.identity,
+    keepAnonymous: options?.keepAnonymous,
+  }),
 });
 
 /**
@@ -121,7 +127,7 @@ export const namespacedPrefix = (identity: Identity.Fingerprint): string =>
  */
 export const layerNamespaced = (
   identity: Identity.Fingerprint,
-  options?: Omit<IndexedDbClientStoreOptions, "identity" | "prefix">
+  options?: Omit<IndexedDbClientStoreOptions, "identity" | "keepAnonymous" | "prefix">
 ): Layer.Layer<ClientStore.ClientStore, StoreError> =>
   layerWindow({
     ...Defined.fields({ database: options?.database }),

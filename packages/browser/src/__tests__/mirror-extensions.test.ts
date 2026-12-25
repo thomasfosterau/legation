@@ -33,6 +33,7 @@ import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as BackgroundSync from "../BackgroundSync.js";
 import * as BroadcastMirrorChannel from "../BroadcastMirrorChannel.js";
 import * as ServiceWorkerHost from "../ServiceWorkerHost.js";
 import { defined } from "./defined.js";
@@ -340,9 +341,11 @@ describe("ServiceWorkerHost", () => {
           // beat before the mirror posts (BroadcastChannel drops unheard
           // messages).
           yield* Effect.forkScoped(
-            ServiceWorkerHost.run({ channelName: name, registry: collections }).pipe(
-              Effect.provideService(ClientEngine.ClientEngine, engine)
-            )
+            ServiceWorkerHost.run({
+              identity: BackgroundSync.identityUnchecked,
+              channelName: name,
+              registry: collections,
+            }).pipe(Effect.provideService(ClientEngine.ClientEngine, engine))
           );
           yield* sleepReal(200);
 
@@ -408,6 +411,7 @@ describe("ServiceWorkerHost.start", () => {
           const engine = yield* makeEngine();
           const name = `legation-swh-start-${crypto.randomUUID()}`;
           const host = yield* ServiceWorkerHost.start({
+            identity: BackgroundSync.identityUnchecked,
             channelName: name,
             registry: collections,
           }).pipe(Effect.provideService(ClientEngine.ClientEngine, engine));

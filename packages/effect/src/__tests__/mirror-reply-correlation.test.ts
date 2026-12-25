@@ -202,3 +202,29 @@ describe("mirror replies are addressed to the requesting mirror", () => {
     })
   );
 });
+
+describe("rows a mirror holds", () => {
+  it.effect("are only those someone here reads, so none outlives an identity reset", () =>
+    Effect.gen(function* () {
+      const { host, mirror: channel } = yield* MirrorChannel.makeLoopbackPair;
+      const tab = yield* Mirror.make({ channel, mutators });
+      const subset = only("a1");
+      const update = host
+        .post({
+          _tag: "MirrorUpdate",
+          key: Subset.hash(subset),
+          rows: [{ id: RowId.make("a1"), value: { id: "a1" } }],
+        })
+        .pipe(Effect.andThen(Effect.repeat(Effect.yieldNow, { times: 20 })));
+      // Another tab asked for these.
+      yield* update;
+      expect(yield* tab.query(subset)).toEqual([]);
+
+      yield* tab.subscribe(subset);
+      yield* update;
+      expect(yield* tab.query(subset)).toHaveLength(1);
+      yield* tab.unsubscribe(subset);
+      expect(yield* tab.query(subset)).toEqual([]);
+    })
+  );
+});

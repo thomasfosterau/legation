@@ -388,6 +388,33 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
             : Effect.void
         )
       );
+    const rows = yield* Ref.make(HashMap.empty<string, ReadonlyArray<ClientEngine.LocalRow>>());
+    // Resolved relational rows, keyed by the host's related key. Kept apart
+    // from `rows` because the row shape differs (base value + resolved names).
+    const relatedRows = yield* Ref.make(HashMap.empty<string, ReadonlyArray<Related.RelatedRow>>());
+    // The mirrored mutation-state map, kept apart from `rows` because
+    // it is a singleton (one map, not one per subset/named-query key) whose
+    // shape differs from `LocalRow`.
+    const mutationStatesRow = yield* Ref.make<MutationState.MutationStateMap>(HashMap.empty());
+    // Rows nobody here reads any more go too: the host stops updating them, so after an identity
+    // reset they would be the last user's, shown again to the next reader of the key.
+    const forgetRows = (key: string) =>
+      Effect.all(
+        [
+          forgetReceived(key),
+          Ref.update(rows, HashMap.remove(key)),
+          Ref.update(relatedRows, HashMap.remove(key)),
+          key === MirrorProtocol.MUTATION_STATES_KEY
+            ? Ref.set(mutationStatesRow, HashMap.empty())
+            : Effect.void,
+        ],
+        { concurrency: 1, discard: true }
+      );
+    // The host broadcasts to every mirror: an update this one did not ask for is another tab's.
+    const whenHeld = (key: string, update: Effect.Effect<unknown>): Effect.Effect<void> =>
+      Effect.flatMap(Ref.get(interests), (held) =>
+        held.has(key) ? Effect.asVoid(update) : Effect.void
+      );
     /** Drop one unit of interest; posts Unsubscribe when it was the last. */
     const releaseInterest = (key: string, kind: "observer" | "explicit") =>
       Ref.modify(interests, (map) => {
@@ -409,7 +436,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
         Effect.flatMap((unsubscribe) =>
           unsubscribe === undefined
             ? Effect.void
-            : forgetReceived(key).pipe(Effect.andThen(channel.post(unsubscribe)), Effect.ignore)
+            : forgetRows(key).pipe(Effect.andThen(channel.post(unsubscribe)), Effect.ignore)
         )
       );
     // Registers one unit of observer interest in `key` for as long as
@@ -427,14 +454,6 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
           releaseInterest(key, "observer")
         ).pipe(Effect.as(stream))
       );
-    const rows = yield* Ref.make(HashMap.empty<string, ReadonlyArray<ClientEngine.LocalRow>>());
-    // Resolved relational rows, keyed by the host's related key. Kept apart
-    // from `rows` because the row shape differs (base value + resolved names).
-    const relatedRows = yield* Ref.make(HashMap.empty<string, ReadonlyArray<Related.RelatedRow>>());
-    // The mirrored mutation-state map, kept apart from `rows` because
-    // it is a singleton (one map, not one per subset/named-query key) whose
-    // shape differs from `LocalRow`.
-    const mutationStatesRow = yield* Ref.make<MutationState.MutationStateMap>(HashMap.empty());
     // The host's pulled summaries of its registrations; see `PulledRegistrations`.
     const pulledKeys = yield* SubscriptionRef.make(HashMap.empty<string, Coverage.Pulled>());
     // Monotonic seq stamped on every published key. The `rows` Ref is updated
@@ -648,37 +667,46 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
         )
       ),
       Match.tag("MirrorUpdate", (message) =>
-        Ref.update(rows, (map) =>
-          HashMap.set(
-            map,
-            message.key,
-            message.rows.map((row) => ({ id: row.id, value: row.value }))
-          )
-        ).pipe(Effect.andThen(noteReceived(message.key)), Effect.andThen(publishKey(message.key)))
+        whenHeld(
+          message.key,
+          Ref.update(rows, (map) =>
+            HashMap.set(
+              map,
+              message.key,
+              message.rows.map((row) => ({ id: row.id, value: row.value }))
+            )
+          ).pipe(Effect.andThen(noteReceived(message.key)), Effect.andThen(publishKey(message.key)))
+        )
       ),
       Match.tag("RelatedUpdate", (message) =>
-        Ref.update(relatedRows, (map) =>
-          HashMap.set(
-            map,
-            message.key,
-            message.rows.map((row) => ({
-              id: row.id,
-              value: row.value,
-              related: row.related,
-            }))
-          )
-        ).pipe(Effect.andThen(noteReceived(message.key)), Effect.andThen(publishKey(message.key)))
+        whenHeld(
+          message.key,
+          Ref.update(relatedRows, (map) =>
+            HashMap.set(
+              map,
+              message.key,
+              message.rows.map((row) => ({
+                id: row.id,
+                value: row.value,
+                related: row.related,
+              }))
+            )
+          ).pipe(Effect.andThen(noteReceived(message.key)), Effect.andThen(publishKey(message.key)))
+        )
       ),
       Match.tag("MutationStatesUpdate", (message) =>
-        Ref.set(
-          mutationStatesRow,
-          HashMap.fromIterable(
-            message.states.map((state): readonly [number, MutationState.MutationState] => [
-              state.mutationId,
-              state,
-            ])
-          )
-        ).pipe(Effect.andThen(publishKey(MirrorProtocol.MUTATION_STATES_KEY)))
+        whenHeld(
+          MirrorProtocol.MUTATION_STATES_KEY,
+          Ref.set(
+            mutationStatesRow,
+            HashMap.fromIterable(
+              message.states.map((state): readonly [number, MutationState.MutationState] => [
+                state.mutationId,
+                state,
+              ])
+            )
+          ).pipe(Effect.andThen(publishKey(MirrorProtocol.MUTATION_STATES_KEY)))
+        )
       ),
       Match.tag("PulledRegistrations", (message) =>
         SubscriptionRef.set(

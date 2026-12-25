@@ -24,7 +24,7 @@
  * scope — kept out of the host so it stays an opt-in composition:
  *
  * ```ts
- * yield* ServiceWorkerHost.run();
+ * yield* ServiceWorkerHost.run({ identity: currentFingerprint });
  * yield* HttpCacheInvalidation.invalidateOnChanges({
  *   store,
  *   changes: HttpCacheInvalidation.collectionChanges(engine.engineEvents),
@@ -52,6 +52,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import type * as BackgroundSync from "./BackgroundSync.js";
+import * as IdentityCheck from "./internal/IdentityCheck.js";
 import type * as PushPoke from "./PushPoke.js";
 import * as BroadcastMirrorChannel from "./BroadcastMirrorChannel.js";
 
@@ -59,6 +60,13 @@ import * as BroadcastMirrorChannel from "./BroadcastMirrorChannel.js";
 export interface ServiceWorkerHostOptions {
   /** BroadcastChannel name shared with the mirrors it serves. */
   readonly channelName?: string;
+  /**
+   * Who is signed in **now**, as for `BackgroundSync.listen`: read before each push, pull and
+   * server read the engine makes, which fails while the engine's replica is stamped for someone
+   * else, so one user's unsent writes never go out as another. Keep it cheap: a stored fingerprint
+   * rather than a request. An app with no sign-in passes `BackgroundSync.identityUnchecked`.
+   */
+  readonly identity: BackgroundSync.IdentitySource;
   /**
    * The collection registry mirrors' `related` registrations resolve against
    * (forwarded to {@link EngineHost.run}). Pass it whenever mirrors use
@@ -140,10 +148,10 @@ export interface Host {
  * serving.
  */
 export const start: (
-  options?: ServiceWorkerHostOptions
+  options: ServiceWorkerHostOptions
 ) => Effect.Effect<Host, never, ClientEngine.ClientEngine | Scope.Scope> = Effect.fn(
   "legation-browser/ServiceWorkerHost.start"
-)(function* (options = {}) {
+)(function* (options) {
   const {
     channelName = defaultChannelName,
     registry,
@@ -166,6 +174,7 @@ export const start: (
     hydrationWindow: options.hydrationWindow,
     ...Defined.fields({ registry, nodes, urls }),
   });
+  yield* IdentityCheck.guard(engine, options.identity);
   yield* engine.runSync;
   if (backgroundSync !== undefined) {
     yield* backgroundSync.serve(engine, Defined.fields({ attachments: options.attachments }));
@@ -181,6 +190,6 @@ export const start: (
  * immediately. Interrupt it / close the scope to stop serving.
  */
 export const run = (
-  options: ServiceWorkerHostOptions = {}
+  options: ServiceWorkerHostOptions
 ): Effect.Effect<never, never, ClientEngine.ClientEngine | Scope.Scope> =>
   start(options).pipe(Effect.andThen(Effect.never));

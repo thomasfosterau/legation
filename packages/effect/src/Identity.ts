@@ -63,7 +63,8 @@ export const unstamped: Fingerprint = "@legation/unstamped";
  * What adopting a new fingerprint over the stamped one does to the replica.
  *
  * - `Unchanged` — same principal; nothing happens.
- * - `Upgrade` — anonymous → signed in. **The one benign transition**: the
+ * - `Upgrade` — anonymous → signed in, unless {@link TransitionOptions.keepAnonymous}
+ *   is `false`. **The one benign transition**: the
  *   rows a public session synced are a subset of what the new identity may
  *   read, so the warm replica (and the journal — the same person made those
  *   writes on this device moments earlier) survives. Needlessly discarding
@@ -74,14 +75,32 @@ export const unstamped: Fingerprint = "@legation/unstamped";
  */
 export type Transition = "Unchanged" | "Upgrade" | "Reset";
 
+/** How an app adjusts the transition rule. */
+export interface TransitionOptions {
+  /**
+   * Whether a sign-in keeps the signed-out replica (`Upgrade`). Defaults to `true`, which supposes
+   * that whoever signs in also made the writes still unsent on the device. Set `false` where
+   * strangers share a browser (a kiosk, a library): a sign-in is then a `Reset`, and those writes
+   * are quarantined under {@link anonymous} rather than pushed as the person who signed in. Give
+   * the same value to the store and the Client.
+   */
+  readonly keepAnonymous?: boolean;
+}
+
 /**
  * The transition rule, in one place, so boot and runtime cannot disagree
  * about it. `current` is the stamped fingerprint, or {@link unstamped} when
  * the store carries no stamp.
  */
-export const transitionOf = (current: Fingerprint, next: Fingerprint): Transition => {
+export const transitionOf = (
+  current: Fingerprint,
+  next: Fingerprint,
+  options?: TransitionOptions
+): Transition => {
   if (current === next) return "Unchanged";
-  return current === anonymous && next !== unstamped ? "Upgrade" : "Reset";
+  return current === anonymous && next !== unstamped && options?.keepAnonymous !== false
+    ? "Upgrade"
+    : "Reset";
 };
 
 /**

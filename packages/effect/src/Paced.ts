@@ -74,6 +74,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as HashMap from "effect/HashMap";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import type * as Duration from "effect/Duration";
 import type * as Scope from "effect/Scope";
@@ -81,7 +82,8 @@ import type { ClientEngine } from "./ClientEngine.js";
 import type { MutatorError, StoreError } from "./Errors.js";
 
 /** A paced mutation bound to one mutator: `call(key, args)` supersedes any of
- * this key's own prior calls per the strategy's rule. */
+ * this key's own prior calls per the strategy's rule. What it has buffered when
+ * the replica is reset for another user is dropped, not sent. */
 export interface PacedMutation {
   /**
    * Journal `args` for `key`. `key` scopes compaction — calls with different
@@ -156,6 +158,25 @@ interface Entry {
 }
 
 /**
+ * Forgets what an instance held for a user who is gone, when run before each of its steps: the ids
+ * it tracked at any change of identity, since they name another client's entries now, and what was
+ * buffered at a reset, since the next user must not send it.
+ */
+const forgetting = (
+  engine: ClientEngine,
+  lastIdByKey: Tracker,
+  entries?: MutableHashMap.MutableHashMap<string, Entry>
+): Effect.Effect<Effect.Effect<void>> =>
+  Effect.map(Effect.flatMap(engine.identityEpoch, Ref.make), (seen) =>
+    Effect.flatMap(engine.identityEpoch, (now) =>
+      Effect.map(Ref.getAndSet(seen, now), (before) => {
+        if (now.changes !== before.changes) MutableHashMap.clear(lastIdByKey);
+        if (now.resets !== before.resets && entries !== undefined) MutableHashMap.clear(entries);
+      })
+    )
+  );
+
+/**
  * Journal `args` for `mutator`/`key` via `mutateWithAck`, then drop this
  * key's previously-tracked mutation id if it is still pending — the shared
  * compaction step every strategy below is built from. `lastIdByKey` is the
@@ -223,8 +244,12 @@ export const coalesce: (engine: ClientEngine, mutator: string) => Effect.Effect<
   Effect.fn("legation/Paced.coalesce")(function* (engine, mutator) {
     const lock = yield* Semaphore.make(1);
     const lastIdByKey = MutableHashMap.empty<string, number>();
+    const forget = yield* forgetting(engine, lastIdByKey);
     const call: PacedMutation["call"] = (key, args) =>
-      Semaphore.withPermit(lock, flush(engine, mutator, lastIdByKey, key, args));
+      Semaphore.withPermit(
+        lock,
+        Effect.andThen(forget, flush(engine, mutator, lastIdByKey, key, args))
+      );
     return { call };
   });
 
@@ -247,6 +272,7 @@ export const debounce: (
     const lock = yield* Semaphore.make(1);
     const lastIdByKey = MutableHashMap.empty<string, number>();
     const entries = MutableHashMap.empty<string, Entry>();
+    const forget = yield* forgetting(engine, lastIdByKey, entries);
     // Each key's trailing timer; running a new one for a key interrupts the old.
     const timers = yield* FiberMap.make<string, void>();
 
@@ -256,6 +282,7 @@ export const debounce: (
           Semaphore.withPermit(
             lock,
             Effect.gen(function* () {
+              yield* forget;
               const entry = MutableHashMap.get(entries, key);
               if (Option.isNone(entry) || !entry.value.dirty) {
                 MutableHashMap.remove(entries, key);
@@ -273,6 +300,7 @@ export const debounce: (
       Semaphore.withPermit(
         lock,
         Effect.gen(function* () {
+          yield* forget;
           const found = MutableHashMap.get(entries, key);
           if (Option.isNone(found)) {
             // Leading edge: journal now so the overlay reflects it immediately.
@@ -308,6 +336,7 @@ export const throttle: (
     const lock = yield* Semaphore.make(1);
     const lastIdByKey = MutableHashMap.empty<string, number>();
     const entries = MutableHashMap.empty<string, Entry>();
+    const forget = yield* forgetting(engine, lastIdByKey, entries);
     // Each key's window loop, from its leading edge until a window passes idle.
     const windows = yield* FiberMap.make<string, void>();
 
@@ -319,6 +348,7 @@ export const throttle: (
           Semaphore.withPermit(
             lock,
             Effect.gen(function* () {
+              yield* forget;
               const found = MutableHashMap.get(entries, key);
               if (Option.isNone(found)) return false;
               const entry = found.value;
@@ -340,6 +370,7 @@ export const throttle: (
       Semaphore.withPermit(
         lock,
         Effect.gen(function* () {
+          yield* forget;
           const found = MutableHashMap.get(entries, key);
           if (Option.isNone(found)) {
             // Leading edge: journal now and start this key's window.

@@ -20,7 +20,6 @@
  */
 
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import type { ClientEngine, ViewChange } from "../../ClientEngine.js";
@@ -36,13 +35,21 @@ import { REBUILD } from "./Overlay.js";
 interface ResetDeps {
   /** Ends the requests in flight, and holds their answers off while the reset runs. */
   readonly gate: Pick<IdentityGate, "supersede">;
+  /** {@link Identity.transitionOf}, under the app's options. */
+  readonly transitionTo: (
+    identity: Identity.Fingerprint
+  ) => Effect.Effect<
+    { readonly current: Identity.Fingerprint; readonly transition: Identity.Transition },
+    StoreError
+  >;
+  /** Counts the change of identity (`ClientEngine.identityEpoch`), before anything moves. */
+  readonly countChange: (transition: "Upgrade" | "Reset") => Effect.Effect<void>;
   /** Drops the connections opened under the superseded session. */
   readonly renewTransport: Effect.Effect<void>;
   /** `EngineOptions.identityScoped`'s `adopt`: what the app keeps beside the replica. */
   readonly adoptBeside: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
   readonly store: Pick<
     ClientStore,
-    | "getIdentity"
     | "setIdentity"
     | "quarantinePending"
     | "releaseQuarantine"
@@ -70,13 +77,10 @@ interface ResetDeps {
 /** Builds the engine's `reset`. */
 export const make = (deps: ResetDeps): ClientEngine["reset"] => {
   const { store } = deps;
-  const { lock, unpulled, formsInFlight } = deps.overlay.state;
+  const { lock, unpulled, formsInFlight, sealed } = deps.overlay.state;
   const resetTo = Effect.fnUntraced(function* (next: Identity.Fingerprint) {
-    const current = Option.getOrElse(
-      Option.fromUndefinedOr(yield* store.getIdentity),
-      () => Identity.unstamped
-    );
-    const transition = Identity.transitionOf(current, next);
+    const { current, transition } = yield* deps.transitionTo(next);
+    if (transition !== "Unchanged") yield* deps.countChange(transition);
     // First, so no request made for the new identity goes out as the old one.
     if (transition !== "Unchanged") yield* deps.renewTransport;
     const quarantined =
@@ -92,11 +96,15 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
                 Effect.andThen(Ref.set(formsInFlight, []))
               )
             );
+            // The cookie before the rows it vouches for: rows gone with it kept, by a reset that fails
+            // here, would never be sent again to the user they belong to.
+            yield* store.clearCookie;
             yield* deps.clearConfirmedRows;
             // Local rows are the superseded identity's too (ADR-0038 §4).
             yield* store.clearLocalRows;
-            yield* store.clearCookie;
             yield* deps.forgetSession;
+            // Before the stamp, so no view holds the superseded identity's rows after it.
+            yield* deps.overlay.invalidate;
             return count;
           })
         : 0;
@@ -112,7 +120,8 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
     // unconditionally also closes the window where a reset was
     // interrupted between stamping and releasing.
     const released = yield* store.releaseQuarantine(next);
-    if (transition === "Unchanged" && released === 0) {
+    const unfinished = yield* Ref.getAndSet(sealed, false);
+    if (transition === "Unchanged" && released === 0 && !unfinished) {
       return { transition, quarantined: 0, released: 0 };
     }
     // The journal and the confirmed rows both moved: reseed the keyed
@@ -129,5 +138,14 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
       released,
     };
   });
-  return Effect.fn("legation/ClientEngine.reset")((next) => deps.gate.supersede(resetTo(next)));
+  // Whose rows and writes the store holds after a failure is not known, so the engine shuts until
+  // a reset succeeds, as a store that fails to open for its identity is sealed.
+  const seal = Ref.set(sealed, true).pipe(
+    Effect.andThen(deps.reseedStates([])),
+    Effect.andThen(deps.overlay.invalidate),
+    Effect.andThen(deps.publishChange(REBUILD))
+  );
+  return Effect.fn("legation/ClientEngine.reset")((next) =>
+    deps.gate.supersede(resetTo(next).pipe(Effect.onError(() => seal)))
+  );
 };

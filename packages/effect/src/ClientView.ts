@@ -209,6 +209,9 @@ export interface ClientView {
     readonly reset: (
       identity: Identity.Fingerprint
     ) => Effect.Effect<ClientEngineModule.ResetOutcome, StoreError>;
+    readonly transitionTo: ClientEngineModule.ClientEngine["transitionTo"];
+    readonly epoch: ClientEngineModule.ClientEngine["identityEpoch"];
+    readonly guardRequests: ClientEngineModule.ClientEngine["guardRequests"];
     readonly current: Effect.Effect<Identity.Fingerprint | undefined, StoreError>;
     readonly quarantines: Effect.Effect<ReadonlyArray<Identity.Fingerprint>, StoreError>;
     readonly quarantinedMutations: (
@@ -341,6 +344,9 @@ export const fromEngine = (raw: ClientEngine): ClientView => {
     }),
     identityBoundary: {
       reset: (identity) => engine.reset(identity),
+      transitionTo: (identity) => engine.transitionTo(identity),
+      epoch: engine.identityEpoch,
+      guardRequests: (check) => engine.guardRequests(check),
       current: engine.identity,
       quarantines: engine.quarantines,
       quarantinedMutations: (identity) => engine.quarantinedMutations(identity),

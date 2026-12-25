@@ -164,7 +164,10 @@ reset, not a rebase (CONTEXT.md, "Identity boundary"). Give the
 engine the signed-in principal's **identity fingerprint** (an opaque hash
 of the session subject, never PII or a credential) through `Client.make`'s
 `identity` option or the store's own option, and call `Client.reset` on
-sign-in and sign-out. `BackgroundSync` requires the current fingerprint.
+sign-in and sign-out. `ServiceWorkerHost` and `BackgroundSync` require
+the current fingerprint. Pass `keepAnonymous: false` where strangers share
+a browser, and `CacheApiHttpCache.identityScoped(name)` as `identityScoped`
+where the worker caches pages rendered for one user.
 Do this phase last because it is the one where a mistake serves one user's
 rows to the next user on a shared device.
 
@@ -178,7 +181,7 @@ rows to the next user on a shared device.
 - Signing out and in as someone else on the same device shows none of the
   first user's rows. Their unpushed writes are quarantined, not pushed
   (`Client.quarantines`). Going from anonymous to signed in keeps the warm
-  replica: it is the one benign transition.
+  replica, unless `keepAnonymous` is `false`: it is the one benign transition.
 
 **With effect-auth.** [`examples/audience`](../examples/audience) is the
 whole chain for a signed-in app on effect-auth, headless and in one

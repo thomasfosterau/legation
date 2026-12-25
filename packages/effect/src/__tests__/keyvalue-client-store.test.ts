@@ -657,3 +657,47 @@ describeWrapped("KeyValue acknowledge leaves no index entry without a body", (it
     })
   );
 });
+
+const todo = (id: string) => ({ id: RowId.make(id), version: 1, value: { id } });
+
+describeWrapped("KeyValue rows and journal stay with the identity across a crash", (it) => {
+  it.effect("a crash while a row is written or removed never hides a value from a clear", () =>
+    Effect.forEach(
+      Arr.range(0, 8),
+      (writes) =>
+        Effect.gen(function* () {
+          const kv = faultyStore();
+          const first = yield* reopen(kv);
+          yield* first.putRow("todos", todo("kept"));
+          kv.budget.writes = writes;
+          yield* Effect.exit(first.putRow("notes", todo("new")));
+          yield* Effect.exit(first.delRow("todos", RowId.make("kept")));
+          const restarted = structuredCloneOf(kv);
+          yield* (yield* reopen(restarted)).clearRows;
+          const left = Arr.filter([...MutableHashMap.keys(restarted.data)], (key) =>
+            key.startsWith("legation/row/")
+          );
+          expect(left, `writes=${writes}`).toEqual([]);
+        }),
+      { concurrency: 1, discard: true }
+    )
+  );
+
+  it.effect("a compaction a crash interrupted is finished before the journal changes hands", () =>
+    Effect.gen(function* () {
+      const { kv, first } = yield* seeded(5);
+      yield* first.setIdentity("sha256:alice");
+      // The intent is on disk, and nothing it moves is done.
+      kv.budget.writes = 1;
+      yield* Effect.exit(first.compactPending("c1", [2, 4]));
+      const restarted = structuredCloneOf(kv);
+      expect(MutableHashMap.has(restarted.data, "legation/compactionIntent")).toBe(true);
+      const next = yield* ClientStoreModule.makeKeyValue({ identity: "sha256:bob" }).pipe(
+        Effect.provideService(KeyValueStore.KeyValueStore, restarted.store)
+      );
+      expect(yield* next.pendingMutations).toEqual([]);
+      const held = yield* next.quarantinedMutations("sha256:alice");
+      expect(held.map((entry) => countOf(entry.args))).toEqual([1, 3, 5]);
+    })
+  );
+});

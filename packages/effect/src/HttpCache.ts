@@ -23,6 +23,7 @@ import type * as Effect from "effect/Effect";
 import type * as Duration from "effect/Duration";
 import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import type { StoreError } from "./Errors.js";
 
 /**
@@ -60,6 +61,17 @@ export interface ResponseCacheStore {
   readonly delete: (request: Request) => Effect.Effect<void, StoreError>;
   /** Remove every entry carrying any of the tags. */
   readonly invalidateTags: (tags: ReadonlyArray<string>) => Effect.Effect<void, StoreError>;
+  /** Remove every entry. */
+  readonly clear: Effect.Effect<void, StoreError>;
+  /**
+   * Watch for an entry of `request` with these tags being removed, by any of the calls above, until
+   * the scope closes: the answer says whether one was. A fetch handler watches while the network
+   * answers, so a response asked for before a removal is not stored after it.
+   */
+  readonly watch: (
+    request: Request,
+    tags: ReadonlyArray<string>
+  ) => Effect.Effect<Effect.Effect<boolean>, never, Scope.Scope>;
 }
 
 /**
@@ -79,9 +91,11 @@ export interface HttpCachePolicy {
   /** The tags stored with the response, for {@link ResponseCacheStore.invalidateTags}. */
   readonly tags?: ReadonlyArray<string>;
   /**
-   * Whether a network response may be stored; defaults to `response.ok`. A
-   * response it refuses is still answered, just not cached (e.g. cache only
-   * `Cache-Control: public` responses).
+   * Whether a network response may be stored. The default stores an `ok`
+   * response unless its `Cache-Control` says `private` or `no-store`, or the
+   * request carried `Authorization` and the response isn't `public`. A
+   * response it refuses is still answered, just not cached. To store what is
+   * one user's, pass a predicate of your own, and drop it when they leave.
    */
   readonly cacheable?: (response: Response) => boolean;
 }

@@ -693,9 +693,11 @@ import { ServiceWorkerHost } from "@thomasfosterau/legation-browser";
 import { JsonApiFacade, JsonApiQuery } from "@thomasfosterau/legation-jsonapi";
 import { api, resources } from "./my-json-api"; // the HttpApi and its Resource declarations
 import { nodes } from "./my-domain";
+import { identity } from "./my-session"; // an Effect: who is signed in now
 
 // In the worker, once the engine has booted:
-const host = yield * ServiceWorkerHost.start({ nodes, urls: JsonApiQuery.urlReads(nodes) });
+const host =
+  yield * ServiceWorkerHost.start({ identity, nodes, urls: JsonApiQuery.urlReads(nodes) });
 const view = ClientView.fromEngine(host.engine); // confirmed rows + optimistic overlay
 const facade = JsonApiFacade.fetchHandler({
   nodes,

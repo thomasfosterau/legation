@@ -28,6 +28,15 @@ A reset cleared the replica and stamped it for the new identity, but four things
 - Files stored before the queue kept a stamp go to the identity the replica is stamped with at the next start.
 - A custom `ClientTransport` that holds an authenticated connection must implement `renew`.
 
+## Amendment (2026-12-25): what one user leaves behind
+
+- **A reset that fails shuts the engine.** Whose rows and writes the store then holds is not known, so views are empty, mutations fail, and pushes and pulls wait until a reset succeeds. It may be done again for either user: the pull cookie goes before the rows it vouches for, so a replica cleared halfway is sent whole. `SignOut.follow` tries a failed adoption again by itself.
+- **A write belongs to the user it was called for.** A mutation or form submission a reset overtakes is refused, not journaled for the next user.
+- **`identityEpoch` counts the changes.** What holds a user's input outside the engine compares it: `Paced` drops what it had buffered and the mutation ids it tracked, and `Undo` its history.
+- **A host can stop requests** (`guardRequests`). `ServiceWorkerHost` takes a required `identity`, as `ElectedHost` does, and sends nothing while the replica is someone else's. `SignOut.follow` sends nothing while the session is being settled.
+- **Cached responses are kept beside the replica.** `CacheApiHttpCache.identityScoped` empties a cache on a reset, and `identityScoped` takes several.
+- **A sign-in keeps the signed-out writes unless the app says otherwise.** The person who signs in is usually the one who made them, and losing them is worse. `keepAnonymous: false` makes a sign-in a reset, for browsers that strangers share.
+
 ## Alternatives
 
 - **Hold the reset until requests finish.** A sign-out would wait on the network, or never finish offline.

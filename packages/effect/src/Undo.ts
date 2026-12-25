@@ -21,6 +21,13 @@
  * It does not survive a reload; the journal (which does) still carries any
  * pending undo/redo mutations to the backend.
  *
+ * ## One user's history
+ *
+ * An entry holds what one user wrote, and often a row they could read. When the
+ * handle can say its replica changed hands ({@link MutateHandle.identityEpoch},
+ * which a `ClientEngine` and a `Client` do), the manager forgets its history at
+ * a reset. Over any other handle, call {@link UndoManager.clear} as users change.
+ *
  * ## Paired intents
  *
  * Each {@link UndoEntry} names the mutator + args to run now (`execute`) and the
@@ -77,6 +84,8 @@ const EMPTY_HISTORY: History = { undo: [], redo: [] };
  */
 export interface MutateHandle<E> {
   readonly mutate: (mutator: string, args: unknown) => Effect.Effect<void, E>;
+  /** How often the replica was reset for another user; compared before each operation. */
+  readonly identityEpoch?: Effect.Effect<{ readonly resets: number }>;
 }
 
 /**
@@ -104,6 +113,8 @@ export interface UndoManager<E> {
    * empty.
    */
   readonly redo: Effect.Effect<void, E>;
+  /** Forget the whole history. */
+  readonly clear: Effect.Effect<void>;
   /** Whether an undo is currently possible. */
   readonly canUndo: Effect.Effect<boolean>;
   /** Whether a redo is currently possible. */
@@ -151,6 +162,22 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
     // The current group's accumulator, or `None` when not grouping.
     const groupBuffer = yield* Ref.make(Option.none<ReadonlyArray<UndoEntry>>());
 
+    const resets = Effect.map(
+      handle.identityEpoch ?? Effect.succeed({ resets: 0 }),
+      (epoch) => epoch.resets
+    );
+    const seen = yield* Ref.make(yield* resets);
+    const clear = Ref.update(groupBuffer, Option.as<ReadonlyArray<UndoEntry>>([])).pipe(
+      Effect.andThen(SubscriptionRef.set(history, EMPTY_HISTORY))
+    );
+    // Forget the last user's history before anything reads it; answers the epoch it was read in.
+    const current = Effect.tap(resets, (now) =>
+      Effect.flatMap(Ref.getAndSet(seen, now), (before) => (before === now ? Effect.void : clear))
+    );
+    // Keep what a mutation did only if the user who made it is still here once it is journaled.
+    const unlessReset = (since: number, keep: Effect.Effect<void>) =>
+      Effect.flatMap(current, (now) => (now === since ? keep : Effect.void));
+
     // Push a completed step; a new action always clears the redo stack.
     const pushStep = (step: Step): Effect.Effect<void> =>
       SubscriptionRef.update(history, (h) => ({ undo: [...h.undo, step], redo: [] }));
@@ -167,7 +194,9 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
       );
 
     const run: UndoManager<E>["run"] = (entry) =>
-      runIntent(entry.execute).pipe(Effect.andThen(record(entry)));
+      Effect.flatMap(current, (since) =>
+        runIntent(entry.execute).pipe(Effect.andThen(unlessReset(since, record(entry))))
+      );
 
     // Pop the top of one stack without touching the other; `None` when empty.
     const take = (from: "undo" | "redo"): Effect.Effect<Option.Option<Step>> =>
@@ -182,18 +211,20 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
 
     // Pop `from`, replay it, then push it `onto` the opposite stack. Empty → no-op.
     const step = (from: "undo" | "redo", onto: "undo" | "redo"): Effect.Effect<void, E> =>
-      take(from).pipe(
-        Effect.flatMap((popped) =>
+      Effect.flatMap(current, (since) =>
+        Effect.flatMap(take(from), (popped) =>
           Option.isNone(popped)
             ? Effect.void
-            : replay(popped.value, from).pipe(Effect.andThen(pushOnto(onto, popped.value)))
+            : replay(popped.value, from).pipe(
+                Effect.andThen(unlessReset(since, pushOnto(onto, popped.value)))
+              )
         )
       );
 
-    const canUndo = SubscriptionRef.get(history).pipe(
+    const canUndo = Effect.andThen(current, SubscriptionRef.get(history)).pipe(
       Effect.map((h) => Arr.isReadonlyArrayNonEmpty(h.undo))
     );
-    const canRedo = SubscriptionRef.get(history).pipe(
+    const canRedo = Effect.andThen(current, SubscriptionRef.get(history)).pipe(
       Effect.map((h) => Arr.isReadonlyArrayNonEmpty(h.redo))
     );
 
@@ -227,6 +258,7 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
       run,
       undo: step("undo", "redo"),
       redo: step("redo", "undo"),
+      clear,
       canUndo,
       canRedo,
       canUndoChanges: observe((h) => Arr.isReadonlyArrayNonEmpty(h.undo)),

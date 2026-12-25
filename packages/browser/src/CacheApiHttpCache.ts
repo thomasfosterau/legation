@@ -15,12 +15,14 @@
  * reaches nothing of the engine.
  */
 
-import { StoreError, TransportError } from "@thomasfosterau/legation";
-import { HttpCache } from "@thomasfosterau/legation/internal";
+import { Identity, StoreError, TransportError } from "@thomasfosterau/legation";
+import { type ClientEngine, HttpCache } from "@thomasfosterau/legation/internal";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as MutableHashMap from "effect/MutableHashMap";
+import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -80,8 +82,32 @@ const lookup = (
 const remove = (cache: CacheLike, request: Request): Effect.Effect<void, StoreError> =>
   Effect.asVoid(tryCache(`Cache delete failed for ${request.url}`, () => cache.delete(request)));
 
+/** A response being fetched, and whether an entry it would write has been removed meanwhile. */
+interface Watched {
+  readonly url: string;
+  readonly tags: ReadonlyArray<string>;
+  removed: boolean;
+}
+
+/** The fetches under way over one cache. */
+type Watching = MutableRef.MutableRef<ReadonlyArray<Watched>>;
+
+/** Marks the watched fetches a removal reaches. */
+const markRemoved = (watching: Watching, reaches: (watched: Watched) => boolean) =>
+  Effect.sync(() => {
+    Arr.forEach(MutableRef.get(watching), (watched) => {
+      if (reaches(watched)) watched.removed = true;
+    });
+  });
+
+const intersects = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean =>
+  Arr.some(left, (tag) => Arr.contains(right, tag));
+
 /** ResponseCacheStore over one named Cache API cache. */
-export const make = (cache: CacheLike): HttpCache.ResponseCacheStore => ({
+export const make = (cache: CacheLike): HttpCache.ResponseCacheStore =>
+  storeOver(cache, MutableRef.make<ReadonlyArray<Watched>>([]));
+
+const storeOver = (cache: CacheLike, watching: Watching): HttpCache.ResponseCacheStore => ({
   match: (request) => lookup(cache, request),
   put: Effect.fnUntraced(function* (request, response, meta) {
     const headers = new Headers(response.headers);
@@ -93,23 +119,57 @@ export const make = (cache: CacheLike): HttpCache.ResponseCacheStore => ({
     });
     yield* tryCache(`Cache put failed for ${request.url}`, () => cache.put(request, stored));
   }),
-  delete: (request) => remove(cache, request),
-  invalidateTags: Effect.fnUntraced(function* (tags) {
+  delete: (request) =>
+    Effect.andThen(
+      markRemoved(watching, (watched) => watched.url === request.url),
+      remove(cache, request)
+    ),
+  clear: Effect.gen(function* () {
+    yield* markRemoved(watching, () => true);
     const requests = yield* tryCache("Cache enumeration failed", () => cache.keys());
-    const tagged = (meta: HttpCache.CachedResponseMeta) =>
-      Arr.some(meta.tags, (tag) => Arr.contains(tags, tag));
+    yield* Effect.forEach(requests, (request) => remove(cache, request), {
+      concurrency: 1,
+      discard: true,
+    });
+  }),
+  watch: (request, tags) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const watched: Watched = { url: request.url, tags, removed: false };
+        MutableRef.update(watching, Arr.append(watched));
+        return watched;
+      }),
+      (watched) =>
+        Effect.sync(() => {
+          MutableRef.update(watching, (all) => all.filter((held) => held !== watched));
+        })
+    ).pipe(Effect.map((watched) => Effect.sync(() => watched.removed))),
+  invalidateTags: Effect.fnUntraced(function* (tags) {
+    yield* markRemoved(watching, (watched) => intersects(watched.tags, tags));
+    const requests = yield* tryCache("Cache enumeration failed", () => cache.keys());
     yield* Effect.forEach(
       requests,
       (request) =>
         lookup(cache, request).pipe(
           Effect.flatMap((hit) =>
-            Option.exists(hit, ({ meta }) => tagged(meta)) ? remove(cache, request) : Effect.void
+            Option.exists(hit, ({ meta }) => intersects(meta.tags, tags))
+              ? remove(cache, request)
+              : Effect.void
           )
         ),
       { concurrency: 1, discard: true }
     );
   }),
 });
+
+// A worker opens the cache anew for each request, and a removal must reach the fetches of the others.
+const watchingByName = MutableHashMap.empty<string, Watching>();
+const watchingOf = (name: string): Watching =>
+  Option.getOrElse(MutableHashMap.get(watchingByName, name), () => {
+    const watching = MutableRef.make<ReadonlyArray<Watched>>([]);
+    MutableHashMap.set(watchingByName, name, watching);
+    return watching;
+  });
 
 /** Open a named cache (defaults to the global `caches`). */
 export const open = (
@@ -119,7 +179,45 @@ export const open = (
   tryCache(`Failed to open cache "${name}"`, () => {
     const storage: CacheStorageLike = cacheStorage ?? globalThis.caches;
     return storage.open(name);
-  }).pipe(Effect.map(make));
+  }).pipe(Effect.map((cache) => storeOver(cache, watchingOf(name))));
+
+/** The request the cache's owner is stored under: a name that never resolves, so no page asks for it. */
+const ownerRequest = () => new Request("https://legation.invalid/cache-identity");
+
+/** Whose entries the cache holds, once an identity has adopted it. */
+const readOwner = (cache: CacheLike): Effect.Effect<Option.Option<string>, StoreError> =>
+  tryCache("Failed to read the cache's identity", async () => {
+    const found = await cache.match(ownerRequest());
+    return Option.fromUndefinedOr(await found?.text());
+  });
+
+/**
+ * A named cache as something that belongs to one user, for `Client.make`'s or the engine's
+ * `identityScoped`: when the replica is adopted by someone else, every entry goes. An entry names no
+ * user, and tag invalidation follows what a pull brought, so without this a page rendered for the
+ * last user is served to the next. Set `keepAnonymous` as on the Client.
+ */
+export const identityScoped = (
+  name: string,
+  options?: Identity.TransitionOptions & { readonly cacheStorage?: CacheStorageLike }
+): ClientEngine.IdentityScoped => ({
+  adopt: Effect.fnUntraced(function* (identity) {
+    const cache = yield* tryCache(`Failed to open cache "${name}"`, () =>
+      (options?.cacheStorage ?? globalThis.caches).open(name)
+    );
+    const owner = yield* readOwner(cache);
+    if (Option.contains(owner, identity)) return;
+    // A cache with no owner may hold anyone's entries.
+    const held = Option.getOrElse(owner, () => Identity.unstamped);
+    if (Identity.transitionOf(held, identity, options) === "Reset") {
+      yield* storeOver(cache, watchingOf(name)).clear;
+    }
+    yield* tryCache("Failed to write the cache's identity", () =>
+      cache.put(ownerRequest(), new Response(identity))
+    );
+  }),
+  discard: () => Effect.void,
+});
 
 // ─── Fetch handler ───────────────────────────────────────────────────────────
 
@@ -147,26 +245,42 @@ export type FetchHandler = (
   request: Request
 ) => Effect.Effect<FetchHandlerResult, StoreError | TransportError>;
 
+/** The directives of a `Cache-Control` header, without their values, in lower case. */
+const directivesOf = (response: Response): ReadonlyArray<string> =>
+  Option.match(Option.fromNullishOr(response.headers.get("cache-control")), {
+    onNone: () => [],
+    onSome: (header) =>
+      Arr.map(header.split(","), (directive) =>
+        directive.replace(/=.*$/s, "").trim().toLowerCase()
+      ),
+  });
+
 /**
  * Whether a response's `Cache-Control` carries the `public` directive: an
  * {@link HttpCache.HttpCachePolicy} `cacheable` predicate, together with
  * `response.ok`, for routes cached only when the origin marks them public.
  */
 export const isPublic = (response: Response): boolean =>
-  Option.fromNullishOr(response.headers.get("cache-control")).pipe(
-    Option.exists((header) =>
-      Arr.some(header.split(","), (directive) => directive.trim().toLowerCase() === "public")
-    )
-  );
+  Arr.contains(directivesOf(response), "public");
 
-const defaultCacheable = (response: Response): boolean => response.ok;
+/** The default for `HttpCachePolicy.cacheable`: nothing the response or request marks as one user's. */
+const defaultCacheable = (request: Request, response: Response): boolean => {
+  const directives = directivesOf(response);
+  return (
+    response.ok &&
+    !Arr.contains(directives, "no-store") &&
+    !Arr.contains(directives, "private") &&
+    (!request.headers.has("authorization") || Arr.contains(directives, "public"))
+  );
+};
 
 /**
  * Build the stale-while-revalidate handler: fresh entries are served from
  * cache, stale-but-unexpired entries are served immediately with a
  * background revalidation, and expired or missing entries reload from the
  * network (storing GET responses the policy's `cacheable` accepts, by
- * default the ok ones).
+ * default the ok ones that nothing marks as one user's). A response whose
+ * entry is removed while the network answers is not stored.
  */
 export const fetchHandler = (options: FetchHandlerOptions): FetchHandler => {
   const network = (request: Request) =>
@@ -179,8 +293,11 @@ export const fetchHandler = (options: FetchHandlerOptions): FetchHandler => {
     request: Request,
     policy: HttpCache.HttpCachePolicy
   ) {
+    const tags = policy.tags ?? [];
+    const removed = yield* options.store.watch(request, tags);
     const response = yield* network(request);
-    if (!(policy.cacheable ?? defaultCacheable)(response)) return response;
+    const cacheable = policy.cacheable?.(response) ?? defaultCacheable(request, response);
+    if (!cacheable || (yield* removed)) return response;
     const now = yield* Clock.currentTimeMillis;
     const meta: HttpCache.CachedResponseMeta = {
       url: request.url,
@@ -188,12 +305,14 @@ export const fetchHandler = (options: FetchHandlerOptions): FetchHandler => {
       staleAt: now + Duration.toMillis(policy.staleTime),
       expiresAt:
         policy.timeToLive === undefined ? undefined : now + Duration.toMillis(policy.timeToLive),
-      tags: policy.tags ?? [],
+      tags,
     };
     // Store a clone; hand the original back to the caller.
     yield* options.store.put(request, response.clone(), meta);
+    // A removal while it was being written listed the entries without it.
+    if (yield* removed) yield* options.store.delete(request);
     return response;
-  });
+  }, Effect.scoped);
 
   const fromNetwork = (request: Request, policy: HttpCache.HttpCachePolicy) =>
     Effect.map(fetchAndStore(request, policy), (response) => ({

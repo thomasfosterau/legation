@@ -4,12 +4,14 @@
  * Keeps what a request brings back with the identity it was sent under. A
  * request runs in a session; a reset ends the session, so a request still in
  * flight is interrupted and an answer already back is dropped rather than
- * written to the next identity's replica.
+ * written to the next identity's replica. A reset that fails leaves the gate shut:
+ * nothing is sent or written until another one succeeds.
  *
  * This module is private.
  */
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Latch from "effect/Latch";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -28,10 +30,13 @@ export interface Session {
 /** The boundary a replica's requests and its reset share. */
 export interface IdentityGate {
   /**
-   * The session in force, once a running reset is done. Enter it before reading
-   * anything a request is built from (the cookie, the journal).
+   * The session in force, once a running reset is done, or a failed one was
+   * done again. Enter it before reading anything a request is built from (the
+   * cookie, the journal).
    */
   readonly enter: Effect.Effect<Session>;
+  /** Make a write in the session in force now: one a reset overtakes is refused, not made after it. */
+  readonly writing: <A, E, R>(write: Effect.Effect<A, E, R>) => Effect.Effect<A, E | Superseded, R>;
   /** Run a request, interrupted when the session ends. */
   readonly during: <A, E, R>(
     session: Session,
@@ -44,7 +49,10 @@ export interface IdentityGate {
   ) => Effect.Effect<A, E | Superseded, R>;
   /** Run a write that checks for itself what it applies to. A reset waits for it. */
   readonly exclusively: <A, E, R>(write: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-  /** End the session and run the reset, with no request of the old one running or settling. */
+  /**
+   * End the session and run the reset, with no request of the old one running or settling. The
+   * next session opens when it succeeds. It runs to its end once begun.
+   */
   readonly supersede: <A, E, R>(reset: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
 
@@ -67,10 +75,16 @@ export const make: Effect.Effect<IdentityGate> = Effect.all(
   { concurrency: 1 }
 ).pipe(
   Effect.map(({ lock, current }) => {
+    const ready = Latch.makeUnsafe(true);
     const end = Effect.flatMap(Ref.get(current), ({ ended }) => Deferred.succeed(ended, undefined));
-    const open = Effect.flatMap(newSession, (next) => Ref.set(current, next));
+    const open = Effect.flatMap(newSession, (next) => Ref.set(current, next)).pipe(
+      Effect.andThen(ready.open)
+    );
+    const settle: IdentityGate["settle"] = (session, write) =>
+      Semaphore.withPermit(lock, whileOpen(session, write));
     return {
-      enter: Semaphore.withPermit(lock, Ref.get(current)),
+      enter: Effect.andThen(ready.await, Semaphore.withPermit(lock, Ref.get(current))),
+      writing: (write) => Effect.flatMap(Ref.get(current), (session) => settle(session, write)),
       during: (session, request) =>
         whileOpen(
           session,
@@ -79,7 +93,7 @@ export const make: Effect.Effect<IdentityGate> = Effect.all(
             Effect.flatMap(Deferred.await(session.ended), () => Effect.fail(new Superseded()))
           )
         ),
-      settle: (session, write) => Semaphore.withPermit(lock, whileOpen(session, write)),
+      settle,
       exclusively: (write) => Semaphore.withPermit(lock, write),
       // Ended at once, so no request holds the reset up, and again under the lock, for a
       // session another reset opened meanwhile. The next opens only once this one is done:
@@ -87,13 +101,23 @@ export const make: Effect.Effect<IdentityGate> = Effect.all(
       supersede: (reset) =>
         Effect.andThen(
           end,
-          Semaphore.withPermit(lock, Effect.andThen(end, reset).pipe(Effect.ensuring(open)))
+          Semaphore.withPermit(
+            lock,
+            Effect.uninterruptible(
+              ready.close.pipe(
+                Effect.andThen(end),
+                Effect.andThen(reset),
+                Effect.tap(() => open)
+              )
+            )
+          )
         ),
     } satisfies IdentityGate;
   })
 );
 
-const isSuperseded = Schema.is(Superseded);
+/** Whether a failure is that the identity changed. */
+export const isSuperseded = Schema.is(Superseded);
 
 /** Run `work` again, from the start, each time a reset ends the session it ran in. */
 export const restarting = <A, E, R>(
