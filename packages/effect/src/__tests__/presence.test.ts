@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -44,15 +45,26 @@ const handlers = {
   "doc/set": (args, writer) => Effect.asVoid(writer.put("docs", RowId.make(idOf(args)), args)),
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
-/** A server over two docs, `open` and `closed`; `hideAll` makes every doc unreadable. */
+/** The identity a request's `Authorization` header names. */
+const byHeader: Authorization.IdentityResolver = {
+  resolve: ({ credentials }) =>
+    Effect.succeed(Option.getOrUndefined(credentials.header("Authorization"))),
+};
+const signedInAs = (identity: string): Transport.HandleOptions => ({
+  credentials: Option.some(Authorization.credentialsFromHeaders({ authorization: identity })),
+});
+
+/** A server over two docs, `open` and `closed`; `hideAll` makes every doc unreadable, as they are to `banned`. */
 const makeServer = Effect.fn("makeServer")(function* () {
   const hideAll = yield* Ref.make(false);
   const backend = yield* MemoryBackend.make(handlers);
   const policy = Authorization.policy(
     {
-      docs: () =>
+      docs: ({ identity }) =>
         Effect.map(Ref.get(hideAll), (hidden) =>
-          hidden ? Predicate.eq("id", "nothing") : Predicate.eq("open", true)
+          hidden || identity === "banned"
+            ? Predicate.eq("id", "nothing")
+            : Predicate.eq("open", true)
         ),
     },
     { collections: Authorization.filtersUnchecked }
@@ -60,6 +72,7 @@ const makeServer = Effect.fn("makeServer")(function* () {
   const handler = yield* SyncServer.makeWith({ presence: [Cursor] }).pipe(
     Effect.provideService(Backend, backend),
     Effect.provideService(Authorization.AuthPolicy, policy),
+    Effect.provideService(Authorization.IdentityResolver, byHeader),
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
   );
@@ -151,6 +164,86 @@ describe("Presence", () => {
       yield* send({ _tag: "Set", state: { name: "Not Ada", at: 0 } }, peer, 1000);
       const { peers } = yield* send({ _tag: "Leave" }, peer, 1001);
       expect(peers.map((entry) => entry.state)).toEqual([{ name: "Ada", at: 1 }]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("does not let a group's name stand in for who joined as it", () =>
+    Effect.gen(function* () {
+      const { handler } = yield* makeServer();
+      const group = ClientGroupId.make("shared-browser");
+      const send = (op: PresenceOp, clock: number, as: string) =>
+        defined(handler.handlePresence)(
+          {
+            clientGroupId: group,
+            channel: "cursors",
+            id: RowId.make("open"),
+            peer: "tab",
+            clock,
+            op,
+          },
+          signedInAs(as)
+        );
+      const heard = yield* Ref.make(0);
+      yield* Stream.runForEach(defined(handler.presenceFrames)(group, signedInAs("banned")), () =>
+        Ref.update(heard, (n) => n + 1)
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* send({ _tag: "Set", state: { name: "Ada", at: 1 } }, 1, "ada");
+
+      expect(yield* Effect.flip(send({ _tag: "Join" }, 2, "banned"))).toMatchObject({
+        reason: "Forbidden",
+      });
+      yield* send({ _tag: "Leave" }, 3, "bea");
+      const { peers } = yield* send({ _tag: "Join" }, 4, "bea");
+      expect(peers.map((entry) => entry.state)).toEqual([{ name: "Ada", at: 1 }]);
+      yield* settle;
+      expect(yield* Ref.get(heard)).toBe(0);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("keeps a peer's id its own after it leaves", () =>
+    Effect.gen(function* () {
+      const { handler } = yield* makeServer();
+      const send = (group: string, op: PresenceOp, peer: string, clock: number) =>
+        defined(handler.handlePresence)({
+          clientGroupId: ClientGroupId.make(group),
+          channel: "cursors",
+          id: RowId.make("open"),
+          peer,
+          clock,
+          op,
+        });
+      const state = { name: "Ada", at: 1 };
+      const ada = defined((yield* send("ada", { _tag: "Set", state }, "tab", 1)).self);
+      yield* send("ada", { _tag: "Leave" }, "tab", 2);
+      const claimed = yield* send("mallory", { _tag: "Set", state }, ada, 1000);
+      expect(claimed.peers.map((entry) => entry.peer)).not.toContain(ada);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("bounds what one member can store, and stores only what the channel declares", () =>
+    Effect.gen(function* () {
+      const { handler } = yield* makeServer();
+      const set = (peer: string, state: unknown) =>
+        defined(handler.handlePresence)({
+          clientGroupId: ClientGroupId.make("ada"),
+          channel: "cursors",
+          id: RowId.make("open"),
+          peer,
+          clock: 1,
+          op: { _tag: "Set", state },
+        });
+      const { peers } = yield* set("0", { name: "Ada", at: 1, extra: "x".repeat(100) });
+      expect(peers.map((entry) => entry.state)).toEqual([{ name: "Ada", at: 1 }]);
+      const refused = { reason: "Invalid" };
+      expect(yield* Effect.flip(set("1", { name: "x".repeat(20_000), at: 1 }))).toMatchObject(
+        refused
+      );
+      const outcomes = yield* Effect.forEach(
+        Arr.range(1, 100),
+        (n) => Effect.exit(set(String(n), { name: "Ada", at: n })),
+        { concurrency: 1 }
+      );
+      expect(outcomes.filter(Exit.isSuccess)).toHaveLength(63);
     }).pipe(Effect.scoped)
   );
 

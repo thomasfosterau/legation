@@ -11,7 +11,13 @@ import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import type { Predicate } from "./Predicate.js";
-import type { PullRequest, PushRequest, ReadRequest, SharedPullRequest } from "./Protocol.js";
+import type {
+  PresenceRequest,
+  PullRequest,
+  PushRequest,
+  ReadRequest,
+  SharedPullRequest,
+} from "./Protocol.js";
 import type { Subset } from "./Subset.js";
 
 /**
@@ -166,4 +172,12 @@ export const sharedPull = (limits: RequestLimits, request: SharedPullRequest): E
   firstOf([
     tooLong("cookie", request.cookie ?? "", limits.idLength),
     subsetsExcess(limits, [request.subscription], 0),
+  ]);
+
+/** What a presence request asks for over `limits`, if anything: the ids it names. */
+export const presence = (limits: RequestLimits, request: PresenceRequest): Excess =>
+  firstOf([
+    group(limits, request.clientGroupId),
+    tooLong("row id", request.id, limits.idLength),
+    tooLong("peer id", request.peer, limits.idLength),
   ]);

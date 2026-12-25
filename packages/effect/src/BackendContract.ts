@@ -78,7 +78,13 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import type { Backend, RejectedMutation, SubsetEntry, SyncContext } from "./Backend.js";
+import {
+  type Backend,
+  ledgerOf,
+  type RejectedMutation,
+  type SubsetEntry,
+  type SyncContext,
+} from "./Backend.js";
 import { BackendError, MutationRejected } from "./Errors.js";
 import * as FilterCorpus from "./FilterCorpus.js";
 import * as MemoryBackend from "./MemoryBackend.js";
@@ -1592,25 +1598,35 @@ const rule18ChangeLogReportsWrites: Rule = Effect.fn(
 /** The client {@link rule19ClientHasOneOwner} binds, and who it binds it to. */
 const OWNED_CLIENT = "contract-owned-client";
 const OWNER = "contract/owner";
+/** A client {@link rule19ClientHasOneOwner} only ever pushes new mutations under anonymously. */
+const SHARED_CLIENT = "contract-shared-client";
 
 /**
  * 19. A client id belongs to the first principal that pushes with it
  *     (`SyncContext.principal`): a push under it from another principal, or from
  *     nobody, fails with `ClientOwner.make` and changes nothing, so it cannot use
- *     up the ids of the owner's own writes. The owner keeps pushing.
+ *     up the ids of the owner's own writes. The owner keeps pushing. Only a push
+ *     that commits something claims a client: a replay does not. The ledger a
+ *     client's owner sees is reported to no one else.
  */
 const rule19ClientHasOneOwner: Rule = Effect.fn("legation/BackendContract.rule19ClientHasOneOwner")(
   function* (h) {
     const rule = "refuses a push under a client id that belongs to another principal";
     const collection = h.evalRows;
+    const owner = { ...h.context, principal: OWNER };
     const lastId = Effect.map(
-      h.expectOk(rule, h.backend.lastMutationIds(h.context)),
+      h.expectOk(rule, h.backend.lastMutationIds(owner)),
       (ids) => ids[OWNED_CLIENT] ?? 0
     );
-    const push = (principal: string | undefined, id: number) =>
+    const push = (principal: string | undefined, id: number, clientId = OWNED_CLIENT) =>
       h.backend.applyMutations({ ...h.context, principal }, [
-        { ...h.put(id, collection, "owned", { n: id }), clientId: OWNED_CLIENT },
+        { ...h.put(id, collection, "owned", { n: id }), clientId },
       ]);
+    const unowned = yield* h.expectOk(rule, h.backend.lastMutationIds(h.context));
+    const shared = (unowned[SHARED_CLIENT] ?? 0) + 1;
+    yield* h.expectOk(rule, push(undefined, shared, SHARED_CLIENT));
+    yield* h.expectOk(rule, push(OWNER, shared, SHARED_CLIENT));
+    yield* h.expectOk(rule, push(undefined, shared + 1, SHARED_CLIENT));
     const start = yield* lastId;
     yield* h.expectOk(rule, push(OWNER, start + 1));
     yield* Effect.forEach(
@@ -1632,6 +1648,23 @@ const rule19ClientHasOneOwner: Rule = Effect.fn("legation/BackendContract.rule19
       `A refused push must not move the client's ledger: expected ${start + 1}, got ${after}`
     );
     yield* h.expectOk(rule, push(OWNER, start + 2));
+    yield* Effect.forEach(
+      ["contract/other", undefined],
+      (principal) =>
+        Effect.gen(function* () {
+          const context = { ...h.context, principal };
+          const watermark = yield* h.expectOk(rule, h.backend.lastMutationIds(context));
+          const ledger = yield* h.expectOk(rule, ledgerOf(h.backend, context));
+          yield* h.check(
+            rule,
+            !(OWNED_CLIENT in watermark) &&
+              !(OWNED_CLIENT in ledger.lastMutationIds) &&
+              ledger.rejections.every(({ clientId }) => clientId !== OWNED_CLIENT),
+            `The ledger of an owned client must not be reported to ${principal ?? "an anonymous caller"}`
+          );
+        }),
+      { concurrency: 1, discard: true }
+    );
   }
 );
 

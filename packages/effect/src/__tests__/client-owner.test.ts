@@ -1,5 +1,5 @@
 /**
- * Client ids belong to whoever first pushes with them (`ClientOwner`), through the
+ * Client ids belong to whoever first commits a mutation with them (`ClientOwner`), through the
  * sync server: another signed-in user cannot push under one, while people taking
  * turns on one device, through `client.reset`, each keep their own.
  */
@@ -94,7 +94,44 @@ describe("a push under another user's client id", () => {
 
         yield* Ref.set(signedIn, "alice");
         yield* push(2);
-        expect(yield* backend.lastMutationIds({ clientGroupId: GROUP })).toEqual({ c1: 2 });
+        expect(
+          yield* backend.lastMutationIds({ clientGroupId: GROUP, principal: "alice" })
+        ).toEqual({ c1: 2 });
+      })
+    )
+  );
+
+  it.effect("claims the id only once a mutation commits", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { signedIn, push } = yield* makeServer();
+        yield* push(1);
+        yield* Ref.set(signedIn, "mallory");
+        // A replay, then a gap: neither applies anything.
+        yield* push(1);
+        yield* Effect.flip(push(9));
+        yield* Ref.set(signedIn, undefined);
+        yield* push(2);
+        yield* Ref.set(signedIn, "alice");
+        yield* push(3);
+        yield* Ref.set(signedIn, "mallory");
+        expect(yield* Effect.flip(push(4))).toMatchObject({ reason: "Forbidden" });
+      })
+    )
+  );
+
+  it.effect("learns nothing of the owner's ledger from a push or a pull", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { signedIn, handler, push } = yield* makeServer();
+        yield* Ref.set(signedIn, "alice");
+        yield* push(1);
+        const pull = handler.handlePull({ clientGroupId: GROUP, subscriptions: [] });
+        expect((yield* pull).lastMutationIds).toEqual({ c1: 1 });
+        yield* Ref.set(signedIn, "mallory");
+        expect((yield* pull).lastMutationIds).toEqual({});
+        const empty = yield* handler.handlePush({ clientGroupId: GROUP, mutations: [] });
+        expect(empty.lastMutationIds).toEqual({});
       })
     )
   );
@@ -179,9 +216,16 @@ describe("people taking turns on one device", () => {
           yield* engine.push;
 
           expect(yield* store.pendingMutations).toEqual([]);
-          expect(yield* backend.lastMutationIds({ clientGroupId: GROUP })).toEqual({
-            [`device#${Identity.keySegment(Identity.anonymous)}`]: 2,
+          const ledgerOf = (principal?: string) =>
+            backend.lastMutationIds({ clientGroupId: GROUP, principal });
+          const anonymous = { [`device#${Identity.keySegment(Identity.anonymous)}`]: 2 };
+          expect(yield* ledgerOf()).toEqual(anonymous);
+          expect(yield* ledgerOf("alice")).toEqual({
+            ...anonymous,
             [`device#${Identity.keySegment("sha256:alice")}`]: 2,
+          });
+          expect(yield* ledgerOf("bob")).toEqual({
+            ...anonymous,
             [`device#${Identity.keySegment("sha256:bob")}`]: 1,
           });
         })

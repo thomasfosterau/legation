@@ -24,8 +24,9 @@
  *    it first. A backend may forget a committed rejection once the client's
  *    next push starts past it, since a client resends only ids it has not had
  *    acknowledged. A client id belongs to the first principal
- *    (`SyncContext.principal`) that pushes with it: a push under it from
- *    anyone else fails with `ClientOwner.make` and stores nothing.
+ *    (`SyncContext.principal`) that commits a mutation with it: a push under
+ *    it from anyone else fails with `ClientOwner.make` and stores nothing, and
+ *    its part of the ledger is reported to no one else.
  *
  *    Mutations from different client groups are serialisable: the
  *    effects of all committed mutations are equivalent to some serial order,
@@ -47,7 +48,10 @@
  *    subset's **total**: the number of rows its `where` matches, whatever its
  *    window (`orderBy`, `limit`, `cursor`), so the total of a windowed
  *    subscription is the collection's, not the window's.
- * 3. `getRows` returns encoded row values for explicit ids.
+ * 3. `getRows` returns encoded row values for explicit ids, each with the
+ *    version `evaluate` gives that value: a request leaves out a row fetched at
+ *    another version than the one it evaluated, since no one checked that the
+ *    reader may see it.
  * 4. `rejections` lists the permanent rejections a client group still remembers,
  *    each with its reason. A pull reports those its watermark covers, so
  *    a client whose push response was lost settles the rejection as rejected
@@ -71,6 +75,7 @@
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as HashMap from "effect/HashMap";
 import type * as HashSet from "effect/HashSet";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
@@ -213,7 +218,11 @@ export interface Backend {
     mutations: ReadonlyArray<Mutation>
   ) => Effect.Effect<ApplyResult, BackendError>;
 
-  /** Current per-client lastMutationIds for a group (used by pull). */
+  /**
+   * Current per-client lastMutationIds for a group (used by pull), of the clients
+   * `context.principal` owns and of those no one does: anyone may name a group.
+   * {@link Backend.rejections} and {@link Backend.ledger} report the same clients.
+   */
   readonly lastMutationIds: (
     context: SyncContext
   ) => Effect.Effect<Readonly<Record<string, MutationId>>, BackendError>;
@@ -524,8 +533,10 @@ export interface TransactionSteps<Handler, Batch, Unit, Staged> {
   ) => Effect.Effect<A, BackendError>;
   /**
    * Record `principal` as the client's owner unless it already has one, in one
-   * atomic step, and return the owner it then has. It runs for each client a push
-   * names, before `begin`; the combinator refuses a client someone else owns.
+   * atomic step, and return the owner it then has. The combinator runs it for each
+   * client a push names, before `begin`, with no principal, and refuses a client
+   * someone else owns; and again, with the principal, once a mutation of a client
+   * no one owns has committed.
    * Without it, anyone who knows a client's ids can push as that client.
    */
   readonly bind?: (
@@ -589,7 +600,12 @@ export interface TransactionSteps<Handler, Batch, Unit, Staged> {
 /** How one pushed mutation settled under {@link transaction}. */
 type Settled<Staged> =
   | { readonly _tag: "Applied"; readonly staged: Staged }
-  | { readonly _tag: "Reported"; readonly rejection: Option.Option<string> };
+  | {
+      readonly _tag: "Reported";
+      readonly rejection: Option.Option<string>;
+      /** Whether this push committed the rejection, rather than an earlier copy. */
+      readonly committed: boolean;
+    };
 
 /** What a watermark makes of a mutation: a replay when it covers the id, a gap when it is behind. */
 const fromWatermark = <Staged>(
@@ -598,7 +614,7 @@ const fromWatermark = <Staged>(
   rejection: Option.Option<string>
 ): Effect.Effect<Settled<Staged>, BackendError> =>
   mutation.mutationId <= lastMutationId
-    ? Effect.succeed({ _tag: "Reported", rejection })
+    ? Effect.succeed({ _tag: "Reported", rejection, committed: false })
     : Effect.fail(
         new BackendError({
           message:
@@ -703,12 +719,16 @@ export const transaction =
           : settle(batch, mutation, attempt + 1);
       }
       if (P.isTagged(committed, "Replayed")) {
-        return Effect.succeed({ _tag: "Reported", rejection: committed.rejection });
+        return Effect.succeed({
+          _tag: "Reported",
+          rejection: committed.rejection,
+          committed: false,
+        });
       }
       return Effect.succeed(
         P.isTagged(outcome, "Applied")
           ? { _tag: "Applied", staged: outcome.staged }
-          : { _tag: "Reported", rejection: Option.some(outcome.reason) }
+          : { _tag: "Reported", rejection: Option.some(outcome.reason), committed: true }
       );
     };
 
@@ -741,13 +761,24 @@ export const transaction =
       return yield* afterCommit(batch, mutation, attempt, outcome, committed);
     });
 
-    const { bind } = steps;
+    const bind: ClientOwner.Bind = (clientId, principal) =>
+      steps.bind === undefined ? Effect.succeedNone : steps.bind(context, clientId, principal);
     const push = Effect.fnUntraced(function* () {
-      if (bind !== undefined) {
-        yield* ClientOwner.bindAll(context, mutations, (clientId, principal) =>
-          bind(context, clientId, principal)
-        );
-      }
+      const claims =
+        steps.bind === undefined
+          ? HashMap.empty<string, string>()
+          : yield* ClientOwner.checkAll(context, mutations, bind);
+      const claim = (
+        mutation: Mutation,
+        outcome: Settled<Staged>
+      ): Effect.Effect<void, BackendError> =>
+        P.isTagged(outcome, "Reported") && !outcome.committed
+          ? Effect.void
+          : Option.match(HashMap.get(claims, mutation.clientId), {
+              onNone: () => Effect.void,
+              onSome: (principal) =>
+                ClientOwner.record(context, mutation.clientId, principal, bind),
+            });
       // Ids start at 1 and a watermark at 0, so a non-positive id is never new:
       // it opens nothing, and it is no floor.
       const numbered = mutations.filter((mutation) => mutation.mutationId > 0);
@@ -755,7 +786,10 @@ export const transaction =
       const settled = yield* Effect.forEach(
         numbered,
         (mutation) =>
-          settle(batch, mutation, 1).pipe(Effect.map((outcome) => ({ mutation, outcome }))),
+          settle(batch, mutation, 1).pipe(
+            Effect.tap((outcome) => claim(mutation, outcome)),
+            Effect.map((outcome) => ({ mutation, outcome }))
+          ),
         { concurrency: 1 }
       );
       const applied = settled.flatMap(({ outcome }) =>

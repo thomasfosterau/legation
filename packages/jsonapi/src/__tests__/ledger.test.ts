@@ -199,40 +199,43 @@ const as = (principal: string): Backend.SyncContext => ({
   principal,
 });
 
-// A gap: it binds its client and applies nothing, so only the binding is written.
+// A gap: it applies nothing, so it claims nothing.
 const gapOf = (clientId: string) => ({ ...boundMutation(5, "none", {}), clientId });
 
 describeWrapped("JsonApiBackend ledger writes", (it) => {
-  it.effect("binds a push's clients in one write, and none of them if one is refused", () =>
-    Effect.gen(function* () {
-      const writes = yield* Ref.make<ReadonlyArray<Ledger.GroupLedger>>([]);
-      const store: Ledger.LedgerStore = {
-        ...Ledger.memory,
-        write: (_clientGroupId, ledger) => Ref.update(writes, (all) => [...all, ledger]),
-      };
-      const backend = yield* JsonApiBackend.make({
-        authorizeWrite: JsonApiBackend.upstreamAuthorizes,
-        baseUrl: "http://api.test",
-        resources: boundInspected.resources,
-        mutators: boundInspected.registry.mutators,
-        operations: boundInspected.operations,
-        ledger: store,
-      }).pipe(Effect.provideService(HttpClient.HttpClient, refusingServer));
-      const clients = (prefix: string) =>
-        Array.from({ length: 40 }, (_, n) => gapOf(`${prefix}-${n}`));
+  it.effect(
+    "binds a client with the write that acknowledges its first mutation, and no sooner",
+    () =>
+      Effect.gen(function* () {
+        const writes = yield* Ref.make<ReadonlyArray<Ledger.GroupLedger>>([]);
+        const store: Ledger.LedgerStore = {
+          ...Ledger.memory,
+          write: (_clientGroupId, ledger) => Ref.update(writes, (all) => [...all, ledger]),
+        };
+        const backend = yield* JsonApiBackend.make({
+          authorizeWrite: JsonApiBackend.upstreamAuthorizes,
+          baseUrl: "http://api.test",
+          resources: boundInspected.resources,
+          mutators: boundInspected.registry.mutators,
+          operations: boundInspected.operations,
+          ledger: store,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, refusingServer));
+        yield* Effect.exit(backend.applyMutations(as("u1"), [gapOf("client-1")]));
+        expect(yield* Ref.get(writes)).toEqual([]);
 
-      yield* Effect.exit(backend.applyMutations(as("u1"), clients("mine")));
-      const bound = yield* Ref.get(writes);
-      expect(bound).toHaveLength(1);
-
-      const mixed = yield* Effect.exit(
-        backend.applyMutations(as("u2"), [...clients("theirs"), gapOf("mine-0")])
-      );
-      expect(Exit.isFailure(mixed)).toBe(true);
-      expect(yield* Ref.get(writes)).toHaveLength(1);
-      // So the first user may still take one of the ids the refused push named.
-      yield* Effect.exit(backend.applyMutations(as("u1"), [gapOf("theirs-0")]));
-      expect(yield* Ref.get(writes)).toHaveLength(2);
-    })
+        const create = boundMutation(1, "todos/create", {
+          type: "todos",
+          id: "4",
+          attributes: { title: "x" },
+        });
+        yield* backend.applyMutations(as("u2"), [create]);
+        expect((yield* Ref.get(writes)).map((ledger) => ledger.owners)).toEqual([
+          { "client-1": "u2" },
+        ]);
+        expect(Exit.isFailure(yield* Effect.exit(backend.applyMutations(as("u1"), [create])))).toBe(
+          true
+        );
+        expect(yield* backend.lastMutationIds(as("u1"))).toEqual({});
+      })
   );
 });
