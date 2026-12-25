@@ -77,9 +77,8 @@
  * overran.
  *
  * Identity is the app's own: the test signs up through the account page's
- * form (Better Auth), the Kit process aligns the client-group binding, and
- * the read proxy vouches for the session — the browser never sets
- * `x-commerce-user`. The network's reference documents come from
+ * form (Better Auth), and the sync server looks up the session cookie the
+ * browser sends it and the read proxy forwards. The network's reference documents come from
  * `context.request`, which shares the context's cookies but not its
  * service worker.
  *

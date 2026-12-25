@@ -1,7 +1,7 @@
 /**
  * The façade's writes over the real stack (ADR-0030): the commerce
  * façade (`src/lib/facade.ts`) over an engine synced with the SQLite server
- * (`syncLayer`), the client group bound to a signed-in user, the shell's pins
+ * (`syncLayer`), the client signed in, the shell's pins
  * applied. Offline, a plain-fetch `POST /jsonapi/reviews` with a client id is
  * journaled as the graph-derived `reviews/create` and answered `202`; a
  * covered read shows the review at once; on push the server's
@@ -29,11 +29,12 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import { Client, ClientStore, Transport } from "@thomasfosterau/legation";
 import { ClientEngine, ClientView } from "@thomasfosterau/legation/internal";
 import { JsonApiQuery } from "@thomasfosterau/legation-jsonapi";
-import { facadeWrites, mutators, nodes, shellReads } from "../src/lib/domain.js";
+import { facadeWrites, mutators, nodes, productReviews, shellReads } from "../src/lib/domain.js";
 import { makeFacade } from "../src/lib/facade.js";
 import { migrate } from "../server/db.js";
 import { makeHandlers } from "../server/handlers.js";
-import { bindClientGroup, syncLayer } from "../server/runtime.js";
+import { syncLayer } from "../server/runtime.js";
+import { credentialsOf, seedSessions } from "./support/sessions.js";
 
 const USER = "u1";
 const GROUP = Client.ClientGroupId.make("group-u1");
@@ -45,11 +46,12 @@ const makeWorld = Effect.gen(function* () {
   );
   const sql = Context.get(context, SqlClient);
   yield* migrate.pipe(Effect.provideService(SqlClient, sql));
-  yield* bindClientGroup(GROUP, USER).pipe(Effect.provideService(SqlClient, sql));
+  yield* seedSessions(sql, [USER]);
   const store = yield* ClientStore.makeMemory;
   const transport = yield* Transport.makeInMemory(
     Context.get(context, Transport.ServerHandler),
-    GROUP
+    GROUP,
+    { credentials: credentialsOf(USER) }
   );
   const engine = yield* ClientEngine.make({ clientId: "sw-u1", clientGroupId: GROUP, mutators }).pipe(
     Effect.provideService(ClientStore.ClientStore, store),
@@ -58,7 +60,12 @@ const makeWorld = Effect.gen(function* () {
   const client = Client.fromView(nodes, ClientView.fromEngine(engine), {
     urls: JsonApiQuery.urlReads(nodes),
   });
-  yield* Effect.forEach(shellReads(USER), (read) => client.subscribe(read), { discard: true });
+  // What a tab on p-01's page holds: the shell's pins, and the page's own.
+  yield* Effect.forEach(
+    [...shellReads(USER), productReviews("p-01")],
+    (read) => client.subscribe(read),
+    { discard: true }
+  );
   yield* engine.pull;
   const online = { current: false };
   const facade = makeFacade({

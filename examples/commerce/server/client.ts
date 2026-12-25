@@ -16,9 +16,9 @@
  * Writes go through the typed client derived from the same `HttpApi`
  * definition the server implements ({@link apiFor}): form actions post
  * through it, so every write lands where the invalidation bus lives. The
- * Kit process attaches the Better-Auth-verified user as the
- * `x-commerce-user` header on both paths (the inter-process trust boundary;
- * see server/jsonapi.ts).
+ * Kit process forwards the browser's session cookie on both paths
+ * (`locals.session`), and the sync server looks the session up itself
+ * (`server/session.ts`).
  */
 import * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
@@ -37,11 +37,11 @@ import { api } from "./jsonapi.js";
 export const SYNC_ORIGIN =
   process.env.SYNC_ORIGIN ?? `http://localhost:${process.env.SYNC_PORT ?? 3100}`;
 
-/** The identity header, when acting as a user. */
-const asUser = (userId: string | undefined) =>
-  userId === undefined
+/** The browser's session cookie, when it has one, as the request's own. */
+export const withSession = (session: string | undefined) =>
+  session === undefined
     ? <E, R>(client: HttpClient.HttpClient.With<E, R>) => client
-    : HttpClient.mapRequest(HttpClientRequest.setHeader("x-commerce-user", userId));
+    : HttpClient.mapRequest(HttpClientRequest.setHeader("cookie", session));
 
 // ─── Reads: canonical URLs ───────────────────────────────────────────────────
 
@@ -56,19 +56,19 @@ const asUser = (userId: string | undefined) =>
 export const readUrl = (read: Query.Read): string => `${SYNC_ORIGIN}${readPath(read)}`;
 
 /**
- * `GET` a read's canonical URL as `userId` (or anonymously) and decode the
+ * `GET` a read's canonical URL under `session` (or anonymously) and decode the
  * body with the resource's collection document schema (`Product.collection()`)
  * — the shape the pages' `initial` seeds are built from.
  */
 export const readCollection = <S extends Schema.Top & { readonly DecodingServices: never }>(
-  userId: string | undefined,
+  session: string | undefined,
   document: S,
   read: Query.Read
 ): Effect.Effect<S["Type"]> =>
   HttpClient.HttpClient.pipe(
     Effect.flatMap((client) =>
       client
-        .pipe(HttpClient.filterStatusOk, asUser(userId))
+        .pipe(HttpClient.filterStatusOk, withSession(session))
         .get(readUrl(read), { headers: { accept: MEDIA_TYPE } })
     ),
     Effect.flatMap(HttpClientResponse.schemaBodyJson(document)),
@@ -80,29 +80,14 @@ export const readCollection = <S extends Schema.Top & { readonly DecodingService
 
 // ─── Writes: the typed client ────────────────────────────────────────────────
 
-/** A JSON:API client acting as `userId` (or anonymously when omitted). */
-export const makeApiClient = (userId?: string) =>
+/** A JSON:API client acting under a browser's session (or anonymously). */
+export const apiFor = (session?: string) =>
   HttpApiClient.make(api, {
     baseUrl: SYNC_ORIGIN,
-    transformClient: asUser(userId),
+    transformClient: withSession(session),
   }).pipe(Effect.provide(FetchHttpClient.layer));
 
-export type CommerceApi = Effect.Success<ReturnType<typeof makeApiClient>>;
+export type CommerceApi = Effect.Success<ReturnType<typeof apiFor>>;
 
 /** `Effect.runPromise` for typed client calls, which need no services. */
 export const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(effect);
-
-// One client per identity per process, built lazily on first use — request
-// handling looks the client up instead of carrying it in `locals`.
-const clients = new Map<string, CommerceApi>();
-
-/** The process-wide JSON:API client acting as `userId` (or anonymously). */
-export const apiFor = (userId?: string): Effect.Effect<CommerceApi> =>
-  Effect.suspend(() => {
-    const key = userId ?? "";
-    const cached = clients.get(key);
-    if (cached !== undefined) return Effect.succeed(cached);
-    return makeApiClient(userId).pipe(
-      Effect.tap((client) => Effect.sync(() => clients.set(key, client)))
-    );
-  });

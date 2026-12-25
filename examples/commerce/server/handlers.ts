@@ -24,7 +24,14 @@ import {
   ReviewWriteArgs,
 } from "../src/lib/domain.js";
 import type { RuleRejected, Touched } from "./rules.js";
-import { addCartItem, placeOrder, removeCartItem, writeReview } from "./rules.js";
+import {
+  addCartItem,
+  placeOrder,
+  removeCartItem,
+  setCartQty,
+  updateProfile,
+  writeReview,
+} from "./rules.js";
 
 /**
  * The graph-derived mutations' args (`CrudMutation`), in the graph row form the
@@ -162,9 +169,7 @@ export const makeHandlers = (sql: SqlClient): Readonly<Record<string, SqlBackend
       Effect.gen(function* () {
         const args = yield* decode(CartSetQtyArgs, raw);
         const userId = yield* requireUser(context, args.userId);
-        yield* sql`UPDATE cartItems SET qty = ${args.qty}
-          WHERE id = ${args.id} AND userId = ${userId}`;
-        return [hint("cartItems", [args.id])];
+        return hints(yield* rule(setCartQty({ userId, id: args.id, qty: args.qty })));
       }).pipe(transient),
 
     "cart/remove": (raw, _tx, context) =>
@@ -224,8 +229,7 @@ export const makeHandlers = (sql: SqlClient): Readonly<Record<string, SqlBackend
       Effect.gen(function* () {
         const args = yield* decode(ProfileUpdateArgs, raw);
         const userId = yield* requireUser(context, args.id);
-        yield* sql`INSERT OR REPLACE INTO profiles (id, name) VALUES (${userId}, ${args.name})`;
-        return [hint("profiles", [userId])];
+        return hints(yield* rule(updateProfile({ userId, name: args.name })));
       }).pipe(transient),
   };
 };

@@ -35,14 +35,12 @@
  * which the service worker also loads to reflect the read routes for the
  * façade (ADR-0029): this module binds the handlers to it and re-exports it.
  *
- * Identity for user-scoped endpoints arrives as an `x-commerce-user`
- * header set by the SvelteKit process after it resolves the Better Auth
- * session — the trust boundary between the two server processes (swap for
- * a forwarded session token in a real deployment; the JSON:API itself
- * never trusts a client-supplied id, because browsers never reach it
- * directly — vite/Kit only proxy `/sync*`, and the browser's own JSON:API
- * reads go through the Kit read proxy, `src/routes/jsonapi/[...path]/+server.ts`,
- * which sets this header from the session and drops the client's).
+ * Identity is the Better Auth session the request's cookie names, looked up
+ * here (`session.ts`), as the sync tier does. The SvelteKit process forwards
+ * the browser's session cookie (its loads, form actions and read proxy,
+ * `src/routes/jsonapi/[...path]/+server.ts`) and is trusted for nothing: a
+ * request that reaches this process another way still acts only as the session
+ * it holds.
  */
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
@@ -65,13 +63,14 @@ import { CartItem, Category, Order, OrderItem, Product, Review, Variant } from "
 import type { RuleRejected, Touched } from "./rules.js";
 import {
   addCartItem,
-  checkRating,
   placeOrder,
   removeCartItem,
+  setCartQty,
   writeReview,
 } from "./rules.js";
 import type { CartItemRow, ReviewRow } from "./rules.js";
 import { authPolicy, CommerceSync } from "./runtime.js";
+import { sessionUser } from "./session.js";
 
 export {
   api,
@@ -157,32 +156,33 @@ const orderResource = (row: Row): typeof Order.Type => ({
 
 // ─── Identity ────────────────────────────────────────────────────────────────
 
-/** The Kit process's session verdict — see the module docs' trust note. */
-const userOf = (request: HttpServerRequest.HttpServerRequest): string | undefined => {
-  const user = request.headers["x-commerce-user"];
-  return typeof user === "string" && user.length > 0 ? user : undefined;
-};
+/** The user whose session the request carries. A session table that cannot be read is a 500. */
+const userOf = (
+  request: HttpServerRequest.HttpServerRequest
+): Effect.Effect<string | undefined, never, SqlClient> =>
+  Effect.orDie(sessionUser(Option.fromUndefinedOr(request.headers.cookie)));
 
-const currentUser = Effect.map(Request.HttpServerRequest, userOf);
+const currentUser = Effect.flatMap(Request.HttpServerRequest, userOf);
 
 const requireUser = Effect.flatMap(currentUser, (user) =>
   user === undefined ? Effect.fail(new Unauthorized()) : Effect.succeed(user)
 );
 
 /**
- * The derived reads' identity seam: the same header, as the `SyncContext`
- * the auth filters see — `identity` present iff the Kit process vouched for
- * a user, exactly what the `IdentityResolver` gives the sync tier.
+ * The derived reads' identity seam: the same session, as the `SyncContext`
+ * the auth filters see — `identity` present iff the request carries a live
+ * one, exactly what the `IdentityResolver` gives the sync tier.
  */
-const restContext = (
-  request: HttpServerRequest.HttpServerRequest
-): Effect.Effect<Backend.SyncContext> => {
-  const user = userOf(request);
-  return Effect.succeed({
-    clientGroupId: Backend.ClientGroupId.make("http"),
-    ...(user === undefined ? {} : { identity: user }),
-  });
-};
+const restContext =
+  (sql: SqlClient) =>
+  (request: HttpServerRequest.HttpServerRequest): Effect.Effect<Backend.SyncContext> =>
+    userOf(request).pipe(
+      Effect.provideService(SqlClient, sql),
+      Effect.map((user) => ({
+        clientGroupId: Backend.ClientGroupId.make("http"),
+        ...(user === undefined ? {} : { identity: user }),
+      }))
+    );
 
 // ─── Derived reads ───────────────────────────────────────────────────────────
 
@@ -195,13 +195,16 @@ const restContext = (
  */
 const Rest = Context.Service<RestHandlers.ServiceOptions<NotFound>>("commerce/RestHandlers");
 
-const restLive: Layer.Layer<RestHandlers.ServiceOptions<NotFound>, never, CommerceSync> =
-  Layer.effect(Rest)(
-    Effect.map(CommerceSync, ({ backend }) => ({
+const restLive: Layer.Layer<
+  RestHandlers.ServiceOptions<NotFound>,
+  never,
+  CommerceSync | SqlClient
+> = Layer.effect(Rest)(
+    Effect.map(Effect.all([CommerceSync, SqlClient]), ([{ backend }, sql]) => ({
       nodes,
       backend,
       policy: authPolicy,
-      context: restContext,
+      context: restContext(sql),
       prefix: "/jsonapi",
       notFound: (_id: string) => new NotFound(),
     }))
@@ -382,7 +385,7 @@ const orderItemsLive = Layer.unwrap(
 //
 // One batch = one SQL transaction. Each operation is dispatched to the same
 // rules the sync mutators enforce (`handlers.ts`, restated here over the
-// JSON:API shapes rather than the mutator args): identity from the header,
+// JSON:API shapes rather than the mutator args): identity from the session,
 // never the payload; a review's `userId` is the caller; a cart add checks the
 // variant's stock; updates and removes only touch rows the caller owns; an
 // order is recomputed from the authoritative cart. The first failure aborts
@@ -397,7 +400,7 @@ type OperationEntry = {
 type BatchOperation = Atomic.Operation<typeof Review | typeof CartItem | typeof Order>["Type"];
 
 interface Batch {
-  /** The caller, from the header — checked per operation so the pointer names it. */
+  /** The caller, from the session — checked per operation so the pointer names it. */
   readonly userId: string | undefined;
   /** Client-generated ids on `add`, by operation index (see `clientIdsOf`). */
   readonly clientIds: ReadonlyArray<string | undefined>;
@@ -536,20 +539,23 @@ const applyReview = (
           return yield* fail(404, index, "Review not found", `no review ${id} of yours`);
         }
         const attributes = op.data.attributes ?? {};
-        const rating = attributes.rating ?? current.rating;
-        yield* atomicRule(index, checkRating(rating));
         const productRef = op.data.relationships?.product?.data;
         const productId =
           productRef === undefined ? current.productId : yield* refId(batch, index, productRef);
-        yield* sql`UPDATE reviews
-          SET productId = ${productId},
-              authorName = ${attributes.authorName ?? current.authorName},
-              rating = ${rating},
-              body = ${attributes.body ?? current.body},
-              createdAt = ${attributes.createdAt ?? current.createdAt}
-          WHERE id = ${id}`;
-        touch(batch, "reviews", [id]);
-        return { data: reviewResource((yield* load(id))[0]!) };
+        const { row, touched } = yield* atomicRule(
+          index,
+          writeReview({
+            id,
+            userId,
+            productId,
+            authorName: attributes.authorName ?? current.authorName,
+            rating: attributes.rating ?? current.rating,
+            body: attributes.body ?? current.body,
+            createdAt: attributes.createdAt ?? current.createdAt,
+          })
+        );
+        touchAll(batch, touched);
+        return { data: reviewResource(row) };
       }
       case "remove": {
         const id = yield* refId(batch, index, op.ref);
@@ -604,8 +610,7 @@ const applyCartItem = (
         }
         // `cart/setQty`: the quantity only — no stock check (placing the order checks).
         const qty = op.data.attributes?.qty ?? current.qty;
-        yield* sql`UPDATE cartItems SET qty = ${qty} WHERE id = ${id} AND userId = ${userId}`;
-        touch(batch, "cartItems", [id]);
+        touchAll(batch, yield* atomicRule(index, setCartQty({ userId, id, qty })));
         return { data: cartItemResource((yield* load(id))[0]!) };
       }
       case "remove": {

@@ -20,7 +20,7 @@
 
   <h2>Or create an account</h2>
   <form method="post" action="?/signup">
-    <label>Name <input name="name" /></label>
+    <label>Name (shown on your reviews) <input name="name" maxlength="100" /></label>
     <label>Email <input type="email" name="email" required /></label>
     <label>Password <input type="password" name="password" minlength="8" required /></label>
     <button>Sign up</button>

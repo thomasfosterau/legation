@@ -7,14 +7,12 @@
  * - Private collections are scoped by an identity predicate: signed-in users
  *   see exactly their rows; anonymous clients get an empty allow-set (the
  *   subscription syncs nothing, and mutators reject).
- * - Identity comes from the `client_groups` binding (browser client group →
- *   authenticated user), written by the sync server's account API and read
- *   here by the `IdentityResolver` — never from anything the client sends
- *   in a push. The resolver also receives the request's credentials
+ * - Identity comes from the request's own session cookie
  *   (`IdentityRequest.credentials`, ADR-0035: the RPC carrier presents the
- *   HTTP or WebSocket upgrade request's headers), but this process does not
- *   run Better Auth, which verifies the session cookie, so it keeps resolving
- *   from the binding the Kit process writes at sign-in.
+ *   HTTP or WebSocket upgrade request's headers), looked up in Better Auth's
+ *   `session` table (`session.ts`) — never from anything the client says in a
+ *   push. The client group id only names a replica: knowing someone's gives
+ *   no access to their rows.
  *
  * The invalidation bus is created here and passed INTO `Server.make`, so
  * the polling hint source (ADR-0019 tier 2) publishes into the same bus the
@@ -32,6 +30,7 @@ import { SqlBackend } from "@thomasfosterau/legation/sql";
 import { mutators, privateCollections, publicCollections, registry } from "../src/lib/domain.js";
 import { makeExecutor } from "./db.js";
 import { makeHandlers, tables } from "./handlers.js";
+import { sessionUser } from "./session.js";
 
 /** Identity-scoped filter over the given row field (ADR-0015 allow-set). */
 const scopedBy =
@@ -55,27 +54,6 @@ export const authPolicy: Authorization.AuthPolicy = Authorization.policy(
   // subset over anything the domain did not declare is refused up front.
   { collections: registry }
 );
-
-/** clientGroupId → userId from the `client_groups` binding table. */
-export const currentUser = (clientGroupId: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient;
-    const rows = yield* sql<{ userId: string }>`
-      SELECT userId FROM client_groups WHERE clientGroupId = ${clientGroupId}`;
-    return rows[0]?.userId;
-  });
-
-/** Bind (or unbind) a browser's client group to a user at sign-in/out. */
-export const bindClientGroup = (clientGroupId: string, userId: string | undefined) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient;
-    if (userId === undefined) {
-      yield* sql`DELETE FROM client_groups WHERE clientGroupId = ${clientGroupId}`;
-    } else {
-      yield* sql`INSERT OR REPLACE INTO client_groups (clientGroupId, userId)
-        VALUES (${clientGroupId}, ${userId})`;
-    }
-  });
 
 /**
  * The app's Server (handler + broadcast), the bus hint sources share, and
@@ -110,10 +88,10 @@ const commerceSync: Effect.Effect<CommerceSync, never, SqlClient | Scope.Scope> 
       auth: {
         policy: authPolicy,
         identity: {
-          resolve: ({ clientGroupId }) =>
-            currentUser(clientGroupId).pipe(
+          resolve: ({ credentials }) =>
+            sessionUser(credentials.header("cookie")).pipe(
               Effect.provideService(SqlClient, sql),
-              // An unreadable binding table is a server bug, not an auth verdict.
+              // An unreadable session table is a server bug, not an auth verdict.
               Effect.orDie
             ),
         },

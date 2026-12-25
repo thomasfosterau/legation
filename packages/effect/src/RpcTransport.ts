@@ -250,7 +250,8 @@ export interface HandlerOptions {
  *
  * These handlers see a request once it is decoded, so bound its size on the
  * server that carries them: `HttpIncomingMessage.MaxBodySize` over HTTP, and
- * `maxFrameSize` on the `RpcSerialization` over WebSockets.
+ * over WebSockets the server's `maxPayload` for one frame and
+ * `RpcSerialization.layerNdjsonWith`'s `maxBufferSize` for one message.
  *
  * A typed failure is logged here too, and reaches the client redacted: a
  * `SyncRejectedError` with its `reason` and a fixed message, a

@@ -9,7 +9,7 @@
  *   rejected whole with one pointer-bearing error and the first add is not
  *   persisted;
  * - a `lid` on an `add` is resolvable by a later `update` in the same batch;
- * - identity comes from the `x-commerce-user` header (401 without it) and
+ * - identity comes from the session cookie (401 without it) and
  *   updates only touch the caller's own rows (404 otherwise);
  * - `JsonApiSync.inspect` reports the endpoint as atomic, and a
  *   `JsonApiBackend` in atomic mode pushes three writes as ONE request, while
@@ -38,6 +38,7 @@ import { JsonApiBackend, JsonApiSync } from "@thomasfosterau/legation-jsonapi";
 import { clientLayer, migrate } from "../server/db.js";
 import { api, jsonApiLive } from "../server/jsonapi.js";
 import { syncLayer } from "../server/runtime.js";
+import { cookieOf, seedSessions } from "./support/sessions.js";
 
 const BASE_URL = "http://commerce.test";
 const OPERATIONS_PATH = "/jsonapi/operations";
@@ -64,6 +65,7 @@ const makeWorld = Effect.fnUntraced(function* () {
   );
   const context = yield* Layer.build(infrastructure);
   const sql = Context.get(context, SqlClient);
+  yield* seedSessions(sql, ["u1", "u2"]);
   // effect-jsonapi's `:id` endpoint declarations leak an `unknown`
   // requirement into their handlers (see server/client.ts); the runtime
   // carries nothing, so narrow it here.
@@ -99,7 +101,7 @@ const makeWorld = Effect.fnUntraced(function* () {
     })
   );
   const asUser = (userId: string) =>
-    anonymous.pipe(HttpClient.mapRequest(HttpClientRequest.setHeader("x-commerce-user", userId)));
+    anonymous.pipe(HttpClient.mapRequest(HttpClientRequest.setHeader("cookie", cookieOf(userId))));
 
   return { sql, count, requests, anonymous, asUser };
 });
@@ -253,7 +255,7 @@ describe("atomic operations endpoint", () => {
     )
   );
 
-  it.effect("identity is the header's: 401 without it, 404 for another user's row", () =>
+  it.effect("identity is the session's: 401 without it, 404 for another user's row", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const { count, anonymous, asUser } = yield* makeWorld();

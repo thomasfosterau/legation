@@ -45,7 +45,7 @@ it.live("falls back when the sync server dies handling the snapshot's pull", () 
     // `server/client.ts` reads the origin when it loads.
     process.env.SYNC_ORIGIN = `http://127.0.0.1:${address.port}`;
     const { shellSnapshot } = yield* Effect.promise(() => import("../server/snapshot.js"));
-    const snapshot = yield* Effect.promise(() => shellSnapshot(cookies, undefined));
+    const snapshot = yield* Effect.promise(() => shellSnapshot(cookies, { userId: undefined, session: undefined }));
     expect(snapshot).toBeUndefined();
   }).pipe(Effect.scoped)
 );

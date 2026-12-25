@@ -3,11 +3,9 @@
  * the sync server's derived handlers (`server/jsonapi.ts`) as the session
  * user.
  *
- * The sync server trusts `x-commerce-user`, so a browser must never reach
- * it directly; this route is the same trust boundary the loads cross
- * (`server/client.ts`): the Kit process resolves the Better Auth session
- * (`hooks.server.ts`) and vouches for it in the header, and whatever the
- * client sent under that name is dropped. Reads only — the writes stay
+ * It forwards the browser's session cookie and nothing else of the request's
+ * headers, as the loads do (`server/client.ts`): the sync server looks the
+ * session up itself (`server/session.ts`). Reads only — the writes stay
  * form actions through the typed client (the façade does not take writes yet).
  *
  * The URL is forwarded as received — the raw path and query, never the
@@ -28,7 +26,7 @@ export const GET: RequestHandler = async ({ url, request, locals }) => {
   const upstream = await fetch(`${SYNC_ORIGIN}${url.pathname}${url.search}`, {
     headers: {
       accept: request.headers.get("accept") ?? MEDIA_TYPE,
-      ...(locals.user === undefined ? {} : { "x-commerce-user": locals.user.id }),
+      ...(locals.session === undefined ? {} : { cookie: locals.session }),
     },
   });
   return new Response(upstream.body, {

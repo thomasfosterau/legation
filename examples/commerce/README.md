@@ -13,7 +13,7 @@ becomes offline-first and live.
 | SSR pages with no loading flash                             | the catalog seeds from the snapshot above; the product, cart and orders pages keep `initial` seeding, where it is simpler (their reads include edges, which a snapshot projection does not resolve): the loads read the JSON:API at the **canonical URL** of the read the page keeps live (`JsonApiQuery.canonical`), rune hooks' `initial` seeded from those documents — the SSR request and the tab's subscription are one string (ADR-0029 §2)                                                                                                    |
 | SSR snapshot into the service worker's replica      | the root layout's `load` renders the shell's working set over a request-scoped engine (`server/snapshot.ts`, `loadSnapshot` over an HTTP carrier to the sync server); the tab hands it to the worker (`createClient({ channel, snapshot })`), which hydrates its IndexedDB replica only when it is empty and has not pulled (`hydrationWindow` holds a first visit's first pull for it), so the first pull continues from the server's cookie; the catalog's first paint is seeded from it (`Hydration.rowsFor`). A returning visitor's replica is never touched (`tests/snapshot-browser.test.ts`) |
 | One read path for REST and sync                             | every `list` / `get` endpoint is **derived** (`RestHandlers`): the URL is the filter grammar (ADR-0028), parsed once into a `Query.Read`, run through `Query.plan` → `authorize` → `SqlBackend.evaluate` — the pull path — and serialised by `DocumentWriter`; the REST resources and the node graph agree declaration for declaration      |
-| Public catalog + private cart/orders                        | deny-by-default auth: `allowAll` for catalog collections, identity-scoped allow-sets for private ones (ADR-0015), `IdentityResolver` reading the `client_groups` binding written at sign-in — identity is never client-asserted (a forged `userId` push is permanently rejected); the REST tier scopes by the same policy, no `WHERE userId` anywhere |
+| Public catalog + private cart/orders                        | deny-by-default auth: `allowAll` for catalog collections, identity-scoped allow-sets for private ones (ADR-0015), `IdentityResolver` looking up the session cookie each request carries in Better Auth's `session` table (`server/session.ts`) — identity is never client-asserted, and the client group id gives no access (a forged `userId` push is permanently rejected); the REST tier scopes by the same policy, no `WHERE userId` anywhere |
 | Product page joins (variants, seller), cart lines → variants | declared edges + `include=` (live, incrementally-maintained joins over the mirror); reviews are their own windowed collection read (`useConnection`), not a product edge                                                                                                                                                                        |
 | Category filter + pagination                                | `?category=` and `?after=` in the page URL: plain links for the no-JS tier, reactive rune-hook inputs re-subscribing typed subsets for the enhanced one; cursor+limit windows (`Subset.window`) on both tiers — `page[limit]` / `page[after]` and `links.next` on REST                                                                          |
 | Instant writes, offline queueing                            | named mutators journaled + optimistic overlay; `order/place` recomputed server-side from the authoritative cart (conflict resolution is replay, ADR-0008)                                                                                                                                                                                       |
@@ -38,7 +38,7 @@ GET /jsonapi/products?filter[categoryId]=c-audio&sort=id&page[limit]=4       # t
 GET /jsonapi/products?include=seller%2Cvariants&filter[id]=p-01              # a product's detail read
 GET /jsonapi/products/p-01?include=variants                                  # the same, as a single resource
 GET /jsonapi/reviews?filter[productId]=p-01&sort=-createdAt                  # a product's reviews, newest first
-GET /jsonapi/cartItems?include=variant&filter[userId]=u1                     # the cart (x-commerce-user: u1)
+GET /jsonapi/cartItems?include=variant&filter[userId]=u1                     # the cart (as u1's session)
 GET /jsonapi/orders?filter[userId]=u1&sort=-createdAt                        # the orders
 GET /jsonapi/products?fields[products]=name&sort=id                          # a sparse fieldset
 GET /jsonapi/products?filter[priceCents][gt]=abc                             # 400: not a filterable field
@@ -56,11 +56,11 @@ Each endpoint declares its query as the graph's own codec
 the api's contract and the handler's parse are one grammar. The writes (`create` / `delete`) stay hand-written SQL that
 `broadcast`s its hints, and so does the atomic operations endpoint below.
 
-The sync server trusts `x-commerce-user`, so a browser never reaches it
-directly: the app serves the same URLs on its own origin through a **read
-proxy** (`src/routes/jsonapi/[...path]/+server.ts`) that forwards a `GET`
-with the header set from the Better Auth session — the trust boundary the
-loads already cross. The universal catalog load calls it in-process on the
+A request acts as the Better Auth session its cookie names, which the sync
+server looks up itself (`server/session.ts`), so signing out, expiry and
+revocation end access at once. The app serves the same URLs on its own origin
+through a **read proxy** (`src/routes/jsonapi/[...path]/+server.ts`) that
+forwards a `GET` with the browser's session cookie, as the loads do. The universal catalog load calls it in-process on the
 server and through the service worker in the browser, where the façade
 answers covered URLs from the replica before the proxy is ever reached.
 
@@ -77,8 +77,9 @@ Besides the per-resource endpoints, the JSON:API serves the
 `cartItems` and `orders`). One request carries an ordered batch of `add` /
 `update` / `remove` operations; the batch is applied inside one SQL
 transaction under the same authoritative rules as the sync mutators and the
-REST write handlers — identity from the header (never the payload), a
-review's `userId` is the caller, a cart add checks the variant's stock, updates
+REST write handlers — identity from the session (never the payload), a
+review's `userId` is the caller and its text bounded, a cart line's quantity is
+a whole number from 1 to 999, a cart add checks the variant's stock, updates
 and removes only touch the caller's own rows, an order is recomputed from the
 authoritative cart. Relationship operations are not supported.
 
@@ -87,9 +88,7 @@ authoritative cart. Relationship operations are not supported.
   (and the same `Accept`). The content-negotiation middleware is provided once
   with the extension declared (`Middleware.layerWith`), which still accepts a
   bare `application/vnd.api+json` on the ordinary endpoints.
-- **Identity.** The same `x-commerce-user` header contract as every other
-  user-scoped endpoint — set by the SvelteKit process after it resolves the
-  session.
+- **Identity.** The session cookie, as for every other user-scoped endpoint.
 - **Ids and lids.** effect-jsonapi's typed `add` operation has no `id`
   member, so a client-generated id is recovered from the raw request document
   (as `@thomasfosterau/legation-jsonapi`'s atomic push always sends one). An `add` without an
@@ -131,10 +130,10 @@ pnpm run dev                           # the SvelteKit app (port 5178, proxies /
 ```
 
 The sync server listens on localhost only; set `SYNC_HOST=0.0.0.0` to reach it
-from another machine.
+from another machine. It takes at most 4 MiB per HTTP body or WebSocket message
+(`server/limits.ts`). Rate limits are left to the reverse proxy in front.
 
-Sign in with any username (demo auth — the point is the `IdentityResolver`
-seam, not the credential ceremony). Try: two browsers with different users;
+Create an account with any email address and password. Try: two browsers with different users;
 DevTools offline while adding to cart, then reconnect; killing the sync
 server (calls degrade WS→HTTP first, then queue); a no-JS browser; DevTools
 offline, then a plain `fetch("/jsonapi/products?page[limit]=4&sort=id", { headers: { accept: "application/vnd.api+json" } })`
@@ -159,9 +158,13 @@ the workspace runner:
   SQLite executor, whose rule 6 carries the differential harness's generated
   corpus: every operator in the core over NULL, absent and astral
   values, so the SQLite compiler is proven exact against `Subset.apply`.
+- `rules.test.ts` — the write rules every path shares: cart quantities, an
+  order's stock, a review's bounds, and the tables' own checks.
+- `limits.test.ts` — a body or WebSocket message over the limit is refused, over
+  a real Node server.
 - `auth-split.test.ts` — the public/private auth split over the sync tier
-  (anonymous catalog sync, empty private allow-sets, forged-identity
-  rejection, the `order/place` round trip with stock decrement and cart
+  (anonymous catalog sync, empty private allow-sets, a client group id without
+  its session, forged-identity rejection, the `order/place` round trip with stock decrement and cart
   clear).
 - `derived-rest.test.ts` — the derived JSON:API end to end: every read the
   app makes at its canonical URL against a committed fixture
@@ -215,6 +218,6 @@ the workspace runner:
 - Convert the remaining page loads to universal loads over the read proxy,
   so client navigation to the product, cart and orders pages also reads
   through the façade (the catalog is the one that does today).
-- Swap the demo sign-in for Better Auth behind the same `client_groups` +
-  `IdentityResolver` seam.
+- Confirm an email address before its account is created, so that signing up
+  does not tell a stranger which addresses are taken.
 - An SSR-stub runtime helper for `@thomasfosterau/legation-svelte/kit` (see `lib/engine.ts`).

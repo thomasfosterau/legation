@@ -11,7 +11,7 @@ import { Order } from "../../lib/resources.js";
 export const load = (async ({ locals }) => {
   if (locals.user === undefined) return { orders: [] };
   const orders = await Effect.runPromise(
-    readCollection(locals.user.id, Order.collection(), myOrders(locals.user.id))
+    readCollection(locals.session, Order.collection(), myOrders(locals.user.id))
   );
   return { orders: orders.data };
 }) satisfies PageServerLoad;

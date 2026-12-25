@@ -290,7 +290,7 @@ A request over a limit is refused as `Invalid` before the server resolves an ide
 | `idLength`           | 1,024   | The characters of a client, group or cookie id            |
 | `readRows`           | 100,000 | The rows one read returns                                 |
 
-`maxIdleGroups` (default 10,000) bounds the client groups the server keeps in memory that nobody is listening for. The limits do not cover the size of the body itself, which is decoded first. The Cloudflare adapter bounds it; over `effect/rpc`, set `HttpIncomingMessage.MaxBodySize` for HTTP and `maxFrameSize` on the `RpcSerialization` for WebSockets. The server keeps a ledger row for every client id that has pushed, so refuse anonymous pushes in its middleware if you do not want them.
+`maxIdleGroups` (default 10,000) bounds the client groups the server keeps in memory that nobody is listening for. The limits do not cover the size of the body itself, which is decoded first. The Cloudflare adapter bounds it; over `effect/rpc`, set `HttpIncomingMessage.MaxBodySize` for HTTP and, for WebSockets, `maxPayload` on the server (`websocket` in `NodeHttpServer`'s options) with `maxBufferSize` on the NDJSON serialization (`RpcSerialization.layerNdjsonWith`), which bounds a message split over many frames. The server keeps a ledger row for every client id that has pushed, so refuse anonymous pushes in its middleware if you do not want them.
 
 ### Partial answers offline
 

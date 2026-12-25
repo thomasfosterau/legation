@@ -12,11 +12,16 @@
  * - **Ownership.** A client id may only name a row the caller already owns:
  *   a resend replaces (or, for an order, returns) it, someone else's row is a
  *   409. The caller is the resolved identity, never a payload field.
- * - **A cart line** names a known variant with stock for its quantity. A line
- *   already gone deletes as a no-op, so a resent remove is not a rejection.
- * - **A review's** rating is 1–5.
+ * - **A cart line** names a known variant with stock for its quantity, a whole
+ *   number from 1 to `MAX_QTY`. A line already gone deletes as a no-op, so a
+ *   resent remove is not a rejection.
+ * - **A review** is of a known product, its rating a whole number from 1 to 5
+ *   and its text of a bounded length, and one person writes at most
+ *   {@link maxReviewsPerProduct} of a product: every visitor reads them.
  * - **An order** is recomputed from the authoritative cart: its items, total
  *   and the stock it takes all derive server-side, and the cart is emptied.
+ *   Its lines' quantities are checked again, and the stock of each variant
+ *   against all of its lines together.
  *   An order the caller already placed under the same id is returned
  *   unchanged, so a lost response cannot place it twice.
  *
@@ -24,10 +29,14 @@
  * per-resource handler's own) and reports the rows it wrote, so each path
  * announces them its own way.
  */
+import * as Arr from "effect/Array";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
+import { MAX_QTY, Qty } from "../src/lib/domain.js";
 
 /** A rule's refusal: the status a request answers, and the reason a push records. */
 export class RuleRejected extends Data.TaggedError("RuleRejected")<{
@@ -73,6 +82,37 @@ const ownedOrFree = (
     ? reject(409, "Id already in use", `${what} id belongs to another user`)
     : Effect.void;
 
+/** The longest each piece of text a client writes may be, in characters. */
+const maxLength = { id: 128, name: 100, body: 2000, createdAt: 40 } as const;
+
+/** The most reviews one person may leave on one product. */
+export const maxReviewsPerProduct = 5;
+
+/** Refuse the first of `fields` longer than its {@link maxLength}. */
+const checkLengths = (
+  title: string,
+  fields: { readonly [K in keyof typeof maxLength]?: string }
+): Effect.Effect<void, RuleRejected> =>
+  Option.match(
+    Arr.findFirst(
+      ["id", "name", "body", "createdAt"] as const,
+      (field) => (fields[field]?.length ?? 0) > maxLength[field]
+    ),
+    {
+      onNone: () => Effect.void,
+      onSome: (field) =>
+        reject(422, title, `${field} is longer than ${maxLength[field]} characters`),
+    }
+  );
+
+const isQty = Schema.is(Qty);
+
+/** A cart line's quantity is a whole number from 1 to `MAX_QTY`. */
+const checkQty = (qty: number): Effect.Effect<void, RuleRejected> =>
+  isQty(qty)
+    ? Effect.void
+    : reject(422, "Cart item rejected", `quantity must be a whole number from 1 to ${MAX_QTY}`);
+
 export const loadReview = (id: string): Rule<ReviewRow | undefined> =>
   Effect.flatMap(SqlClient, (sql) =>
     Effect.map(sql<ReviewRow>`SELECT * FROM reviews WHERE id = ${id}`, (rows) => rows[0])
@@ -88,24 +128,30 @@ export const loadOrder = (id: string): Rule<OrderRow | undefined> =>
     Effect.map(sql<OrderRow>`SELECT * FROM orders WHERE id = ${id}`, (rows) => rows[0])
   );
 
-/** A review's rating is 1–5. */
-export const checkRating = (rating: number): Effect.Effect<void, RuleRejected> =>
-  rating < 1 || rating > 5 ? reject(422, "Review rejected", "rating out of range") : Effect.void;
+const isRating = Schema.is(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })));
 
-/** Write (or, for a resend of the caller's own id, replace) a review authored by the caller. */
-export const writeReview = (input: {
-  readonly userId: string;
-  readonly id: string;
-  readonly productId: string;
-  readonly authorName: string;
-  readonly rating: number;
-  readonly body: string;
-  readonly createdAt: string;
-}): Rule<Written<ReviewRow>> =>
+/**
+ * Write a review authored by the caller, or replace one of theirs: a resend of
+ * its create, or an edit.
+ */
+export const writeReview = (input: Readonly<ReviewRow>): Rule<Written<ReviewRow>> =>
   Effect.gen(function* () {
     const sql = yield* SqlClient;
-    yield* checkRating(input.rating);
+    if (!isRating(input.rating)) return yield* reject(422, "Review rejected", "rating out of range");
+    yield* checkLengths("Review rejected", {
+      id: input.id,
+      name: input.authorName,
+      body: input.body,
+      createdAt: input.createdAt,
+    });
     yield* ownedOrFree(input.userId, yield* loadReview(input.id), "review");
+    const product = yield* sql`SELECT 1 FROM products WHERE id = ${input.productId}`;
+    if (product.length === 0) return yield* reject(422, "Review rejected", "unknown product");
+    const others = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM reviews
+      WHERE userId = ${input.userId} AND productId = ${input.productId} AND id <> ${input.id}`;
+    if (others[0]!.n >= maxReviewsPerProduct) {
+      return yield* reject(422, "Review rejected", "you have already reviewed this product");
+    }
     yield* sql`INSERT OR REPLACE INTO reviews (id, productId, userId, authorName, rating, body, createdAt)
       VALUES (${input.id}, ${input.productId}, ${input.userId}, ${input.authorName}, ${input.rating}, ${input.body}, ${input.createdAt})`;
     return {
@@ -123,6 +169,8 @@ export const addCartItem = (input: {
 }): Rule<Written<CartItemRow>> =>
   Effect.gen(function* () {
     const sql = yield* SqlClient;
+    yield* checkLengths("Cart item rejected", { id: input.id });
+    yield* checkQty(input.qty);
     const variant = yield* sql<{ stock: number }>`SELECT stock FROM variants WHERE id = ${input.variantId}`;
     if (variant.length === 0) return yield* reject(422, "Cart item rejected", "unknown variant");
     if (variant[0]!.stock < input.qty) {
@@ -135,6 +183,35 @@ export const addCartItem = (input: {
       row: (yield* loadCartItem(input.id))!,
       touched: [{ collection: "cartItems", ids: [input.id] }],
     };
+  });
+
+/**
+ * Set the quantity of one of the caller's cart lines, if it is still there.
+ * Stock is checked when the order is placed.
+ */
+export const setCartQty = (input: {
+  readonly userId: string;
+  readonly id: string;
+  readonly qty: number;
+}): Rule<Touched> =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    yield* checkQty(input.qty);
+    yield* sql`UPDATE cartItems SET qty = ${input.qty}
+      WHERE id = ${input.id} AND userId = ${input.userId}`;
+    return [{ collection: "cartItems", ids: [input.id] }];
+  });
+
+/** Set the caller's display name. */
+export const updateProfile = (input: {
+  readonly userId: string;
+  readonly name: string;
+}): Rule<Touched> =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    yield* checkLengths("Profile rejected", { name: input.name });
+    yield* sql`INSERT OR REPLACE INTO profiles (id, name) VALUES (${input.userId}, ${input.name})`;
+    return [{ collection: "profiles", ids: [input.userId] }];
   });
 
 /**
@@ -168,6 +245,7 @@ export const placeOrder = (input: {
 }): Rule<Written<OrderRow>> =>
   Effect.gen(function* () {
     const sql = yield* SqlClient;
+    yield* checkLengths("Order rejected", { id: input.id, createdAt: input.createdAt });
     const existing = yield* loadOrder(input.id);
     yield* ownedOrFree(input.userId, existing, "order");
     if (existing !== undefined) return { row: existing, touched: [] };
@@ -182,7 +260,10 @@ export const placeOrder = (input: {
        FROM cartItems c JOIN variants v ON v.id = c.variantId
        WHERE c.userId = ${input.userId}`;
     if (cart.length === 0) return yield* reject(422, "Order rejected", "cart is empty");
-    const short = cart.find((line) => line.stock < line.qty);
+    yield* Effect.forEach(cart, (line) => checkQty(line.qty), { discard: true });
+    const wanted = (variantId: string) =>
+      cart.reduce((sum, line) => (line.variantId === variantId ? sum + line.qty : sum), 0);
+    const short = cart.find((line) => line.stock < wanted(line.variantId));
     if (short !== undefined) {
       return yield* reject(422, "Order rejected", `insufficient stock for ${short.variantId}`);
     }

@@ -238,7 +238,6 @@ export const allCategories = {
 } as const satisfies Query.Read;
 export const allSellers = { collection: "sellers" } as const satisfies Query.Read;
 export const allVariants = { collection: "variants" } as const satisfies Query.Read;
-export const allReviews = { collection: "reviews" } as const satisfies Query.Read;
 
 /**
  * One product with its detail-page edges resolved. Reviews are NOT included
@@ -298,13 +297,14 @@ export const myProfile = (userId: string) => ({
 /**
  * Everything the app shell keeps live — the reads the tab's Client pins at
  * boot (subscriptions are client state, refcounted per mirror by the host).
+ * Every page request renders them, so none is a table visitors can fill: a
+ * product's reviews sync with its page ({@link productReviews}).
  */
 export const shellReads = (userId: string | undefined): ReadonlyArray<Query.Read> => [
   { collection: "products", order: ["id"], first: 100 },
   allCategories,
   allSellers,
   allVariants,
-  allReviews,
   ...(userId === undefined
     ? []
     : [myCartItems(userId), myOrders(userId), myOrderItems(userId), myProfile(userId)]),
@@ -312,18 +312,24 @@ export const shellReads = (userId: string | undefined): ReadonlyArray<Query.Read
 
 // ─── Mutators (client-optimistic handlers; SQL handlers on the server) ──────
 
+/** The most of one variant a cart line can hold. */
+export const MAX_QTY = 999;
+
+/** A cart line's quantity: a whole number from 1 to {@link MAX_QTY}. */
+export const Qty = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_QTY }));
+
 export const CartAddArgs = Schema.Struct({
   id: Schema.String,
   userId: Schema.String,
   variantId: Schema.String,
-  qty: Schema.Number,
+  qty: Qty,
 });
 export type CartAdd = typeof CartAddArgs.Type;
 
 export const CartSetQtyArgs = Schema.Struct({
   id: Schema.String,
   userId: Schema.String,
-  qty: Schema.Number,
+  qty: Qty,
 });
 export type CartSetQty = typeof CartSetQtyArgs.Type;
 

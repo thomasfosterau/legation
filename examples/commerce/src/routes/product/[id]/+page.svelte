@@ -6,7 +6,7 @@
   import { productDetail, productReviews, type Variant } from "../../../lib/domain.js";
   import { productRows, reviewRows, sellerRows, variantRows } from "../../../lib/rows.js";
 
-  const { data } = $props();
+  const { data, form } = $props();
 
   // A live join over the read's `include`d edges: variants, reviews and
   // the seller resolve in the ENGINE HOST (the service worker — this tab
@@ -119,9 +119,10 @@
     {#if data.user}
       <form method="post" action="?/review">
         <label>Rating <input type="number" name="rating" min="1" max="5" value="5" /></label>
-        <input name="body" placeholder="Write a review…" required />
+        <input name="body" placeholder="Write a review…" maxlength="2000" required />
         <button>Post review</button>
       </form>
+      {#if form?.error}<p>{form.error}</p>{/if}
     {:else}
       <p><a href={resolve("/account")}>Sign in</a> to buy or review.</p>
     {/if}
