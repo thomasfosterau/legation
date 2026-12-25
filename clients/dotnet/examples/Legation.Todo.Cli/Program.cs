@@ -8,13 +8,13 @@ var database = Environment.GetEnvironmentVariable("LEGATION_DB") ?? "todo.db";
 var command = args.FirstOrDefault() ?? "list";
 
 await using var engine = Todos.Open(origin, database);
-engine.Rejected += (_, rejected) => Console.Error.WriteLine($"rejected #{rejected.MutationId}: {rejected.Reason}");
+engine.Rejected += (_, rejected) => Console.Error.WriteLine($"rejected #{rejected.MutationId}: {Printable(rejected.Reason)}");
 
 if (command == "watch")
 {
     using var todos = engine.Query();
     ((System.Collections.Specialized.INotifyCollectionChanged)todos.Items).CollectionChanged += (_, _) => Print(todos.Items, engine);
-    engine.StatusChanged += (_, _) => Console.WriteLine($"[{engine.Status}] {engine.LastError?.Message}");
+    engine.StatusChanged += (_, _) => Console.WriteLine($"[{engine.Status}] {Printable(engine.LastError?.Message)}");
     engine.Start();
     Console.WriteLine("Watching; press Ctrl+C to stop.");
     var stop = new TaskCompletionSource();
@@ -60,13 +60,19 @@ static async Task TrySync(SyncEngine engine)
     }
     catch (SyncTransportException error)
     {
-        Console.Error.WriteLine($"offline ({error.Message}); showing the local replica");
+        Console.Error.WriteLine($"offline ({Printable(error.Message)}); showing the local replica");
     }
 }
+
+// Anyone who can write a todo chooses its text, and a terminal obeys escape sequences.
+static string Printable(string? text) =>
+    string.Concat((text ?? "").Select(c => char.IsControl(c) ? '\uFFFD' : c));
+
+static string ShortId(Todo todo) => Printable(todo.Id[..Math.Min(8, todo.Id.Length)]).PadRight(8);
 
 static void Print(IEnumerable<Todo> todos, SyncEngine engine)
 {
     foreach (var todo in todos)
-        Console.WriteLine($"{(todo.Done ? "[x]" : "[ ]")} {todo.Id[..8]}  {todo.Title}");
+        Console.WriteLine($"{(todo.Done ? "[x]" : "[ ]")} {ShortId(todo)}  {Printable(todo.Title)}");
     Console.WriteLine($"-- {engine.PendingCount} pending");
 }

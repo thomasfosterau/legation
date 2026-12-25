@@ -65,6 +65,30 @@ public sealed class HostileRowTests
         }
     }
 
+    [Fact]
+    public void A_new_replica_is_readable_by_its_owner_only()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no file mode");
+        var directory = Directory.CreateTempSubdirectory("legation-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "todo.db");
+            using var store = new SqliteClientStore(path);
+            store.Load();
+            var files = directory.GetFiles();
+            // The database, its write-ahead log and the log's index.
+            Assert.Equal(3, files.Length);
+#pragma warning disable CA1416 // Skipped on Windows above.
+            Assert.All(files, file => Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, file.UnixFileMode));
+#pragma warning restore CA1416
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("""{"cookie":1,"patch":[]}""")]
     [InlineData("""{"cookie":"1","patch":[{"_tag":2}],"lastMutationIds":{}}""")]

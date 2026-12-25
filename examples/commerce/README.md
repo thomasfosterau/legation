@@ -131,7 +131,9 @@ pnpm run dev                           # the SvelteKit app (port 5178, proxies /
 
 The sync server listens on localhost only; set `SYNC_HOST=0.0.0.0` to reach it
 from another machine. It takes at most 4 MiB per HTTP body or WebSocket message
-(`server/limits.ts`). Rate limits are left to the reverse proxy in front.
+(`server/limits.ts`). Rate limits on it are left to the reverse proxy in front;
+Better Auth limits sign-in and sign-up itself, to three attempts in ten seconds
+from one address (in a build, not under `vp dev`).
 
 Create an account with any email address and password. Try: two browsers with different users;
 DevTools offline while adding to cart, then reconnect; killing the sync
@@ -147,7 +149,9 @@ routes `/sync*` to the sync server, as the dev server and the browser test's
 harness do. adapter-node takes the app's origin from the request, not from an
 `ORIGIN` variable: behind a proxy that terminates TLS, name the scheme with
 `PROTOCOL_HEADER=x-forwarded-proto` (it defaults to `https`), or set
-`kit.paths.origin` at build time.
+`kit.paths.origin` at build time. Name the header that holds the client's
+address too (`ADDRESS_HEADER=x-forwarded-for`, with `XFF_DEPTH`): without it
+every visitor has the proxy's address, and they share one sign-in limit.
 
 ## Tests
 

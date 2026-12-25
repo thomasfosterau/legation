@@ -48,10 +48,10 @@ import { BrowserKeyValueStore } from "@effect/platform-browser";
 import {
   Authorization,
   Backend,
-  BackendError,
   Client,
   ClientStore,
   MemoryBackend,
+  MutationRejected,
   Server,
   Transport,
 } from "@thomasfosterau/legation";
@@ -98,24 +98,26 @@ export interface World {
 
 // ─── Backend handlers (authoritative, with ownership checks) ─────────────────
 
+/** Refuse a write for good: the queue goes on without it, where a `BackendError` would be sent again. */
+const reject = (reason: string): Effect.Effect<never, MutationRejected> =>
+  Effect.fail(new MutationRejected({ reason }));
+
 /** Reject a write unless `context.identity` matches the expected owner. */
 const requireIdentity = (
   context: { readonly identity?: unknown },
   owner: string
-): Effect.Effect<void, BackendError> =>
+): Effect.Effect<void, MutationRejected> =>
   context.identity === owner
     ? Effect.void
-    : Effect.fail(
-        new BackendError({
-          message: `Not authorised: identity "${String(context.identity)}" may not write as "${owner}"`,
-        })
+    : reject(
+        `Not authorised: identity "${String(context.identity)}" may not write as "${owner}"`
       );
 
 const backendHandlers = MemoryBackend.validatedHandlers([
   MemoryBackend.handler(registerUser, (a, w) =>
     Effect.flatMap(w.get("users", a.username), (existing) =>
       existing !== undefined
-        ? Effect.fail(new BackendError({ message: `Username "${a.username}" is taken` }))
+        ? reject(`Username "${a.username}" is taken`)
         : w.put("users", a.username, registeredUser(a))
     )
   ),
@@ -123,10 +125,25 @@ const backendHandlers = MemoryBackend.validatedHandlers([
     requireIdentity(ctx, a.username).pipe(Effect.andThen(w.put("users", a.username, a)))
   ),
   MemoryBackend.handler(createArticle, (a, w, ctx) =>
-    requireIdentity(ctx, a.authorId).pipe(Effect.andThen(w.put("articles", a.slug, a)))
+    requireIdentity(ctx, a.authorId).pipe(
+      Effect.andThen(w.get("articles", a.slug)),
+      Effect.flatMap((existing) =>
+        existing !== undefined
+          ? reject(`There is already an article at "${a.slug}"`)
+          : w.put("articles", a.slug, a)
+      )
+    )
   ),
   MemoryBackend.handler(updateArticle, (a, w, ctx) =>
-    requireIdentity(ctx, a.authorId).pipe(Effect.andThen(w.put("articles", a.slug, a)))
+    // The stored row says whose article it is and when it was written, not the caller.
+    Effect.flatMap(w.get("articles", a.slug), (row) => {
+      const stored = row as Article | undefined;
+      if (stored === undefined) return reject(`There is no article at "${a.slug}"`);
+      const { authorId, createdAt } = stored;
+      return requireIdentity(ctx, authorId).pipe(
+        Effect.andThen(w.put("articles", a.slug, { ...a, authorId, createdAt }))
+      );
+    })
   ),
   MemoryBackend.handler(deleteArticle, (a, w, ctx) =>
     // Only the author may delete; look the row up to find the owner.
@@ -165,7 +182,14 @@ const backendHandlers = MemoryBackend.validatedHandlers([
     )
   ),
   MemoryBackend.handler(addComment, (a, w, ctx) =>
-    requireIdentity(ctx, a.authorId).pipe(Effect.andThen(w.put("comments", a.id, a)))
+    requireIdentity(ctx, a.authorId).pipe(
+      Effect.andThen(w.get("comments", a.id)),
+      Effect.flatMap((existing) =>
+        existing !== undefined
+          ? reject(`There is already a comment "${a.id}"`)
+          : w.put("comments", a.id, a)
+      )
+    )
   ),
   MemoryBackend.handler(deleteComment, (a, w, ctx) =>
     Effect.flatMap(w.get("comments", a.id), (row) => {

@@ -12,8 +12,13 @@ public sealed class SqliteClientStore : IClientStore, IDisposable
     private readonly SqliteConnection _connection;
 
     /// <summary>Opens (creating if needed) the store at <paramref name="path"/>; <c>:memory:</c> works too.</summary>
+    /// <remarks>
+    /// The replica is plain text. On Unix a file created here is readable by its owner only (mode 0600, which
+    /// SQLite gives its journal files too); the mode of a file that exists is left as it is.
+    /// </remarks>
     public SqliteClientStore(string path)
     {
+        CreatePrivate(path);
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString());
         _connection.Open();
         Execute("""
@@ -26,6 +31,23 @@ public sealed class SqliteClientStore : IClientStore, IDisposable
               client_id TEXT NOT NULL, mutation_id INTEGER NOT NULL, mutator TEXT NOT NULL,
               args TEXT, created_at REAL NOT NULL, PRIMARY KEY (client_id, mutation_id));
             """);
+    }
+
+    /// <summary>Creates the database file before SQLite does, which would let every local account read it.</summary>
+    private static void CreatePrivate(string path)
+    {
+        if (OperatingSystem.IsWindows() || path.Length == 0 || File.Exists(path)
+            || path.StartsWith(":memory:", StringComparison.Ordinal)
+            || path.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            return;
+        // OpenOrCreate: another process may have created it since.
+        using var _ = new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.OpenOrCreate,
+            Access = FileAccess.Write,
+            Share = FileShare.ReadWrite | FileShare.Delete,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        });
     }
 
     /// <inheritdoc />

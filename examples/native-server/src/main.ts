@@ -23,6 +23,8 @@ import {
 import { Protocol, RpcTransport } from "@thomasfosterau/legation/internal";
 
 const PORT = Number(process.env.PORT ?? 8787);
+/** This machine only unless told otherwise: the server has no authentication. */
+const HOST = process.env.HOST ?? "127.0.0.1";
 
 /**
  * How much one request may send. The server reads a body, or a WebSocket
@@ -98,9 +100,9 @@ HttpRouter.serve(carriers).pipe(
   Layer.provide(handler),
   Layer.provide(Layer.succeed(HttpIncomingMessage.MaxBodySize)(maxRequest)),
   Layer.provide(
-    NodeHttpServer.layer(createServer, { port: PORT, websocket: { maxPayload: maxRequestBytes } })
+    NodeHttpServer.layer(createServer, { port: PORT, host: HOST, websocket: { maxPayload: maxRequestBytes } })
   ),
-  Layer.tap(() => Effect.log(`native sync server on :${PORT} (http POST /sync, ws /sync-ws)`)),
+  Layer.tap(() => Effect.log(`native sync server on ${HOST}:${PORT} (http POST /sync, ws /sync-ws)`)),
   Layer.launch,
   NodeRuntime.runMain
 );

@@ -6,6 +6,7 @@
 import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2";
 import { describe, expect, it } from "@effect/vitest";
 import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
@@ -14,6 +15,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import { Attachment } from "@thomasfosterau/legation";
 import * as Attachments from "../Attachments.js";
 import { fakeBinding, runtimeContext } from "./harness.js";
@@ -46,7 +48,8 @@ const bucket = (failing: boolean) => {
             Option.getOrNull(
               Option.map(MutableHashMap.get(objects, key), (stored) => ({
                 httpMetadata: { contentType: stored.contentType },
-                bytes: () => Effect.succeed(stored.bytes),
+                size: stored.bytes.byteLength,
+                body: Stream.make(stored.bytes),
               }))
             )
           ),
@@ -170,6 +173,76 @@ describe("Attachments", () => {
       const png = yield* served("image/png");
       expect(png.get("content-disposition")).toBe("inline");
       expect(png.get("x-content-type-options")).toBe("nosniff");
+    })
+  );
+
+  it.effect("stops reading a body that declares no length at the type's limit", () =>
+    Effect.gen(function* () {
+      const fake = bucket(false);
+      const { route } = yield* Attachments.make(fake.client, {
+        types: [images, Attachment.make("any")],
+        authorize: () => Effect.succeed(true),
+        maxBodySize: 12,
+      }).pipe(Effect.provideService(RuntimeContext, runtimeContext));
+      /** Uploads four-byte chunks without end, answering the status and how many were read. */
+      const upload = Effect.fnUntraced(function* (attachment: string) {
+        const read = { chunks: 0 };
+        const body = new ReadableStream<Uint8Array>({
+          pull: (controller) => {
+            read.chunks += 1;
+            // Ended far past the limit, so a route that reads it all fails rather than hangs.
+            if (read.chunks > 100) controller.close();
+            else controller.enqueue(new Uint8Array(4));
+          },
+        });
+        const init: RequestInit & { readonly duplex: "half" } = {
+          method: "PUT",
+          body,
+          headers: { "content-type": "image/png" },
+          duplex: "half",
+        };
+        const answer = yield* route.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request(`https://worker/attachments/${attachment}`, init))
+          )
+        );
+        return { status: Option.getOrUndefined(answer)?.status, chunks: read.chunks };
+      });
+      const limited = yield* upload(id);
+      expect(limited.status).toBe(413);
+      expect(limited.chunks).toBeLessThan(10);
+      // A type with no `maxBytes` has the route's own limit.
+      const unlimited = yield* upload(id.replace("image", "any"));
+      expect(unlimited.status).toBe(413);
+      expect(unlimited.chunks).toBeLessThan(10);
+      expect(MutableHashMap.size(fake.objects)).toBe(0);
+    })
+  );
+
+  it.effect("refuses a media type a browser could read as another", () =>
+    Effect.gen(function* () {
+      const { store, objects } = yield* remote();
+      const upload = (mediaType: string) =>
+        failure(store.upload(id, { bytes: new Uint8Array(1), mediaType }));
+      const refused = [
+        "image/png;, text/html",
+        "image/png, text/html",
+        'image/png; a=",text/html"',
+        "image/png text/html",
+        "image/",
+      ];
+      const answers = yield* Effect.forEach(refused, upload, { concurrency: 1 });
+      expect(Arr.map(answers, (answer) => answer?.message.includes("415"))).toEqual(
+        Arr.map(refused, () => true)
+      );
+      expect(yield* upload('IMAGE/PNG; name="a b"; q=1')).toBeNull();
+      // A file stored before the check goes out as bytes to download.
+      MutableHashMap.set(objects, `attachments/${id}`, {
+        bytes: new Uint8Array(1),
+        contentType: "image/png;, text/html",
+      });
+      expect((yield* store.download(id)).mediaType).toBe("application/octet-stream");
     })
   );
 

@@ -9,6 +9,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import type * as Workers from "@alchemy.run/cloudflare/Workers";
 import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -108,6 +109,30 @@ describe("DurableFanoutBroker publish", () => {
           ["room-b", ["products"]],
         ]);
       }).pipe(Effect.scoped)
+  );
+
+  it.effect("rooms that never answer do not keep a write from the rooms after them", () =>
+    Effect.gen(function* () {
+      const slow = Arr.makeBy(40, (index) => `slow-${index}`);
+      const shards = fakeBinding<Workers.DurableObject<FanoutShard.ShardObject>>({
+        getByName: () => ({
+          register: () => Effect.void,
+          publish: () => Effect.succeed([...slow, "room-z"]),
+        }),
+      });
+      const poked: Array<string> = [];
+      const { broker } = yield* makeBroker(shards, (roomId) =>
+        roomId === "room-z" ? Effect.sync(() => void poked.push(roomId)) : Effect.never
+      );
+      // The publish as a whole has the same bound as one shard call.
+      const publishing = yield* Effect.forkScoped(
+        Effect.timeoutOption(broker.publish(["products"]), "3 seconds"),
+        { startImmediately: true }
+      );
+      yield* TestClock.adjust("3 seconds");
+      expect(Option.isSome(yield* Fiber.join(publishing))).toBe(true);
+      expect(poked).toEqual(["room-z"]);
+    }).pipe(Effect.scoped)
   );
 
   it.effect("notify feeds the room's poke subscribers", () =>

@@ -1,14 +1,13 @@
 /**
  * Sign-up/in/out as plain form actions over Better Auth — the app's auth
- * boundary and part of the no-JS baseline. `auth.api.*` runs server-side;
- * the `sveltekitCookies` plugin sets the session cookies on the response.
+ * boundary and part of the no-JS baseline. Both run server-side and set the
+ * session cookies on the response.
  * The sync engine never sees any of this directly: its `IdentityResolver`
  * looks up the session cookie each request carries (`server/session.ts`).
  */
 import type { Actions } from "./$types";
 import { fail, redirect } from "@sveltejs/kit";
-import { APIError } from "better-auth";
-import { auth } from "#lib/server/auth.js";
+import { auth, signWith } from "#lib/server/auth.js";
 
 const submitted = async (request: Request) => {
   const form = await request.formData();
@@ -27,27 +26,26 @@ const submitted = async (request: Request) => {
 const signUpRefused =
   "That account could not be created. Check the details, or sign in if you already have one.";
 
+const tooMany = "Too many attempts. Wait ten seconds, then try again.";
+
 export const actions: Actions = {
-  signup: async ({ request }) => {
-    const { email, password, name } = await submitted(request);
-    try {
-      await auth.api.signUpEmail({
-        body: { email, password, name: name === "" ? "Customer" : name },
-        headers: request.headers,
-      });
-    } catch (error) {
-      if (error instanceof APIError) return fail(400, { error: signUpRefused });
-      throw error;
+  signup: async (event) => {
+    const { email, password, name } = await submitted(event.request);
+    const refused = await signWith(event, "sign-up/email", {
+      email,
+      password,
+      name: name === "" ? "Customer" : name,
+    });
+    if (refused !== undefined) {
+      return fail(refused.status, { error: refused.status === 429 ? tooMany : signUpRefused });
     }
     redirect(303, "/");
   },
-  signin: async ({ request }) => {
-    const { email, password } = await submitted(request);
-    try {
-      await auth.api.signInEmail({ body: { email, password }, headers: request.headers });
-    } catch (error) {
-      if (error instanceof APIError) return fail(400, { error: error.message });
-      throw error;
+  signin: async (event) => {
+    const { email, password } = await submitted(event.request);
+    const refused = await signWith(event, "sign-in/email", { email, password });
+    if (refused !== undefined) {
+      return fail(refused.status, { error: refused.status === 429 ? tooMany : refused.message });
     }
     redirect(303, "/");
   },

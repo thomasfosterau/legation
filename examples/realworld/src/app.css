@@ -1,0 +1,623 @@
+/*
+ * The Conduit look, written for this example so that its pages load nothing from another host.
+ * Class names are the RealWorld spec's (Bootstrap 4 alpha's grid, forms and buttons, and Conduit's own).
+ */
+:root {
+  --green: #3d8b3d;
+  --green-dark: #2d6b2d;
+  --muted: #6c757d;
+  --line: rgb(0 0 0 / 12%);
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --serif: Georgia, "Times New Roman", serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: #373a3c;
+  background: #fff;
+  font: 16px/1.5 var(--sans);
+}
+
+a {
+  color: var(--green);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--green-dark);
+  text-decoration: underline;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+h1,
+h4,
+p,
+ul {
+  margin: 0 0 0.5rem;
+}
+
+p {
+  margin-bottom: 1rem;
+}
+
+hr {
+  margin: 1rem 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+img {
+  vertical-align: middle;
+}
+
+/* Layout */
+
+/* `flow-root` holds the floats, with no extra flex item where a container is a flex row. */
+.container {
+  display: flow-root;
+  max-width: 1140px;
+  margin: 0 auto;
+  padding: 0 15px;
+}
+
+.card-footer {
+  display: flow-root;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 -15px;
+}
+
+.row > * {
+  flex: 0 0 100%;
+  max-width: 100%;
+  padding: 0 15px;
+}
+
+@media (width >= 768px) {
+  .row > .col-md-3 {
+    flex-basis: 25%;
+    max-width: 25%;
+  }
+
+  .row > .col-md-6 {
+    flex-basis: 50%;
+    max-width: 50%;
+  }
+
+  .row > .col-md-8 {
+    flex-basis: 66.6667%;
+    max-width: 66.6667%;
+  }
+
+  .row > .col-md-9 {
+    flex-basis: 75%;
+    max-width: 75%;
+  }
+
+  .row > .col-md-10 {
+    flex-basis: 83.3333%;
+    max-width: 83.3333%;
+  }
+
+  .offset-md-1 {
+    margin-left: 8.3333%;
+  }
+
+  .offset-md-2 {
+    margin-left: 16.6667%;
+  }
+
+  .offset-md-3 {
+    margin-left: 25%;
+  }
+}
+
+.pull-xs-right {
+  float: right;
+}
+
+.text-xs-center {
+  text-align: center;
+}
+
+.text-muted {
+  color: var(--muted);
+}
+
+/* Header and footer */
+
+.navbar {
+  padding: 0.5rem 0;
+}
+
+.navbar .container {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.navbar-brand,
+.logo-font {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.navbar-brand {
+  font-size: 1.5rem;
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.navbar-nav {
+  gap: 1rem;
+}
+
+.navbar-nav .nav-link {
+  color: var(--muted);
+}
+
+.navbar-nav .nav-link.active,
+.navbar-nav .nav-link:hover {
+  color: #212529;
+}
+
+.user-pic {
+  width: 26px;
+  height: 26px;
+  margin-right: 5px;
+  border-radius: 50%;
+}
+
+footer {
+  margin-top: 3rem;
+  padding: 1rem 0;
+  background: #f3f3f3;
+}
+
+.attribution {
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+/* Tabs */
+
+.nav-pills .nav-link {
+  display: block;
+  padding: 0.5rem 1rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  background: none;
+  cursor: pointer;
+}
+
+.nav-pills .nav-link.active {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.feed-toggle,
+.articles-toggle {
+  margin: 1.5rem 0 -1px;
+}
+
+/* Forms and buttons */
+
+.form-group {
+  margin-bottom: 1rem;
+}
+
+.form-control {
+  display: block;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #ccc;
+  border-radius: 0.25rem;
+  color: inherit;
+  background: #fff;
+}
+
+.form-control:disabled {
+  background: #eee;
+}
+
+.form-control-lg {
+  padding: 0.75rem 1.25rem;
+  font-size: 1.15rem;
+}
+
+.btn {
+  display: inline-block;
+  padding: 0.4rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+.btn:hover {
+  text-decoration: none;
+}
+
+.btn-sm {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.875rem;
+}
+
+.btn-lg {
+  padding: 0.75rem 1.5rem;
+  font-size: 1.15rem;
+}
+
+.btn-primary,
+.btn-outline-primary:hover {
+  border-color: var(--green);
+  color: #fff;
+  background: var(--green);
+}
+
+.btn-primary:hover {
+  border-color: var(--green-dark);
+  color: #fff;
+  background: var(--green-dark);
+}
+
+.btn-outline-primary {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.btn-secondary {
+  border-color: #ccc;
+  color: #373a3c;
+  background: #fff;
+}
+
+.btn-outline-secondary {
+  border-color: #999;
+  color: #666;
+}
+
+.btn-outline-danger {
+  border-color: #b32d2a;
+  color: #b32d2a;
+}
+
+.btn-outline-danger:hover {
+  color: #fff;
+  background: #b32d2a;
+}
+
+.error-messages {
+  color: #b32d2a;
+  font-weight: 700;
+}
+
+/* Tags and pages */
+
+.tag-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tag-pill {
+  padding: 0.1rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 10rem;
+  font-size: 0.8rem;
+}
+
+.tag-default {
+  color: #fff;
+  background: var(--muted);
+}
+
+button.tag-pill {
+  cursor: pointer;
+}
+
+.tag-default.tag-outline {
+  border-color: #ccc;
+  color: var(--muted);
+  background: none;
+}
+
+.pagination {
+  display: flex;
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.page-link {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #ddd;
+  color: var(--green);
+  background: #fff;
+  cursor: pointer;
+}
+
+.page-item.active .page-link {
+  border-color: var(--green);
+  color: #fff;
+  background: var(--green);
+}
+
+/* Screens */
+
+.banner {
+  margin-bottom: 2rem;
+  padding: 2rem 0;
+  color: #fff;
+  background: #333;
+}
+
+.banner h1 {
+  margin-bottom: 0.5rem;
+  color: #fff;
+  font-size: 2.5rem;
+  line-height: 1.2;
+}
+
+.home-page .banner {
+  background: var(--green);
+  text-align: center;
+}
+
+.home-page .banner p {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.sidebar {
+  margin-top: 1.5rem;
+  padding: 10px;
+  border-radius: 4px;
+  background: #f3f3f3;
+}
+
+.sidebar p {
+  margin-bottom: 0.3rem;
+}
+
+.auth-page,
+.editor-page,
+.settings-page {
+  padding: 1.5rem 0;
+}
+
+.article-preview {
+  padding: 1.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.article-preview > .article-meta {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+
+.preview-link {
+  display: block;
+  color: inherit;
+}
+
+.preview-link:hover {
+  color: inherit;
+  text-decoration: none;
+}
+
+.preview-link h1 {
+  margin-bottom: 3px;
+  font-size: 1.5rem;
+}
+
+.preview-link p,
+.preview-link > span {
+  color: var(--muted);
+}
+
+.preview-link .tag-list {
+  float: right;
+}
+
+.article-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.5rem;
+  align-items: center;
+}
+
+.article-meta .article-meta {
+  gap: 0.3rem;
+}
+
+.article-meta img {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+
+.article-meta .info {
+  line-height: 1.1;
+}
+
+.article-meta .author {
+  display: block;
+}
+
+.article-meta .date {
+  color: #767676;
+  font-size: 0.8rem;
+}
+
+.banner .article-meta .author {
+  color: #fff;
+}
+
+.banner .article-meta .date,
+.banner .btn-outline-secondary {
+  color: #ccc;
+}
+
+.banner .btn-outline-primary {
+  border-color: #8fd18f;
+  color: #8fd18f;
+}
+
+.banner .btn-outline-danger {
+  border-color: #f0908e;
+  color: #f0908e;
+}
+
+.article-content {
+  font-family: var(--serif);
+  font-size: 1.2rem;
+}
+
+.article-content .tag-list {
+  font-family: var(--sans);
+}
+
+.article-actions {
+  margin: 1.5rem 0 3rem;
+  text-align: center;
+}
+
+.user-info {
+  padding: 2rem 0 1rem;
+  background: #f3f3f3;
+  text-align: center;
+}
+
+.user-img {
+  width: 100px;
+  height: 100px;
+  border-radius: 50%;
+}
+
+.action-btn {
+  float: right;
+}
+
+/* Comments */
+
+.card {
+  margin-bottom: 0.75rem;
+  border: 1px solid #e5e5e5;
+  border-radius: 0.25rem;
+}
+
+.card-block {
+  padding: 1.25rem;
+}
+
+.comment-form .card-block {
+  padding: 0;
+}
+
+.comment-form .form-control {
+  padding: 1.25rem;
+  border: 0;
+}
+
+.card-text {
+  margin: 0;
+}
+
+.card-footer {
+  padding: 0.75rem 1.25rem;
+  border-top: 1px solid #e5e5e5;
+  background: #f5f5f5;
+  font-size: 0.85rem;
+}
+
+.comment-form .btn {
+  float: right;
+}
+
+.comment-author-img {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+}
+
+.date-posted {
+  margin-left: 5px;
+  color: #6b6b6b;
+}
+
+.mod-options {
+  float: right;
+  cursor: pointer;
+}
+
+/* Icons, as characters most fonts have */
+
+[class^="ion-"] {
+  font-style: normal;
+}
+
+.ion-compose::before,
+.ion-edit::before {
+  content: "\270E";
+}
+
+.ion-gear-a::before {
+  content: "\2699";
+}
+
+.ion-heart::before {
+  content: "\2665";
+}
+
+.ion-plus-round::before {
+  content: "+";
+}
+
+.ion-pound::before {
+  content: "#";
+}
+
+.ion-trash-a::before {
+  content: "\2715";
+}

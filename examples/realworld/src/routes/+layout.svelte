@@ -6,6 +6,7 @@
    * context. The world holds the durable storage for one tab at a time, so
    * while another tab has this demo open, this one shows the notice below.
    */
+  import "../app.css";
   import Shell from "#lib/Shell.svelte";
 
   const { data, children } = $props();

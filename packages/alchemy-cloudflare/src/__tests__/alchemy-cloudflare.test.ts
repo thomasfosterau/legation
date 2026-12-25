@@ -632,6 +632,53 @@ describe("routeSync", () => {
       expect(reached.count).toBe(2);
     })
   );
+
+  it.effect("keeps one deployment's shared pulls from another that uses the same cache", () =>
+    Effect.gen(function* () {
+      const stored = MutableHashMap.empty<string, Response>();
+      const sharedCache: SharedPullCache = {
+        match: async (request) => Option.getOrUndefined(MutableHashMap.get(stored, request.url)),
+        put: async (request, response) => void MutableHashMap.set(stored, request.url, response),
+      };
+      /** What the deployment named `app` answers to a shared pull sent to `url`. */
+      const ask = (app: string, url: string, sharedCacheNamespace = "") =>
+        routeSync({
+          rooms: fakeBinding<Workers.DurableObject<Room.RoomObject>>({
+            getByName: () => ({
+              fetch: () => Effect.sync(() => HttpServerResponse.jsonUnsafe({ app })),
+            }),
+          }),
+          roomIdOf,
+          sharedCache,
+          sharedCacheNamespace,
+        }).pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request(url))
+          ),
+          Effect.map((routed) => HttpServerResponse.toWeb(defined(Option.getOrUndefined(routed)))),
+          // The cache holds one response per key, and a hit is read once.
+          Effect.flatMap((response) => awaitPromise(() => response.clone().json())),
+          Effect.orDie
+        );
+      const path = `/sync${routes.sharedPull}?s=e30`;
+      expect(yield* ask("staging", `https://staging.example.com${path}`)).toEqual({
+        app: "staging",
+      });
+      // Another host, and a path that would name the first one if resolved as a reference.
+      expect(yield* ask("shop", `https://shop.example.com${path}`)).toEqual({ app: "shop" });
+      expect(yield* ask("shop", `https://shop.example.com//staging.example.com${path}`)).toEqual({
+        app: "shop",
+      });
+      // The same origin, told apart by the namespace, which the caller's query cannot choose.
+      expect(yield* ask("other", `https://shop.example.com${path}&legation-cache=b`, "a")).toEqual({
+        app: "other",
+      });
+      expect(yield* ask("third", `https://shop.example.com${path}`, "b")).toEqual({
+        app: "third",
+      });
+    })
+  );
 });
 
 describe("Room shared pulls", () => {

@@ -99,12 +99,18 @@ export interface RouterConfig<R = never> {
    */
   readonly sharedPulls?: boolean;
   /**
-   * An edge cache for shared pulls, keyed by their URL: `caches.default` in a
+   * An edge cache for shared pulls, keyed by their URL, origin included: `caches.default` in a
    * Worker. Setting it turns {@link RouterConfig.sharedPulls} on. A cached answer is served without reaching the room; a fresh
    * `200` is stored for its `Cache-Control` `max-age`. Unset, every shared
    * pull reaches the room.
    */
   readonly sharedCache?: SharedPullCache;
+  /**
+   * Whose answers these are in {@link RouterConfig.sharedCache}, such as `"shop-staging"`. The key
+   * already holds the request's origin; set this when two deployments answer on one origin and
+   * share the cache, or one would serve the other's rows.
+   */
+  readonly sharedCacheNamespace?: string;
   /**
    * The largest request body to forward; one that declares more is a 413 and
    * reaches no room. Set it with the room's own `maxBodySize`. Default 10 MiB.
@@ -170,6 +176,26 @@ class SharedCacheFailed extends Schema.TaggedError<
 const cacheFailed = (message: string) => (error: SharedCacheFailed) =>
   Effect.logWarning(`routeSync: the shared pull cache ${message}`, error.cause);
 
+/** The search parameter of a cache key that holds {@link RouterConfig.sharedCacheNamespace}. */
+const namespaceParam = "legation-cache";
+
+/**
+ * A shared pull's cache key: its path and query on the origin it was sent to. The router's
+ * request URL has no host, and a path starting `//` would name one if resolved as it is. The
+ * namespace is set even when empty, so a caller cannot name another deployment's.
+ */
+const cacheKey = <R>(
+  config: RouterConfig<R>,
+  request: HttpServerRequest.HttpServerRequest
+): Request => {
+  const { pathname, search } = new URL(request.url, "https://worker");
+  const key = new URL(new URL(request.originalUrl, "https://worker").origin);
+  key.pathname = pathname;
+  key.search = search;
+  key.searchParams.set(namespaceParam, config.sharedCacheNamespace ?? "");
+  return new Request(key.href);
+};
+
 /** Answer a shared pull from the cache, or from the shared room and store a fresh `200`. */
 const sharedPull = <R>(
   config: RouterConfig<R>,
@@ -178,7 +204,7 @@ const sharedPull = <R>(
   const room = config.rooms.getByName(sharedRoomName).fetch(request);
   const cache = config.sharedCache;
   if (cache === undefined || request.method !== "GET") return room;
-  const key = new Request(new URL(request.url, "https://worker").href);
+  const key = cacheKey(config, request);
   return Effect.gen(function* () {
     const hit = yield* Effect.tryPromise({
       try: () => cache.match(key),
