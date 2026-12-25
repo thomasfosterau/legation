@@ -26,7 +26,7 @@ import { measurer } from "./bundle-size.js";
 const KB = 1024;
 
 /** The cache's own minified, gzipped weight over the error floor. */
-const budgetOverErrorFloor = 6 * KB;
+const budgetOverErrorFloor = 7 * KB;
 
 const runtime = `import * as Effect from "effect/Effect";
 export const run = (n) => Effect.runPromise(Effect.succeed(n));`;

@@ -39,30 +39,40 @@ describe("IdentityGate", () => {
     })
   );
 
-  it.effect("a reset waits for an answer being written, and a failed one opens a session", () =>
-    Effect.gen(function* () {
-      const gate = yield* IdentityGate.make;
-      const log = yield* Ref.make<ReadonlyArray<string>>([]);
-      const release = yield* Deferred.make<void>();
-      const session = yield* gate.enter;
-      const settling = yield* Effect.forkChild(
-        gate.settle(
-          session,
-          Effect.andThen(Deferred.await(release), Ref.update(log, Arr.append("written")))
-        )
-      );
-      yield* settled;
-      const reset = yield* Effect.forkChild(
-        gate.supersede(
-          Effect.andThen(Ref.update(log, Arr.append("reset")), Effect.fail("no storage"))
-        )
-      );
-      yield* settled;
-      yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(settling);
-      expect(Exit.isFailure(yield* Fiber.await(reset))).toBe(true);
-      expect(yield* Ref.get(log)).toEqual(["written", "reset"]);
-      expect(yield* gate.during(yield* gate.enter, Effect.succeed("on"))).toBe("on");
-    })
+  it.effect(
+    "a reset waits for an answer being written, and a failed one keeps the gate shut until one succeeds",
+    () =>
+      Effect.gen(function* () {
+        const gate = yield* IdentityGate.make;
+        const log = yield* Ref.make<ReadonlyArray<string>>([]);
+        const release = yield* Deferred.make<void>();
+        const session = yield* gate.enter;
+        const settling = yield* Effect.forkChild(
+          gate.settle(
+            session,
+            Effect.andThen(Deferred.await(release), Ref.update(log, Arr.append("written")))
+          )
+        );
+        yield* settled;
+        const reset = yield* Effect.forkChild(
+          gate.supersede(
+            Effect.andThen(Ref.update(log, Arr.append("reset")), Effect.fail("no storage"))
+          )
+        );
+        yield* settled;
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(settling);
+        expect(Exit.isFailure(yield* Fiber.await(reset))).toBe(true);
+        expect(yield* Ref.get(log)).toEqual(["written", "reset"]);
+        const waiting = yield* Effect.forkChild(
+          Effect.flatMap(gate.enter, (next) => gate.during(next, Effect.succeed("on")))
+        );
+        const write = yield* Effect.exit(gate.writing(Effect.succeed("written")));
+        expect(Exit.isFailure(write)).toBe(true);
+        yield* settled;
+        expect(waiting.pollUnsafe()).toBeUndefined();
+        yield* gate.supersede(Effect.void);
+        expect(yield* Fiber.join(waiting)).toBe("on");
+      })
   );
 });

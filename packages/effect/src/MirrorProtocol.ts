@@ -70,7 +70,7 @@ export type MutationStateEntry = typeof MutationStateEntry.Type;
 
 /** The broadcast key a named query's results are mirrored under. */
 export const namedKey = (name: string, args: unknown): string =>
-  `named:${name}:${Hash.contentHash(args)}`;
+  `named:${name}:${Hash.canonicalJson(args)}`;
 
 /**
  * The broadcast key {@link ClientEngine.ClientEngine.mutationStates} is

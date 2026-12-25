@@ -89,8 +89,9 @@ const clientGroupId = "todo-group";
 
 // 1. Top level, and synchronous: a worker woken for a `sync` event dispatches
 //    it straight after evaluating this script, so the listener must exist now.
-//    An app with sign-in passes an Effect that resolves its user's fingerprint.
-const backgroundSync = BackgroundSync.listen({ identity: BackgroundSync.identityUnchecked });
+//    An app with sign-in has `identity` resolve its user's fingerprint instead.
+const identity = BackgroundSync.identityUnchecked;
+const backgroundSync = BackgroundSync.listen({ identity });
 
 // 2. The durable store. A worker has no `window`, so IndexedDB comes from the
 //    worker's own globals.
@@ -116,7 +117,7 @@ const engineLayer = ClientEngine.layer({
 }).pipe(Layer.provide(Layer.merge(storeLayer, transportLayer)));
 
 Effect.runFork(
-  ServiceWorkerHost.run({ registry: nodes.collections, backgroundSync }).pipe(
+  ServiceWorkerHost.run({ identity, registry: nodes.collections, backgroundSync }).pipe(
     Effect.provide(engineLayer),
     Effect.scoped
   )
@@ -144,7 +145,7 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 | `ElectedHost`            | `run`: elects one tab per client group, with `navigator.locks`, to host the engine on its main thread. The other tabs mirror it.                                                                                                                                         |
 | `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`) and `layerNamespaced` (one replica per identity).                                                                                               |
 | `BroadcastMirrorChannel` | `make(name)`: the mirror seam over a named `BroadcastChannel`. The mirror types (`EngineHost`, `MirrorChannel`, `MirrorProtocol`, `Mirror`) are also re-exported from here.                                                                                              |
-| `CacheApiHttpCache`      | `open`, `fetchHandler` and `isPublic`: a `ResponseCacheStore` over the Cache API, with stale-while-revalidate. Also on `./http-cache`.                                                                                                                                   |
+| `CacheApiHttpCache`      | `open`, `fetchHandler`, `isPublic` and `identityScoped`: a `ResponseCacheStore` over the Cache API, with stale-while-revalidate. Also on `./http-cache`.                                                                                                                 |
 | `HttpCacheInvalidation`  | `collectionChanges` and `invalidateOnChanges`: evict cached responses as collections change, by the `collection:{name}` tag.                                                                                                                                             |
 | `BrowserConnectivity`    | `withBrowserConnectivity(transport, options?)`: adds `navigator.onLine` and return-to-visible signals to a `ClientTransport`, or follows Effect UI's `Query.Connectivity` and `Query.Visibility` when the context provides them (or the `online` and `visible` options). |
 | `BackgroundSync`         | `listen`, `register`, `registerOnPut` and `identityUnchecked`: flush the journal, and finish attachment uploads, after the tab has closed.                                                                                                                               |
@@ -152,7 +153,7 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 
 ### ServiceWorkerHost
 
-`ServiceWorkerHost.run(options)` serves mirrors and runs the engine's sync loop (pull on poke, push and pull on reconnect). It never returns, so keep its scope open. The options are `channelName` (default `"legation"`), `registry` (the collection registry the mirrors' related reads resolve against: pass `nodes.collections` whenever a tab uses `include`), `nodes` and `urls` (for a page that pins a URL), `backgroundSync`, `attachments` (finish offline attachments under Background Sync), `pushPoke`, and `requests` (host-request handlers to serve, such as `Devtools.hostRequests(engine, store)` from `@thomasfosterau/legation-devtools`). When the engine's `ClientStore` is in the context (as under `ClientEngine.layer`), the host also serves the introspection request kinds, so a tab reads the worker's engine with `Introspection.fromMirror(mirror)` from the `internal` entry point, and the `hydrate` kind: a tab hands the page's server-rendered snapshot to the worker, which hydrates its replica only when that replica is empty and has not pulled (`createClient({ channel, snapshot })` in `@thomasfosterau/legation-svelte`). `hydrationWindow` (for example `"3 seconds"`) makes a worker started over an empty replica hold its first pull until the first tab's snapshot arrives or the window ends, so the snapshot wins rather than racing the sync loop's connect pull; a replica that already holds state is never held.
+`ServiceWorkerHost.run(options)` serves mirrors and runs the engine's sync loop (pull on poke, push and pull on reconnect). It never returns, so keep its scope open. `identity` is required: an Effect that resolves who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in. The host reads it before each push, pull and server read, and sends nothing while the replica is stamped for someone else, so one user's unsent writes never go out as another. Resolve a stored fingerprint, or something as cheap. The other options are `channelName` (default `"legation"`), `registry` (the collection registry the mirrors' related reads resolve against: pass `nodes.collections` whenever a tab uses `include`), `nodes` and `urls` (for a page that pins a URL), `backgroundSync`, `attachments` (finish offline attachments under Background Sync), `pushPoke`, and `requests` (host-request handlers to serve, such as `Devtools.hostRequests(engine, store)` from `@thomasfosterau/legation-devtools`). When the engine's `ClientStore` is in the context (as under `ClientEngine.layer`), the host also serves the introspection request kinds, so a tab reads the worker's engine with `Introspection.fromMirror(mirror)` from the `internal` entry point, and the `hydrate` kind: a tab hands the page's server-rendered snapshot to the worker, which hydrates its replica only when that replica is empty and has not pulled (`createClient({ channel, snapshot })` in `@thomasfosterau/legation-svelte`). `hydrationWindow` (for example `"3 seconds"`) makes a worker started over an empty replica hold its first pull until the first tab's snapshot arrives or the window ends, so the snapshot wins rather than racing the sync loop's connect pull; a replica that already holds state is never held.
 
 The engine comes from the context, which is why the example builds it with `ClientEngine.layer` from the `internal` entry point. `ServiceWorkerHost.start(options)` does the same and returns a `Host`: the `engine`, and `registrations`: every registration the host holds for its tabs, each with the pulled state of its windows. A covered read needs the windows its rows link to pulled (ADR-0029 amendment), so a registration made just now is listed before its rows have arrived. A worker that also serves JSON:API `GET`s from the replica (the façade, [ADR-0029](../../docs/adr/0029-replica-served-jsonapi-facade.md), `JsonApiFacade` in `@thomasfosterau/legation-jsonapi`) builds its coverage check from those registrations. The [`commerce` example](../../examples/commerce) runs this end to end, with its façade.
 
@@ -166,7 +167,7 @@ A tab's journal flushes on reconnect and on return-to-visible, but only while a 
 - **A page can register too.** `BackgroundSync.register()` returns `"Registered"`, `"Unsupported"` or `"Refused"`, never fails, and is best-effort.
 - **Two limits of registration from the worker.** Chromium refuses a registration made from a worker while no window of the origin is open, so a push that fails terminally after the last tab has closed registers nothing, and the journal waits for the next page. A page that wants to cover that case can call `BackgroundSync.register()` on `pagehide` (or `visibilitychange` to hidden) while it knows writes are pending. And on reconnect with a page open, both the sync loop and the `sync` flush push: the backend's ledger skips the duplicate, so the cost is one extra round trip, not a double write.
 - **No retry ladder.** A flush that fails on the transport rejects the event's `waitUntil` promise, which is the browser's cue to reschedule it with its own backoff. The journal is untouched either way, and the next connectivity signal flushes it regardless.
-- **Offline attachments finish here too.** Pass the host the attachment queue and the engine's store, `ServiceWorkerHost.run({ backgroundSync, attachments: { queue, store } })`, with the engine's `pushGate` set to `queue.gate` and its `identityScoped` to `Attachment.identityScoped(queue)`, which keeps one user's files from the next (`Client.make({ attachments: { queue } })` sets both). A flush then uploads the queued files and pushes the mutations they held, and fails, so the browser reschedules it, while any upload is still queued. Where the app stores files, wrap its queue with `BackgroundSync.registerOnPut(queue)`: each `put` then registers the tag, online or not, so an upload outlives the page. A page may build its own queue over the same IndexedDB `KeyValueStore` as the worker's.
+- **Offline attachments finish here too.** Pass the host the attachment queue and the engine's store, `ServiceWorkerHost.run({ identity, backgroundSync, attachments: { queue, store } })`, with the engine's `pushGate` set to `queue.gate` and its `identityScoped` to `Attachment.identityScoped(queue)`, which keeps one user's files from the next (`Client.make({ attachments: { queue } })` sets both). A flush then uploads the queued files and pushes the mutations they held, and fails, so the browser reschedules it, while any upload is still queued. Where the app stores files, wrap its queue with `BackgroundSync.registerOnPut(queue)`: each `put` then registers the tag, online or not, so an upload outlives the page. A page may build its own queue over the same IndexedDB `KeyValueStore` as the worker's.
 - **Background Sync is Chromium-only.** On Safari and Firefox `register` returns `"Unsupported"`, and the journal flushes on the next connectivity signal when a page is open.
 - **A foreign tag's event is left alone.** The listener answers only `BackgroundSync.defaultTag` (`"legation-flush"`) or the `tag` it was given.
 
@@ -200,7 +201,14 @@ yield * InvalidationSink.run(sink);
 
 ```ts
 const pushPoke = PushPoke.listen({ identity: currentFingerprint });
-yield * ServiceWorkerHost.start({ backgroundSync, pushPoke, registry, nodes });
+yield *
+  ServiceWorkerHost.start({
+    identity: currentFingerprint,
+    backgroundSync,
+    pushPoke,
+    registry,
+    nodes,
+  });
 ```
 
 - **By default a push-poke only registers the Background Sync tag** (the flush path above), so the browser syncs when it judges the connection good: the kinder choice on a metered connection. `action: "pull"` pulls at once instead.
@@ -297,7 +305,7 @@ export const perUserReplica = (fingerprint: Identity.Fingerprint) =>
   IndexedDbClientStore.layerNamespaced(fingerprint, { database: "todo-app" });
 ```
 
-Choose by how sign-ins behave on the device. Namespace when a few regular users switch back and forth, since each keeps a warm replica on disk. Reset when sign-ins are one-off or unbounded, such as a kiosk or a shared library machine, where a replica per visitor is the worse trade. Layers that take an `identity` (`layer`, `layerWindow`) turn the identity boundary on. `layerWindow` expects the page's own `indexedDB`. In a worker, provide `IndexedDb` yourself, as the service worker example does.
+Choose by how sign-ins behave on the device. Namespace when a few regular users switch back and forth, since each keeps a warm replica on disk. Reset when sign-ins are one-off or unbounded, such as a kiosk or a shared library machine, where a replica per visitor is the worse trade. There, also set `keepAnonymous: false` on the store and the `Client` (or the engine): by default a sign-in keeps what was written on the device while signed out, and pushes it as whoever signed in. With `false` those writes are quarantined under `Identity.anonymous` instead. Layers that take an `identity` (`layer`, `layerWindow`) turn the identity boundary on. `layerWindow` expects the page's own `indexedDB`. In a worker, provide `IndexedDb` yourself, as the service worker example does.
 
 The store opens its database without a version, so a database a later app build already upgraded still opens. If another connection later upgrades the database, or deletes it, this store's connections close, since they would block that change. Every call after that fails with "the IndexedDB database was upgraded by another connection; reload to continue". The store does not reopen itself, so the app should reload to pick up the new schema. Writes that were committed before the upgrade are kept.
 
@@ -311,7 +319,7 @@ IndexedDbClientStore.layerWindow({ database: "todo-app" }).pipe(
 
 ### HTTP cache
 
-`CacheApiHttpCache` keeps responses in a named Cache API cache, and its `fetchHandler` serves them stale-while-revalidate under a per-request policy. A policy of `Option.none()` bypasses the cache. A policy's `cacheable(response)` decides what is stored (by default `response.ok`); `CacheApiHttpCache.isPublic` reads `Cache-Control: public`.
+`CacheApiHttpCache` keeps responses in a named Cache API cache, and its `fetchHandler` serves them stale-while-revalidate under a per-request policy. A policy of `Option.none()` bypasses the cache. A policy's `cacheable(response)` decides what is stored; `CacheApiHttpCache.isPublic` reads `Cache-Control: public`. By default an `ok` response is stored unless its `Cache-Control` says `private` or `no-store`, or the request carried `Authorization` and the response isn't `public`. An entry removed while the network answers is not stored again by that answer.
 
 A service worker that wants only the cache imports it from `@thomasfosterau/legation-browser/http-cache`, which reaches nothing of the engine. It also re-exports core's `HttpCache` types:
 
@@ -363,6 +371,8 @@ export const evictOnChanges = (engine: ClientEngine.ClientEngine) =>
     });
   });
 ```
+
+An entry names no user, so a cache that holds pages rendered for whoever is signed in must be emptied when someone else is. Pass `CacheApiHttpCache.identityScoped("app-cache")` as `identityScoped` to `Client.make` or `ClientEngine.make`: the cache is then cleared whenever the replica is reset for another identity. A page that can be served from the cache before the engine starts also needs its entries dropped as the sign-in or sign-out goes through, as the `commerce` example's service worker does.
 
 ### BrowserConnectivity
 

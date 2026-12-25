@@ -319,6 +319,7 @@ describeWrapped("BackgroundSync", (it) => {
 
         // The host boots and attaches its engine; the held event flushes.
         yield* ServiceWorkerHost.start({
+          identity: BackgroundSync.identityUnchecked,
           channelName: uniqueChannel(),
           backgroundSync: listener,
         }).pipe(Effect.provideService(ClientEngine.ClientEngine, engine));
@@ -344,6 +345,27 @@ describeWrapped("BackgroundSync", (it) => {
         ]);
       }).pipe(Effect.scoped),
     20_000
+  );
+
+  it.live("a host sends nothing while its replica is another user's", () =>
+    Effect.gen(function* () {
+      const store = yield* ClientStore.makeMemory;
+      yield* store.setIdentity("sha256:alice");
+      const { engine, pushes } = yield* makeEngine(store);
+      const signedIn = yield* Ref.make<Identity.Fingerprint | undefined>("sha256:bob");
+      yield* ServiceWorkerHost.start({
+        identity: Ref.get(signedIn),
+        channelName: uniqueChannel(),
+      }).pipe(Effect.provideService(ClientEngine.ClientEngine, engine));
+      yield* engine.mutate("todo/set", { id: "1", title: "hers" });
+      expect((yield* Effect.flip(engine.push))._tag).toBe("TransportError");
+      expect((yield* Effect.flip(engine.pull))._tag).toBe("TransportError");
+      expect(yield* Ref.get(pushes)).toEqual([]);
+
+      yield* Ref.set(signedIn, "sha256:alice");
+      yield* engine.push;
+      expect(yield* Ref.get(pushes)).toHaveLength(1);
+    })
   );
 
   it.live("answers only its own tag: a foreign tag is left alone and pushes nothing", () =>
@@ -730,6 +752,7 @@ layer(KeyValueStore.layerMemory, { excludeTestServices: true })(
         const queue = yield* makeQueue;
         const made = yield* makeEngine(yield* ClientStore.makeMemory, { pushGate: queue.gate });
         yield* ServiceWorkerHost.start({
+          identity: BackgroundSync.identityUnchecked,
           channelName: uniqueChannel(),
           backgroundSync: listener,
           attachments: { queue, store: made.store },

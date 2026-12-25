@@ -32,6 +32,7 @@ import * as Semaphore from "effect/Semaphore";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue, type KeyValueEntry, type KeyValueOp } from "./AtomicKeyValue.js";
 import type { RowId } from "./Collection.js";
+import * as Defined from "./Defined.js";
 import { StoreError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as Json from "./internal/Json.js";
@@ -1194,6 +1195,8 @@ export interface KeyValueOptions {
    * its own replica — see `IndexedDbClientStore.layerNamespaced`.
    */
   readonly identity?: Identity.Fingerprint;
+  /** {@link Identity.TransitionOptions.keepAnonymous}, for the transition an open applies. */
+  readonly keepAnonymous?: boolean;
 }
 
 /**
@@ -1570,26 +1573,28 @@ const clearRowsWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
   yield* io.drop(PULLED_WINDOWS_KEY);
 });
 
-// One collection's grouped changes: each row value written or removed, then the row index updated
-// once, which rewrites only the buckets whose membership changed.
+// One collection's grouped changes. A row is listed before its value is written, and dropped from
+// the index after its value is removed, so a crash in between leaves an id with no value, which
+// reads skip, and never a value that a clear would not find. The index rewrites only the buckets
+// whose membership changed.
 const flushCollectionWith = Effect.fnUntraced(function* (
   io: RowIndex.KeyIo,
   collection: string,
   changes: Iterable<readonly [RowId, StoredRow | null]>
 ) {
   const list = Arr.fromIterable(changes);
+  const listed = Arr.map(list, ([id, row]) => [id, row !== null] as const);
+  yield* trackCollectionWith(io, collection);
+  const added = Arr.filter(listed, ([, present]) => present);
+  if (Arr.isReadonlyArrayNonEmpty(added)) yield* RowIndex.update(io, collection, added);
   yield* Effect.forEach(
     list,
     ([id, row]) =>
       row === null ? io.drop(rowKey(collection, id)) : io.put(rowKey(collection, id), row),
     { concurrency: 1, discard: true }
   );
-  yield* RowIndex.update(
-    io,
-    collection,
-    Arr.map(list, ([id, row]) => [id, row !== null] as const)
-  );
-  yield* trackCollectionWith(io, collection);
+  const removed = Arr.filter(listed, ([, present]) => !present);
+  if (Arr.isReadonlyArrayNonEmpty(removed)) yield* RowIndex.update(io, collection, removed);
 });
 
 const applyRowOpsWith = Effect.fnUntraced(function* (
@@ -2118,10 +2123,10 @@ export const makeKeyValue: (
   // cache of server state, so drop the rows + journal and reset the cookie,
   // leaving the client able to re-pull from scratch (counters survive).
   const resetToEmpty = Effect.fnUntraced(function* () {
+    yield* remove("cookie");
     yield* clearRowsInner();
     yield* remove(LEGACY_JOURNAL_KEY);
     yield* remove("journalIndex");
-    yield* remove("cookie");
   });
 
   // Migrate a layout-1, layout-2 (or unstamped) store into layout 3 once,
@@ -2276,8 +2281,8 @@ export const makeKeyValue: (
       .set(STORE_VERSION_KEY, desired)
       .pipe(Effect.mapError(storeError(`Failed to write "${STORE_VERSION_KEY}"`)));
     yield* locked(
-      clearRowsInner().pipe(
-        Effect.andThen(remove("cookie")),
+      remove("cookie").pipe(
+        Effect.andThen(clearRowsInner()),
         // Journal deliberately untouched: pending intents survive the buster.
         Effect.andThen(stampVersion)
       )
@@ -2307,18 +2312,27 @@ export const makeKeyValue: (
       .get(IDENTITY_KEY)
       .pipe(Effect.mapError(storeError(`Failed to read "${IDENTITY_KEY}"`)));
     const current = stamped ?? Identity.unstamped;
-    const transition = Identity.transitionOf(current, next);
+    const transition = Identity.transitionOf(
+      current,
+      next,
+      Defined.fields({ keepAnonymous: options?.keepAnonymous })
+    );
     const stamp = store
       .set(IDENTITY_KEY, next)
       .pipe(Effect.mapError(storeError(`Failed to write "${IDENTITY_KEY}"`)));
     yield* locked(
       Effect.gen(function* () {
+        // A compaction a crash interrupted holds writes the journal does not list yet:
+        // finished first, or it would add them to the next identity's journal later.
+        yield* settleCompaction;
         if (transition === "Reset") {
           yield* quarantinePendingInner(current);
+          // The cookie before the rows it vouches for, as in every clear: a crash between
+          // the two then has the rows sent again, rather than missing for good.
+          yield* remove("cookie");
           yield* clearRowsInner();
           yield* clearRowsWith(localKeys(direct));
           yield* clearUnpulledInner();
-          yield* remove("cookie");
         }
         if (transition !== "Unchanged") yield* stamp;
         yield* releaseQuarantineInner(next);

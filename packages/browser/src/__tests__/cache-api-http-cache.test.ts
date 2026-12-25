@@ -5,8 +5,11 @@
  * background refresh, expired reload, passthrough).
  */
 import type { HttpCache } from "@thomasfosterau/legation/internal";
+import { Identity } from "@thomasfosterau/legation";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import { awaitPromise } from "./await-promise.js";
@@ -231,6 +234,104 @@ describe("fetchHandler (stale-while-revalidate)", () => {
       yield* handler(new Request("https://api.test/missing"));
       yield* handler(new Request("https://api.test/missing"));
       expect(calls).toBe(2);
+    })
+  );
+});
+
+const url = "https://api.test/account";
+
+/** A handler over `store` whose network answers with these headers, and how often it was asked. */
+const answering = (store: HttpCache.ResponseCacheStore, headers: Record<string, string>) => {
+  let calls = 0;
+  const handler = CacheApiHttpCache.fetchHandler({
+    store,
+    fetch: () => {
+      calls += 1;
+      return Promise.resolve(new Response("body", { headers }));
+    },
+    policy: () => Option.some({ staleTime: "1 hour", tags: ["pages"] }),
+  });
+  return { handler, calls: () => calls };
+};
+
+describe("one user's responses", () => {
+  it.effect("are not stored by default", () =>
+    Effect.gen(function* () {
+      const networkCalls = Effect.fnUntraced(function* (
+        headers: Record<string, string>,
+        request: Record<string, string> = {}
+      ) {
+        const { handler, calls } = answering(CacheApiHttpCache.make(makeFakeCache()), headers);
+        yield* handler(new Request(url, { headers: request }));
+        yield* handler(new Request(url, { headers: request }));
+        return calls();
+      });
+      expect(yield* networkCalls({})).toBe(1);
+      expect(yield* networkCalls({ "cache-control": "max-age=60, Private" })).toBe(2);
+      expect(yield* networkCalls({ "cache-control": 'private="set-cookie"' })).toBe(2);
+      expect(yield* networkCalls({ "cache-control": "no-store" })).toBe(2);
+      const authorization = { authorization: "Bearer token" };
+      expect(yield* networkCalls({}, authorization)).toBe(2);
+      expect(yield* networkCalls({ "cache-control": "public" }, authorization)).toBe(1);
+    })
+  );
+
+  it.effect("are not stored when their entry is removed while the network answers", () =>
+    Effect.gen(function* () {
+      const removals = [
+        (store: HttpCache.ResponseCacheStore) => store.invalidateTags(["pages"]),
+        (store: HttpCache.ResponseCacheStore) => store.delete(new Request(url)),
+        (store: HttpCache.ResponseCacheStore) => store.clear,
+      ];
+      yield* Effect.forEach(
+        removals,
+        Effect.fnUntraced(function* (removal) {
+          const cache = makeFakeCache();
+          const store = CacheApiHttpCache.make(cache);
+          const answers: Array<(response: Response) => void> = [];
+          const asked = yield* Deferred.make<void>();
+          const handler = CacheApiHttpCache.fetchHandler({
+            store,
+            fetch: () => {
+              Deferred.doneUnsafe(asked, Effect.void);
+              return new Promise((resolve) => {
+                answers.push(resolve);
+              });
+            },
+            policy: () => Option.some({ staleTime: "1 hour", tags: ["pages"] }),
+          });
+          const request = yield* Effect.forkChild(handler(new Request(url)));
+          yield* Deferred.await(asked);
+          yield* removal(store);
+          answers.forEach((answer) => answer(new Response("the last user's page")));
+          yield* Fiber.join(request);
+          expect(MutableHashMap.size(cache.entries)).toBe(0);
+        }),
+        { concurrency: 1, discard: true }
+      );
+    })
+  );
+
+  it.effect("go when another user takes the cache over, and not before", () =>
+    Effect.gen(function* () {
+      const cache = makeFakeCache();
+      const cacheStorage = { open: () => Promise.resolve(cache) };
+      const kept = CacheApiHttpCache.identityScoped("pages", { cacheStorage });
+      const store = yield* CacheApiHttpCache.open("pages", cacheStorage);
+      const request = new Request(url);
+      const held = Effect.map(store.match(request), Option.isSome);
+      const fill = store.put(request, new Response("page"), meta({ url }));
+
+      // No one adopted the cache yet, so whose page it holds is not known.
+      yield* fill;
+      yield* kept.adopt(Identity.anonymous);
+      expect(yield* held).toBe(false);
+      yield* fill;
+      yield* kept.adopt("sha256:alice");
+      yield* kept.adopt("sha256:alice");
+      expect(yield* held).toBe(true);
+      yield* kept.adopt("sha256:bob");
+      expect(yield* held).toBe(false);
     })
   );
 });

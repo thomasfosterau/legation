@@ -106,4 +106,15 @@ describe("Forms", () => {
       expect(yield* Ref.get(pulls)).toBe(1);
     })
   );
+
+  it.effect("a submission a reset took out is not parked for the next user", () =>
+    Effect.gen(function* () {
+      const { overlay, forms, reserved } = yield* setup({ parkFails: false });
+      const submission = yield* forms.begin(form, "todo/put", args);
+      yield* Ref.set(overlay.state.formsInFlight, []);
+      yield* submission.settle({ phase: "acknowledged" });
+      expect(yield* Ref.get(overlay.state.unpulled)).toEqual([]);
+      expect(yield* Ref.get(reserved)).toBe(0);
+    })
+  );
 });

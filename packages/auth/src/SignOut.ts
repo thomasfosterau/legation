@@ -35,6 +35,8 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Duration from "effect/Duration";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
@@ -168,6 +170,11 @@ export const sessionStoreOf = (
   subscribe: (listener) => registry.subscribe(state, listener),
 });
 
+/** How long {@link follow} waits before it tries a failed adoption again, doubling each time. */
+const FIRST_RETRY = Duration.seconds(1);
+/** How often it does, about four minutes in all: a Client over another engine's host never succeeds. */
+const RETRIES = 8;
+
 /** A running {@link follow}. */
 export interface Following {
   /**
@@ -185,10 +192,13 @@ export interface Following {
  * it holds when this starts, is adopted with {@link onSessionChange}, one at a
  * time and in order, with the previous session tracked here. A pending state
  * (the store's first fetch, a refetch in flight) is skipped, so a reload does
- * not read as a sign-out. Fingerprints hash with the `Digest` in context, else
- * with `Digest.layerWebCrypto`. An adoption that fails is logged (its error
- * tag only, never the session) and the next notification tries again: the
- * replica's stamp, not the tracked previous session, decides each transition.
+ * not read as a sign-out; while one lasts, and until a settled one is adopted,
+ * the Client sends nothing (`Client.guardRequests`), since its credentials may
+ * already be the next user's. Fingerprints hash with the `Digest` in context,
+ * else with `Digest.layerWebCrypto`. An adoption that fails is logged (its error
+ * tag only, never the session) and tried again, at growing intervals and on the
+ * next notification: the replica's stamp, not the tracked previous session,
+ * decides each transition.
  * Closing the scope unsubscribes.
  */
 export const follow: (
@@ -217,30 +227,51 @@ export const follow: (
     const latest = MutableRef.make(
       Option.none<Deferred.Deferred<SessionChange, ClientView.ClientViewError>>()
     );
+    // Closed while whose credentials a request would carry is not settled.
+    const adopted = Latch.makeUnsafe(true);
+    yield* client.guardRequests(adopted.await);
     const notify = (): void => {
       const state = store.get();
+      adopted.closeUnsafe();
       if (state.isPending) return;
       const done = Deferred.makeUnsafe<SessionChange, ClientView.ClientViewError>();
       MutableRef.set(latest, Option.some(done));
       Queue.offerUnsafe(changes, { next: state.data, done });
     };
     const previous = yield* Ref.make(Option.none<SessionSubject>());
+    const attempt = Effect.fnUntraced(function* (next: Option.Option<SessionSubject>) {
+      const exit = yield* Effect.exit(adopt(yield* Ref.getAndSet(previous, next), next));
+      if (Exit.isFailure(exit)) {
+        yield* Effect.logWarning("legation-auth: session change not adopted").pipe(
+          Effect.annotateLogs({
+            error: Option.match(Exit.findErrorOption(exit), {
+              onNone: () => "defect",
+              onSome: (error) => error._tag,
+            }),
+          })
+        );
+      }
+      return exit;
+    });
+    // The replica is shut until an adoption succeeds, so a failed one is tried again.
+    const retry = (next: Option.Option<SessionSubject>, tries = 1): Effect.Effect<void> =>
+      Effect.sleep(Duration.times(FIRST_RETRY, 2 ** (tries - 1))).pipe(
+        Effect.andThen(attempt(next)),
+        Effect.flatMap((exit) =>
+          Exit.isSuccess(exit) || tries === RETRIES ? Effect.void : retry(next, tries + 1)
+        )
+      );
     yield* Effect.forkScoped(
       Effect.forever(
         Effect.gen(function* () {
           const { next, done } = yield* Queue.take(changes);
-          const exit = yield* Effect.exit(adopt(yield* Ref.getAndSet(previous, next), next));
-          if (Exit.isFailure(exit)) {
-            yield* Effect.logWarning("legation-auth: session change not adopted").pipe(
-              Effect.annotateLogs({
-                error: Option.match(Exit.findErrorOption(exit), {
-                  onNone: () => "defect",
-                  onSome: (error) => error._tag,
-                }),
-              })
-            );
-          }
+          const exit = yield* attempt(next);
           yield* Deferred.done(done, exit);
+          // A newer session replaces this one; its own turn adopts it.
+          if (Exit.isFailure(exit)) {
+            yield* Effect.raceFirst(retry(next), Queue.peek(changes));
+          }
+          if (Queue.sizeUnsafe(changes) === 0 && !store.get().isPending) yield* adopted.open;
         })
       )
     );

@@ -270,7 +270,10 @@ export interface Queue {
    * deletes are set aside until they are back. A round in flight stops. {@link identityScoped}
    * gives this to the engine.
    */
-  readonly adopt: (identity: Identity.Fingerprint) => Effect.Effect<void, AttachmentError>;
+  readonly adopt: (
+    identity: Identity.Fingerprint,
+    options?: Identity.TransitionOptions
+  ) => Effect.Effect<void, AttachmentError>;
   /** Delete the files set aside for `identity`: their unsent uploads are lost. */
   readonly discard: (identity: Identity.Fingerprint) => Effect.Effect<void, AttachmentError>;
 }
@@ -285,11 +288,14 @@ const asStoreError = (error: AttachmentError) =>
 /**
  * The queue as something that changes hands with the replica, for the engine's `identityScoped`.
  * `Client.make({ attachments })` passes it; pass it yourself to an engine you build, beside the
- * queue's `gate`.
+ * queue's `gate`, with the engine's own `keepAnonymous`.
  */
-export const identityScoped = (queue: Queue): IdentityScoped => {
+export const identityScoped = (
+  queue: Queue,
+  options?: Identity.TransitionOptions
+): IdentityScoped => {
   return {
-    adopt: (identity) => Effect.mapError(queue.adopt(identity), asStoreError),
+    adopt: (identity) => Effect.mapError(queue.adopt(identity, options), asStoreError),
     discard: (identity) => Effect.mapError(queue.discard(identity), asStoreError),
   };
 };
@@ -722,14 +728,14 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     );
   });
 
-  const adopt: Queue["adopt"] = (identity) =>
+  const adopt: Queue["adopt"] = (identity, rule) =>
     Effect.gen(function* () {
       // Unstamped files are from before the queue kept a stamp: they go to this identity.
       const last =
         (yield* kv
           .get(IDENTITY_KEY)
           .pipe(Effect.mapError(storage("Failed to read the attachments' identity")))) ?? identity;
-      if (Identity.transitionOf(last, identity) === "Reset") yield* setAside(last);
+      if (Identity.transitionOf(last, identity, rule) === "Reset") yield* setAside(last);
       yield* Effect.forEach(
         Arr.filter(yield* loadAll(), (record) => record.heldFor === identity),
         (record) => save({ ...record, heldFor: undefined }),

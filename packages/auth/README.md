@@ -264,7 +264,10 @@ skipped, so a reload never reads as a sign-out. `following.settled` waits
 until every change notified so far is adopted and returns the last outcome
 (`None` before the store has settled once). It hashes with the `Digest` in
 context, else with `Digest.layerWebCrypto`. An adoption that fails is logged
-by its error tag and retried on the next notification.
+by its error tag and tried again, at growing intervals and on the next
+notification. The Client sends nothing while the store is pending or a settled
+session is not yet adopted, since its credentials may already be the next
+user's.
 
 Each adoption runs `Client.reset` with the session's fingerprint, whose rule
 decides what survives: the same user is `Unchanged`; signed out → signed in

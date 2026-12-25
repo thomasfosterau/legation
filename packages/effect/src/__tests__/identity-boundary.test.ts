@@ -281,6 +281,26 @@ describe("the store's boot check", () => {
       })
     );
   });
+
+  layer(KeyValueStore.layerMemory)((scoped) => {
+    scoped.effect("anonymous → signed in resets where strangers share the browser", () =>
+      Effect.gen(function* () {
+        const anon = yield* ClientStore.makeKeyValue({ identity: Identity.anonymous });
+        yield* anon.putRow("secrets", { id: RowId.make("s1"), version: 1, value: {} });
+        yield* anon.appendMutation({
+          clientId: "c1",
+          mutationId: MutationId.make(1),
+          mutator: "secret/set",
+          args: { id: "s2" },
+          createdAt: 0,
+        });
+        const signedIn = yield* ClientStore.makeKeyValue({ identity: ALICE, keepAnonymous: false });
+        expect(yield* signedIn.listRows("secrets")).toEqual([]);
+        expect(yield* signedIn.pendingMutations).toEqual([]);
+        expect(yield* signedIn.quarantinedMutations(Identity.anonymous)).toHaveLength(1);
+      })
+    );
+  });
 });
 
 describe("switching identities on a shared device", () => {

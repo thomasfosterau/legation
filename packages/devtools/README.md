@@ -181,7 +181,7 @@ import { Mirror } from "@thomasfosterau/legation/internal";
 import { BroadcastMirrorChannel, ServiceWorkerHost } from "@thomasfosterau/legation-browser";
 
 // Worker: serve the devtools kinds beside core's introspection kinds.
-yield * ServiceWorkerHost.run({ requests: Devtools.hostRequests(engine, store) });
+yield * ServiceWorkerHost.run({ identity, requests: Devtools.hostRequests(engine, store) });
 
 // Tab: the same core shape, over a `Mirror` on the host's channel. A tab whose
 // `Client` connected to the worker can open one of its own for devtools.

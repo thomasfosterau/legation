@@ -83,8 +83,11 @@ export const make = (deps: FormsDeps) => {
         yield* Semaphore.withPermit(
           lock,
           Effect.gen(function* () {
-            yield* Ref.update(formsInFlight, (forms) => forms.filter((m) => m !== entry));
-            if (park && reserved > 0) {
+            const inFlight = yield* Ref.getAndUpdate(formsInFlight, (forms) =>
+              forms.filter((m) => m !== entry)
+            );
+            // An entry an identity reset took out is the last user's: never parked for this one.
+            if (park && reserved > 0 && inFlight.includes(entry)) {
               const held = yield* overlay.tailLocked;
               yield* deps.store.parkUnpulled([entry]);
               yield* Ref.set(unpulled, [...held, entry]);

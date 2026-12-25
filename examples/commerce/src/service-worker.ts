@@ -211,6 +211,7 @@ const serve = ({ clientGroupId, identity }: Handshake) =>
     identity,
     syncOrigin: self.location.origin,
     indexedDb: indexedDbLayer,
+    identityScoped: CacheApiHttpCache.identityScoped(CACHE_NAME),
     // Each completed pull, journaled write and acknowledged push, as a `legation:*` message to the
     // tabs (`PageSignal`): the browser test waits on these rather than polling the replica.
     onSignal: (signal) => void toClients(signal),

@@ -166,8 +166,12 @@ export const prefixEnd = (prefix: string): Option.Option<string> => {
   );
 };
 
-/** The entries table and its layout version (`PRAGMA user_version`). */
+/**
+ * The entries table and its layout version (`PRAGMA user_version`). Deleted content is overwritten,
+ * so what an identity reset clears does not stay readable in the file.
+ */
 const SCHEMA = [
+  "PRAGMA secure_delete = ON",
   "CREATE TABLE IF NOT EXISTS legation_entries (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
   "PRAGMA user_version = 1",
 ];

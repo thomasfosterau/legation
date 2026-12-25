@@ -28,7 +28,11 @@
  * `ViewRebuilt`) still invalidates: it reads the touched collections and rows
  * off the `PullCompleted` event, not off `ViewRebuilt` alone. `ViewRebuilt`
  * carries no row ids (it is the conservative "something in these collections
- * shifted" fallback), so it only ever contributes coarse tags.
+ * shifted" fallback), so it only ever contributes coarse tags. One that names
+ * no collection (a compaction, a new subscription, an identity reset) evicts
+ * nothing: a cache of per-user responses belongs in the engine's
+ * `identityScoped` as well (`CacheApiHttpCache.identityScoped`), which empties
+ * it when the user changes.
  */
 
 import type { ClientEngine } from "@thomasfosterau/legation/internal";

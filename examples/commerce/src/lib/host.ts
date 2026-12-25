@@ -81,6 +81,8 @@ export interface HostOptions {
   /** Who is signed in: the replica is theirs, and so are the client ids it pushes under. */
   readonly identity: Identity.Fingerprint;
   readonly indexedDb: Layer.Layer<IndexedDb.IndexedDb>;
+  /** What else the worker keeps for one user: its cached pages. */
+  readonly identityScoped: ClientEngine.IdentityScoped;
   /** Called once the host serves: the worker installs the façade here. */
   readonly onStart?: (host: StartedHost) => void;
   /** Called for each {@link PageSignal} the engine's events produce, in the order they happen. */
@@ -168,6 +170,7 @@ const pacedEngineLayer = (
         clientId: options.clientId,
         clientGroupId: options.clientGroupId,
         mutators,
+        identityScoped: options.identityScoped,
         syncLoop: { pullInterval: "15 seconds" },
         // The façade's mutation status URLs read settled phases from this map (ADR-0030 §2):
         // keep more of them than the default, so a receipt's ruling outlives a busy session.
@@ -222,6 +225,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StoreError> 
       );
     }
     const host = yield* ServiceWorkerHost.start({
+      identity: currentIdentity(options.identity),
       registry,
       nodes,
       urls: JsonApiQuery.urlReads(nodes),

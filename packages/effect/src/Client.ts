@@ -557,10 +557,26 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    *
    * Fails with a `StoreError` on a Client built with {@link connect}: the
    * durable replica belongs to the engine's host, so reset the host's Client.
+   * On a store failure the Client shuts until a later call succeeds: reads are
+   * empty, mutations fail and nothing syncs, as whose data the store holds is
+   * not known.
    */
   readonly reset: (
     identity: Identity.Fingerprint
   ) => Effect.Effect<ClientEngine.ResetOutcome, ClientView.ClientViewError>;
+  /**
+   * How often this Client's replica has changed hands (`ClientEngine.identityEpoch`), which
+   * `Undo` compares to forget the last user's history. Always the same over {@link connect}.
+   */
+  readonly identityEpoch: Effect.Effect<ClientEngine.IdentityEpoch>;
+  /**
+   * For the scope's life, run `check` before each push, pull and server read
+   * (`ClientEngine.guardRequests`): the request waits for it, and fails with its error. Does
+   * nothing over {@link connect}, whose host makes the requests.
+   */
+  readonly guardRequests: (
+    check: Effect.Effect<void, TransportError>
+  ) => Effect.Effect<void, never, Scope.Scope>;
   /** The fingerprint this Client's replica is stamped with, if any. */
   readonly identity: Effect.Effect<Identity.Fingerprint | undefined, ClientView.ClientViewError>;
   /**
@@ -1180,9 +1196,10 @@ const build = <Graph extends Node.NodeRegistry>(
     boundary === undefined
       ? noBoundary()
       : Effect.gen(function* () {
-          const transition = Identity.transitionOf(
-            (yield* boundary.current) ?? Identity.unstamped,
-            identity
+          // A stamp that cannot be read is the engine's to report: it shuts until a reset succeeds.
+          const transition = yield* Effect.orElseSucceed(
+            boundary.transitionTo(identity),
+            () => "Reset" as const
           );
           if (transition === "Reset") yield* clearLedger;
           return yield* boundary.reset(identity);
@@ -1632,6 +1649,8 @@ const build = <Graph extends Node.NodeRegistry>(
       ),
     totalOf: (subset) => view.totalOf?.(subset) ?? Effect.undefined,
     reset,
+    identityEpoch: boundary?.epoch ?? Effect.succeed({ changes: 0, resets: 0 }),
+    guardRequests: (check) => boundary?.guardRequests(check) ?? Effect.void,
     identity: boundary === undefined ? noBoundary() : boundary.current,
     quarantines: boundary === undefined ? noBoundary() : boundary.quarantines,
     quarantinedMutations: (identity) =>
@@ -1786,6 +1805,19 @@ export interface MakeOptions<
    */
   readonly identity?: Identity.Fingerprint;
   /**
+   * `false` where strangers share the browser: a sign-in then resets the signed-out replica, and
+   * quarantines its unsent writes and files, rather than keeping both for whoever signs in
+   * ({@link Identity.TransitionOptions}). Give the store the same value.
+   */
+  readonly keepAnonymous?: boolean;
+  /**
+   * What else the app keeps on the device for one user (`ClientEngine.EngineOptions`), such as
+   * `CacheApiHttpCache.identityScoped(cache)`. `attachments` need not be listed.
+   */
+  readonly identityScoped?:
+    | ClientEngine.IdentityScoped
+    | ReadonlyArray<ClientEngine.IdentityScoped>;
+  /**
    * Offline attachments (ADR-0039): the queue (`Attachment.makeQueue`) whose files this
    * Client's rows and mutations name. The engine holds a mutation in the journal until the
    * files its args name have uploaded, and the Client runs `Attachment.round` every `interval`
@@ -1846,6 +1878,24 @@ export interface Made<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
   readonly store: ClientStore.ClientStore;
 }
 
+/** What changes hands with the replica: what the app names, and the attachment queue. */
+const keptBeside = (
+  options: Pick<
+    MakeOptions<Node.NodeRegistry, Mutations>,
+    "attachments" | "identityScoped" | "keepAnonymous"
+  >
+): ReadonlyArray<ClientEngine.IdentityScoped> => [
+  ...Arr.ensure(options.identityScoped ?? []),
+  ...(options.attachments === undefined
+    ? []
+    : [
+        Attachment.identityScoped(
+          options.attachments.queue,
+          Defined.fields({ keepAnonymous: options.keepAnonymous })
+        ),
+      ]),
+];
+
 /**
  * A Client that owns the engine in this thread. Zero wiring works:
  * `Client.make({ nodes, mutations })` is a purely local Client over an
@@ -1892,11 +1942,9 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     ...Defined.fields({
       autoIndex: options.autoIndex,
       checkReplayable: options.checkReplayable,
+      keepAnonymous: options.keepAnonymous,
       pushGate: options.attachments?.queue.gate,
-      identityScoped:
-        options.attachments === undefined
-          ? undefined
-          : Attachment.identityScoped(options.attachments.queue),
+      identityScoped: keptBeside(options),
     }),
   }).pipe(
     Effect.provideService(ClientStore.ClientStore, store),

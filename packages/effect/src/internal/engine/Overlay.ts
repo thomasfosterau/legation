@@ -204,6 +204,11 @@ export interface OverlayState {
   readonly unpulled: Ref.Ref<ReadonlyArray<Mutation>>;
   /** Set while the in-memory tail copy may differ from the store's. */
   readonly unpulledStale: Ref.Ref<boolean>;
+  /**
+   * Set while an identity reset has begun and not succeeded: whose rows the store holds is not
+   * known, so every view reads as empty.
+   */
+  readonly sealed: Ref.Ref<boolean>;
   /** Enhanced form submissions awaiting their action's receipt. */
   readonly formsInFlight: Ref.Ref<ReadonlyArray<Mutation>>;
 }
@@ -257,6 +262,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
   const unpulled = yield* Ref.make<ReadonlyArray<Mutation>>(bootTail.entries);
   const unpulledStale = yield* Ref.make(bootTail.stale);
   const formsInFlight = yield* Ref.make<ReadonlyArray<Mutation>>([]);
+  const sealed = yield* Ref.make(false);
 
   const state: OverlayState = {
     cache,
@@ -265,6 +271,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     writes,
     unpulled,
     unpulledStale,
+    sealed,
     formsInFlight,
   };
 
@@ -730,7 +737,13 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     // place it takes in `confirmed`.
     Semaphore.withPermit(
       lock,
-      Effect.flatMap(materializeLocked, (view) => ensureCollectionMap(view, collection))
+      Effect.flatMap(
+        Ref.get(sealed),
+        (shut): Effect.Effect<Map<RowId, LocalRow>, StoreError | MutatorError> =>
+          shut
+            ? Effect.succeed(new Map())
+            : Effect.flatMap(materializeLocked, (view) => ensureCollectionMap(view, collection))
+      )
     );
 
   const collectionRowsArray = (collection: string) =>

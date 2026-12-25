@@ -130,6 +130,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as Context from "effect/Context";
 import * as HostSlot from "./internal/HostSlot.js";
+import * as IdentityCheck from "./internal/IdentityCheck.js";
 
 /**
  * The tag the library registers and answers. Short on purpose: Chromium
@@ -475,19 +476,11 @@ export const flush: (
   options: FlushOptions
 ) => Effect.Effect<FlushOutcome, FlushError> = Effect.fn("legation-browser/BackgroundSync.flush")(
   function* (engine, options) {
-    if (options.identity !== identityUnchecked) {
-      const current = yield* options.identity;
-      const stamped = yield* engine.identity;
-      // Exact match only. `undefined` (the app cannot say who is signed in),
-      // an unstamped store, and even the benign anonymous → signed-in upgrade
-      // are all left to a page boot: a context with no UI does not adopt an
-      // identity on the user's behalf.
-      if (current === undefined || stamped !== current) {
-        yield* Effect.logDebug(
-          "Background Sync flush skipped: the replica is not stamped for the current identity"
-        );
-        return "IdentityChanged" as const;
-      }
+    if (!(yield* IdentityCheck.matches(engine, options.identity))) {
+      yield* Effect.logDebug(
+        "Background Sync flush skipped: the replica is not stamped for the current identity"
+      );
+      return "IdentityChanged" as const;
     }
     const { attachments } = options;
     return yield* engine.push.pipe(
@@ -594,7 +587,7 @@ interface Attached {
  * // service-worker.ts, top level
  * const backgroundSync = BackgroundSync.listen({ identity: currentFingerprint });
  * // ... later, once the engine's layers are built:
- * yield* ServiceWorkerHost.start({ backgroundSync, registry, nodes, urls });
+ * yield* ServiceWorkerHost.start({ identity, backgroundSync, registry, nodes, urls });
  * ```
  */
 export const listen = (options: ListenOptions): Listener => {

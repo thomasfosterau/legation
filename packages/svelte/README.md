@@ -456,7 +456,7 @@ it, through the mirror's host-request envelope:
   `Option.none()` when there was no snapshot, no host answered, or the host
   does not serve hydration. It is for observability only.
 - **The host side.** Start the worker's host with its store in context and a
-  `hydrationWindow` (`ServiceWorkerHost.start({ hydrationWindow: "3 seconds" })`
+  `hydrationWindow` (`ServiceWorkerHost.start({ identity, hydrationWindow: "3 seconds" })`
   in `@thomasfosterau/legation-browser`): a worker that boots over an empty
   replica holds its first pull until the first tab's snapshot arrives, so the
   snapshot is not beaten by the sync loop's connect pull. A replica that holds

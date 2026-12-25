@@ -47,6 +47,7 @@ import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as BackgroundSync from "./BackgroundSync.js";
 import * as HostSlot from "./internal/HostSlot.js";
+import * as IdentityCheck from "./internal/IdentityCheck.js";
 
 /** The slice of a worker's `PushEvent` the listener reads. */
 export interface PushEvent {
@@ -137,7 +138,7 @@ interface Attached {
  * const backgroundSync = BackgroundSync.listen({ identity: currentFingerprint });
  * const pushPoke = PushPoke.listen({ identity: currentFingerprint });
  * // ... once the engine's layers are built:
- * yield* ServiceWorkerHost.start({ backgroundSync, pushPoke, registry, nodes });
+ * yield* ServiceWorkerHost.start({ identity, backgroundSync, pushPoke, registry, nodes });
  * ```
  */
 export const listen = (options: ListenOptions): Listener => {
@@ -146,19 +147,14 @@ export const listen = (options: ListenOptions): Listener => {
   const readyTimeout = options.readyTimeout ?? BackgroundSync.defaultReadyTimeout;
   const attached = HostSlot.make<Attached>();
 
-  // The identity check of `BackgroundSync.flush`: an exact match, or nothing.
-  const sameIdentity = (engine: ClientEngine.ClientEngine): Effect.Effect<boolean> =>
-    options.identity === BackgroundSync.identityUnchecked
-      ? Effect.succeed(true)
-      : Effect.all(
-          [options.identity, engine.identity.pipe(Effect.orElseSucceed(() => undefined))],
-          { concurrency: 1 }
-        ).pipe(Effect.map(([current, stamped]) => current !== undefined && stamped === current));
-
   const act = Effect.fn("legation-browser/PushPoke.act")(function* (
     engine: ClientEngine.ClientEngine
   ): Effect.fn.Return<PokeOutcome> {
-    if (!(yield* sameIdentity(engine))) {
+    // A stamp that cannot be read matches nobody.
+    const same = IdentityCheck.matches(engine, options.identity).pipe(
+      Effect.orElseSucceed(() => false)
+    );
+    if (!(yield* same)) {
       yield* Effect.logDebug(
         "Push-poke skipped: the replica is not stamped for the current identity"
       );

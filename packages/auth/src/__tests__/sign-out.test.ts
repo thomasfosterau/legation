@@ -8,12 +8,14 @@
  */
 import { assert, describe, expect, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Digest from "effect/crypto/Digest";
 import { KeyValueStore } from "effect/persistence";
+import * as TestClock from "effect/testing/TestClock";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   Authorization,
@@ -24,6 +26,7 @@ import {
   MemoryBackend,
   Mutation,
   Node,
+  StoreError,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -344,6 +347,31 @@ layer(KeyValueStore.layerMemory)("SignOut.follow (no Digest in context)", (it) =
   );
 });
 
+/** Digests at once, so a test clock's steps never race WebCrypto. */
+const immediateDigest = Digest.Digest.of({
+  digest: (_algorithm, data) => Effect.succeed(data),
+  digestHex: (_algorithm, data) => Effect.succeed(new TextDecoder().decode(data)),
+});
+
+/** A session store whose state a test moves. */
+const movingStore = (initial: ReturnType<SignOut.SessionStore["get"]>) => {
+  let state = initial;
+  const listeners: Array<() => void> = [];
+  const store: SignOut.SessionStore = {
+    get: () => state,
+    subscribe: (listener) => {
+      listeners.push(listener);
+      return () => undefined;
+    },
+  };
+  const move = (next: typeof initial) =>
+    Effect.sync(() => {
+      state = next;
+      listeners.forEach((listener) => listener());
+    });
+  return { store, move };
+};
+
 layer(testLayer)("SignOut.follow", (it) => {
   it.effect("a pending store is not a sign-out", () =>
     Effect.gen(function* () {
@@ -374,5 +402,55 @@ layer(testLayer)("SignOut.follow", (it) => {
         expect(yield* client.identity).toBe(Identity.anonymous);
       })
     )
+  );
+
+  it.effect("nothing is sent until the session is settled and adopted", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { client, engine, pushes } = yield* clientFor(
+          yield* SignOut.fingerprintOf(alice.user.id)
+        );
+        yield* engine.mutate("note/set", { id: "n1", body: "alice's draft" });
+        const session = movingStore({ data: Option.none(), isPending: true });
+        const following = yield* SignOut.follow(client, session.store);
+        const push = yield* Effect.forkChild(engine.push);
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+        expect(yield* Ref.get(pushes)).toEqual([]);
+
+        yield* session.move({ data: Option.some(bob), isPending: false });
+        expect(adopted(yield* following.settled).transition).toBe("Reset");
+        yield* Fiber.join(push);
+        // Her draft was set aside, so nothing of hers went out with his credentials.
+        expect(yield* Ref.get(pushes)).toEqual([]);
+        yield* engine.mutate("note/set", { id: "n2", body: "bob's" });
+        yield* engine.push;
+        expect(yield* Ref.get(pushes)).toHaveLength(1);
+      })
+    ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
+  );
+
+  it.effect("an adoption that fails is tried again", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { client } = yield* clientFor(yield* SignOut.fingerprintOf(alice.user.id));
+        const failures = yield* Ref.make(2);
+        const flaky: typeof client = {
+          ...client,
+          reset: (identity) =>
+            Effect.flatMap(
+              Ref.getAndUpdate(failures, (left) => left - 1),
+              (left) =>
+                left > 0
+                  ? Effect.fail(new StoreError({ message: "disk full" }))
+                  : client.reset(identity)
+            ),
+        };
+        const session = movingStore({ data: Option.some(bob), isPending: false });
+        const following = yield* SignOut.follow(flaky, session.store);
+        expect((yield* Effect.flip(following.settled))._tag).toBe("StoreError");
+        yield* TestClock.adjust("3 seconds");
+        expect(yield* client.identity).toBe(yield* SignOut.fingerprintOf(bob.user.id));
+      })
+    ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
   );
 });
