@@ -1409,29 +1409,12 @@ export const make: (
       })
     );
 
-  /**
-   * Bind every client a push names to its principal, unless it has an owner, in one
-   * ledger update, and fail when one belongs to someone else.
-   */
-  const bindOwners = Effect.fnUntraced(function* (
+  /** Fail when a client a push names belongs to someone else. */
+  const checkOwners = Effect.fnUntraced(function* (
     context: Backend.SyncContext,
     mutations: ReadonlyArray<PushedMutation>
   ): Effect.fn.Return<void, BackendError> {
     const claims = ClientOwner.claimsOf(context, mutations);
-    yield* updateGroup(context.clientGroupId, (group) => {
-      const refused = claims.some(({ clientId }) =>
-        Option.exists(R.get(group.owners, clientId), (owner) => owner !== context.principal)
-      );
-      if (refused) return group;
-      const fresh = claims.flatMap(({ clientId, principal }) =>
-        R.has(group.owners, clientId)
-          ? []
-          : Arr.map(Arr.fromOption(principal), (owner) => [clientId, owner] as const)
-      );
-      return Arr.isReadonlyArrayEmpty(fresh)
-        ? group
-        : { ...group, owners: { ...group.owners, ...R.fromEntries(fresh) } };
-    });
     const { owners } = yield* readGroup(context.clientGroupId);
     yield* Effect.forEach(
       claims,
@@ -1440,17 +1423,23 @@ export const make: (
     );
   });
 
-  /** Acknowledge mutations in the ledger, in the order given, in one update. */
-  const bumpLedger = (
-    context: Backend.SyncContext,
-    mutations: ReadonlyArray<{ readonly clientId: string; readonly mutationId: Backend.MutationId }>
-  ) =>
+  /**
+   * Acknowledge mutations in the ledger, in the order given, in one update. It also
+   * records the push's principal as the owner of each client that has none.
+   */
+  const bumpLedger = (context: Backend.SyncContext, mutations: ReadonlyArray<PushedMutation>) =>
     Arr.isReadonlyArrayEmpty(mutations)
       ? Effect.void
       : updateGroup(context.clientGroupId, (group) => {
           const acknowledged = new Map(group.acknowledged);
           mutations.forEach((mutation) => acknowledged.set(mutation.clientId, mutation.mutationId));
-          return { ...group, acknowledged };
+          const claimed = ClientOwner.claimsOf(context, mutations).flatMap(
+            ({ clientId, principal }) =>
+              Arr.map(Arr.fromOption(principal), (owner) => [clientId, owner] as const)
+          );
+          // An owner already recorded wins.
+          const owners = { ...R.fromEntries(claimed), ...group.owners };
+          return { ...group, acknowledged, owners };
         });
 
   /** Remember permanent rejections, so a replayed copy of them reports the same outcome. */
@@ -1508,12 +1497,24 @@ export const make: (
     });
   });
 
+  /** The group's ledger, without the clients that belong to someone else. */
+  const ledgerFor = (context: Backend.SyncContext): Effect.Effect<Backend.Ledger, BackendError> =>
+    Effect.map(readGroup(context.clientGroupId), (group) => {
+      const visible = (clientId: string) =>
+        ClientOwner.isVisible(context, R.get(group.owners, clientId));
+      const { lastMutationIds, rejections } = ledgerOf(group);
+      return {
+        lastMutationIds: R.filter(lastMutationIds, (_, clientId) => visible(clientId)),
+        rejections: rejections.filter(({ clientId }) => visible(clientId)),
+      };
+    });
+
   const lastMutationIdsOf = (context: Backend.SyncContext) =>
-    readGroup(context.clientGroupId).pipe(Effect.map((group) => R.fromEntries(group.acknowledged)));
+    Effect.map(ledgerFor(context), (ledger) => ledger.lastMutationIds);
 
   /** The group's remembered rejections, each with its reason. A pull reports those its watermark covers. */
   const rememberedRejections = (context: Backend.SyncContext) =>
-    readGroup(context.clientGroupId).pipe(Effect.map((group) => ledgerOf(group).rejections));
+    Effect.map(ledgerFor(context), (ledger) => ledger.rejections);
 
   /**
    * The mutations a push still has to send, in order, each with its write. A
@@ -1910,7 +1911,7 @@ export const make: (
   const applyMutations: Backend.Backend["applyMutations"] = Effect.fn(
     "legation-jsonapi/JsonApiBackend.applyMutations"
   )(function* (context, mutations) {
-    yield* bindOwners(context, mutations);
+    yield* checkOwners(context, mutations);
     // The rejections this push has moved past are forgotten first.
     yield* forgetRejections(context, mutations);
     return Option.isNone(atomicEndpoint)
@@ -1923,7 +1924,7 @@ export const make: (
     applyMutations,
     lastMutationIds: lastMutationIdsOf,
     rejections: rememberedRejections,
-    ledger: (context) => readGroup(context.clientGroupId).pipe(Effect.map(ledgerOf)),
+    ledger: ledgerFor,
     evaluate: (_context, subset) =>
       Effect.map(evaluateOne(subset, served), (answer) => answer.entries),
     // Each subset is the listing `evaluate` makes; the total comes with it.

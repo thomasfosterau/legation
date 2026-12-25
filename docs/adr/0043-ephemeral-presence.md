@@ -23,7 +23,7 @@ Yjs awareness is the model for the semantics: per-client JSON state with an incr
    A row's fine topic cannot serve, because fine topics exist only for derivable fields (ADR-0023), and a row's id is not one. Widening the derivable set to ids would make every write publish a topic per row.
 
 4. **Joining is authorised like a read.** A client joins when it first calls `set` or `observe`. The server admits the join only if the session's read auth (ADR-0015's resolved filter for the row's collection) admits the row, checked by reading that row under the filter. A row the filter hides is refused with `PresenceRejected`, exactly as a read of it would return nothing. The check is repeated on each lease renewal, so a revoked grant ends the membership within one heartbeat. Nothing a peer sends reaches a socket whose client has not passed the check.
-5. **Peers are tabs.** A peer is a client group plus a slot that the engine host assigns to each mirror tab that joins (ADR-0010). Its id, which every co-viewer sees, is random or a digest of the two, so it never tells one user another's client group; and only the group that created a peer can change it. So two tabs of one profile show two cursors, but they share one socket and one auth check. Each peer's state carries a clock that the peer raises on every `set`. The latest clock wins, as in Yjs awareness, so a reordered or duplicated frame cannot roll a peer back.
+5. **Peers are tabs.** A peer is a client group plus a slot that the engine host assigns to each mirror tab that joins (ADR-0010). Its id, which every co-viewer sees, is random or a digest of the two, so it never tells one user another's client group; and only whoever created a peer can change it. So two tabs of one profile show two cursors, but they share one socket and one auth check. Each peer's state carries a clock that the peer raises on every `set`. The latest clock wins, as in Yjs awareness, so a reordered or duplicated frame cannot roll a peer back.
 6. **Two message kinds.**
    - Client to server: a stateless presence request beside push and pull (HTTP POST on the room wire): `{ channel, collection, id, peer, clock, state }`, or `{ …, leave: true }`.
    - Server to client: a presence frame on the poke socket, carrying one instance's changed peers: their states, or leaves.
@@ -48,6 +48,14 @@ Yjs awareness is the model for the semantics: per-client JSON state with an incr
    3. Devtools: channels and peers.
 
    Step 1 is built: `Presence` (root entry), `Client.presence`, `SyncServerOptions.presence` with an in-memory hub, and the loopback's presence members. A client joins when it calls `client.presence`, not on its first `set` or `observe`, so a refusal fails the join itself. A join's reply carries the instance's live peers, which is how a late joiner gets the current state in process.
+
+### Amendment (2026-12-25): members are identities, not groups
+
+A client group is a name its client chooses, so it proves nothing.
+
+- **A member is a client group as one identity.** Every presence request, and the listener of `presenceFrames`, resolves its credentials. Only the row read is skipped between checks, and only for the identity that passed the last one. A refused request removes that identity's own membership and peers, no one else's.
+- **The server names peers.** The id the others see is a digest of the member and the id the tab sent, so nobody can send under an id they have seen, even after its peer left. The answer gives the tab its own (`PresenceResponse.self`).
+- **What is kept is bounded.** A member has at most 64 peers in an instance and an instance 1,024; a state is stored as the channel's schema encodes it, at most 16,384 characters of JSON; an instance with nobody in it is forgotten.
 
 ## Consequences
 

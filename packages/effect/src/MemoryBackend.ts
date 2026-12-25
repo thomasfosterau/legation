@@ -66,6 +66,7 @@ import {
   type RejectedMutation,
   type SyncContext,
 } from "./Backend.js";
+import * as ClientOwner from "./ClientOwner.js";
 import { BackendError, MutationRejected } from "./Errors.js";
 import type { Mutator } from "./Mutator.js";
 import * as Ids from "./internal/Ids.js";
@@ -196,13 +197,25 @@ const emptyState: MemoryState = {
   writtenAt: HashMap.empty(),
 };
 
-// A client group's watermark and remembered rejections in one state.
-const ledgerIn = (s: MemoryState, clientGroupId: string): Ledger => ({
-  lastMutationIds: R.fromEntries(s.lastMutationIds.get(clientGroupId) ?? []),
-  rejections: [...(s.rejections.get(clientGroupId) ?? [])].flatMap(([clientId, ids]) =>
-    [...ids].map(([mutationId, reason]): RejectedMutation => ({ clientId, mutationId, reason }))
-  ),
-});
+// A client group's watermark and remembered rejections in one state, as `context` may see them.
+const ledgerIn = (s: MemoryState, context: SyncContext): Ledger => {
+  const { clientGroupId } = context;
+  const owners = Option.getOrElse(HashMap.get(s.owners, clientGroupId), () =>
+    HashMap.empty<string, string>()
+  );
+  const visible = ([clientId]: readonly [string, unknown]) =>
+    ClientOwner.isVisible(context, HashMap.get(owners, clientId));
+  return {
+    lastMutationIds: R.fromEntries(
+      [...(s.lastMutationIds.get(clientGroupId) ?? [])].filter(visible)
+    ),
+    rejections: [...(s.rejections.get(clientGroupId) ?? [])]
+      .filter(visible)
+      .flatMap(([clientId, ids]) =>
+        [...ids].map(([mutationId, reason]): RejectedMutation => ({ clientId, mutationId, reason }))
+      ),
+  };
+};
 
 /** The client's owner, once `principal` is recorded where it had none. */
 const bindOwner = (
@@ -572,9 +585,7 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
             const puts = new Map<string, Map<RowId, unknown>>();
             Arr.forEach(stages, (stage) => foldStage(stage, touched, puts));
             return {
-              lastMutationIds: R.fromEntries(
-                final.lastMutationIds.get(context.clientGroupId) ?? []
-              ),
+              lastMutationIds: ledgerIn(final, context).lastMutationIds,
               hints: buildChangeHints(touched, puts, oldValuesOf(before, touched)),
             };
           })
@@ -584,11 +595,10 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
     return Backend.of({
       applyMutations,
       lastMutationIds: (context) =>
-        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId).lastMutationIds)),
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context).lastMutationIds)),
       rejections: (context) =>
-        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId).rejections)),
-      ledger: (context) =>
-        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context.clientGroupId))),
+        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context).rejections)),
+      ledger: (context) => Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context))),
       evaluate: (_context, subset) =>
         Ref.get(state).pipe(
           Effect.flatMap((s) => countedOver(s, subset)),

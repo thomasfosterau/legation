@@ -5,12 +5,13 @@
  * secret, so a mutation-id ledger keyed by them alone lets anyone who learns
  * them push as that client: its next write would then be skipped as a replay.
  * A backend therefore binds each client id to the first signed-in principal
- * (`SyncContext.principal`) that pushes with it, and refuses a push under it
- * from anyone else.
+ * (`SyncContext.principal`) that commits a mutation with it, refuses a push under
+ * it from anyone else, and reports its ledger to no one else.
  */
 
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import type { SyncContext } from "./Backend.js";
@@ -71,24 +72,56 @@ export const check = (
     ? Effect.fail(make(clientId))
     : Effect.void;
 
+/** Whether `context` may see the ledger of a client that belongs to `owner`: its own, or no one's. */
+export const isVisible = (context: SyncContext, owner: Option.Option<string>): boolean =>
+  Option.match(owner, {
+    onNone: () => true,
+    onSome: (principal) => principal === context.principal,
+  });
+
 /**
- * Bind the clients a push names, before anything of the push is stored. `bind`
- * records the principal as the client's owner unless it already has one, in one
- * atomic step, and returns the owner the client then has (`None` when the
- * principal is `None` and the client has no owner). Fails with {@link make}
- * for a client someone else owns.
+ * A store's step for a client's owner: record the principal as the owner unless
+ * the client already has one, in one atomic step, and return the owner it then
+ * has. With `None` it records nothing and returns the owner there is.
  */
-export const bindAll = (
+export type Bind = (
+  clientId: string,
+  principal: Option.Option<string>
+) => Effect.Effect<Option.Option<string>, BackendError>;
+
+/**
+ * Check the clients a push names, before anything of the push is stored: fails
+ * with {@link make} for one someone else owns. Returns the claims still to be
+ * recorded with {@link record}, those of clients no one owns: a push that commits
+ * nothing (a replay, a refusal) proves nothing about whose the client is.
+ */
+export const checkAll = Effect.fnUntraced(function* (
   context: SyncContext,
   mutations: ReadonlyArray<Mutation>,
-  bind: (
-    clientId: string,
-    principal: Option.Option<string>
-  ) => Effect.Effect<Option.Option<string>, BackendError>
-): Effect.Effect<void, BackendError> =>
-  Effect.forEach(
+  bind: Bind
+): Effect.fn.Return<HashMap.HashMap<string, string>, BackendError> {
+  const open = yield* Effect.forEach(
     claimsOf(context, mutations),
     ({ clientId, principal }) =>
-      Effect.flatMap(bind(clientId, principal), (owner) => check(context, clientId, owner)),
-    { concurrency: 1, discard: true }
+      Effect.gen(function* () {
+        const owner = yield* bind(clientId, Option.none());
+        yield* check(context, clientId, owner);
+        return Option.isSome(owner)
+          ? []
+          : Arr.map(Arr.fromOption(principal), (claimed) => [clientId, claimed] as const);
+      }),
+    { concurrency: 1 }
+  );
+  return HashMap.fromIterable(Arr.flatten(open));
+});
+
+/** Record a claim {@link checkAll} left open, once a mutation of the client has committed. */
+export const record = (
+  context: SyncContext,
+  clientId: string,
+  principal: string,
+  bind: Bind
+): Effect.Effect<void, BackendError> =>
+  Effect.flatMap(bind(clientId, Option.some(principal)), (owner) =>
+    check(context, clientId, owner)
   );

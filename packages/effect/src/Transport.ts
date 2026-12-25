@@ -171,8 +171,15 @@ export interface ServerHandler {
     request: PresenceRequest,
     options?: HandleOptions
   ) => Effect.Effect<PresenceResponse, CallError>;
-  /** Presence frames addressed to one client group; absent with {@link ServerHandler.handlePresence}. */
-  readonly presenceFrames?: (clientGroupId: ClientGroupId) => Stream.Stream<PresenceFrame>;
+  /**
+   * Presence frames addressed to one client group, as the identity `options` carries: a listener
+   * gets only what that identity joined as the group, so a carrier passes the credentials of the
+   * request that opened the stream. Absent with {@link ServerHandler.handlePresence}.
+   */
+  readonly presenceFrames?: (
+    clientGroupId: ClientGroupId,
+    options?: HandleOptions
+  ) => Stream.Stream<PresenceFrame>;
   /**
    * Pokes addressed to one client group. A poke carries a streamed patch only for a listener that
    * resolves to the identity the patch was pulled for, so a carrier passes the credentials of the
@@ -288,6 +295,22 @@ export const makeInMemory: (
   const handleSharedPull = handler.handleSharedPull;
   const handlePresence = handler.handlePresence;
   const presenceFrames = handler.presenceFrames;
+  // Subscribed again on each renewal, and only then, so what is heard is the current session's.
+  const asCurrent = <A>(subscribe: (handle: HandleOptions) => Stream.Stream<A>): Stream.Stream<A> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const seen = yield* SubscriptionRef.get(renewals);
+        const renewed = SubscriptionRef.changes(renewals).pipe(
+          Stream.filter((count) => count !== seen),
+          Stream.take(1),
+          Stream.runDrain
+        );
+        return subscribe({ credentials: yield* credentials }).pipe(
+          Stream.concat(Stream.never),
+          Stream.interruptWhen(renewed)
+        );
+      })
+    ).pipe(Stream.forever);
   return {
     push: (request) => call((handle) => handler.handlePush(request, handle)),
     pull: (request) => call((handle) => handler.handlePull(request, handle)),
@@ -304,18 +327,9 @@ export const makeInMemory: (
       presenceFrames:
         handlePresence === undefined || presenceFrames === undefined
           ? undefined
-          : presenceFrames(clientGroupId),
+          : asCurrent((handle) => presenceFrames(clientGroupId, handle)),
     }),
-    // Resubscribed on a renewal, so the pokes too are the current session's.
-    pokes: SubscriptionRef.changes(renewals).pipe(
-      Stream.switchMap(() =>
-        Stream.unwrap(
-          Effect.map(credentials, (current) =>
-            handler.pokes(clientGroupId, { credentials: current })
-          )
-        )
-      )
-    ),
+    pokes: asCurrent((handle) => handler.pokes(clientGroupId, handle)),
     renew: SubscriptionRef.update(renewals, (n) => n + 1),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status),

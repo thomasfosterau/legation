@@ -27,6 +27,9 @@ import type { Subset } from "../Subset.js";
 /** Separator between a shared cookie's namespace and its generation. */
 const SHARED_COOKIE_SEP = "::shared::";
 
+/** What a cookie ends with when its answer left a row out: no stored generation has the name. */
+const INCOMPLETE = "-incomplete";
+
 /** How many generations of a conversation the CVR store keeps; a reader further behind resets. */
 const KEPT_GENERATIONS = 8;
 
@@ -157,6 +160,15 @@ export interface SharedConversations {
   /** How many patch computations ran, for tests and telemetry. */
   readonly computations: Effect.Effect<number>;
 }
+
+/** An answer, and whether a row was left out for having changed since it was evaluated. */
+interface Computed {
+  readonly answer: SharedAnswer;
+  readonly moved: boolean;
+}
+
+/** How many times a pull evaluates while the rows it fetches keep changing under it. */
+const PULL_ATTEMPTS = 3;
 
 /** Build the shared conversations over a CVR store. */
 export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options: SharedOptions) {
@@ -347,6 +359,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
       { rows: conversation.rows }
     );
     const puts = Arr.groupBy(difference.puts, (put) => put.collection);
+    const evaluated = (collection: string, id: RowId) => conversation.rows.get(collection)?.get(id);
     const fetched = yield* Effect.forEach(
       R.toEntries(puts),
       ([collection, refs]) =>
@@ -358,12 +371,16 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
           )
           .pipe(
             Effect.map((rows) =>
-              Arr.map(rows, (row): PatchOp => ({
-                _tag: "Put",
-                collection,
-                id: row.id,
-                version: row.version,
-                value: row.value,
+              Arr.map(rows, (row) => ({
+                put: {
+                  _tag: "Put",
+                  collection,
+                  id: row.id,
+                  version: row.version,
+                  value: row.value,
+                } satisfies PatchOp,
+                // Only the evaluated version was found readable: another may be hidden.
+                isCurrent: row.version === evaluated(collection, row.id),
               }))
             )
           ),
@@ -371,11 +388,56 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     );
     const patch: ReadonlyArray<PatchOp> = [
       ...(isReset ? [{ _tag: "Clear" } as const] : []),
-      ...Arr.flatten(fetched),
+      ...Arr.flatMap(Arr.flatten(fetched), ({ put, isCurrent }) => (isCurrent ? [put] : [])),
       ...Arr.map(difference.dels, (del): PatchOp => ({ _tag: "Del", ...del })),
     ];
-    return { cookie: conversation.cookie, patch, total: conversation.total };
+    const moved = Arr.some(Arr.flatten(fetched), ({ isCurrent }) => !isCurrent);
+    const answer: SharedAnswer = {
+      // An incomplete answer names no generation, so the reader's next pull starts over.
+      cookie: moved ? `${conversation.cookie}${INCOMPLETE}` : conversation.cookie,
+      patch,
+      total: conversation.total,
+    };
+    return { answer, moved } satisfies Computed;
   });
+
+  /** One pull of a conversation, under its lock. */
+  interface Pull {
+    readonly backend: Backend;
+    readonly context: SyncContext;
+    readonly subset: Subset;
+    readonly key: string;
+    readonly cookie: Option.Option<string>;
+    readonly now: number;
+  }
+
+  // Answer from `held`, evaluated again first when `isDue`, and again while a row
+  // changes between the evaluation and the fetch.
+  const answerAt = (
+    pulled: Pull,
+    held: Conversation,
+    isDue: boolean,
+    attempt: number
+  ): Effect.Effect<SharedAnswer, BackendError | StoreError> =>
+    Effect.gen(function* () {
+      const { backend, context, key, subset, cookie, now } = pulled;
+      const current = isDue ? yield* advance(backend, context, key, subset, held, now) : held;
+      const start = yield* startOf(key, cookie);
+      const cached = HashMap.get(current.answers, start.key);
+      if (Option.isSome(cached)) return cached.value;
+      const { answer, moved } = yield* answerFrom(backend, context, current, start);
+      if (moved) {
+        return attempt < PULL_ATTEMPTS
+          ? yield* answerAt(pulled, current, true, attempt + 1)
+          : answer;
+      }
+      yield* update(key, (entry) =>
+        entry.cookie === current.cookie
+          ? { ...entry, answers: HashMap.set(entry.answers, start.key, answer) }
+          : entry
+      );
+      return answer;
+    });
 
   const pull: SharedConversations["pull"] = (backend, context, subset, cookie) =>
     Effect.gen(function* () {
@@ -391,21 +453,10 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
             HashMap.get(yield* Ref.get(conversations), key),
             () => conversation
           );
-          const current =
-            latest.writes !== latest.evaluatedWrites || now - latest.evaluatedAt >= maxAge
-              ? yield* advance(backend, context, key, subset, latest, now)
-              : latest;
-          const start = yield* startOf(key, cookie);
-          const cached = HashMap.get(current.answers, start.key);
-          if (Option.isSome(cached)) return cached.value;
-          const answer = yield* answerFrom(backend, context, current, start);
-          yield* update(key, (held) =>
-            held.cookie === current.cookie
-              ? { ...held, answers: HashMap.set(held.answers, start.key, answer) }
-              : held
-          );
-          yield* evictHeavy(key);
-          return answer;
+          const isDue =
+            latest.writes !== latest.evaluatedWrites || now - latest.evaluatedAt >= maxAge;
+          const pulled: Pull = { backend, context, subset, key, cookie, now };
+          return yield* Effect.tap(answerAt(pulled, latest, isDue, 1), () => evictHeavy(key));
         })
       );
     });

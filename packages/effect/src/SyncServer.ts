@@ -146,17 +146,28 @@ const withinLimits = (excess: RequestLimits.Excess): Effect.Effect<void, SyncRej
     onSome: (message) => Effect.fail(new SyncRejectedError({ reason: "Invalid", message })),
   });
 
+/** Who a presence request comes from, with the context its row read runs under. */
+interface PresenceSession extends PresenceHub.Session {
+  readonly context: SyncContext;
+}
+
 /**
  * The handler's presence members (ADR-0043) over an in-memory hub of `channels`, or none when
  * there are no channels. `read` reads the row a join names under the session's auth filter; the
- * join is admitted when the row comes back, refused when the filter hides it.
+ * join is admitted when the row comes back, refused when the filter hides it. `sessionOf` resolves
+ * who sends each request, or listens: a client group is only a name anyone may use.
  */
 const presenceMembers = (
   channels: ReadonlyArray<Presence.AnyChannel>,
-  read: (
-    request: PresenceRequest,
-    channel: Presence.AnyChannel,
+  sessionOf: (
+    clientGroupId: ClientGroupId,
     options?: HandleOptions
+  ) => Effect.Effect<PresenceSession, SyncRejectedError>,
+  limitsOf: (request: PresenceRequest) => RequestLimits.Excess,
+  read: (
+    session: PresenceSession,
+    request: PresenceRequest,
+    channel: Presence.AnyChannel
   ) => Effect.Effect<
     ReadonlyArray<{ readonly id: string }>,
     AuthorizationError | QueryError | BackendError | StoreError | SyncRejectedError
@@ -165,24 +176,40 @@ const presenceMembers = (
   Arr.isReadonlyArrayNonEmpty(channels)
     ? Effect.map(PresenceHub.make(channels), (hub) => ({
         handlePresence: (request, options) =>
+          withinLimits(limitsOf(request)).pipe(
+            Effect.andThen(sessionOf(request.clientGroupId, options)),
+            Effect.flatMap((session) =>
+              hub.handle(
+                request,
+                session,
+                Option.match(
+                  Arr.findFirst(channels, (candidate) => candidate.name === request.channel),
+                  {
+                    onNone: () => Effect.succeed(false),
+                    onSome: (channel) =>
+                      read(session, request, channel).pipe(
+                        Effect.map(Arr.some((row) => row.id === request.id)),
+                        Effect.catchTag("AuthorizationError", () => Effect.succeed(false)),
+                        Effect.mapError(asRejection)
+                      ),
+                  }
+                )
+              )
+            ),
+            Effect.withSpan("legation/SyncServer.handlePresence")
+          ),
+        presenceFrames: (clientGroupId, options) =>
           hub
-            .handle(
-              request,
-              Option.match(
-                Arr.findFirst(channels, (candidate) => candidate.name === request.channel),
-                {
-                  onNone: () => Effect.succeed(false),
-                  onSome: (channel) =>
-                    read(request, channel, options).pipe(
-                      Effect.map(Arr.some((row) => row.id === request.id)),
-                      Effect.catchTag("AuthorizationError", () => Effect.succeed(false)),
-                      Effect.mapError(asRejection)
-                    ),
-                }
+            .frames(
+              Effect.tapError(sessionOf(clientGroupId, options), (error) =>
+                Effect.logWarning(
+                  "SyncServer: a presence listener's identity did not resolve",
+                  error
+                )
               )
             )
-            .pipe(Effect.withSpan("legation/SyncServer.handlePresence")),
-        presenceFrames: hub.frames,
+            // No such listener could have joined, so it is given nothing.
+            .pipe(Stream.catchCause(() => Stream.empty)),
       }))
     : Effect.succeed({});
 
@@ -221,16 +248,57 @@ const evaluateRows = Effect.fnUntraced(function* (
   context: SyncContext,
   subsets: ReadonlyArray<Subset>
 ): Effect.fn.Return<ReadonlyArray<ReadRow>, BackendError> {
-  return yield* rowsOf(backend, context, subsets, yield* evaluateAll(backend, context, subsets));
+  const { rows } = yield* settledRows(
+    evaluateAll(backend, context, subsets),
+    (evaluated) => evaluated,
+    (evaluated) => rowsOf(backend, context, subsets, evaluated)
+  );
+  return rows;
 });
 
-/** The rows of evaluated subsets: one `getRows` per collection, each subset's in its evaluated order. */
+/** How many times a read evaluates while the rows it fetches keep moving under it. */
+const READ_ATTEMPTS = 3;
+
+/**
+ * Evaluate, then fetch the rows, again while a row changed in between: the
+ * evaluation admitted the version it saw, and the new one may be hidden from this
+ * reader. When it never settles, the rows that moved are left out.
+ */
+const settledRows = <A, E>(
+  evaluate: Effect.Effect<A, E>,
+  entriesOf: (evaluated: A) => ReadonlyArray<ReadonlyArray<SubsetEntry>>,
+  fetchRows: (
+    entries: ReadonlyArray<ReadonlyArray<SubsetEntry>>
+  ) => Effect.Effect<FetchedRows, BackendError>,
+  attempt = 1
+): Effect.Effect<
+  { readonly evaluated: A; readonly rows: ReadonlyArray<ReadRow> },
+  E | BackendError
+> =>
+  Effect.flatMap(evaluate, (evaluated) =>
+    Effect.flatMap(fetchRows(entriesOf(evaluated)), ({ rows, moved }) =>
+      moved && attempt < READ_ATTEMPTS
+        ? settledRows(evaluate, entriesOf, fetchRows, attempt + 1)
+        : Effect.succeed({ evaluated, rows })
+    )
+  );
+
+/** Fetched rows, and whether any was left out for having changed since it was evaluated. */
+interface FetchedRows {
+  readonly rows: ReadonlyArray<ReadRow>;
+  readonly moved: boolean;
+}
+
+/**
+ * The rows of evaluated subsets at their evaluated versions: one `getRows` per
+ * collection, each subset's in its evaluated order.
+ */
 const rowsOf = Effect.fnUntraced(function* (
   backend: Backend,
   context: SyncContext,
   subsets: ReadonlyArray<Subset>,
   evaluated: ReadonlyArray<ReadonlyArray<SubsetEntry>>
-): Effect.fn.Return<ReadonlyArray<ReadRow>, BackendError> {
+): Effect.fn.Return<FetchedRows, BackendError> {
   const idsOf = (index: number): ReadonlyArray<RowId> =>
     (evaluated[index] ?? []).map((entry) => entry.id);
   const collections = Arr.dedupe(subsets.map((subset) => subset.collection));
@@ -258,9 +326,18 @@ const rowsOf = Effect.fnUntraced(function* (
       ])
     )
   );
-  return subsets.flatMap((subset, index) =>
-    idsOf(index).flatMap((id) => Option.toArray(HashMap.get(byKey, rowKey(subset.collection, id))))
+  const found = subsets.flatMap((subset, index) =>
+    (evaluated[index] ?? []).flatMap((entry) =>
+      Option.toArray(HashMap.get(byKey, rowKey(subset.collection, entry.id))).map((row) => ({
+        row,
+        current: row.version === entry.version,
+      }))
+    )
   );
+  return {
+    rows: found.flatMap(({ row, current }) => (current ? [row] : [])),
+    moved: found.some(({ current }) => !current),
+  };
 });
 
 /** Every collection a predicate reads: those its `Exists` nodes name, however nested. */
@@ -362,26 +439,62 @@ const evaluateView = Effect.fnUntraced(function* (
   };
 });
 
+/** A row a pull evaluated whose value had changed by the time it was fetched. */
+interface MovedRow {
+  readonly collection: string;
+  readonly id: RowId;
+}
+
+/**
+ * A view without the changes to `moved` rows: each at the version the client holds, or
+ * absent when it holds none. The next pull then finds them changed, or gone.
+ */
+const withoutMoved = (
+  view: Cvr.NextView,
+  previous: Cvr.NextView,
+  moved: ReadonlyArray<MovedRow>
+): Cvr.NextView => {
+  if (Arr.isReadonlyArrayEmpty(moved)) return view;
+  const rows = new Map(
+    [...view.rows].map(([collection, versions]) => [collection, new Map(versions)] as const)
+  );
+  Arr.forEach(moved, ({ collection, id }) => {
+    const held = previous.rows.get(collection)?.get(id);
+    if (held === undefined) rows.get(collection)?.delete(id);
+    else rows.get(collection)?.set(id, held);
+  });
+  return { rows };
+};
+
 // Assemble the patch from a CVR diff: a reset clear, then puts (rows fetched
-// per collection) then deletes.
+// per collection) then deletes. A row fetched at another version than the one
+// evaluated is left out and reported in `moved`: only the evaluated version was
+// checked against what this reader may see.
 const assemblePatch = Effect.fnUntraced(function* (
   backend: Backend,
   context: SyncContext,
+  view: Cvr.NextView,
   difference: Cvr.CvrDiff,
   isReset: boolean
 ) {
   const patch: Array<PatchOp> = isReset ? [{ _tag: "Clear" }] : [];
-  const putsByCollection = new Map<string, Array<RowId>>();
+  const moved: Array<MovedRow> = [];
+  const putsByCollection = new Map<string, Map<RowId, RowVersion>>();
   Arr.forEach(difference.puts, (put) => {
-    const ids = putsByCollection.get(put.collection);
-    if (ids === undefined) putsByCollection.set(put.collection, [put.id]);
-    else ids.push(put.id);
+    const versions = putsByCollection.get(put.collection) ?? new Map<RowId, RowVersion>();
+    const version = view.rows.get(put.collection)?.get(put.id);
+    if (version !== undefined) versions.set(put.id, version);
+    putsByCollection.set(put.collection, versions);
   });
   yield* Effect.forEach(
     putsByCollection,
-    ([collection, ids]) =>
+    ([collection, versions]) =>
       Effect.gen(function* () {
-        Arr.forEach(yield* backend.getRows(context, collection, ids), (row) => {
+        Arr.forEach(yield* backend.getRows(context, collection, [...versions.keys()]), (row) => {
+          if (row.version !== versions.get(row.id)) {
+            moved.push({ collection, id: row.id });
+            return;
+          }
           patch.push({
             _tag: "Put",
             collection,
@@ -396,7 +509,7 @@ const assemblePatch = Effect.fnUntraced(function* (
   Arr.forEach(difference.dels, (del) => {
     patch.push({ _tag: "Del", collection: del.collection, id: del.id });
   });
-  return patch;
+  return { patch, moved };
 });
 
 /**
@@ -490,16 +603,14 @@ export const readSubsetsCounted: (
   return yield* Effect.scoped(
     Effect.flatMap(forRequest(deps.backend), (backend) =>
       Effect.gen(function* () {
-        const counted = yield* evaluateCountedAll(backend, context, authorized);
+        const { evaluated: counted, rows } = yield* settledRows(
+          evaluateCountedAll(backend, context, authorized),
+          Arr.map((answer) => answer.entries),
+          (entries) => rowsOf(backend, context, authorized, entries)
+        );
         const totals = counted.every((answer) => answer.total !== undefined)
           ? counted.map((answer) => answer.total ?? 0)
           : yield* totalsOf(backend, context, authorized);
-        const rows = yield* rowsOf(
-          backend,
-          context,
-          authorized,
-          counted.map((answer) => answer.entries)
-        );
         return { rows, total: totals.reduce((sum, total) => sum + total, 0) };
       })
     )
@@ -698,6 +809,41 @@ const watchViewer = Effect.fnUntraced(function* (
 const MAX_HELD_COOKIES = 16;
 
 /**
+ * How many identities a group's subscriptions and streamed-pull sessions are kept
+ * for. A browser's group has one or two at a time; past it the one that pulled
+ * longest ago is forgotten, which costs it pokes until its next pull.
+ */
+const MAX_GROUP_IDENTITIES = 8;
+
+/** The newest {@link MAX_GROUP_IDENTITIES} entries of a group, by when each last pulled. */
+const keepNewest = <A>(
+  entries: HashMap.HashMap<string, A>,
+  pulledAt: (entry: A) => number
+): HashMap.HashMap<string, A> =>
+  HashMap.size(entries) <= MAX_GROUP_IDENTITIES
+    ? entries
+    : HashMap.fromIterable(
+        HashMap.toEntries(entries)
+          .toSorted(([, a], [, b]) => pulledAt(b) - pulledAt(a))
+          .slice(0, MAX_GROUP_IDENTITIES)
+      );
+
+/** What one identity reads as a client group, for fan-out. */
+interface Reader {
+  /** The authorized windows, and the collections its shared pulls and named sets read. */
+  readonly subsets: ReadonlyArray<Subset>;
+  /**
+   * The collections it reads through shared pulls. Its session CVR holds none of
+   * their rows, so the fan-out pokes it on any write to one instead of matching
+   * the write against what it holds.
+   */
+  readonly sharedReads: ReadonlyArray<string>;
+  /** Its last-synced view, for matching a delete against the rows it holds. */
+  readonly view: Option.Option<Cvr.Cvr>;
+  readonly pulledAt: number;
+}
+
+/**
  * A client group's pull as the streaming fan-out replays it: the request it
  * last sent, the credentials it presented, the newest cookie minted for it, and
  * every cookie minted for it that it may still hold (the one it presented,
@@ -715,7 +861,8 @@ interface PullSession {
    */
   readonly sent: string;
   /** The key of the identity the pull resolved to: the only listener its streamed patches reach. */
-  readonly viewer: PokeHub.Viewer;
+  readonly viewer: string;
+  readonly pulledAt: number;
 }
 
 /** What the options let one caller ask for and leave behind. */
@@ -743,6 +890,8 @@ interface Lineage {
 interface ServedPull {
   readonly response: PullResponse;
   readonly viewer: PokeHub.Viewer;
+  /** The cookie the patch starts from, when the server knew the one presented. */
+  readonly presented: string | undefined;
 }
 
 /** A pull response's non-row content, as one comparable key. */
@@ -929,6 +1078,24 @@ export interface ServerIntrospection {
   readonly pokesSuppressed: Effect.Effect<number>;
 }
 
+/**
+ * The client's subscriptions' totals, in its order. `totals` starts with the direct
+ * subscriptions, one per entry of the request the middleware returned (`checked`); when that is
+ * not the client's own count, none can be placed against the client's list, and none is sent.
+ */
+const placedTotals = (
+  totals: ReadonlyArray<number | undefined>,
+  checked: PullRequest,
+  request: PullRequest
+): Option.Option<ReadonlyArray<number>> => {
+  const direct = totals.slice(0, checked.subscriptions.length);
+  return checked.subscriptions.length === request.subscriptions.length &&
+    Arr.isReadonlyArrayNonEmpty(direct) &&
+    direct.every(P.isNumber)
+    ? Option.some(direct)
+    : Option.none();
+};
+
 /** Rows a CVR holds, summed across its collections. */
 const cvrSize = (cvr: Cvr.Cvr): number => {
   let total = 0;
@@ -1027,12 +1194,12 @@ export const makeWithIntrospectionWith: (
     lookup: (identity: string) =>
       digest.digestHex(Digest.sha256, new TextEncoder().encode(identity)),
   });
+  const identityKey = (context: SyncContext): Effect.Effect<string> =>
+    Cache.get(viewers, Hash.canonicalJson(context.identity ?? null));
   const viewerOf = (context: SyncContext): Effect.Effect<PokeHub.Viewer> =>
-    Option.isNone(streamedMaxOps)
-      ? Effect.succeedNone
-      : Effect.asSome(Cache.get(viewers, Hash.canonicalJson(context.identity ?? null)));
+    Option.isNone(streamedMaxOps) ? Effect.succeedNone : Effect.asSome(identityKey(context));
   // Every server without a resolver, and every signed-out reader, asks for this one.
-  yield* viewerOf({ clientGroupId: ClientGroupId.make("anonymous") });
+  yield* identityKey({ clientGroupId: ClientGroupId.make("anonymous") });
 
   // Shared anonymous pulls (ADR-0032): which collections may share, and the
   // conversations.
@@ -1195,15 +1362,13 @@ export const makeWithIntrospectionWith: (
         HashMap.set(next, collection, Option.getOrElse(HashMap.get(next, collection), () => 0) + 1)
       )
     ).pipe(Effect.andThen(shared.touched(sources)), Effect.andThen(staleSets(sources)));
-  // Active subscriptions per client group, for fan-out matching.
-  const activeSubsets = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<Subset>>());
-  // Each group's last-synced view (collection → id → version), for matching a
-  // delete against the rows a group actually holds.
-  const activeCvrs = yield* Ref.make(HashMap.empty<ClientGroupId, Cvr.Cvr>());
-  // The collections each group reads through shared pulls. Its session CVR
-  // holds none of their rows, so the fan-out pokes it on any write to one
-  // instead of matching the write against what the group holds.
-  const sharedReaders = yield* Ref.make(HashMap.empty<ClientGroupId, ReadonlyArray<string>>());
+  // What each identity that pulls as a client group reads, for fan-out. Kept apart
+  // by identity: anyone may name a group, and must not end another reader's pokes.
+  const readers = yield* Ref.make(HashMap.empty<ClientGroupId, HashMap.HashMap<string, Reader>>());
+  const readersOf = (
+    all: HashMap.HashMap<ClientGroupId, HashMap.HashMap<string, Reader>>,
+    clientGroupId: ClientGroupId
+  ) => Option.getOrElse(HashMap.get(all, clientGroupId), () => HashMap.empty<string, Reader>());
   const sharedLeasesOf = (request: PullRequest) => {
     const named = Arr.dedupe(request.sharedCollections ?? []);
     return Arr.isReadonlyArrayNonEmpty(named)
@@ -1212,24 +1377,41 @@ export const makeWithIntrospectionWith: (
         )
       : Effect.succeed(Arr.empty<string>());
   };
-  // Record what a group's pull reads, for fan-out. The shareable collections it
+  // Record what a pull reads, for fan-out. The shareable collections the group
   // reads through shared pulls (ADR-0032) are leased like a window, so a room's
   // fan-out registration leases their topics, and any write to one pokes the group.
-  const recordActive = (request: PullRequest, subsets: ReadonlyArray<Subset>) =>
-    Effect.gen(function* () {
-      const sharedCollections = yield* sharedLeasesOf(request);
-      yield* Ref.update(activeSubsets, (all) =>
-        HashMap.set(all, request.clientGroupId, [
+  const recordActive = Effect.fnUntraced(function* (
+    request: PullRequest,
+    identity: string,
+    subsets: ReadonlyArray<Subset>
+  ) {
+    const sharedReads = yield* sharedLeasesOf(request);
+    const pulledAt = yield* Clock.currentTimeMillis;
+    yield* Ref.update(readers, (all) => {
+      const current = readersOf(all, request.clientGroupId);
+      const reader: Reader = {
+        subsets: [
           ...subsets,
-          ...sharedCollections.map((collection) => Subsets.make({ collection })),
-        ])
-      );
-      yield* Ref.update(sharedReaders, (all) =>
-        Arr.isReadonlyArrayNonEmpty(sharedCollections)
-          ? HashMap.set(all, request.clientGroupId, sharedCollections)
-          : HashMap.remove(all, request.clientGroupId)
+          ...Arr.map(sharedReads, (collection) => Subsets.make({ collection })),
+        ],
+        sharedReads,
+        view: Option.flatMap(HashMap.get(current, identity), (before) => before.view),
+        pulledAt,
+      };
+      return HashMap.set(
+        all,
+        request.clientGroupId,
+        keepNewest(HashMap.set(current, identity, reader), (entry) => entry.pulledAt)
       );
     });
+  });
+  const recordView = (clientGroupId: ClientGroupId, identity: string, view: Cvr.Cvr) =>
+    Ref.update(
+      readers,
+      HashMap.modify(clientGroupId, (current: HashMap.HashMap<string, Reader>) =>
+        HashMap.modify(current, identity, (reader) => ({ ...reader, view: Option.some(view) }))
+      )
+    );
   // A cookie names what its holder has read, so it is random: no other client
   // can guess one and learn the row ids in its CVR.
   const freshCookie = Effect.sync(() => {
@@ -1466,18 +1648,18 @@ export const makeWithIntrospectionWith: (
       answers,
     } = yield* evaluateView(backend, context, authorized, reused);
     const isReset = Option.isSome(cookie) && Option.isNone(previous);
-    const difference = Cvr.diff(
-      Option.getOrElse(previous, () => Cvr.empty),
-      next
-    );
-    const patch = yield* assemblePatch(backend, context, difference, isReset);
+    const held = Option.getOrElse(previous, () => Cvr.empty);
+    const difference = Cvr.diff(held, next);
+    const { patch, moved } = yield* assemblePatch(backend, context, next, difference, isReset);
     // The watermark after the rows and the rejections it covers, in one read
     // where the backend offers it.
     const { lastMutationIds: after, rejections } = yield* ledgerOf(backend, context);
+    const settled = Arr.isReadonlyArrayEmpty(moved);
     return {
-      next,
+      next: withoutMoved(next, held, moved),
       totals,
-      position,
+      // Without a position the answers are not reused, so a moved row is evaluated again.
+      position: settled ? position : Option.none<string>(),
       answers,
       patch,
       lastMutationIds: after,
@@ -1489,6 +1671,7 @@ export const makeWithIntrospectionWith: (
         Arr.isReadonlyArrayEmpty(difference.puts) &&
         Arr.isReadonlyArrayEmpty(difference.dels),
       consistent: sameWatermark(before, after),
+      settled,
     };
   });
 
@@ -1517,7 +1700,7 @@ export const makeWithIntrospectionWith: (
     authorized: ReadonlyArray<Subset>,
     cookie: Option.Option<string>
   ) {
-    // Read again while a push commits mid-read, up to PULL_VIEW_ATTEMPTS reads.
+    // Read again while a push commits or a row changes mid-read, up to PULL_VIEW_ATTEMPTS reads.
     const read = (
       attempt: number
     ): Effect.Effect<
@@ -1526,7 +1709,7 @@ export const makeWithIntrospectionWith: (
     > =>
       Effect.filterOrElse(
         readPullOnce(backend, context, authorized, cookie),
-        (view) => view.consistent || attempt >= PULL_VIEW_ATTEMPTS,
+        (view) => (view.consistent && view.settled) || attempt >= PULL_VIEW_ATTEMPTS,
         () => read(attempt + 1)
       );
     const view = yield* read(1);
@@ -1555,6 +1738,15 @@ export const makeWithIntrospectionWith: (
       Effect.withSpan(Telemetry.span.serverPull)
     );
 
+  // A group this server does not serve is never evicted, so a refused pull
+  // leaves none of the sets it bound.
+  const forgetUnservedSets = (clientGroupId: ClientGroupId): Effect.Effect<void> =>
+    Effect.flatMap(Ref.get(lastPulled), (groups) =>
+      HashMap.has(groups, clientGroupId)
+        ? Effect.void
+        : Ref.update(setCache, HashMap.remove(clientGroupId))
+    );
+
   // `streamed` is a pull the fan-out runs for a session: it leaves the presented
   // CVR's predecessor in place, since the client may not apply the patch, and
   // the session's next client pull drops what it no longer holds.
@@ -1573,7 +1765,9 @@ export const makeWithIntrospectionWith: (
 
           // The named sets this pull binds, for its scope epoch.
           const binding = yield* Ref.make(HashMap.empty<string, BoundSet>());
-          const authorized = yield* authorizeAll(context, checked, cachedBinder(binding));
+          const authorized = yield* authorizeAll(context, checked, cachedBinder(binding)).pipe(
+            Effect.onError(() => forgetUnservedSets(request.clientGroupId))
+          );
           const bound = yield* Ref.get(binding);
           const epoch = scopeEpochOf(bound);
           // The session holds a lease on each bound set's source as it does on
@@ -1587,8 +1781,9 @@ export const makeWithIntrospectionWith: (
             )
           ).map((cached) => cached.source);
           const leased = Arr.dedupe(sources).map((collection) => Subsets.make({ collection }));
-          const known = HashMap.has(yield* Ref.get(activeSubsets), request.clientGroupId);
-          yield* recordActive(request, [...authorized, ...leased]);
+          const known = HashMap.has(yield* Ref.get(readers), request.clientGroupId);
+          const identity = Hash.canonicalJson(context.identity ?? null);
+          yield* recordActive(request, identity, [...authorized, ...leased]);
           yield* Ref.update(
             lastPulled,
             HashMap.set(request.clientGroupId, yield* Clock.currentTimeMillis)
@@ -1665,7 +1860,7 @@ export const makeWithIntrospectionWith: (
           }
           // Track this group's latest view so fan-out can match a delete against
           // the rows the group actually holds (CVR-precise deletes).
-          yield* Ref.update(activeCvrs, HashMap.set(request.clientGroupId, { rows: next.rows }));
+          yield* recordView(request.clientGroupId, identity, { rows: next.rows });
           yield* Metric.update(Telemetry.patchOps, patch.length);
           yield* Metric.update(Telemetry.serverPullsTotal, 1);
           yield* note(() => ({
@@ -1678,17 +1873,7 @@ export const makeWithIntrospectionWith: (
             rows: rowRefs(patch),
             cvrRows: cvrSize({ rows: next.rows }),
           }));
-          // The client's subscriptions' totals, in its order. `authorized`
-          // holds the direct subscriptions first, one per entry of the request the
-          // middleware returned; when that is not the client's own count, no total
-          // can be placed against the client's list, and none is sent.
-          const direct = totals.slice(0, checked.subscriptions.length);
-          const placed =
-            checked.subscriptions.length === request.subscriptions.length &&
-            Arr.isReadonlyArrayNonEmpty(direct) &&
-            direct.every(P.isNumber)
-              ? direct
-              : undefined;
+          const placed = placedTotals(totals, checked, request);
           const response: PullResponse = {
             cookie,
             patch,
@@ -1698,16 +1883,24 @@ export const makeWithIntrospectionWith: (
             }),
           };
           return {
-            response: placed === undefined ? response : { ...response, totals: placed },
+            response: { ...response, ...Defined.fields({ totals: Option.getOrUndefined(placed) }) },
             viewer: yield* viewerOf(context),
+            presented,
           };
         }).pipe(Effect.scoped, Effect.mapError(asRejection))
       )
     );
 
   // ─── Streamed patches (`streamPatches`) ───────────────────────────────────
-  // Each group's pull as the fan-out replays it, while streaming is on.
-  const sessions = yield* Ref.make(HashMap.empty<ClientGroupId, PullSession>());
+  // Each group's pulls as the fan-out replays them, one per identity, while streaming is on.
+  const sessions = yield* Ref.make(
+    HashMap.empty<ClientGroupId, HashMap.HashMap<string, PullSession>>()
+  );
+  const sessionsOf = (
+    all: HashMap.HashMap<ClientGroupId, HashMap.HashMap<string, PullSession>>,
+    clientGroupId: ClientGroupId
+  ) =>
+    Option.getOrElse(HashMap.get(all, clientGroupId), () => HashMap.empty<string, PullSession>());
   // The groups with a streamed pull running, each with whether a fan-out asked
   // for another while it ran, so one more runs after it (one in flight per group).
   const streamingNow = yield* Ref.make(HashMap.empty<ClientGroupId, boolean>());
@@ -1760,42 +1953,54 @@ export const makeWithIntrospectionWith: (
       ] as const;
     }).pipe(Effect.flatMap(removeCvrs));
 
-  // A client's own pull resets its session: the request and credentials it sent,
-  // the cookie minted for it, and of the cookies it may have held, only the one
-  // it presented; the others are removed.
+  // A client's own pull resets its identity's session: the request and credentials
+  // it sent, the cookie minted for it, and of the cookies it may have held, only the
+  // one it presented; the others are removed. A cookie this server did not know is
+  // the caller's own text, and is never held.
   const recordSession = (
     request: PullRequest,
     handleOptions: Option.Option<HandleOptions>,
-    { response, viewer }: ServedPull
+    { response, viewer, presented: known }: ServedPull
   ): Effect.Effect<void> =>
-    Option.isNone(streamedMaxOps)
+    Option.isNone(viewer)
       ? Effect.void
-      : Ref.modify(sessions, (all) => {
-          const { cookie } = response;
-          const presented = Option.fromUndefinedOr(request.cookie);
-          const before = Option.match(HashMap.get(all, request.clientGroupId), {
-            onNone: () => [],
-            onSome: (session) => session.held,
-          });
-          const unheld = before.filter(
-            (held) => held !== cookie && !Option.contains(presented, held)
-          );
-          const session: PullSession = {
-            request,
-            options: handleOptions,
-            cookie,
-            held: Option.match(
-              Option.filter(presented, (kept) => kept !== cookie),
-              {
-                onNone: () => [cookie],
-                onSome: (kept) => [kept, cookie],
-              }
-            ),
-            sent: sentOf(response),
-            viewer,
-          };
-          return [unheld, HashMap.set(all, request.clientGroupId, session)] as const;
-        }).pipe(Effect.flatMap(removeCvrs));
+      : Effect.flatMap(Clock.currentTimeMillis, (pulledAt) =>
+          Ref.modify(sessions, (all) => {
+            const { cookie } = response;
+            const presented = Option.fromUndefinedOr(known);
+            const current = sessionsOf(all, request.clientGroupId);
+            const before = Option.match(HashMap.get(current, viewer.value), {
+              onNone: () => [],
+              onSome: (session) => session.held,
+            });
+            const unheld = before.filter(
+              (held) => held !== cookie && !Option.contains(presented, held)
+            );
+            const session: PullSession = {
+              request,
+              options: handleOptions,
+              cookie,
+              held: Option.match(
+                Option.filter(presented, (kept) => kept !== cookie),
+                {
+                  onNone: () => [cookie],
+                  onSome: (kept) => [kept, cookie],
+                }
+              ),
+              sent: sentOf(response),
+              viewer: viewer.value,
+              pulledAt,
+            };
+            return [
+              unheld,
+              HashMap.set(
+                all,
+                request.clientGroupId,
+                keepNewest(HashMap.set(current, viewer.value, session), (entry) => entry.pulledAt)
+              ),
+            ] as const;
+          })
+        ).pipe(Effect.flatMap(removeCvrs));
 
   const pokeStreamed = (
     clientGroupId: ClientGroupId,
@@ -1815,77 +2020,116 @@ export const makeWithIntrospectionWith: (
   // one is discarded.
   const advanceSession = (
     clientGroupId: ClientGroupId,
-    baseCookie: string,
+    { viewer, cookie: baseCookie }: PullSession,
     response: PullResponse
   ) =>
-    Ref.modify(sessions, (all) =>
-      Option.match(
-        Option.filter(HashMap.get(all, clientGroupId), (current) => current.cookie === baseCookie),
+    Ref.modify(sessions, (all) => {
+      const group = sessionsOf(all, clientGroupId);
+      return Option.match(
+        Option.filter(HashMap.get(group, viewer), (current) => current.cookie === baseCookie),
         {
           onNone: () => [false, all] as const,
           onSome: (current) =>
             [
               true,
-              HashMap.set(all, clientGroupId, {
-                ...current,
-                cookie: response.cookie,
-                held:
-                  response.cookie === baseCookie
-                    ? current.held
-                    : [...current.held, response.cookie],
-                sent: sentOf(response),
-              }),
+              HashMap.set(
+                all,
+                clientGroupId,
+                HashMap.set(group, viewer, {
+                  ...current,
+                  cookie: response.cookie,
+                  held:
+                    response.cookie === baseCookie
+                      ? current.held
+                      : [...current.held, response.cookie],
+                  sent: sentOf(response),
+                })
+              ),
             ] as const,
         }
+      );
+    });
+
+  // Forget one identity's session, unless a client pull has replaced it.
+  const dropSession = (clientGroupId: ClientGroupId, { viewer, cookie }: PullSession) =>
+    Ref.update(
+      sessions,
+      HashMap.modify(clientGroupId, (group: HashMap.HashMap<string, PullSession>) =>
+        Option.exists(HashMap.get(group, viewer), (current) => current.cookie === cookie)
+          ? HashMap.remove(group, viewer)
+          : group
       )
     );
 
-  // One streamed pull for a group, or a contentless poke when there is nothing
-  // to stream from (no session, nobody listening as the identity that pulled, too
-  // many unconfirmed cookies), the pull fails, its patch is over `maxOps`, or a
-  // client pull overtook it.
+  // One session's streamed pull: whether it left the group needing a contentless
+  // poke, because the pull failed, its patch is over `maxOps`, a client pull
+  // overtook it, or it resolved to someone else.
+  const streamSession = Effect.fnUntraced(function* (
+    clientGroupId: ClientGroupId,
+    maxOps: number,
+    session: PullSession
+  ): Effect.fn.Return<"sent" | "nothing new" | "poke"> {
+    const baseCookie = session.cookie;
+    const outcome = yield* Effect.result(
+      servePull(
+        { ...session.request, cookie: baseCookie },
+        true,
+        Option.getOrUndefined(session.options)
+      ).pipe(asServer(Option.none()), Effect.withSpan(Telemetry.span.serverPull))
+    );
+    if (Result.isFailure(outcome)) {
+      yield* Effect.logDebug("SyncServer: a streamed pull failed; poking instead", outcome.failure);
+      return "poke";
+    }
+    // The identity this pull resolved to: the stored credentials may have been revoked since,
+    // and then the patch names rows of the session's identity to someone else.
+    const { response, viewer } = outcome.success;
+    const own = Option.contains(viewer, session.viewer);
+    if (!own) yield* dropSession(clientGroupId, session);
+    // A kept cookie with nothing new beside it: the client would apply nothing.
+    if (own && response.cookie === baseCookie && sentOf(response) === session.sent) {
+      return "nothing new";
+    }
+    const advanced =
+      own &&
+      response.patch.length <= maxOps &&
+      (yield* advanceSession(clientGroupId, session, response));
+    if (!advanced) {
+      // A kept cookie is the session's own CVR: never remove it.
+      if (response.cookie !== baseCookie) yield* removeCvrs([response.cookie]);
+      return "poke";
+    }
+    yield* pokeStreamed(clientGroupId, { baseCookie, response }, viewer);
+    return "sent";
+  });
+
+  // A group's streamed pulls, one per identity that both pulled and listens, or a
+  // contentless poke when there is none (or each has too many unconfirmed cookies)
+  // or one of them could not be streamed.
   const streamOnce = (clientGroupId: ClientGroupId, maxOps: number): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const found = Option.filter(
-        HashMap.get(yield* Ref.get(sessions), clientGroupId),
-        (session) => session.held.length < MAX_HELD_COOKIES
+      const group = sessionsOf(yield* Ref.get(sessions), clientGroupId);
+      const ready = yield* Effect.filter(
+        Arr.fromIterable(HashMap.values(group)),
+        (session) =>
+          session.held.length < MAX_HELD_COOKIES
+            ? pokeHub.listening(clientGroupId, Option.some(session.viewer))
+            : Effect.succeed(false),
+        { concurrency: 1 }
       );
-      if (Option.isNone(found)) return yield* poke(clientGroupId);
-      const session = found.value;
-      if (!(yield* pokeHub.listening(clientGroupId, session.viewer))) {
-        return yield* poke(clientGroupId);
-      }
-      const baseCookie = session.cookie;
-      const outcome = yield* Effect.result(
-        servePull(
-          { ...session.request, cookie: baseCookie },
-          true,
-          Option.getOrUndefined(session.options)
-        ).pipe(asServer(Option.none()), Effect.withSpan(Telemetry.span.serverPull))
+      const outcomes = yield* Effect.forEach(
+        ready,
+        (session) => streamSession(clientGroupId, maxOps, session),
+        { concurrency: 1 }
       );
-      if (Result.isFailure(outcome)) {
-        yield* Effect.logDebug(
-          "SyncServer: a streamed pull failed; poking instead",
-          outcome.failure
-        );
+      // A streamed poke reaches every listener, those it is not for without its patch.
+      if (outcomes.includes("sent") && !outcomes.includes("poke")) return undefined;
+      // Someone else reads as this group, and their rows may be the ones that moved.
+      const others = HashMap.size(readersOf(yield* Ref.get(readers), clientGroupId)) > ready.length;
+      if (Arr.isReadonlyArrayEmpty(outcomes) || outcomes.includes("poke") || others) {
         return yield* poke(clientGroupId);
       }
-      // The identity this pull resolved to, not the session's: the stored
-      // credentials may have been revoked since.
-      const { response, viewer } = outcome.success;
-      // A kept cookie with nothing new beside it: the client would apply nothing.
-      if (response.cookie === baseCookie && sentOf(response) === session.sent) {
-        return yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
-      }
-      const advanced =
-        response.patch.length <= maxOps &&
-        (yield* advanceSession(clientGroupId, baseCookie, response));
-      if (!advanced) {
-        // A kept cookie is the session's own CVR: never remove it.
-        if (response.cookie !== baseCookie) yield* removeCvrs([response.cookie]);
-        return yield* poke(clientGroupId);
-      }
-      return yield* pokeStreamed(clientGroupId, { baseCookie, response }, viewer);
+      return yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
     }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("SyncServer: a streamed pull died; poking instead", cause).pipe(
@@ -1945,9 +2189,7 @@ export const makeWithIntrospectionWith: (
   const forget = (clientGroupId: ClientGroupId) =>
     Effect.all(
       [
-        Ref.update(activeSubsets, HashMap.remove(clientGroupId)),
-        Ref.update(sharedReaders, HashMap.remove(clientGroupId)),
-        Ref.update(activeCvrs, HashMap.remove(clientGroupId)),
+        Ref.update(readers, HashMap.remove(clientGroupId)),
         Ref.update(lastPulled, HashMap.remove(clientGroupId)),
         Ref.update(sessions, HashMap.remove(clientGroupId)),
         Ref.update(lineages, HashMap.remove(clientGroupId)),
@@ -2035,11 +2277,24 @@ export const makeWithIntrospectionWith: (
           const deps: ReadDeps = { backend: configured, authPolicy, middleware };
           const authorized = yield* authorizeRead(deps, context, request);
           const backend = yield* forRequest(configured);
-          const evaluated = yield* evaluateAll(backend, context, authorized);
-          // Counted before a value is read: subsets that overlap return a row each.
-          const count = Arr.reduce(evaluated, 0, (sum, entries) => sum + entries.length);
-          yield* withinLimits(RequestLimits.over("rows to return", count, limits.readRows));
-          return { rows: yield* rowsOf(backend, context, authorized, evaluated) };
+          const evaluate = evaluateAll(backend, context, authorized).pipe(
+            // Counted before a value is read: subsets that overlap return a row each.
+            Effect.tap((evaluated) =>
+              withinLimits(
+                RequestLimits.over(
+                  "rows to return",
+                  Arr.reduce(evaluated, 0, (sum, entries) => sum + entries.length),
+                  limits.readRows
+                )
+              )
+            )
+          );
+          const { rows } = yield* settledRows(
+            evaluate,
+            (evaluated) => evaluated,
+            (evaluated) => rowsOf(backend, context, authorized, evaluated)
+          );
+          return { rows };
         }).pipe(Effect.scoped, Effect.mapError(asRejection))
       ),
       Effect.tapError(failedWith(request.clientGroupId, "read")),
@@ -2110,29 +2365,23 @@ export const makeWithIntrospectionWith: (
       Effect.gen(function* () {
         const start = yield* Clock.currentTimeMillis;
         const touched = new Set(hints.map((hint) => hint.collection));
-        const groups = yield* Ref.get(activeSubsets);
-        const cvrs = yield* Ref.get(activeCvrs);
-        const readers = yield* Ref.get(sharedReaders);
+        const groups = yield* Ref.get(readers);
         // A write to a named set's source may move the set: those
         // sessions are poked whatever their windows hold.
         const scoped = yield* recordWrites(HashSet.fromIterable(touched));
         yield* Effect.forEach(
           groups,
-          ([clientGroupId, subsets]) =>
+          ([clientGroupId, group]) =>
             Effect.gen(function* () {
+              const reading = Arr.fromIterable(HashMap.values(group));
+              const near = reading.filter(({ subsets }) => collectionMatch(touched, subsets));
               if (
                 HashSet.has(scoped, clientGroupId) ||
-                Option.exists(HashMap.get(readers, clientGroupId), (collections) =>
-                  collections.some((collection) => touched.has(collection))
-                )
+                reading.some(({ sharedReads }) => sharedReads.some((name) => touched.has(name))) ||
+                near.some(({ subsets, view }) => predicateMatch(hints, subsets, view))
               ) {
                 yield* nudge(clientGroupId);
-                return;
-              }
-              if (!collectionMatch(touched, subsets)) return;
-              if (predicateMatch(hints, subsets, HashMap.get(cvrs, clientGroupId))) {
-                yield* nudge(clientGroupId);
-              } else {
+              } else if (Arr.isReadonlyArrayNonEmpty(near)) {
                 yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
               }
             }),
@@ -2147,24 +2396,25 @@ export const makeWithIntrospectionWith: (
   // Presence (ADR-0043): the join is a read of the row under the session's auth filter.
   const presence = yield* presenceMembers(
     options?.presence ?? [],
-    (request, channel, handleOptions) =>
-      Effect.flatMap(
-        Effect.andThen(
-          withinLimits(RequestLimits.group(limits, request.clientGroupId)),
-          contextFor(request.clientGroupId, handleOptions)
-        ),
-        (context) =>
-          readSubsets({ backend: configured, authPolicy, middleware }, context, {
-            clientGroupId: request.clientGroupId,
-            subsets: [
-              Subsets.make({
-                collection: channel.collection,
-                where: Predicate.eq(channel.idField, request.id),
-                limit: 1,
-              }),
-            ],
-          })
-      )
+    (clientGroupId, handleOptions) =>
+      Effect.gen(function* () {
+        yield* withinLimits(RequestLimits.group(limits, clientGroupId));
+        const context = yield* contextFor(clientGroupId, handleOptions);
+        const viewer = yield* identityKey(context);
+        return { clientGroupId, viewer, context };
+      }),
+    (request) => RequestLimits.presence(limits, request),
+    ({ context }, request, channel) =>
+      readSubsets({ backend: configured, authPolicy, middleware }, context, {
+        clientGroupId: request.clientGroupId,
+        subsets: [
+          Subsets.make({
+            collection: channel.collection,
+            where: Predicate.eq(channel.idField, request.id),
+            limit: 1,
+          }),
+        ],
+      })
   );
 
   // Who a request is, for its poke stream: a streamed patch is one identity's
@@ -2211,15 +2461,18 @@ export const makeWithIntrospectionWith: (
 
   const introspection: ServerIntrospection = {
     groups: Effect.gen(function* () {
-      const subs = yield* Ref.get(activeSubsets);
-      const cvrs = yield* Ref.get(activeCvrs);
       const result: Array<ServerGroup> = [];
-      HashMap.forEach(subs, (subsets, clientGroupId) => {
-        const cvr = HashMap.get(cvrs, clientGroupId);
+      HashMap.forEach(yield* Ref.get(readers), (group, clientGroupId) => {
+        const reading = Arr.fromIterable(HashMap.values(group));
         result.push({
           clientGroupId,
-          subsets,
-          cvrSize: Option.match(cvr, { onNone: () => 0, onSome: cvrSize }),
+          subsets: Arr.dedupeWith(
+            reading.flatMap(({ subsets }) => subsets),
+            (a, b) => Subsets.hash(a) === Subsets.hash(b)
+          ),
+          cvrSize: Arr.reduce(reading, 0, (most, { view }) =>
+            Math.max(most, Option.match(view, { onNone: () => 0, onSome: cvrSize }))
+          ),
         });
       });
       return result;

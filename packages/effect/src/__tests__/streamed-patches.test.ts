@@ -363,6 +363,79 @@ describe("streamed patches: the server", () => {
     )
   );
 
+  it.effect("sends nothing of a lapsed session's rows to whoever it resolves to now", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const revoked = yield* Ref.make(false);
+        const { handler, cvrs } = yield* makeServer(
+          { streamPatches: true },
+          {
+            resolve: ({ credentials }) =>
+              Effect.map(Ref.get(revoked), (gone) =>
+                gone ? undefined : Option.getOrUndefined(credentials.header("Authorization"))
+              ),
+          }
+        );
+        const ada = signedInAs("ada");
+        const first = yield* handler.handlePull(
+          { clientGroupId: reader, subscriptions: [allTodos] },
+          ada
+        );
+        yield* collectPokes(handler, reader, ada);
+        yield* Ref.set(revoked, true);
+        const anonymous = yield* collectPokes(handler, reader);
+        yield* write(handler, "1", "after the sign-out");
+        const pokes = yield* advanceUntil(anonymous.seen, Arr.isReadonlyArrayNonEmpty);
+        expect(pokes.every((poke) => poke.streamed === undefined)).toBe(true);
+        expect(yield* cvrs.get(first.cookie)).toBeDefined();
+      })
+    )
+  );
+
+  it.effect("someone else's pull under the group's name leaves its stream and CVRs alone", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler, cvrs } = yield* makeServer({ streamPatches: true });
+        const ada = signedInAs("ada");
+        const first = yield* handler.handlePull(
+          { clientGroupId: reader, subscriptions: [allTodos] },
+          ada
+        );
+        const own = yield* collectPokes(handler, reader, ada);
+        yield* handler.handlePull(
+          { clientGroupId: reader, subscriptions: [] },
+          signedInAs("mallory")
+        );
+        expect(yield* cvrs.get(first.cookie)).toBeDefined();
+        yield* write(handler, "1", "for ada");
+        const pokes = yield* advanceUntil(own.seen, (all) =>
+          all.some((poke) => poke.streamed !== undefined)
+        );
+        expect(patches(pokes)).toEqual(["for ada"]);
+      })
+    )
+  );
+
+  it.effect("never removes a stored view its caller only named", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler, cvrs } = yield* makeServer({ streamPatches: true });
+        const victim = yield* handler.handlePull({
+          clientGroupId: reader,
+          subscriptions: [allTodos],
+        });
+        const mallory = ClientGroupId.make("group-mallory");
+        yield* handler.handlePull({
+          clientGroupId: mallory,
+          cookie: victim.cookie,
+          subscriptions: [],
+        });
+        yield* handler.handlePull({ clientGroupId: mallory, subscriptions: [] });
+        expect(yield* cvrs.get(victim.cookie)).toBeDefined();
+      })
+    )
+  );
+
   it.effect("a stream whose session has ended sees no more patches, and others still do", () =>
     Effect.scoped(
       Effect.gen(function* () {

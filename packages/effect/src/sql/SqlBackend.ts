@@ -1620,15 +1620,27 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       ? Effect.succeed(hint)
       : rowValuesFor(hint.collection, hint.ids).pipe(Effect.map((values) => ({ ...hint, values })));
 
+  // The ledger rows a request may see: its principal's, and those with no owner
+  // (`ClientOwner.isVisible`). The principal is parameter 2.
+  const visibleTo = (context: Backend.SyncContext) =>
+    context.principal === undefined
+      ? { where: ` AND ${q("owner")} IS NULL`, params: [context.clientGroupId] }
+      : {
+          where: ` AND (${q("owner")} IS NULL OR ${q("owner")} = ${ph(2)})`,
+          params: [context.clientGroupId, context.principal],
+        };
+
   const readLastIds = (
-    clientGroupId: string
-  ): Effect.Effect<Record<string, Protocol.MutationId>, BackendError> =>
-    executor
+    context: Backend.SyncContext
+  ): Effect.Effect<Record<string, Protocol.MutationId>, BackendError> => {
+    const { where, params } = visibleTo(context);
+    return executor
       .query({
-        text: `SELECT ${q("client_id")}, ${q("last_mutation_id")} FROM ${q(mutationsTable)} WHERE ${q("client_group_id")} = ${ph(1)}`,
-        params: [clientGroupId],
+        text: `SELECT ${q("client_id")}, ${q("last_mutation_id")} FROM ${q(mutationsTable)} WHERE ${q("client_group_id")} = ${ph(1)}${where}`,
+        params,
       })
       .pipe(
+        Effect.mapError(ledgerColumnsError),
         Effect.map((rows) =>
           R.fromEntries(
             rows.map(
@@ -1641,6 +1653,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           )
         )
       );
+  };
 
   // A failure a retry can fix (a serialization conflict) is no missing column.
   const ledgerColumnsError = (cause: BackendError): BackendError =>
@@ -1658,17 +1671,31 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // The group's ledger rows with their rejection memory. Every push reads
   // it, so a ledger without the `rejections` column fails here, on the first
   // push after an upgrade, naming the migration instead of failing silently.
+  // Every client's, for a push whose clients are checked first (`ClientOwner`).
   // With a `clientId`, only that client's row.
   const readLedger = (
     clientGroupId: string,
     clientId?: string
   ): Effect.Effect<ReadonlyMap<string, LedgerRow>, BackendError> =>
+    ledgerRows(
+      clientId === undefined
+        ? { where: "", params: [clientGroupId] }
+        : { where: ` AND ${q("client_id")} = ${ph(2)}`, params: [clientGroupId, clientId] }
+    );
+
+  const ledgerRows = ({
+    where,
+    params,
+  }: {
+    readonly where: string;
+    readonly params: ReadonlyArray<string>;
+  }): Effect.Effect<ReadonlyMap<string, LedgerRow>, BackendError> =>
     executor
       .query({
         text:
           `SELECT ${q("client_id")}, ${q("last_mutation_id")}, ${q("rejections")} FROM ${q(mutationsTable)} WHERE ${q("client_group_id")} = ${ph(1)}` +
-          (clientId === undefined ? "" : ` AND ${q("client_id")} = ${ph(2)}`),
-        params: clientId === undefined ? [clientGroupId] : [clientGroupId, clientId],
+          where,
+        params,
       })
       .pipe(
         Effect.mapError(ledgerColumnsError),
@@ -2046,7 +2073,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       Effect.all(
         {
           recorded: writeRecorded(batch),
-          lastMutationIds: readLastIds(batch.context.clientGroupId),
+          lastMutationIds: readLastIds(batch.context),
           hints: Effect.forEach(applied.flat(), enrichHint, { concurrency: 1 }),
           logged:
             changeLog === undefined
@@ -2057,11 +2084,12 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       ).pipe(Effect.map(({ lastMutationIds, hints }) => ({ lastMutationIds, hints }))),
   });
 
-  // The group's remembered rejections, from every client's ledger row. A pull
-  // reports the ones its watermark covers.
-  // The group's watermark and remembered rejections, from one ledger read.
-  const readGroupLedger = (clientGroupId: string): Effect.Effect<Backend.Ledger, BackendError> =>
-    readLedger(clientGroupId).pipe(
+  // The group's watermark and remembered rejections as the request may see them,
+  // from one ledger read. A pull reports the rejections its watermark covers.
+  const readGroupLedger = (
+    context: Backend.SyncContext
+  ): Effect.Effect<Backend.Ledger, BackendError> =>
+    ledgerRows(visibleTo(context)).pipe(
       Effect.map((ledger) => ({
         lastMutationIds: R.fromEntries(
           [...ledger].map(
@@ -2076,11 +2104,11 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
 
   return Backend.Backend.of({
     applyMutations,
-    lastMutationIds: (context) => readLastIds(context.clientGroupId),
+    lastMutationIds: readLastIds,
     rejections: (context) =>
-      readGroupLedger(context.clientGroupId).pipe(Effect.map((ledger) => ledger.rejections)),
+      readGroupLedger(context).pipe(Effect.map((ledger) => ledger.rejections)),
     // One ledger statement for both, so a pull's tail is one round trip.
-    ledger: (context) => readGroupLedger(context.clientGroupId),
+    ledger: readGroupLedger,
     evaluate,
     evaluateMany: dialect.unionRows === undefined ? undefined : evaluateMany(dialect.unionRows),
     // Without a batched statement, each subset is its own (as `evaluate`).

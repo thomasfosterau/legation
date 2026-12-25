@@ -160,6 +160,8 @@ export const join: <C extends AnyChannel>(
     const decode = Schema.decodeUnknownOption(channel.state);
     const encode = Schema.encodeUnknownOption(channel.state);
 
+    // The id the others see this tab under, as the server's last answer gave it.
+    const self = yield* Ref.make<PeerId>(peer);
     const clock = yield* Ref.make(0);
     const current = yield* Ref.make(Option.none<unknown>());
     const peers = yield* SubscriptionRef.make(HashMap.empty<PeerId, Seen<A>>());
@@ -174,24 +176,26 @@ export const join: <C extends AnyChannel>(
 
     // The latest clock wins (ADR-0043 rule 5); an equal clock only refreshes the peer's age.
     const merge = (entries: ReadonlyArray<PresencePeer>) =>
-      Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        SubscriptionRef.update(peers, (map) =>
-          entries.reduce((next, entry) => {
-            if (entry.peer === peer) return next;
-            const known = HashMap.get(next, entry.peer);
-            if (Option.isSome(known) && entry.clock < known.value.clock) return next;
-            if (entry.state === undefined) return HashMap.remove(next, entry.peer);
-            return Option.match(decode(entry.state), {
-              onNone: () => next,
-              onSome: (state) =>
-                HashMap.set(next, entry.peer, {
-                  clock: entry.clock,
-                  state,
-                  seenAt: now - (entry.age ?? 0),
-                }),
-            });
-          }, map)
-        )
+      Effect.flatMap(
+        Effect.all([Clock.currentTimeMillis, Ref.get(self)], { concurrency: 1 }),
+        ([now, mine]) =>
+          SubscriptionRef.update(peers, (map) =>
+            entries.reduce((next, entry) => {
+              if (entry.peer === mine) return next;
+              const known = HashMap.get(next, entry.peer);
+              if (Option.isSome(known) && entry.clock < known.value.clock) return next;
+              if (entry.state === undefined) return HashMap.remove(next, entry.peer);
+              return Option.match(decode(entry.state), {
+                onNone: () => next,
+                onSome: (state) =>
+                  HashMap.set(next, entry.peer, {
+                    clock: entry.clock,
+                    state,
+                    seenAt: now - (entry.age ?? 0),
+                  }),
+              });
+            }, map)
+          )
       );
 
     const request = (op: PresenceOp) =>
@@ -207,6 +211,16 @@ export const join: <C extends AnyChannel>(
         };
         return yield* send(message);
       }).pipe(
+        Effect.tap((response) => {
+          const mine = response.self ?? peer;
+          // A frame may have listed this tab before the answer that says which one it is.
+          return Effect.andThen(
+            Ref.set(self, mine),
+            SubscriptionRef.updateSome(peers, (map) =>
+              HashMap.has(map, mine) ? Option.some(HashMap.remove(map, mine)) : Option.none()
+            )
+          );
+        }),
         Effect.flatMap((response) => merge(response.peers)),
         Effect.catch((error) =>
           Forbidden(error)

@@ -339,7 +339,8 @@ export type PresenceOp = typeof PresenceOp.Type;
 
 /**
  * A client's presence request on one channel instance (a channel and a row id), sent beside push
- * and pull. `peer` names the tab; `clock` rises on every request it sends, so the latest wins.
+ * and pull. `peer` names the tab to the server, which lists it to the others under an id of its
+ * own (`PresenceResponse.self`); `clock` rises on every request it sends, so the latest wins.
  */
 export const PresenceRequest = Schema.Struct({
   clientGroupId: ClientGroupId,
@@ -377,8 +378,15 @@ export const PresenceFrame = Schema.Struct({
 /** The type {@link PresenceFrame} decodes to. */
 export type PresenceFrame = typeof PresenceFrame.Type;
 
-/** The answer to a presence request: every live peer of the instance, so a joiner starts complete. */
-export const PresenceResponse = Schema.Struct({ peers: Schema.Array(PresencePeer) });
+/**
+ * The answer to a presence request: every live peer of the instance, so a joiner starts complete.
+ * `self` is the id the server lists the asking tab under, which it derives from who sent the
+ * request; absent, it is the request's own `peer`.
+ */
+export const PresenceResponse = Schema.Struct({
+  peers: Schema.Array(PresencePeer),
+  self: Schema.optional(Schema.String),
+});
 
 /** The type {@link PresenceResponse} decodes to. */
 export type PresenceResponse = typeof PresenceResponse.Type;
