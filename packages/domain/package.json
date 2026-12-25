@@ -1,6 +1,6 @@
 {
   "name": "@thomasfosterau/legation-domain",
-  "version": "0.0.0",
+  "version": "0.16.0",
   "description": "effect-domain on the legation sync engine: a collection per type, subsets from declared reads, commands as named mutations",
   "keywords": [
     "ddd",
