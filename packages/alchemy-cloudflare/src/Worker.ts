@@ -142,7 +142,7 @@ export interface ClientGroupShardOptions {
  * {@link RouterConfig.anonymousRoomOf}.
  *
  * A client group always lands in the same room, so its CVRs stay in one place; a caller with no
- * cookie gets `Option.none()` (a 401). The hash is FNV-1a over the cookie (`Hash.contentHash`),
+ * cookie gets `Option.none()` (a 401). The hash is FNV-1a over the cookie's JSON text (`Hash.fnv1a`),
  * stable across deploys, so changing `shards` moves most groups to another room, where their next
  * pull is a reset. The cookie is not a credential: a caller can pick its shard, never a user's room.
  */
@@ -154,7 +154,7 @@ export const shardByClientGroup = (
   return (request) =>
     Effect.succeed(
       Option.map(R.get(request.cookies, cookie), (group) =>
-        String(Number.parseInt(Hash.contentHash(group), 16) % shards)
+        String(Hash.fnv1a(Hash.canonicalJson(group)) % shards)
       )
     );
 };

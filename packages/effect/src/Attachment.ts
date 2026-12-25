@@ -20,6 +20,7 @@ import * as R from "effect/Record";
 import * as SyncRef from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import * as Headers from "effect/http/Headers";
 import * as HttpClient from "effect/http/HttpClient";
@@ -29,6 +30,7 @@ import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { KeyValueStore } from "effect/persistence";
 import type { ClientStore, CompactionResult } from "./ClientStore.js";
 import type { IdentityScoped } from "./ClientEngine.js";
+import * as Defined from "./Defined.js";
 import { StoreError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as IdentityGate from "./internal/IdentityGate.js";
@@ -64,11 +66,17 @@ export const make = <const Name extends string>(
 /** The prefix every attachment id starts with. */
 const ID_PREFIX = "att:";
 
+/** Text as one URL path segment, or `None` for text no URL can hold, such as a lone surrogate. */
+const encodeSegment = Option.liftThrowable(encodeURIComponent);
+
+/** `att:{type}:{uuid}`. The type name holds no lone surrogate, which no URL could carry. */
+const ID_FORM = /^att:[^:\p{Cs}]+:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
 /**
  * An attachment's id: `att:{type}:{uuid}`. The form is fixed so that the queue can find
  * references in mutation args and rows without their schemas.
  */
-export const Id = Schema.String.check(Schema.isStartingWith(ID_PREFIX)).pipe(
+export const Id = Schema.String.check(Schema.isPattern(ID_FORM)).pipe(
   Schema.brand("@thomasfosterau/legation/AttachmentId")
 );
 
@@ -81,16 +89,19 @@ export type Id = typeof Id.Type;
 const asId: Brand.Constructor<Id> = Brand.nominal<Id>();
 
 /**
- * A row field holding an attachment of `type`, by id.
+ * A row field holding an attachment of `type`, by id. An id of another type does not decode, so a
+ * mutation cannot put a file under that type's limits where this one's are expected.
  */
 export const Ref = (type: AttachmentType) =>
-  Id.annotate({ description: `An attachment of type "${type.name}"` });
+  Id.check(Schema.isStartingWith(`${ID_PREFIX}${type.name}:`)).annotate({
+    description: `An attachment of type "${type.name}"`,
+  });
 
 /**
  * Whether `value` has the form of an attachment id.
  */
 export const isId = (value: unknown): value is Id =>
-  P.isString(value) && value.startsWith(ID_PREFIX) && value.split(":").length === 3;
+  P.isString(value) && value.startsWith(ID_PREFIX) && ID_FORM.test(value);
 
 /**
  * The type name an id was issued for.
@@ -187,7 +198,14 @@ export class RemoteBlobError extends Schema.TaggedError<
  */
 export interface RemoteBlobStore {
   readonly upload: (id: Id, blob: Blob) => Effect.Effect<void, RemoteBlobError>;
-  readonly download: (id: Id) => Effect.Effect<Blob, RemoteBlobError>;
+  /**
+   * The file's bytes. `maxBytes` is the most its type accepts, for a store that can stop reading
+   * there; the queue refuses a larger one either way.
+   */
+  readonly download: (
+    id: Id,
+    options?: { readonly maxBytes?: number }
+  ) => Effect.Effect<Blob, RemoteBlobError>;
   readonly delete: (id: Id) => Effect.Effect<void, RemoteBlobError>;
 }
 
@@ -251,7 +269,7 @@ export interface Queue {
   readonly sync: Effect.Effect<{ readonly uploaded: boolean }, AttachmentError>;
   /**
    * Match the queue to the ids rows and pending mutations reference: queue downloads for
-   * referenced files not held here, and archive held files nothing references.
+   * referenced files of a registered type not held here, and archive held files nothing references.
    */
   readonly reconcile: (referenced: HashSet.HashSet<string>) => Effect.Effect<void, AttachmentError>;
   /**
@@ -366,6 +384,48 @@ const withoutTrailingSlashes = (path: string): string =>
     { onNone: () => "", onSome: (last) => path.slice(0, last + 1) }
   );
 
+/** What has been read of a body. */
+interface BodyRead {
+  readonly size: number;
+  readonly chunks: Array<Uint8Array>;
+}
+
+/** A response's body, read no further than `maxBytes`: a larger one is a final failure. */
+const bodyWithin = (
+  response: HttpClientResponse.HttpClientResponse,
+  maxBytes: number,
+  id: Id
+): Effect.Effect<Uint8Array, RemoteBlobError> =>
+  Stream.runFoldEffect(
+    response.stream,
+    (): BodyRead => ({ size: 0, chunks: [] }),
+    (read, chunk) => {
+      const size = read.size + chunk.byteLength;
+      if (size > maxBytes) {
+        return Effect.fail(
+          new RemoteBlobError({
+            transient: false,
+            message: `GET ${id} answered more than ${maxBytes} bytes`,
+          })
+        );
+      }
+      read.chunks.push(chunk);
+      return Effect.succeed({ size, chunks: read.chunks });
+    }
+  ).pipe(
+    Effect.map(({ size, chunks }) => {
+      const bytes = new Uint8Array(size);
+      Arr.reduce(chunks, 0, (at, chunk) => {
+        bytes.set(chunk, at);
+        return at + chunk.byteLength;
+      });
+      return bytes;
+    }),
+    Effect.catchTag("HttpClientError", (cause) =>
+      Effect.fail(new RemoteBlobError({ transient: true, message: `GET ${id} body failed`, cause }))
+    )
+  );
+
 /**
  * A {@link RemoteBlobStore} over HTTP, for a Worker's attachment route (the Cloudflare adapter's
  * `Attachments.route`) or any server speaking the same three requests: `PUT {url}/{id}` with the
@@ -379,15 +439,22 @@ export const httpRemote = (
 ): Effect.Effect<RemoteBlobStore, never, HttpClient.HttpClient> =>
   Effect.map(Effect.service(HttpClient.HttpClient), (client) => {
     const base = withoutTrailingSlashes(options.url);
-    const urlOf = (id: Id) => `${base}/${encodeURIComponent(id)}`;
+    const urlOf = (id: Id) => Option.map(encodeSegment(id), (segment) => `${base}/${segment}`);
     const send = (
       method: string,
       id: Id,
-      request: HttpClientRequest.HttpClientRequest,
+      build: (url: string) => HttpClientRequest.HttpClientRequest,
       ok: (status: number) => boolean = (status) => status >= 200 && status < 300
     ): Effect.Effect<HttpClientResponse.HttpClientResponse, RemoteBlobError> =>
-      client.execute(request).pipe(
-        Effect.mapError((cause) => requestFailure(`${method} ${id} failed`, cause)),
+      Effect.fromOption(urlOf(id)).pipe(
+        Effect.mapError(
+          () => new RemoteBlobError({ transient: false, message: `${method}: the id has no URL` })
+        ),
+        Effect.flatMap((url) =>
+          Effect.mapError(client.execute(build(url)), (cause) =>
+            requestFailure(`${method} ${id} failed`, cause)
+          )
+        ),
         Effect.filterOrFail(
           (response) => ok(response.status),
           (response) =>
@@ -400,26 +467,16 @@ export const httpRemote = (
     return {
       upload: (id, blob) =>
         Effect.asVoid(
-          send(
-            "PUT",
-            id,
-            HttpClientRequest.bodyUint8Array(
-              HttpClientRequest.put(urlOf(id)),
-              blob.bytes,
-              blob.mediaType
-            )
+          send("PUT", id, (url) =>
+            HttpClientRequest.bodyUint8Array(HttpClientRequest.put(url), blob.bytes, blob.mediaType)
           )
         ),
-      download: (id) =>
-        send("GET", id, HttpClientRequest.get(urlOf(id))).pipe(
+      download: (id, limits) =>
+        send("GET", id, HttpClientRequest.get).pipe(
           Effect.flatMap((response) =>
-            response.arrayBuffer.pipe(
-              Effect.mapError(
-                (cause) =>
-                  new RemoteBlobError({ transient: true, message: `GET ${id} body failed`, cause })
-              ),
-              Effect.map((buffer): Blob => ({
-                bytes: new Uint8Array(buffer),
+            bodyWithin(response, limits?.maxBytes ?? Number.POSITIVE_INFINITY, id).pipe(
+              Effect.map((bytes): Blob => ({
+                bytes,
                 mediaType: Option.getOrElse(
                   Headers.get(response.headers, "content-type"),
                   () => "application/octet-stream"
@@ -433,7 +490,7 @@ export const httpRemote = (
           send(
             "DELETE",
             id,
-            HttpClientRequest.delete(urlOf(id)),
+            HttpClientRequest.delete,
             (status) => status === 404 || (status >= 200 && status < 300)
           )
         ),
@@ -458,7 +515,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   );
   const cacheLimit = options.archivedCacheLimit ?? 50_000_000;
   const maxAttempts = options.maxAttempts ?? 5;
-  const types = HashSet.fromIterable(Arr.map(options.types, (t) => t.name));
+  const typeNamed = (name: string) => Arr.findFirst(options.types, (type) => type.name === name);
   const lock = yield* Semaphore.make(1);
   // Stops a round's transfers when the identity changes.
   const boundary = yield* IdentityGate.make;
@@ -543,7 +600,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
 
   const put: Queue["put"] = (type, blob) =>
     Effect.gen(function* () {
-      if (!HashSet.has(types, type.name)) {
+      if (Option.isNone(typeNamed(type.name))) {
         return yield* new AttachmentError({
           reason: "UnknownType",
           message: `Attachment type "${type.name}" is not registered with this queue`,
@@ -646,10 +703,33 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       )
     );
 
+  /** The remote file, if its registered type would accept it: the id came with another user's row. */
+  const fetchAccepted = Effect.fnUntraced(function* (
+    record: AttachmentRecord
+  ): Effect.fn.Return<Blob, RemoteBlobError> {
+    const refused = (message: string) => new RemoteBlobError({ transient: false, message });
+    const type = typeNamed(record.type);
+    if (Option.isNone(type)) return yield* refused(`"${record.type}" is not a registered type`);
+    const { maxBytes } = type.value;
+    const blob = yield* options.remote.download(asId(record.id), Defined.fields({ maxBytes }));
+    if (maxBytes !== undefined && blob.bytes.byteLength > maxBytes) {
+      return yield* refused(`${record.id} exceeds "${record.type}"'s ${maxBytes} bytes`);
+    }
+    const essence = Str.toLowerCase(Str.trim(blob.mediaType.split(";")[0] ?? ""));
+    if (!accepts(type.value, blob.mediaType) && !accepts(type.value, essence)) {
+      return yield* refused(`"${record.type}" does not accept ${blob.mediaType}`);
+    }
+    return blob;
+  });
   const download = (session: IdentityGate.Session) => (record: AttachmentRecord) =>
-    boundary.during(session, options.remote.download(asId(record.id))).pipe(
+    boundary.during(session, fetchAccepted(record)).pipe(
       Effect.flatMap((blob) =>
-        writeBlob(record.id, blob).pipe(
+        // A file the local store cannot keep (it is full, say) counts as an attempt, so it is not
+        // fetched again on every round.
+        Effect.mapError(
+          writeBlob(record.id, blob),
+          (cause) => new RemoteBlobError({ transient: true, message: cause.message, cause })
+        ).pipe(
           Effect.andThen(Clock.currentTimeMillis),
           Effect.flatMap((touchedAt) =>
             save({
@@ -762,6 +842,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       const current = yield* SyncRef.get(records);
       const wanted = (id: Id) =>
         Effect.gen(function* () {
+          if (Option.isNone(typeNamed(typeOf(id)))) return;
           // Unknown here may still be stored: another context's upload must not become a download.
           const known = HashMap.get(current, id);
           const record = Option.isSome(known) ? known : yield* latest(id);

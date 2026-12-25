@@ -212,7 +212,7 @@ const quoteDouble = (identifier: string): string => `"${identifier.replace(/"/g,
 
 /**
  * SQLite: `?` placeholders, `COLLATE BINARY`, booleans as `0`/`1`, a `UNION
- * ALL` arm's row as its own columns by position (`pragma_table_info`), and
+ * ALL` arm's row as its own columns by position (`pragma_table_xinfo`), and
  * SQLite's default limits: 32,766 bind parameters and 500 compound terms.
  */
 export const sqlite: Dialect = {
@@ -226,8 +226,9 @@ export const sqlite: Dialect = {
   maxCompoundTerms: 500,
   unionRows: {
     _tag: "Columns",
+    // `table_info` leaves generated columns out; `hidden = 1` is a virtual table's hidden column.
     columnsOf: (relation) => ({
-      text: `SELECT name FROM pragma_table_info(?)`,
+      text: `SELECT name FROM pragma_table_xinfo(?) WHERE hidden <> 1`,
       params: [relation],
     }),
   },

@@ -289,7 +289,7 @@ describe("windows pushed down", () => {
         expect(counted?.entries.map((entry) => entry.id)).toEqual(["u7", "u1"]);
         expect(counted?.total).toBe(7);
         const statements = (yield* Ref.get(log)).filter(
-          (statement) => !statement.startsWith("SELECT name FROM pragma_table_info")
+          (statement) => !statement.startsWith("SELECT name FROM pragma_table_xinfo")
         );
         expect(statements).toHaveLength(2);
         expect(

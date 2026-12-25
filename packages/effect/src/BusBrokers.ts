@@ -33,8 +33,9 @@ import * as Stream from "effect/Stream";
 import { Redis } from "effect/persistence";
 import * as Socket from "effect/socket/Socket";
 import * as Background from "./internal/Background.js";
+import * as DroppingHub from "./internal/DroppingHub.js";
 import * as Subscribe from "./internal/Subscribe.js";
-import type { BusBroker } from "./InvalidationBus.js";
+import type { BusBroker, BusCapacityOptions } from "./InvalidationBus.js";
 import * as Telemetry from "./Telemetry.js";
 
 // ─── Redis Streams broker ────────────────────────────────────────────────────
@@ -339,7 +340,7 @@ export class WebSocketBrokerError extends Schema.TaggedError<
 }) {}
 
 /** Options for {@link makeWebSocketBroker}. */
-export interface WebSocketBrokerOptions {
+export interface WebSocketBrokerOptions extends BusCapacityOptions {
   /**
    * When to re-dial the relay after a connection fails to open or drops. A drop counts as the first
    * failure of an outage, and each outage starts the schedule over. Defaults to exponential back-off
@@ -388,9 +389,8 @@ export const makeWebSocketBroker: (
   const socket = yield* Socket.Socket;
   const retry = options?.retry ?? relayRetry;
   const timeout = options?.timeout ?? "5 seconds";
-  const hub = yield* Effect.acquireRelease(PubSub.unbounded<string>(), (created) =>
-    PubSub.shutdown(created)
-  );
+  // Bounded: a consumer slower than the relay drops hints instead of growing without limit.
+  const hub = yield* DroppingHub.make<string>(options?.capacity);
   // Open while a connection is up; publishes wait on it.
   const connected = yield* Latch.make(false);
   // Fails once the retry schedule ends; subscriptions and publishes see it.
@@ -420,7 +420,7 @@ export const makeWebSocketBroker: (
   const readUntilDropped = (reader: Socket.Reader) =>
     reader.pull.pipe(
       Effect.flatMap((frames) =>
-        Effect.forEach(Arr.filter(frames, P.isString), (frame) => PubSub.publish(hub, frame), {
+        Effect.forEach(Arr.filter(frames, P.isString), hub.publish, {
           concurrency: 1,
           discard: true,
         })
@@ -475,7 +475,7 @@ export const makeWebSocketBroker: (
   return {
     publish: send,
     subscribe: Effect.gen(function* () {
-      const subscription = yield* PubSub.subscribe(hub);
+      const subscription = yield* PubSub.subscribe(hub.pubsub);
       // Wait for the connection, but not past the bound, nor once the broker has given up.
       yield* Effect.raceFirst(connected.await, Effect.ignore(Deferred.await(gaveUp))).pipe(
         Effect.timeoutOption(RELAY_OPEN_BOUND)
@@ -511,27 +511,27 @@ export interface BroadcastChannelLike {
  * broker at the same channel name.
  */
 export const makeBroadcastChannelBroker: (
-  channel: BroadcastChannelLike
+  channel: BroadcastChannelLike,
+  options?: BusCapacityOptions
 ) => Effect.Effect<BusBroker, never, Scope.Scope> = Effect.fn(
   "legation/BusBrokers.makeBroadcastChannelBroker"
-)(function* (channel) {
+)(function* (channel, options) {
   // This broker's subscribers, fed by both the channel and its own publishes.
-  const hub = yield* Effect.acquireRelease(PubSub.unbounded<string>(), (created) =>
-    PubSub.shutdown(created)
-  );
+  const hub = yield* DroppingHub.make<string>(options?.capacity);
   const listener = (event: { readonly data: unknown }) => {
-    if (P.isString(event.data)) PubSub.publishUnsafe(hub, event.data);
+    if (P.isString(event.data)) hub.publishUnsafe(event.data);
   };
   yield* Effect.acquireRelease(
     Effect.sync(() => channel.addEventListener("message", listener)),
     () => Effect.sync(() => channel.removeEventListener("message", listener))
   );
   return {
+    // This context's own subscribers, then the others'.
     publish: (payload) =>
-      Effect.sync(() => {
-        PubSub.publishUnsafe(hub, payload); // self
-        channel.postMessage(payload); // other contexts
-      }),
-    subscribe: Effect.map(PubSub.subscribe(hub), Stream.fromSubscription),
+      Effect.andThen(
+        hub.publish(payload),
+        Effect.sync(() => channel.postMessage(payload))
+      ),
+    subscribe: Effect.map(PubSub.subscribe(hub.pubsub), Stream.fromSubscription),
   };
 });

@@ -17,11 +17,12 @@
  */
 
 import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import type { ChangeHint } from "./Backend.js";
 import { fieldValue } from "./internal/EncodedField.js";
 import * as Node from "./Node.js";
-import type * as Predicate from "./Predicate.js";
+import * as Predicate from "./Predicate.js";
 import type * as Subset from "./Subset.js";
 
 /** A fan-out topic: `collection` (coarse) or `collection/field=value` (fine). */
@@ -47,34 +48,28 @@ export const derivableSets = (nodes: Node.NodeRegistry): ReadonlyMap<string, Rea
 const isLiteral = (value: unknown): value is string | number | boolean =>
   P.isString(value) || P.isNumber(value) || P.isBoolean(value);
 
-/** The equality conjuncts of a predicate (a bare Compare or an And of them). */
-const eqConjuncts = (
-  predicate: Predicate.Predicate
-): ReadonlyArray<{ readonly field: string; readonly value: string | number | boolean }> => {
-  if (P.isTagged(predicate, "Compare") && predicate.op === "eq" && isLiteral(predicate.value)) {
-    return [{ field: predicate.field, value: predicate.value }];
-  }
-  if (P.isTagged(predicate, "And")) return predicate.predicates.flatMap(eqConjuncts);
-  return [];
-};
-
 /**
  * The finest topic a window's predicate legally allows: an equality
  * conjunct on a derivable field → that fine topic (every row in the
  * window carries the value, so every affecting write derives it);
- * anything else → the coarse topic.
+ * anything else → the coarse topic. `None` for a predicate no row can
+ * satisfy ({@link Predicate.admitsNone}): a client's filter for a value its
+ * auth filter refuses must not lease that value's topic, whose pokes would
+ * tell it when the rows it may not read are written.
  */
 export const topicForSubset = (
   subset: Subset.Subset,
   derivable: ReadonlySet<string> | undefined
-): Topic => {
-  const conjunct =
-    derivable === undefined
-      ? undefined
-      : eqConjuncts(subset.where).find((candidate) => derivable.has(candidate.field));
-  return conjunct === undefined
-    ? coarse(subset.collection)
-    : fine(subset.collection, conjunct.field, conjunct.value);
+): Option.Option<Topic> => {
+  if (Predicate.admitsNone(subset.where)) return Option.none();
+  const conjunct = Predicate.equalities(subset.where).find(
+    (candidate) => derivable?.has(candidate.field) === true
+  );
+  return Option.some(
+    conjunct === undefined
+      ? coarse(subset.collection)
+      : fine(subset.collection, conjunct.field, conjunct.value)
+  );
 };
 
 /**

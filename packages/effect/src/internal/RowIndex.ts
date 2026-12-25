@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as R from "effect/Record";
 import * as Schema from "effect/Schema";
 import type { StoreError } from "../Errors.js";
+import * as Hash from "../Hash.js";
 import { RowId } from "../Protocol.js";
 
 /** A typed read of one key: the value decoded through `codec`, or `undefined` when absent. */
@@ -27,8 +28,9 @@ export interface KeyIo {
 }
 
 /**
- * A bucket is split (every bucket doubled) once a write would leave it above this many ids, so one
- * write rewrites at most about this many.
+ * A write that takes a bucket past this many ids splits it (every bucket doubled), so one write
+ * rewrites at most about this many. A bucket the split cannot be justified for ({@link mayGrow})
+ * stays whole, and is asked about again each time it doubles.
  */
 const MAX_BUCKET = 1024;
 /** The mean bucket size a freshly built index aims for, half the split point. */
@@ -49,22 +51,32 @@ const bucketKey = (collection: string, bucket: number) => `rowBucket/${collectio
 const layout2Key = (collection: string) => `rowIndex/${collection}`;
 
 /**
- * 32-bit FNV-1a over the UTF-16 code units. The bucket of every persisted id depends on it, so it is
- * part of the storage format and must never change.
+ * The bucket `id` belongs to among `buckets` (a power of two). It is part of the storage format, so
+ * the hash behind it must never change.
  */
-const fnv1a = (id: string): number =>
-  Arr.reduce(
-    Arr.makeBy(id.length, (i) => id.charCodeAt(i)),
-    0x811c9dc5,
-    (hash, unit) => Math.imul(hash ^ unit, 0x01000193)
-  ) >>> 0;
-
-/** The bucket `id` belongs to among `buckets` (a power of two). */
-const bucketOf = (id: string, buckets: number): number => fnv1a(id) & (buckets - 1);
+const bucketOf = (id: string, buckets: number): number => Hash.fnv1a(id) & (buckets - 1);
 
 /** The fewest buckets (a power of two) that hold `size` ids at the target mean. */
 const bucketsFor = (size: number): number =>
   Math.min(MAX_BUCKETS, 2 ** Math.max(0, Math.ceil(Math.log2(size / TARGET_BUCKET))));
+
+/**
+ * How many times over the target count of buckets an index may have. Ids are hashed with a function
+ * anyone can find collisions for, so ids chosen to share a bucket would double the index without
+ * end if a full bucket alone could; this ties its size to the ids it holds.
+ */
+const MAX_SPREAD = 4;
+
+/** Whether an index of `buckets` holding `size` ids may double. */
+const mayGrow = (buckets: number, size: number): boolean =>
+  buckets < MAX_BUCKETS && buckets * 2 <= MAX_SPREAD * bucketsFor(size);
+
+/** Whether a bucket growing from `before` ids to `after` passes the split point, or a doubling of it. */
+const passesSplit = (before: number, after: number): boolean =>
+  after > MAX_BUCKET &&
+  after > before &&
+  Math.ceil(Math.log2(after / MAX_BUCKET)) >
+    Math.max(0, Math.ceil(Math.log2(Math.max(before, 1) / MAX_BUCKET)));
 
 /** `ids` with each change applied: `true` adds the id, `false` removes it. */
 const applyChanges = (
@@ -152,10 +164,11 @@ const writeFresh = Effect.fnUntraced(function* (
 });
 
 /**
- * Apply `changes` to the collection's index in order: `true` adds the id, `false` removes it. Only the buckets
- * whose contents change are rewritten. A bucket that would pass the split point doubles the bucket
- * count, which rewrites every bucket once (amortised over the writes that filled them). A
- * collection with no layout-3 index yet is built from its layout-2 array, which is then removed.
+ * Apply `changes` to the collection's index in order: `true` adds the id, `false` removes it. Only
+ * the buckets whose contents change are rewritten. A bucket that would pass the split point doubles
+ * the bucket count when the collection holds enough ids for it, which rewrites every bucket once
+ * (amortised over the writes that filled them). A collection with no layout-3 index yet is built
+ * from its layout-2 array, which is then removed.
  */
 export const update = Effect.fnUntraced(function* (
   io: KeyIo,
@@ -181,13 +194,19 @@ export const update = Effect.fnUntraced(function* (
       const before = yield* readBucket(io.read, collection, bucket, buckets);
       const ids = applyChanges(before, list);
       const same = ids.size === before.length && Arr.every(before, (id) => ids.has(id));
-      return same ? Option.none() : Option.some([bucket, Arr.fromIterable(ids)] as const);
+      return same
+        ? Option.none()
+        : Option.some({
+            bucket,
+            ids: Arr.fromIterable(ids),
+            isSplit: passesSplit(before.length, ids.size),
+          });
     }),
     { concurrency: 1 }
   );
-  const next = new Map(Arr.getSomes(changed));
-  const overflows = Arr.some([...next.values()], (ids) => ids.length > MAX_BUCKET);
-  if (overflows && buckets < MAX_BUCKETS) {
+  const rewritten = Arr.getSomes(changed);
+  const next = new Map(rewritten.map(({ bucket, ids }) => [bucket, ids] as const));
+  if (buckets < MAX_BUCKETS && Arr.some(rewritten, ({ isSplit }) => isSplit)) {
     const untouched = yield* Effect.forEach(
       Arr.filter(
         Arr.makeBy(buckets, (bucket) => bucket),
@@ -197,9 +216,11 @@ export const update = Effect.fnUntraced(function* (
       { concurrency: 1 }
     );
     const ids = [...Arr.flatten(untouched), ...Arr.flatten([...next.values()])];
-    const grown = Math.max(buckets * 2, bucketsFor(ids.length));
-    yield* writeFresh(io, collection, ids, grown, buckets);
-    return;
+    if (mayGrow(buckets, ids.length)) {
+      const grown = Math.max(buckets * 2, bucketsFor(ids.length));
+      yield* writeFresh(io, collection, ids, grown, buckets);
+      return;
+    }
   }
   yield* Effect.forEach(
     next,

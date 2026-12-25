@@ -872,7 +872,11 @@ const recordRead = (
   registration: Coverage.Registration
 ): Effect.Effect<void> =>
   Effect.asVoid(
-    ActivityLog.record(() => ({ _tag: tag, key, collection: registration.root.collection }))
+    ActivityLog.record(() => ({
+      _tag: tag,
+      key: ActivityLog.readKey(key),
+      collection: registration.root.collection,
+    }))
   );
 
 /**
@@ -1117,7 +1121,7 @@ const build = <Graph extends Node.NodeRegistry>(
               ? expireUnlocked(key, registration)
               : ActivityLog.record(() => ({
                   _tag: "ReadHeld",
-                  key,
+                  key: ActivityLog.readKey(key),
                   collection: registration.root.collection,
                   idleTimeToLive: Duration.toMillis(ttl),
                 })).pipe(

@@ -116,6 +116,11 @@ export const fineTagFor = (collection: string, id: string): string => `${tagFor(
 export interface Touched {
   readonly collections: ReadonlyArray<string>;
   readonly rows: ReadonlyArray<{ readonly collection: string; readonly id: string }>;
+  /**
+   * The collections a change named without saying which rows, so it may have touched any of them.
+   * Each is in `collections` too.
+   */
+  readonly anyRowOf?: ReadonlyArray<string>;
 }
 
 /** Options for {@link evictionTags}: the tag spelling, defaulting to {@link tagFor} and {@link fineTagFor}. */

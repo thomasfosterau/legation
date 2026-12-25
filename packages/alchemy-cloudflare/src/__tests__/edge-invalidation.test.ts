@@ -161,12 +161,14 @@ describe("EdgeInvalidation.forward / receive", () => {
         const target: EdgeInvalidation.InvalidationTarget = {
           invalidate: (payload) => Promise.resolve(void payloads.push(payload)),
         };
+        const bulk: HttpCache.Touched = { collections: ["posts"], rows: [], anyRowOf: ["posts"] };
         yield* EdgeInvalidation.forward(target).invalidate(touched);
+        yield* EdgeInvalidation.forward(target).invalidate(bulk);
         yield* Effect.forEach(payloads, EdgeInvalidation.receive(sink), {
           concurrency: 1,
           discard: true,
         });
-        expect(received).toEqual([touched]);
+        expect(received).toEqual([touched, bulk]);
       })
     );
   });

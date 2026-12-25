@@ -120,9 +120,6 @@ const existsCollections = (predicate: Predicate): ReadonlyArray<string> =>
 const readsOf = (subset: Subset): HashSet.HashSet<string> =>
   HashSet.fromIterable([subset.collection, ...existsCollections(subset.where)]);
 
-/** The CVR store key of one generation of one conversation. */
-const storeKey = (key: string, generation: string): string => `shared:${key}:${generation}`;
-
 /** A shared cookie's generation, if `cookie` is a shared cookie of `namespace`. */
 const generationOf = (namespace: string, cookie: string): Option.Option<string> => {
   const at = cookie.indexOf(SHARED_COOKIE_SEP);
@@ -174,12 +171,12 @@ const PULL_ATTEMPTS = 3;
 export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options: SharedOptions) {
   const conversations = yield* Ref.make(HashMap.empty<string, Conversation>());
   const computed = yield* Ref.make(0);
-  const counter = yield* Ref.make(0);
-  const mint = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    const seq = yield* Ref.updateAndGet(counter, (n) => n + 1);
-    return `${options.namespace}${SHARED_COOKIE_SEP}g-${now}-${seq}`;
-  });
+  // Random, since servers sharing the CVR store mint for one subscription: two generations with one
+  // name would diff a reader against rows it was never sent.
+  const mint = Effect.sync(() => `g-${crypto.randomUUID()}`);
+  /** The CVR store key of one generation of one conversation. */
+  const storeKey = (key: string, generation: string): string =>
+    `shared:${options.namespace}:${key}:${generation}`;
   const maxAge = Duration.toMillis(options.maxAge);
   const idleTtl = Duration.toMillis(options.idleTtl);
   const maxRows = options.maxRows ?? MAX_ROWS;
@@ -316,8 +313,8 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
       yield* settle(key, settled);
       return settled;
     }
-    const cookie = yield* mint;
-    const generation = Option.getOrElse(generationOf(options.namespace, cookie), () => cookie);
+    const generation = yield* mint;
+    const cookie = `${options.namespace}${SHARED_COOKIE_SEP}${generation}`;
     yield* cvrStore.set(storeKey(key, generation), { rows });
     const generations = [...conversation.generations, generation];
     const dropped = generations.slice(0, Math.max(0, generations.length - KEPT_GENERATIONS));
@@ -333,6 +330,11 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
       generations: generations.slice(dropped.length),
     };
     yield* settle(key, next);
+    // Dropped while it was evaluated: nothing else names the generation, so it goes too, and the
+    // reader's next pull starts over.
+    if (!HashMap.has(yield* Ref.get(conversations), key)) {
+      yield* removeGenerations(key, next.generations);
+    }
     return next;
   });
 

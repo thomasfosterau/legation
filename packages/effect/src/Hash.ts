@@ -8,9 +8,11 @@
  * share one implementation here rather than each rolling their own.
  */
 
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+import * as Sha256 from "./internal/Sha256.js";
 
 /** One key of an object key list, in sorted order, with its quoted `"key":` prefix. */
 interface SortedKey {
@@ -51,13 +53,23 @@ const canonical = (value: unknown): string => {
  */
 export const canonicalJson = (value: unknown): string => canonical(value);
 
-/** A content-hash row version (FNV-1a over the canonical value). */
-export const contentHash = (value: unknown): string => {
-  const text = canonical(value);
+/**
+ * A content-hash row version: SHA-256 over the canonical value, cut to 128 bits (22 base64url
+ * characters). Two values a client can choose never share one, so a changed row is never taken
+ * for the row a client already holds.
+ */
+export const contentHash = (value: unknown): string =>
+  Base64Url.encode(Sha256.digest(new TextEncoder().encode(canonical(value))).subarray(0, 16));
+
+/**
+ * 32-bit FNV-1a over a string's UTF-16 code units, for spreading keys over buckets. Anyone can find
+ * two strings with one hash, so it never identifies a value: that is {@link contentHash}. Stored row
+ * indexes and room names depend on its values, so they must never change.
+ */
+export const fnv1a = (text: string): number => {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   }
-  return (hash >>> 0).toString(16);
+  return hash >>> 0;
 };

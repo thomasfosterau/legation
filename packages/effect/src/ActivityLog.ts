@@ -26,6 +26,7 @@ import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
+import * as Hash from "./Hash.js";
 import * as Protocol from "./Protocol.js";
 
 // ─── Entries ──────────────────────────────────────────────────────────
@@ -118,6 +119,7 @@ const kinds = [
     error: ErrorRef,
   }),
   kind("ProblemReported", { problem: ErrorRef }),
+  // `key` is {@link readKey} of the read's ledger key, which holds its filter's literals.
   kind("ReadRegistered", { key: Schema.String, collection: Schema.String }),
   kind("ReadHeld", {
     key: Schema.String,
@@ -172,6 +174,12 @@ type EntryEncoded = (typeof kinds)[number]["Encoded"];
 
 /** One entry of the log: see {@link Entry}. */
 export type Entry = EntryType;
+
+/**
+ * How an entry names a read: a digest of its `Client.LedgerEntry` key. The key itself is the read's
+ * window as JSON, and its filter and cursor may hold values an app's Schemas would redact.
+ */
+export const readKey = (ledgerKey: string): string => Hash.contentHash(ledgerKey);
 
 /** Distributes `Omit` over a union. */
 type OmitEach<A, K extends PropertyKey> = A extends unknown ? Omit<A, K> : never;

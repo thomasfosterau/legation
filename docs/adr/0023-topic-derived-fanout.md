@@ -83,6 +83,9 @@ topic key:
   a fine topic drawn from the derivable set, and every write emits every
   derivable-set topic for its old and new values. The declaration lives on
   the Node, so registration and derivation cannot disagree.
+- **A window no row can match registers no topic.** A client's filter is ANDed
+  with the auth filter, and one for a value the auth filter refuses would
+  otherwise lease that value's topic and learn when the hidden rows are written.
 - **Over-poking is harmless by design**: coarse-topic windows are poked for
   every write to the collection; the per-group sliding poke hub collapses
   storms; an unnecessary pull is a cheap no-op diff.

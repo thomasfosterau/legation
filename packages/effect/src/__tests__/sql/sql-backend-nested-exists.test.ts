@@ -201,6 +201,26 @@ describe("SqlBackend rows it reads back", () => {
     }).pipe(Effect.scoped)
   );
 
+  it.effect("a tombstone on a generated column hides its rows in a batched read", () =>
+    Effect.gen(function* () {
+      const sql = yield* setup([
+        `CREATE TABLE notes (id TEXT PRIMARY KEY, deleted_at TEXT, deleted INTEGER GENERATED ALWAYS AS (deleted_at IS NOT NULL) VIRTUAL)`,
+        `INSERT INTO notes (id, deleted_at) VALUES ('live', NULL), ('gone', '2026-01-01')`,
+      ]);
+      const backend = SqlBackend.make({
+        executor: executorOf(sql),
+        tables: { notes: { table: "notes", tombstone: Predicate.eq("deleted", 1) } },
+        mutators: Mutation.registry([]).mutators,
+        handlers: {},
+      });
+      const windows = ["live", "gone"].map((id) =>
+        Subset.make({ collection: "notes", where: Predicate.eq("id", id) })
+      );
+      const batched = yield* Effect.fromNullishOr(backend.evaluateMany);
+      expect((yield* batched(context, windows)).map(idsOf)).toEqual([["live"], []]);
+    }).pipe(Effect.scoped)
+  );
+
   it.effect("a negated Exists keeps the foreign values a literal cannot hold", () =>
     Effect.gen(function* () {
       const sql = yield* setup([

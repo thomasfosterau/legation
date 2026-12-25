@@ -25,6 +25,7 @@ import * as HashMap from "effect/HashMap";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
+import * as R from "effect/Record";
 import { fieldValue } from "./internal/EncodedField.js";
 import * as RowDispatch from "./internal/RowDispatch.js";
 import * as Schema from "effect/Schema";
@@ -580,6 +581,41 @@ const evaluators: Evaluators = {
  */
 export const test = <Row>(predicate: Of<Row>, row: Row): boolean =>
   Option.getOrElse(evaluate(predicate, row), () => false);
+
+/** The equality conjuncts of a predicate (a bare `Compare`, or an `And` of them) against a non-null literal. */
+export const equalities = (
+  predicate: Predicate
+): ReadonlyArray<{ readonly field: string; readonly value: string | number | boolean }> => {
+  if (P.isTagged(predicate, "Compare") && predicate.op === "eq" && isLiteral(predicate.value)) {
+    return [{ field: predicate.field, value: predicate.value }];
+  }
+  return P.isTagged(predicate, "And") ? predicate.predicates.flatMap(equalities) : [];
+};
+
+/**
+ * Whether no row can satisfy a predicate, as far as its own literals show: the fields its equality
+ * conjuncts pin are tested against the rest of it. `false` means only that nothing was found.
+ */
+export const admitsNone = (predicate: Predicate): boolean => {
+  const pinned = R.fromEntries(equalities(predicate).map(({ field, value }) => [field, value]));
+  // Whether some row with the pinned values could satisfy `node`; `true` when it can't be told.
+  const maySatisfy = (node: Predicate): boolean =>
+    Match.valueTags(node, {
+      True: () => true,
+      Exists: () => true,
+      InSet: () => true,
+      Not: () => true,
+      And: ({ predicates }) => predicates.every(maySatisfy),
+      Or: ({ predicates }) => predicates.some(maySatisfy),
+      Compare: (leaf) => !R.has(pinned, leaf.field) || test(leaf, pinned),
+      In: (leaf) =>
+        Arr.isReadonlyArrayNonEmpty(leaf.values) &&
+        (!R.has(pinned, leaf.field) || test(leaf, pinned)),
+      NotIn: (leaf) => !R.has(pinned, leaf.field) || test(leaf, pinned),
+      IsNull: (leaf) => !R.has(pinned, leaf.field) || test(leaf, pinned),
+    });
+  return !maySatisfy(predicate);
+};
 
 /**
  * Rewrite every `Exists` node to an `In` over its `localField`, using `resolve`

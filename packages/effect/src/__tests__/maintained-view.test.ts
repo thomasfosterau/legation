@@ -8,12 +8,14 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import type { ChangeHint } from "../Backend.js";
 import * as MaintainedView from "../MaintainedView.js";
 import * as Predicate from "../Predicate.js";
@@ -231,5 +233,80 @@ describe("MaintainedView", () => {
         // Most reads come from the maintained windows, not the load.
         expect(yield* Ref.get(loads)).toBeLessThan(200);
       })
+  );
+
+  it.effect("serves a page past its capacity whole, and keeps no claim to hold every row", () =>
+    Effect.gen(function* () {
+      const { view, load, write, model } = yield* setup({ grouped: false, capacity: 2 });
+      yield* Effect.forEach(Arr.range(1, 5), (n) => write(`r${n}`, link("t", n)), {
+        concurrency: 1,
+        discard: true,
+      });
+      expect(yield* view.read({ limit: 6 }, load())).toEqual(scratch(model));
+      expect(yield* view.read({ limit: 4 }, load())).toEqual(scratch(model).slice(0, 4));
+    })
+  );
+
+  it.effect("does not keep a row deleted while the group's first load ran", () =>
+    Effect.gen(function* () {
+      const { view, load, model, remove } = yield* setup({ grouped: true, capacity: 5 });
+      // Written before the view existed, so its index has never seen the row.
+      MutableHashMap.set(model, "a", link("x", 1));
+      const racing = (count: number) => Effect.tap(load("x")(count), () => remove("a"));
+      yield* view.read({ group: "x", limit: 5 }, racing);
+      expect(yield* view.read({ group: "x", limit: 5 }, load("x"))).toEqual([]);
+    })
+  );
+
+  it.effect("stores nothing for a group with no rows", () =>
+    Effect.gen(function* () {
+      const { store, view, load } = yield* setup({ grouped: true, capacity: 5 });
+      yield* view.read({ group: "made-up", limit: 5 }, load("made-up"));
+      expect(yield* store.size).toBe(0);
+    })
+  );
+
+  it.effect("reads through the view while a change it cannot follow could not be recorded", () =>
+    Effect.gen(function* () {
+      const base = yield* setup({ grouped: false, capacity: 5 });
+      const isFull = yield* Ref.make(false);
+      const failing: KeyValueStore.KeyValueStore = {
+        ...base.store,
+        set: (key, value) =>
+          Effect.flatMap(Ref.get(isFull), (full) =>
+            full
+              ? Effect.fail(
+                  new KeyValueStore.KeyValueStoreError({ message: "429", method: "set", key })
+                )
+              : base.store.set(key, value)
+          ),
+      };
+      const view = MaintainedView.make(failing, {
+        name: "links",
+        collection: "links",
+        where,
+        orderBy,
+        capacity: 5,
+        schema: Link,
+      });
+      MutableHashMap.set(base.model, "a", link("t", 1));
+      yield* view.read({ limit: 5 }, base.load());
+
+      yield* Ref.set(isFull, true);
+      MutableHashMap.set(base.model, "b", link("t", 2));
+      const applied = yield* Effect.forkChild(
+        view.apply([{ collection: "links", ids: [RowId.make("b")] }])
+      );
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(applied);
+      expect(yield* view.read({ limit: 5 }, base.load())).toEqual(scratch(base.model));
+
+      // Once the store takes writes again the view does too.
+      yield* Ref.set(isFull, false);
+      yield* view.read({ limit: 5 }, base.load());
+      const before = yield* Ref.get(base.loads);
+      expect(yield* view.read({ limit: 5 }, base.load())).toEqual(scratch(base.model));
+      expect(yield* Ref.get(base.loads)).toBe(before);
+    })
   );
 });

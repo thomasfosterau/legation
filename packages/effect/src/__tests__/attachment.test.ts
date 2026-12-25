@@ -10,8 +10,10 @@ import * as Fiber from "effect/Fiber";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -227,6 +229,102 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
       expect(yield* stateOf(queue, id)).toEqual(Option.some("archived"));
       yield* queue.reconcile(HashSet.make(id));
       expect(yield* stateOf(queue, id)).toEqual(Option.some("synced"));
+    })
+  );
+
+  it("takes only a well-formed id of a field's own type", () => {
+    const uuid = crypto.randomUUID();
+    const isImage = Schema.is(Attachment.Ref(Image));
+    expect(isImage(`att:images:${uuid}`)).toBe(true);
+    expect(isImage(`att:docs:${uuid}`)).toBe(false);
+    expect(
+      ["att:images:x", `att:images:${uuid}/../y`, "att::", `att:\ud800:${uuid}`].filter(
+        Attachment.isId
+      )
+    ).toEqual([]);
+  });
+
+  it.effect("downloads nothing a row names of a type the queue does not know", () =>
+    Effect.gen(function* () {
+      const { queue } = yield* queueWith();
+      const id = yield* Schema.decodeEffect(Attachment.Id)(`att:other:${crypto.randomUUID()}`);
+      yield* queue.reconcile(HashSet.make(id, "att:images:not-a-uuid"));
+      expect(yield* stateOf(queue, id)).toEqual(Option.none());
+      yield* queue.sync;
+    })
+  );
+
+  it.effect.each([
+    { name: "over its type's size", blob: png(17) },
+    { name: "of a media type its type refuses", blob: { ...png(2), mediaType: "text/html" } },
+  ])("keeps no downloaded file $name", ({ blob }) =>
+    Effect.gen(function* () {
+      const { queue, remote } = yield* queueWith();
+      const id = yield* Schema.decodeEffect(Attachment.Id)(`att:images:${crypto.randomUUID()}`);
+      yield* remote.upload(id, blob);
+      yield* queue.reconcile(HashSet.make(id));
+      yield* queue.sync;
+      expect(yield* queue.get(id)).toEqual(Option.none());
+    })
+  );
+
+  it.effect("httpRemote stops reading a body at the size asked for", () =>
+    Effect.gen(function* () {
+      const id = yield* Schema.decodeEffect(Attachment.Id)(`att:images:${crypto.randomUUID()}`);
+      const sent = yield* Ref.make(0);
+      const endless = Stream.fromEffectRepeat(
+        Effect.as(
+          Ref.update(sent, (n) => n + 1),
+          new Uint8Array(8)
+        )
+      );
+      const client = HttpClient.make((request) =>
+        Effect.map(Stream.toReadableStreamEffect(endless), (body) =>
+          HttpClientResponse.fromWeb(request, new Response(body))
+        )
+      );
+      const remote = yield* Attachment.httpRemote({ url: "https://files.test" }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client)
+      );
+      const error = yield* Effect.flip(remote.download(id, { maxBytes: 16 }));
+      expect(error.transient).toBe(false);
+      expect(yield* Ref.get(sent)).toBeLessThan(10);
+    })
+  );
+
+  it.effect("gives up on a file this device has no room for", () =>
+    Effect.gen(function* () {
+      const inner = yield* KeyValueStore.KeyValueStore;
+      const remote = yield* Attachment.memoryRemote;
+      const downloads = yield* Ref.make(0);
+      const queue = yield* Attachment.makeQueue({
+        types: [Image],
+        maxAttempts: 2,
+        prefix: fresh(),
+        remote: {
+          ...remote,
+          download: (id) =>
+            Effect.andThen(
+              Ref.update(downloads, (n) => n + 1),
+              remote.download(id)
+            ),
+        },
+      }).pipe(
+        Effect.provideService(KeyValueStore.KeyValueStore, {
+          ...inner,
+          set: (key, value) =>
+            P.isString(value)
+              ? inner.set(key, value)
+              : Effect.fail(
+                  new KeyValueStore.KeyValueStoreError({ message: "full", method: "set", key })
+                ),
+        })
+      );
+      const id = yield* Schema.decodeEffect(Attachment.Id)(`att:images:${crypto.randomUUID()}`);
+      yield* remote.upload(id, png(3));
+      yield* queue.reconcile(HashSet.make(id));
+      yield* Effect.repeat(queue.sync, { times: 5 });
+      expect(yield* Ref.get(downloads)).toBe(2);
     })
   );
 

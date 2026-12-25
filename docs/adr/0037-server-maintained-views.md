@@ -13,6 +13,8 @@ An app that serves lists from its own HTTP API (a JSON:API index, a backlinks pa
 - It applies only to **public** views: the window is shared by every reader, as ADR-0032's anonymous CVRs are, so a view never holds a row some reader may not see. Per-viewer reads stay on the sync tier.
 - A hint that carries no values, or a value the view's schema refuses, bumps the view's generation, and every window misses until reloaded. A row's previous group comes from a reverse index the view keeps, since the SQL backend's hints carry new values only.
 - Each window records the generation and group token it was stored under; a write bumps the group's token before folding. A window written by a read that raced a write carries the old token and is never served. This is exact over a store with one writer or serial operations, and best-effort over an eventually consistent one (Workers KV), where an expiry on the window keys bounds how long a lost update can last.
+- A change the generation cannot be moved for (Workers KV refuses more than about one write a second to a key) leaves that instance reading through the view until a move succeeds. Other instances learn of it only from the expiry.
+- A group with no rows is not stored, since a reader names the group.
 - An incomplete window (the backend had more rows than `capacity`) holds a prefix of the order; a changed row that sorts after its last row stays out, since rows before it might not be held.
 
 ## Consequences

@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue, type KeyValueOp } from "../AtomicKeyValue.js";
 import * as ClientStoreModule from "../ClientStore.js";
+import * as Hash from "../Hash.js";
 import * as Identity from "../Identity.js";
 import * as Json from "../internal/Json.js";
 import { defined } from "./defined.js";
@@ -73,6 +74,9 @@ const listedIds = (store: ClientStoreModule.ClientStore) =>
   Effect.map(store.listRows("todos"), (rows) => rows.map((row) => row.id).toSorted());
 
 /** The bucket keys a store holds for `todos`, and their id counts. */
+const decodeDirectory = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ buckets: Schema.Int }))
+);
 const decodeIds = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const bucketSizes = (kv: Faulty) =>
   [...kv.data]
@@ -149,6 +153,25 @@ describe("ClientStore chunked row index (layout 3)", () => {
       expect(small.added).toBeGreaterThan(0);
       expect(large.added).toBeLessThan(17 * 1024);
       expect(small.added).toBeLessThan(17 * 1024);
+    })
+  );
+
+  it.effect("ids chosen to share a bucket do not double the index without end", () =>
+    Effect.gen(function* () {
+      const kv = faultyStore();
+      const store = yield* open(kv);
+      // FNV-1a folds a suffix into the hash alone, so ids that agree in the low bits are easy to find.
+      const colliding = Arr.makeBy(60_000, (i) => RowId.make(`x${i}`))
+        .filter((id) => (Hash.fnv1a(id) & 15) === 0)
+        .slice(0, 1_500);
+      yield* Effect.forEach(
+        Arr.chunksOf(colliding, 100),
+        (chunk) => store.applyRowOps(puts(chunk)),
+        { concurrency: 1, discard: true }
+      );
+      const { buckets } = decodeDirectory(kv.data.get("legation/rowDir/todos"));
+      expect(buckets).toBeLessThanOrEqual(16);
+      expect(yield* listedIds(store)).toEqual(colliding.toSorted());
     })
   );
 

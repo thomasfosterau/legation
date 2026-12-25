@@ -286,4 +286,23 @@ describe("shared pulls", () => {
       expect(HashSet.size(yield* Ref.get(stored))).toBe(1000);
     })
   );
+
+  it.effect("servers sharing a CVR store never answer from each other's generations", () =>
+    Effect.gen(function* () {
+      const memory = yield* Cvr.makeMemoryStore;
+      const keys = yield* Ref.make<ReadonlyArray<string>>([]);
+      const recording: Cvr.CvrStore = {
+        ...memory,
+        set: (key, cvr) => Effect.andThen(Ref.update(keys, Arr.append(key)), memory.set(key, cvr)),
+      };
+      const serve = Effect.fnUntraced(function* (namespace: string) {
+        const shared = yield* SharedConversations.make(recording, { ...sharedOptions, namespace });
+        const backend = yield* MemoryBackend.make({});
+        yield* shared.pull(backend, anonymousContext, posts, Option.none());
+      });
+      // Three servers start in the same millisecond, two of them of one namespace.
+      yield* Effect.forEach(["a", "a", "b"], serve, { concurrency: 1, discard: true });
+      expect(new Set(yield* Ref.get(keys)).size).toBe(3);
+    })
+  );
 });

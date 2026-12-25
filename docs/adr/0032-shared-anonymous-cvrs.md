@@ -188,6 +188,10 @@ then resets onto its per-client path.
   cookie and pulls everything again. Persisting membership, to skip that, is
   a follow-up.
 
+- A generation's name is random. Servers that share a CVR store each hold their own
+  conversations, and two of them naming a generation alike would diff a reader
+  against rows it was never sent.
+
 ## Rejected
 
 - **Per-client CVRs with edge-cached pulls.** The patch is keyed by a

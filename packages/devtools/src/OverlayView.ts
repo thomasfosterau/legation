@@ -995,8 +995,10 @@ const readGroups = (
 };
 
 /** A read's lifecycle in the activity log: its registrations, holds and releases. */
-const lifecycleOf = (model: Model, key: string): ReadonlyArray<Entry> =>
-  Arr.filter(model.entries, (entry) => "key" in entry && entry.key === key);
+const lifecycleOf = (model: Model, ledgerKey: string): ReadonlyArray<Entry> => {
+  const key = ActivityLog.readKey(ledgerKey);
+  return Arr.filter(model.entries, (entry) => "key" in entry && entry.key === key);
+};
 
 const ReadItem = (h: H, model: Model, reads: ReadonlyArray<ReadRow>, read: ReadRow) => {
   const isOpen = Option.contains(model.reads.open, read.key);

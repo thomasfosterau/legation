@@ -147,6 +147,19 @@ describe("makeWebSocketBroker (Durable Object relay pattern)", () => {
     }).pipe(Effect.scoped)
   );
 
+  it.effect("keeps no more frames than its capacity for a stalled subscriber", () =>
+    Effect.gen(function* () {
+      const hub = makeHub();
+      const frames = yield* (yield* brokerOn(hub, { capacity: 2 })).subscribe;
+      yield* settle;
+      Arr.forEach(Arr.range(1, 20), (n) => hub.broadcast(`frame-${n}`));
+      expect(yield* Stream.runCollect(Stream.take(frames, 2))).toEqual(["frame-1", "frame-2"]);
+      // The other eighteen were dropped, not queued behind the stalled reader.
+      hub.broadcast("late");
+      expect(yield* Stream.runCollect(Stream.take(frames, 1))).toEqual(["late"]);
+    }).pipe(Effect.scoped)
+  );
+
   it.effect("re-dials a dropped relay with back-off and keeps delivering", () =>
     Effect.gen(function* () {
       const hub = makeHub();
