@@ -12,7 +12,8 @@
  * group's window records the view's generation and the group's token; a change
  * without row values bumps the generation (every group misses and is reloaded),
  * and a load that raced a change stores under a token the change already
- * replaced. Updates are exact when one writer applies a view's changes at a
+ * replaced. A generation that could not be moved leaves no window usable until
+ * one can be. Updates are exact when one writer applies a view's changes at a
  * time, or the store's writes are serial (a Durable Object); over Workers KV
  * two concurrent writers can lose an update, which the entry's TTL bounds.
  *
@@ -22,6 +23,8 @@
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -122,6 +125,10 @@ export const make = <A, I>(
 ): MaintainedView<A> => {
   const base = `legation:view:${definition.name}`;
   const generationKey = `${base}:t:generation`;
+  // Moved by a change to a row of no known group: a load it overlaps may hold that row.
+  const unindexedKey = `${base}:t:unindexed`;
+  // Set while the generation is behind a change: every read loads, and stores nothing.
+  const isBehind = Ref.makeUnsafe(false);
   const tokenKey = (group: string) => `${base}:t:group:${group}`;
   const windowKey = (group: string) => `${base}:w:${group}`;
   const groupOfRowKey = (id: string) => `${base}:i:${id}`;
@@ -173,18 +180,40 @@ export const make = <A, I>(
       .set(key, token)
       .pipe(Effect.as(Option.some(token)), quietly(`bumping "${key}" failed`, Option.none()));
   };
-  const indexRow = (id: string, group: Option.Option<string>): Effect.Effect<void> =>
+  // Every window misses from here on. Workers KV takes about one write a second per key, so a bump
+  // that fails is tried again after that; one that still fails leaves this instance reading through
+  // the view, and the next change or read tries again.
+  const bumpGeneration = Effect.fnUntraced(function* () {
+    yield* Ref.set(isBehind, true);
+    const first = yield* bump(generationKey);
+    const moved = Option.isSome(first)
+      ? first
+      : yield* Effect.andThen(Effect.sleep("1 second"), bump(generationKey));
+    if (Option.isSome(moved)) yield* Ref.set(isBehind, false);
+  });
+  const indexRow = (id: string, group: Option.Option<string>): Effect.Effect<boolean> =>
     Option.match(group, {
       onNone: () => store.remove(groupOfRowKey(id)),
       onSome: (key) => store.set(groupOfRowKey(id), key),
-    }).pipe(quietly<void>(`indexing "${id}" failed`, undefined));
-  const indexRows = (entries: ReadonlyArray<readonly [string, Option.Option<string>]>) =>
+    }).pipe(Effect.as(true), quietly(`indexing "${id}" failed`, false));
+  /** Record each row's group; whether every one was recorded. */
+  const indexRows = (
+    entries: ReadonlyArray<readonly [string, Option.Option<string>]>
+  ): Effect.Effect<boolean> =>
     Option.isSome(groupBy)
-      ? Effect.forEach(entries, ([id, group]) => indexRow(id, group), {
-          concurrency: 8,
-          discard: true,
-        })
-      : Effect.void;
+      ? Effect.map(
+          Effect.forEach(entries, ([id, group]) => indexRow(id, group), { concurrency: 8 }),
+          Arr.every((done) => done)
+        )
+      : Effect.succeed(true);
+
+  const sameToken = Option.makeEquivalence(Str.Equivalence);
+  /** Whether two reads of one token both succeeded and agree. */
+  const isSameToken = (
+    before: Option.Option<Option.Option<string>>,
+    after: Option.Option<Option.Option<string>>
+  ): boolean =>
+    Option.isSome(before) && Option.isSome(after) && sameToken(before.value, after.value);
 
   const isCurrent = (
     window: Window<A>,
@@ -192,8 +221,8 @@ export const make = <A, I>(
     token: Option.Option<string>,
     end: number
   ): boolean =>
-    Option.makeEquivalence(Str.Equivalence)(window.generation, generation) &&
-    Option.makeEquivalence(Str.Equivalence)(window.token, token) &&
+    sameToken(window.generation, generation) &&
+    sameToken(window.token, token) &&
     (window.isComplete || window.rows.length >= end);
 
   const read: MaintainedView<A>["read"] = (options, load) => {
@@ -202,6 +231,10 @@ export const make = <A, I>(
     const end = offset + Math.max(0, options.limit);
     const slice = (rows: ReadonlyArray<Row<A>>) => rows.slice(offset, end);
     return Effect.gen(function* () {
+      if (yield* Ref.get(isBehind)) {
+        if (Option.isNone(yield* bump(generationKey))) return slice(yield* load(end));
+        yield* Ref.set(isBehind, false);
+      }
       const [generation, token, window] = yield* Effect.all(
         [get(generationKey), get(tokenKey(group)), readWindow(group)],
         { concurrency: "unbounded" }
@@ -215,16 +248,25 @@ export const make = <A, I>(
         return slice(window.value.rows);
       }
       const count = Math.max(definition.capacity, end);
+      const unindexed = yield* get(unindexedKey);
       const loaded = yield* load(count);
-      if (Option.isSome(generation) && Option.isSome(token)) {
+      // A reader names the group, so one with no rows is not kept: it would be there for good.
+      const isKept = Option.isNone(groupBy) || Arr.isReadonlyArrayNonEmpty(loaded);
+      if (Option.isSome(generation) && Option.isSome(token) && isKept) {
         const rows = loaded.slice(0, definition.capacity);
-        yield* writeWindow(group, {
-          generation: generation.value,
-          token: token.value,
-          isComplete: loaded.length < count,
-          rows,
-        });
-        yield* indexRows(rows.map((row) => [row.id, Option.some(group)] as const));
+        // Indexed first, so a change from here on finds the group of every row the window holds; one
+        // before that moved the unindexed token.
+        const isIndexed = yield* indexRows(
+          rows.map((row) => [row.id, Option.some(group)] as const)
+        );
+        if (isIndexed && isSameToken(unindexed, yield* get(unindexedKey))) {
+          yield* writeWindow(group, {
+            generation: generation.value,
+            token: token.value,
+            isComplete: loaded.length < count && loaded.length <= definition.capacity,
+            rows,
+          });
+        }
       }
       return slice(loaded);
     });
@@ -294,6 +336,72 @@ export const make = <A, I>(
       });
     });
 
+  /** A change's row before it, when the view's schema accepts that value. */
+  const oldValue = (id: string, hints: ReadonlyArray<ChangeHint>): Option.Option<A> =>
+    Option.filter(
+      Option.map(
+        Arr.findFirst(
+          hints.flatMap((hint) => hint.oldValues ?? []),
+          (row) => row.id === id
+        ),
+        ({ value }) => value
+      ),
+      isValue
+    );
+
+  /** The groups the index gives `ids`, without those it lacks; `None` when it could not be read. */
+  const groupsIndexed = (ids: ReadonlyArray<string>) =>
+    Effect.map(
+      Effect.forEach(
+        ids,
+        (id) =>
+          Effect.map(
+            get(groupOfRowKey(id)),
+            Option.map(Option.map((group) => [group, id] as const))
+          ),
+        { concurrency: 8 }
+      ),
+      (found) => Option.map(Option.all(found), Arr.getSomes)
+    );
+
+  /**
+   * The groups the changed rows were in, with their ids: from their old values, else from the index.
+   * `None` when a row's group could not be read, or may be in a window without the index saying so.
+   */
+  const groupsBefore = Effect.fnUntraced(function* (
+    ids: ReadonlyArray<string>,
+    hints: ReadonlyArray<ChangeHint>
+  ): Effect.fn.Return<Option.Option<ReadonlyArray<readonly [string, string]>>> {
+    if (Option.isNone(groupBy)) return Option.some(ids.map((id) => ["", id] as const));
+    const [named, unknown] = Arr.partition(ids, (id) =>
+      Result.fromOption(
+        Option.map(oldValue(id, hints), (value) => [groupOf(value), id] as const),
+        () => id
+      )
+    );
+    const indexed = yield* groupsIndexed(unknown);
+    if (Option.isNone(indexed) || indexed.value.length === unknown.length) {
+      return Option.map(indexed, (found) => [...named, ...found]);
+    }
+    // A row the index lacks is new, or in a load still running: that load sees the token move and
+    // stores nothing, or stored its window meanwhile and the index has the row by now.
+    if (Option.isNone(yield* bump(unindexedKey))) return Option.none();
+    return Option.map(yield* groupsIndexed(unknown), (found) => [...named, ...found]);
+  });
+
+  /** Each changed id with the group it is in now: none for a deleted row. */
+  const movedTo = (ids: ReadonlyArray<string>, current: ReadonlyArray<Row<A>>) =>
+    ids.map(
+      (id) =>
+        [
+          id,
+          Option.map(
+            Arr.findFirst(current, (row) => row.id === id),
+            (row) => groupOf(row.value)
+          ),
+        ] as const
+    );
+
   const apply: MaintainedView<A>["apply"] = (hints) =>
     Effect.gen(function* () {
       const mine = hints.filter((hint) => hint.collection === definition.collection);
@@ -302,23 +410,19 @@ export const make = <A, I>(
       const valued = values.filter((row): row is Valued<A> & typeof row => isValue(row.value));
       // A change the view can't follow row by row: every window misses.
       if (mine.some((hint) => hint.values === undefined) || valued.length !== values.length) {
-        yield* bump(generationKey);
+        yield* bumpGeneration();
         return;
       }
       const ids = Arr.dedupe(mine.flatMap((hint) => hint.ids.map(String)));
       const current = Arr.map(valued, (row): Row<A> => ({ id: row.id, value: row.value }));
-      const previous: ReadonlyArray<readonly [string, string]> = Option.isSome(groupBy)
-        ? Arr.getSomes(
-            yield* Effect.forEach(
-              ids,
-              (id) =>
-                Effect.map(get(groupOfRowKey(id)), (group) =>
-                  Option.map(Option.flatten(group), (key) => [key, id] as const)
-                ),
-              { concurrency: 8 }
-            )
-          )
-        : ids.map((id) => ["", id] as const);
+      const known = yield* groupsBefore(ids, mine);
+      // Indexed before any window holds the rows, as a load does.
+      const isIndexed = yield* indexRows(movedTo(ids, current));
+      if (Option.isNone(known) || !isIndexed) {
+        yield* bumpGeneration();
+        return;
+      }
+      const previous = known.value;
       const additions = current.map((row) => [groupOf(row.value), row] as const);
       const groups = Arr.dedupe([
         ...previous.map(([group]) => group),
@@ -333,18 +437,6 @@ export const make = <A, I>(
             additions.filter(([key]) => key === group).map(([, row]) => row)
           ),
         { concurrency: 1, discard: true }
-      );
-      yield* indexRows(
-        ids.map(
-          (id) =>
-            [
-              id,
-              Option.map(
-                Arr.findFirst(current, (row) => row.id === id),
-                (row) => groupOf(row.value)
-              ),
-            ] as const
-        )
       );
     });
 

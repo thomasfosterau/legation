@@ -51,9 +51,9 @@ export interface PageOptions {
 /** A read-through cache of rows and pages, keyed per collection. */
 export interface ReadThroughCache {
   /**
-   * One row through the cache: a hit when an entry exists and neither the
-   * row's token nor its collection's moved since it was stored, `load`
-   * otherwise. A `None` from `load` is not cached.
+   * One row through the cache: a hit when an entry exists and no change has
+   * named the row, or its collection without naming rows, since it was
+   * stored; `load` otherwise. A `None` from `load` is not cached.
    */
   readonly row: <A, I, E, R>(
     collection: string,
@@ -76,8 +76,8 @@ export interface ReadThroughCache {
   ) => Effect.Effect<A, E, R>;
   /**
    * Bump the tokens of every touched collection and row, so their entries
-   * miss. Never fails: a bump that fails twice is logged, and the entry's TTL
-   * is the backstop.
+   * miss: every row's, for a collection in `anyRowOf`. Never fails: a bump
+   * that fails twice is logged, and the entry's TTL is the backstop.
    */
   readonly invalidate: (touched: Touched) => Effect.Effect<void>;
 }
@@ -112,6 +112,8 @@ export const make = (
   const base = `${options.namespace ?? "legation"}:${options.version ?? "v1"}`;
   const concurrency = options.concurrency ?? 8;
   const collectionToken = (collection: string) => `${base}${tokenMarker}c:${collection}`;
+  // Moved by a change that names the collection and no rows, so it may be any of them.
+  const allRowsToken = (collection: string) => `${base}${tokenMarker}a:${collection}`;
   const rowToken = (collection: string, id: string) => `${base}${tokenMarker}r:${collection}:${id}`;
   const rowEntry = (collection: string, id: string) => `${base}:e:r:${collection}:${id}`;
   const pageEntry = (collection: string, key: string) => `${base}:e:p:${collection}:${key}`;
@@ -195,7 +197,7 @@ export const make = (
     row: (collection, id, schema, load) =>
       through(
         rowEntry(collection, id),
-        [rowToken(collection, id)],
+        [allRowsToken(collection), rowToken(collection, id)],
         Schema.Option(schema),
         load,
         Option.isSome
@@ -212,6 +214,7 @@ export const make = (
       Effect.forEach(
         Arr.dedupe([
           ...touched.collections.map(collectionToken),
+          ...(touched.anyRowOf ?? []).map(allRowsToken),
           ...touched.rows.map((row) => rowToken(row.collection, row.id)),
         ]),
         bump,

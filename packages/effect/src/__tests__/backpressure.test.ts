@@ -17,6 +17,7 @@ import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Metric from "effect/Metric";
+import * as MutableHashSet from "effect/MutableHashSet";
 import * as Order from "effect/Order";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -26,6 +27,7 @@ import { Backend } from "../Backend.js";
 import * as ClientEngineModule from "../ClientEngine.js";
 import * as ClientStoreModule from "../ClientStore.js";
 import { ClientStore } from "../ClientStore.js";
+import * as BusBrokers from "../BusBrokers.js";
 import * as Cvr from "../Cvr.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
@@ -171,6 +173,30 @@ describe("backpressure — invalidation bus", () => {
       );
       const after = (yield* Metric.value(Telemetry.hintsDroppedTotal)).count;
       expect(after).toBeGreaterThan(before);
+    }).pipe(Effect.scoped)
+  );
+});
+
+describe("backpressure — cross-context brokers", () => {
+  it.effect("a broadcast channel broker drops what a stalled subscriber has no room for", () =>
+    Effect.gen(function* () {
+      const listeners = MutableHashSet.empty<(event: { readonly data: unknown }) => void>();
+      const broker = yield* BusBrokers.makeBroadcastChannelBroker(
+        {
+          postMessage: () => {},
+          addEventListener: (_type, listener) => void MutableHashSet.add(listeners, listener),
+          removeEventListener: (_type, listener) => void MutableHashSet.remove(listeners, listener),
+        },
+        { capacity: 2 }
+      );
+      const stalled = yield* broker.subscribe;
+      const before = (yield* Metric.value(Telemetry.hintsDroppedTotal)).count;
+      // Another context floods the channel.
+      Arr.forEach(Arr.range(1, 20), (n) =>
+        Arr.forEach(Arr.fromIterable(listeners), (listener) => listener({ data: `hint-${n}` }))
+      );
+      expect((yield* Metric.value(Telemetry.hintsDroppedTotal)).count).toBe(before + 18);
+      expect(yield* Stream.runCollect(Stream.take(stalled, 2))).toEqual(["hint-1", "hint-2"]);
     }).pipe(Effect.scoped)
   );
 });

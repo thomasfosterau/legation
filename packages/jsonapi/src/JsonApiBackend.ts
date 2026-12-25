@@ -19,7 +19,8 @@
  *   or the window is full; one that stays incomplete fails, so no rule is
  *   decided on part of a set.
  *   With `includes`, it adds `?include=...` and harvests the compound document's
- *   related rows, serving auto-subscribed `id IN (...)` subsets from that cache.
+ *   related rows, answering the same request's auto-subscribed `id IN (...)`
+ *   subsets from them.
  * - `getRows` serves the values the same request's `evaluate` admitted, so a
  *   row changed since is never sent under the old value's authorization. A row
  *   the request did not evaluate comes from the cache `evaluate` populates and
@@ -154,6 +155,7 @@ import { defaultEncoder, type QueryEncoder } from "./JsonApiQuery.js";
 import type { InvalidWriteArgs } from "./errors.js";
 import * as Ledger from "./Ledger.js";
 import { type JsonApiDocument, Relationship, ResourceObject } from "./schema.js";
+import { pathSegment } from "./internal/PathSegment.js";
 
 /**
  * One JSON:API write — the unit both delivery paths speak: a create (`POST`,
@@ -242,8 +244,8 @@ export interface JsonApiBackendConfig {
   /**
    * Relationship names to compound-load per collection (`?include=...`). When a
    * listing pulls in related resources, they are harvested so an auto-subscribed
-   * `id IN (...)` subset over those collections is served from the same response
-   * — no extra round trip. See `Relationships.related`.
+   * `id IN (...)` subset over those collections in the same pull is served from the
+   * same response, with no extra round trip. See `Relationships.related`.
    */
   readonly includes?: Readonly<Record<string, ReadonlyArray<string>>>;
   /**
@@ -293,14 +295,6 @@ const atomicHeaders = { Accept: Atomic.MEDIA_TYPE } as const;
 
 const trimSlashes = (s: string): string => s.replace(/\/+$/, "");
 
-/**
- * A row id as one path segment, percent-encoded: `None` for an id that is
- * empty or a dot segment (`.` / `..`), which URL parsing would resolve to
- * another path.
- */
-const pathSegment = (id: string): Option.Option<string> =>
-  id === "" || id === "." || id === ".." ? Option.none() : Option.some(encodeURIComponent(id));
-
 /** Whether a row id can name a resource in a URL path (see {@link pathSegment}). */
 const isPathSafe = (id: string): boolean => Option.isSome(pathSegment(id));
 
@@ -349,7 +343,7 @@ const appendQuery = (query: string, extra: string): string =>
 /**
  * The set of ids a subset pins via an `id IN (...)` / `id = ...` filter, or
  * `None` if it isn't id-pinned. Used to recognize auto-subscribed
- * relationship subsets that the include fast-path can serve from cache.
+ * relationship subsets that the include fast-path can answer.
  */
 const pinnedIds = (predicate: Predicate.Predicate): Option.Option<HashSet.HashSet<string>> =>
   Match.value(predicate).pipe(
@@ -805,8 +799,26 @@ const pageUrl = (from: string, link: string): Option.Option<string> => {
 /** The most pages one listing is followed through. */
 const MAX_PAGES = 1000;
 
-/** The rows one request's evaluations admitted, by collection, then id. */
-type Served = Map<string, Map<string, JsonApiRow>>;
+/** Rows by collection, then id. */
+type RowsById = Map<string, Map<string, JsonApiRow>>;
+
+/** What one request's evaluations read. */
+interface Served {
+  /** The rows they admitted, for `getRows`. */
+  readonly admitted: RowsById;
+  /**
+   * The related rows their compound documents carried. Kept no longer than the request: a later
+   * one may be another user's, or come after the row was deleted or restricted upstream.
+   */
+  readonly included: RowsById;
+}
+
+/** `map`'s rows of `collection`, created on first use. */
+const rowsIn = (map: RowsById, collection: string): Map<string, JsonApiRow> => {
+  const held = map.get(collection) ?? new Map<string, JsonApiRow>();
+  map.set(collection, held);
+  return held;
+};
 
 // A subset's entries and total from the rows a listing (or the
 // include cache) holds: the window is cut here, so the total is the
@@ -822,9 +834,8 @@ const countedFrom = (
     values.map((value) => ({ id: Collection.RowId.make(value.id), value })),
     subset
   );
-  const admitted = served.get(subset.collection) ?? new Map<string, JsonApiRow>();
+  const admitted = rowsIn(served.admitted, subset.collection);
   rows.forEach(({ value }) => admitted.set(value.id, value));
-  served.set(subset.collection, admitted);
   return {
     entries: rows.map((row) => ({ id: row.id, version: versionOf(row.value) })),
     total: Option.getOrElse(reported, () => total),
@@ -856,8 +867,6 @@ export const make: (
   const atomicEndpoint = Option.fromUndefinedOr(config.atomic);
   // collection → id → the latest value this backend listed or wrote (warms getRows).
   const cache = yield* Ref.make(new Map<string, Map<string, JsonApiRow>>());
-  // collection → ids known complete in cache via a compound `included` harvest.
-  const includedIds = yield* Ref.make(new Map<string, Set<string>>());
   // clientGroupId → the group's ledger: read from the store on first use,
   // then kept current with each change written to it.
   // By client group, the least recently used first. Read and changed under `ledgerLock`.
@@ -1093,29 +1102,6 @@ export const make: (
     });
   };
 
-  /** Harvest a compound document's `included` rows; record their ids complete. */
-  const harvestIncluded = Effect.fnUntraced(function* (
-    included: ReadonlyArray<JsonApiRow & { readonly $collection: string }>
-  ) {
-    const byCollection = Arr.groupBy(included, (row) => row.$collection);
-    yield* Effect.forEach(
-      R.toEntries(byCollection),
-      ([collection, rows]) =>
-        cacheRows(collection, rows).pipe(
-          Effect.andThen(
-            Ref.update(includedIds, (current) => {
-              const next = new Map(current);
-              const ids = new Set(next.get(collection) ?? []);
-              rows.forEach((row) => ids.add(row.id));
-              next.set(collection, ids);
-              return next;
-            })
-          )
-        ),
-      { concurrency: 1, discard: true }
-    );
-  });
-
   const NO_ROWS: Backend.CountedEntries = { entries: [], total: 0 };
 
   /**
@@ -1125,7 +1111,8 @@ export const make: (
    */
   const listAll = Effect.fnUntraced(function* (
     subset: Subset.Subset,
-    first: string
+    first: string,
+    included: RowsById
   ): Effect.fn.Return<
     { readonly values: ReadonlyArray<JsonApiRow>; readonly total: Option.Option<number> },
     BackendError
@@ -1157,10 +1144,8 @@ export const make: (
       const page = loaded.rows.map((row) => toRow(row.value));
       page.forEach((value) => values.set(value.id, value));
       yield* cacheRows(collection, page);
-      yield* harvestIncluded(
-        loaded.included.map((row) =>
-          Object.assign(toRow(row.value), { $collection: row.collection })
-        )
+      loaded.included.forEach((row) =>
+        rowsIn(included, row.collection).set(row.value.id, toRow(row.value))
       );
       const total = reportedTotal(document);
       const link = nextLink(document);
@@ -1198,17 +1183,14 @@ export const make: (
     }
 
     // Include fast-path: an auto-subscribed `id IN (...)` subset whose ids
-    // were all delivered by a prior compound `included` harvest is served
-    // from cache — the related rows arrived with their parent, no round trip.
+    // all arrived in this request's own compound documents is answered from
+    // them: the related rows came with their parent, no round trip.
     const pinned = pinnedIds(subset.where);
     if (Option.isSome(pinned)) {
       const ids = pinned.value;
-      const complete = (yield* Ref.get(includedIds)).get(subset.collection);
-      if (complete !== undefined && [...ids].every((id) => complete.has(id))) {
-        const cached = (yield* Ref.get(cache)).get(subset.collection);
-        if (cached !== undefined && [...ids].every((id) => cached.has(id))) {
-          return countedFrom([...cached.values()], subset, Option.none(), served);
-        }
+      const included = served.included.get(subset.collection);
+      if (included !== undefined && [...ids].every((id) => included.has(id))) {
+        return countedFrom([...included.values()], subset, Option.none(), served);
       }
     }
 
@@ -1225,7 +1207,7 @@ export const make: (
       includeParam === "" ? "" : `include=${encodeURIComponent(includeParam)}`
     );
     const url = (yield* urlFor(config.baseUrl, list.value.path)) + query;
-    const { values, total } = yield* listAll(subset, url);
+    const { values, total } = yield* listAll(subset, url, served.included);
     return countedFrom(values, subset, total, served);
   });
 
@@ -1234,7 +1216,7 @@ export const make: (
     ids: ReadonlyArray<Collection.RowId>,
     served: Served
   ): Effect.fn.Return<Effect.Success<ReturnType<Backend.Backend["getRows"]>>, BackendError> {
-    const admitted = served.get(collection);
+    const admitted = served.admitted.get(collection);
     const cached = (yield* Ref.get(cache)).get(collection);
     const getOne = endpointOf(collection, "getOne");
     const found = yield* Effect.forEach(
@@ -1932,5 +1914,7 @@ export const make: (
       Effect.forEach(subsets, (subset) => evaluateOne(subset, served), { concurrency: 1 }),
     getRows: (_context, collection, ids) => getRows(collection, ids, served),
   });
-  return yield* Backend.perRequest(Effect.sync(() => requestBackend(new Map())));
+  return yield* Backend.perRequest(
+    Effect.sync(() => requestBackend({ admitted: new Map(), included: new Map() }))
+  );
 });

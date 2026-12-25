@@ -62,7 +62,7 @@ const readSeeded = (
   tables: MutableHashMap.MutableHashMap<string, ReadonlyArray<SqlBackend.SqlRow>>,
   fragment: Sql.SqlFragment
 ): ReadonlyArray<SqlBackend.SqlRow> => {
-  if (fragment.text.includes("pragma_table_info")) {
+  if (fragment.text.includes("pragma_table_xinfo")) {
     const rows = Option.getOrElse(MutableHashMap.get(tables, String(fragment.params[0])), () => []);
     return Arr.dedupe(rows.flatMap((row) => R.keys(row))).map((name) => ({ name }));
   }

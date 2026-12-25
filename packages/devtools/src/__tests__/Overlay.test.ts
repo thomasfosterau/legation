@@ -9,7 +9,7 @@ import * as Stream from "effect/Stream";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import * as Component from "effect/ui/Component";
 import { Locator } from "effect/ui/testing";
-import type { ActivityLog } from "@thomasfosterau/legation";
+import { ActivityLog } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
 import type * as Devtools from "../Devtools.js";
 import * as OverlayView from "../OverlayView.js";
@@ -383,11 +383,23 @@ describe("the Reads tab", () => {
       s.subscription("legation/reads", OverlayMessage.ReadsChanged({ reads }))
         .subscription(
           "legation/activity",
-          recorded({ _tag: "ReadRegistered", seq: 1, at: 0, key: "held", collection: "todos" })
+          recorded({
+            _tag: "ReadRegistered",
+            seq: 1,
+            at: 0,
+            key: ActivityLog.readKey("held"),
+            collection: "todos",
+          })
         )
         .subscription(
           "legation/activity",
-          recorded({ _tag: "ReadRegistered", seq: 2, at: 0, key: "open", collection: "todos" })
+          recorded({
+            _tag: "ReadRegistered",
+            seq: 2,
+            at: 0,
+            key: ActivityLog.readKey("open"),
+            collection: "todos",
+          })
         )
         .subscription(
           "legation/activity",
@@ -395,7 +407,7 @@ describe("the Reads tab", () => {
             _tag: "ReadHeld",
             seq: 3,
             at: 0,
-            key: "held",
+            key: ActivityLog.readKey("held"),
             collection: "todos",
             idleTimeToLive: 60_000,
           })

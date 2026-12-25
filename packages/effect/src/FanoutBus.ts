@@ -158,8 +158,8 @@ export const makeLeased: (options: MakeOptions) => Effect.Effect<Leased, never, 
       Effect.all([options.subsets, extraTopics], { concurrency: 1 }),
       ([subsets, extra]) => {
         const topics = new Set([
-          ...subsets.map((subset) =>
-            FanoutTopics.topicForSubset(subset, derivable.get(subset.collection))
+          ...subsets.flatMap((subset) =>
+            Arr.fromOption(FanoutTopics.topicForSubset(subset, derivable.get(subset.collection)))
           ),
           ...extra,
         ]);

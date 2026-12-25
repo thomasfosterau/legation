@@ -19,22 +19,14 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Metric from "effect/Metric";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type { ChangeHint } from "./Backend.js";
+import * as DroppingHub from "./internal/DroppingHub.js";
 import * as Json from "./internal/Json.js";
 import { RowId } from "./Protocol.js";
-import * as Telemetry from "./Telemetry.js";
-
-/**
- * Default capacity for the bounded in-process bus and memory broker. Hints are
- * small "pull soon" batches; 1024 buffered batches is ample headroom before a
- * slow consumer sheds load, and correctness never depends on the bus.
- */
-const DEFAULT_CAPACITY = 1024;
 
 /** Bounding options shared by the in-process bus and the memory broker. */
 export interface BusCapacityOptions {
@@ -42,41 +34,11 @@ export interface BusCapacityOptions {
   readonly capacity?: number;
 }
 
-/**
- * Count a dropped publish: a bounded bus PubSub returns `false` when a publish
- * overflows (dropping strategy at capacity). A dropped hint only delays the
- * next pull (ADR-0009), so we tally it and move on.
- */
-const countIfDropped = (published: boolean): Effect.Effect<void> =>
-  published ? Effect.void : Metric.update(Telemetry.hintsDroppedTotal, 1);
-
 /** Subscribe to a PubSub now and stream what it receives (shared by the bus and broker). */
 const subscribed = <A>(
   pubsub: PubSub.PubSub<A>
 ): Effect.Effect<Stream.Stream<A>, never, Scope.Scope> =>
   Effect.map(PubSub.subscribe(pubsub), Stream.fromSubscription);
-
-/**
- * Allocate a bounded, dropping PubSub (shut down with the scope) plus a
- * `publish` that tallies overflows — the backpressure primitive shared by the
- * in-process bus and the memory broker.
- */
-const droppingHub = Effect.fnUntraced(function* <A>(
-  capacity?: number
-): Effect.fn.Return<
-  { readonly pubsub: PubSub.PubSub<A>; readonly publish: (value: A) => Effect.Effect<void> },
-  never,
-  Scope.Scope
-> {
-  const pubsub = yield* Effect.acquireRelease(
-    PubSub.dropping<A>({ capacity: capacity ?? DEFAULT_CAPACITY }),
-    (hub) => PubSub.shutdown(hub)
-  );
-  return {
-    pubsub,
-    publish: (value) => PubSub.publish(pubsub, value).pipe(Effect.flatMap(countIfDropped)),
-  };
-});
 
 /**
  * The channel carrying committed-write hints from the backend to sync sessions; a missed hint
@@ -109,14 +71,14 @@ export const InvalidationBus = Context.Service<InvalidationBus>(
  * `legation_hints_dropped_total` is incremented. Dropping a hint only delays
  * convergence — the next pull recovers the missed change (ADR-0009), so
  * correctness never depends on the bus. Capacity is configurable; the default
- * is generous ({@link DEFAULT_CAPACITY}).
+ * is generous (1,024 batches).
  */
 export const makeInProcessWith: (
   options?: BusCapacityOptions
 ) => Effect.Effect<InvalidationBus, never, Scope.Scope> = Effect.fn(
   "legation/InvalidationBus.makeInProcessWith"
 )(function* (options) {
-  const hub = yield* droppingHub<ReadonlyArray<ChangeHint>>(options?.capacity);
+  const hub = yield* DroppingHub.make<ReadonlyArray<ChangeHint>>(options?.capacity);
   return InvalidationBus.of({
     publish: (hints) => (Arr.isReadonlyArrayEmpty(hints) ? Effect.void : hub.publish(hints)),
     subscribe: subscribed(hub.pubsub),
@@ -285,14 +247,14 @@ export const layerSerialized = <E>(
  * in-process bus — a lagging subscriber cannot make a publisher grow the queue
  * without limit. An overflowing publish is dropped and counted in
  * `legation_hints_dropped_total`; the next pull repairs any missed hint
- * (ADR-0009). Capacity is configurable, defaulting to {@link DEFAULT_CAPACITY}.
+ * (ADR-0009). Capacity is configurable, defaulting to 1,024 batches.
  */
 export const makeMemoryBrokerWith: (
   options?: BusCapacityOptions
 ) => Effect.Effect<BusBroker, never, Scope.Scope> = Effect.fn(
   "legation/InvalidationBus.makeMemoryBrokerWith"
 )(function* (options) {
-  const hub = yield* droppingHub<string>(options?.capacity);
+  const hub = yield* DroppingHub.make<string>(options?.capacity);
   return { publish: hub.publish, subscribe: subscribed(hub.pubsub) };
 });
 

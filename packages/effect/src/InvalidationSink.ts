@@ -25,6 +25,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type { ChangeHint } from "./Backend.js";
 import type { Touched } from "./HttpCache.js";
+import * as Defined from "./Defined.js";
 import { InvalidationBus } from "./InvalidationBus.js";
 
 /**
@@ -36,11 +37,22 @@ export interface InvalidationSink {
   readonly invalidate: (touched: Touched) => Effect.Effect<void>;
 }
 
-/** What a hint batch touched: its collections, and every row id it names (puts and deletes). */
-export const touchedBy = (hints: ReadonlyArray<ChangeHint>): Touched => ({
-  collections: Arr.dedupe(hints.map((hint) => hint.collection)),
-  rows: hints.flatMap((hint) => hint.ids.map((id) => ({ collection: hint.collection, id }))),
-});
+/**
+ * What a hint batch touched: its collections, every row id it names (puts and deletes), and the
+ * collections it names no row of.
+ */
+export const touchedBy = (hints: ReadonlyArray<ChangeHint>): Touched => {
+  const unnamed = hints.filter((hint) => Arr.isReadonlyArrayEmpty(hint.ids));
+  return {
+    collections: Arr.dedupe(hints.map((hint) => hint.collection)),
+    rows: hints.flatMap((hint) => hint.ids.map((id) => ({ collection: hint.collection, id }))),
+    ...Defined.fields({
+      anyRowOf: Arr.isReadonlyArrayEmpty(unnamed)
+        ? undefined
+        : Arr.dedupe(unnamed.map((hint) => hint.collection)),
+    }),
+  };
+};
 
 /** Whether a change touched nothing. */
 const isEmpty = (touched: Touched): boolean =>

@@ -2,6 +2,7 @@
  * CollectionLoader tests: mapping JSON:API resources/documents into
  * collection rows, and loading them over a mocked HttpClient.
  */
+import * as Arr from "effect/Array";
 import * as P from "effect/Predicate";
 import { assert, describe, expect, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -186,6 +187,32 @@ describe("load / loadOne", () => {
 });
 
 describe("loadOne request", () => {
+  it.effect("asks for no id a URL would resolve to another resource", () =>
+    Effect.gen(function* () {
+      const sent: Array<string> = [];
+      const client = HttpClient.make((request, url) =>
+        Effect.sync(() => {
+          sent.push(url.href);
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(encodeJson({ data: null }), { status: 200 })
+          );
+        })
+      );
+      const rows = yield* Effect.forEach(
+        [".", "..", "%2e%2e", "", "\ud800"],
+        (id) => CollectionLoader.loadOne("todos", id),
+        { concurrency: 1 }
+      ).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(CollectionLoader.JsonApiSource, { baseUrl: "https://api.test" })
+      );
+      expect(Arr.getSomes(rows)).toEqual([]);
+      // Escaped once more, `%2e%2e` is an ordinary id.
+      expect(sent).toEqual(["https://api.test/todos/%252e%252e"]);
+    })
+  );
+
   it.effect("encodes the id and sends Accept only", () =>
     Effect.gen(function* () {
       const sent: Array<{ readonly url: string; readonly hasContentType: boolean }> = [];

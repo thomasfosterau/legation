@@ -634,7 +634,8 @@ so create its ledger from the DDL.
 ### Change log
 
 With `changeLog: {}` (or `{ table }`), `SqlBackend` keeps a change log: a
-counter per collection, bumped inside the push transaction for every collection
+count per collection (over 16 rows on PostgreSQL, so that pushes at SERIALIZABLE rarely
+contend for one), bumped inside the push transaction for every collection
 a handler's hints name, so a pull skips the collections nothing has written
 since the client's position (ADR-0040). It is opt-in: hints must name every
 collection a handler writes, writes made outside the push transaction don't bump

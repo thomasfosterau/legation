@@ -40,7 +40,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpCache, type InvalidationSink } from "@thomasfosterau/legation/internal";
+import { Defined, HttpCache, type InvalidationSink } from "@thomasfosterau/legation/internal";
 
 /** A KV delete, cache purge or forwarded invalidation failed; logged where it is caught, never surfaced. */
 class EvictionFailed extends Schema.TaggedError<
@@ -163,6 +163,7 @@ const TouchedJson = Schema.fromJsonString(
   Schema.Struct({
     collections: Schema.Array(Schema.String),
     rows: Schema.Array(Schema.Struct({ collection: Schema.String, id: Schema.String })),
+    anyRowOf: Schema.optionalKey(Schema.Array(Schema.String)),
   })
 );
 
@@ -171,6 +172,7 @@ export const encode = (touched: HttpCache.Touched): string =>
   Schema.encodeSync(TouchedJson)({
     collections: [...touched.collections],
     rows: touched.rows.map((row) => ({ collection: row.collection, id: row.id })),
+    ...Defined.fields({ anyRowOf: touched.anyRowOf }),
   });
 
 /**

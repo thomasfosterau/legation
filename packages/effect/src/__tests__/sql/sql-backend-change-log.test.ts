@@ -15,6 +15,8 @@ import { SqliteClient } from "@effect/sql-sqlite-node";
 import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
 import { Backend, BackendError, Mutation, MutationRejected } from "@thomasfosterau/legation";
+import * as ChangeLog from "../../sql/changeLog.js";
+import * as Sql from "../../sql/Sql.js";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { ClientGroupId, MutationId, RowId } from "../../Protocol.js";
 
@@ -151,6 +153,39 @@ describe("SqlBackend change log", () => {
           })
         ).toThrow(/transactions/)
       )
+    )
+  );
+
+  it.effect("spreads a collection's count over rows where pushes run at SERIALIZABLE", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const built = yield* Layer.build(SqliteClient.layer({ filename: ":memory:" }));
+        const sql = Context.get(built, SqlClient);
+        yield* sql`CREATE TABLE log (collection TEXT PRIMARY KEY, version INTEGER NOT NULL)`;
+        // SQLite with PostgreSQL's one difference that matters to the log.
+        const { record, changeLog } = ChangeLog.make({
+          executor: executorOver(sql),
+          dialect: { ...Sql.sqlite, serializable: "SERIALIZABLE" },
+          table: "log",
+        });
+        // A count one server wrote before it was spread is part of the sum.
+        yield* sql`INSERT INTO log (collection, version) VALUES ('a', 5)`;
+        const before = yield* changeLog.position(context);
+        yield* Effect.forEach(Arr.range(1, 40), () => record(["a"]), {
+          concurrency: 1,
+          discard: true,
+        });
+        const position = yield* changeLog.position(context);
+        expect(position).toBe('sql1:{"a":"45"}');
+        expect((yield* sql`SELECT * FROM log`).length).toBeGreaterThan(2);
+
+        const sorted = Option.map((set: Iterable<string>) => Arr.sort(set, Str.Order));
+        expect(sorted(yield* changeLog.changedSince(context, before))).toEqual(Option.some(["a"]));
+        yield* record(["b"]);
+        expect(sorted(yield* changeLog.changedSince(context, position))).toEqual(
+          Option.some(["b"])
+        );
+      })
     )
   );
 });

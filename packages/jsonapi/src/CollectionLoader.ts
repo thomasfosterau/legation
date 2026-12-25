@@ -27,6 +27,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { ApiError, ParseError } from "./errors.js";
 import { buildQueryString } from "./JsonApiQuery.js";
+import { pathSegment } from "./internal/PathSegment.js";
 import type * as StoredLinkage from "./internal/StoredLinkage.js";
 import { decodeDocument } from "./schema.js";
 import type {
@@ -172,7 +173,10 @@ export const load: (
   return documentToRows(yield* getDocument(client, url));
 });
 
-/** Load a single resource (`GET /{type}/{id}`); `None` if the document has no primary data. */
+/**
+ * Load a single resource (`GET /{type}/{id}`); `None` if the document has no primary data, or if
+ * `id` cannot name a resource in a URL (it is empty, `.` or `..`).
+ */
 export const loadOne: (
   type: string,
   id: string,
@@ -184,6 +188,8 @@ export const loadOne: (
 > = Effect.fn("legation-jsonapi/CollectionLoader.loadOne")(function* (type, id, options) {
   const source = yield* JsonApiSource;
   const client = yield* HttpClient.HttpClient;
-  const url = `${source.baseUrl}/${type}/${encodeURIComponent(id)}${buildQueryString(options)}`;
+  const segment = pathSegment(id);
+  if (Option.isNone(segment)) return Option.none();
+  const url = `${source.baseUrl}/${type}/${segment.value}${buildQueryString(options)}`;
   return Arr.head(documentToRows(yield* getDocument(client, url)).rows);
 });

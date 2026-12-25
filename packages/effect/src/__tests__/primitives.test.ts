@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -191,10 +192,9 @@ describe("Protocol schemas", () => {
   );
 });
 
-describe("Hash.contentHash", () => {
-  // Stored CVRs carry these versions, so they must not move: the values were
-  // computed by the implementation before its key-list cache.
-  it("keeps every version byte-identical", () => {
+describe("Hash", () => {
+  // Stored row indexes and room names depend on `fnv1a` and on the canonical text, so neither moves.
+  it("keeps every bucket hash and canonical text byte-identical", () => {
     const cases: ReadonlyArray<readonly [unknown, string, string]> = [
       [
         { b: 1, a: [1, { d: undefined, c: "x" }] },
@@ -205,10 +205,41 @@ describe("Hash.contentHash", () => {
       [[undefined, {}], "e8e50108", "[null,{}]"],
       ["s", "c9ce0040", `"s"`],
     ];
-    expect(cases.map(([value]) => [Hash.contentHash(value), Hash.canonicalJson(value)])).toEqual(
-      cases.map(([, hash, text]) => [hash, text])
-    );
-    // Two insertion orders of one key list agree, through the cache.
+    expect(
+      cases.map(([value]) => [
+        Hash.fnv1a(Hash.canonicalJson(value)).toString(16),
+        Hash.canonicalJson(value),
+      ])
+    ).toEqual(cases.map(([, hash, text]) => [hash, text]));
+  });
+
+  it.effect("agrees with the runtime's SHA-256 at every padding boundary", () =>
+    Effect.gen(function* () {
+      const texts = [
+        ...[0, 1, 53, 54, 55, 61, 62, 63, 64, 117, 118, 126, 1000].map((n) => "a".repeat(n)),
+        "\u00e9\u{1f600}",
+      ];
+      const expected = yield* Effect.forEach(
+        texts,
+        (text) =>
+          Effect.map(
+            Effect.tryPromise({
+              try: () =>
+                crypto.subtle.digest("SHA-256", new TextEncoder().encode(Json.stringify(text))),
+              catch: String,
+            }),
+            (digest) => Base64Url.encode(new Uint8Array(digest).subarray(0, 16))
+          ),
+        { concurrency: 1 }
+      );
+      expect(texts.map(Hash.contentHash)).toEqual(expected);
+    })
+  );
+
+  it("hashes two insertion orders of one key list alike, and two colliding buckets apart", () => {
     expect(Hash.contentHash({ a: 1, b: 2 })).toBe(Hash.contentHash({ b: 2, a: 1 }));
+    // A known 32-bit FNV-1a collision.
+    expect(Hash.fnv1a("costarring")).toBe(Hash.fnv1a("liquid"));
+    expect(Hash.contentHash("costarring")).not.toBe(Hash.contentHash("liquid"));
   });
 });

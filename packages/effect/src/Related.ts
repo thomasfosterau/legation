@@ -25,6 +25,7 @@ import * as Cause from "effect/Cause";
 import * as R from "effect/Record";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
+import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Queue from "effect/Queue";
@@ -1074,8 +1075,14 @@ const subsetsForTargets = (
           );
     });
 
-const hasSubset = (list: ReadonlyArray<Subset.Subset>, subset: Subset.Subset): boolean =>
-  list.some((other) => Subset.hash(other) === Subset.hash(subset));
+/** The subsets of `list` that `others` lacks. A list may hold one per base row, so each is hashed once. */
+const missingFrom = (
+  list: ReadonlyArray<Subset.Subset>,
+  others: ReadonlyArray<Subset.Subset>
+): ReadonlyArray<Subset.Subset> => {
+  const held = HashSet.fromIterable(others.map(Subset.hash));
+  return Arr.filter(list, (subset) => !HashSet.has(held, Subset.hash(subset)));
+};
 
 /** Diff subscribed vs desired foreign subsets; returns whether anything changed. */
 const reconcile = Effect.fnUntraced(function* (
@@ -1084,8 +1091,8 @@ const reconcile = Effect.fnUntraced(function* (
   desired: ReadonlyArray<Subset.Subset>
 ): Effect.fn.Return<boolean> {
   const previous = yield* Ref.get(subscribed);
-  const stale = Arr.filter(previous, (subset) => !hasSubset(desired, subset));
-  const fresh = Arr.filter(desired, (subset) => !hasSubset(previous, subset));
+  const stale = missingFrom(previous, desired);
+  const fresh = missingFrom(desired, previous);
   yield* Effect.forEach(stale, (subset) => engine.unsubscribe(subset), {
     concurrency: 1,
     discard: true,

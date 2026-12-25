@@ -1,7 +1,7 @@
 /**
- * The SQL backend's change log (ADR-0040): one row per collection holding a counter that each
- * push bumps, in its own transaction, for every collection its hints name. A position is the
- * counters it saw; a collection whose counter has moved since was written.
+ * The SQL backend's change log (ADR-0040): counters that each push bumps, in its own transaction,
+ * for every collection its hints name. A position is the counts it saw; a collection whose count
+ * has moved since was written.
  */
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -9,6 +9,7 @@ import * as Eq from "effect/Equal";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as R from "effect/Record";
+import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import type { Backend, BackendError } from "../index.js";
@@ -25,6 +26,28 @@ const prefix = "sql1:";
 
 /** The change log table unless the config names another. */
 export const defaultTable = "legation_change_log";
+
+/**
+ * How many rows a collection's count is spread over where pushes run at SERIALIZABLE. There, two
+ * overlapping pushes that bump one row cannot both commit, so with one row per collection a busy
+ * client would keep failing everyone else's pushes.
+ */
+const SHARDS = 16;
+
+/** The counter row of one shard of a collection's count. */
+const shardKey = (collection: string, shard: number): string => `${shard}#${collection}`;
+
+/** The collection a counter row counts for: the row is a shard's, or the whole count's. */
+const collectionOf = (key: string): string => key.replace(/^\d+#/, "");
+
+/** Each collection's count: the sum over its rows, which moves whenever any of them does. */
+const countsOf = (
+  rows: ReadonlyArray<{ readonly key: string; readonly version: string }>
+): Readonly<Record<string, string>> =>
+  R.map(
+    Arr.groupBy(rows, (row) => collectionOf(row.key)),
+    (own) => String(Arr.reduce(own, 0n, (sum, row) => sum + BigInt(row.version)))
+  );
 
 const Counters = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const decodeCounters = Schema.decodeUnknownOption(Counters);
@@ -63,24 +86,29 @@ export const make = (options: {
     .query({ text: `SELECT ${q("collection")}, ${q("version")} FROM ${q(table)}`, params: [] })
     .pipe(
       Effect.map((rows) =>
-        R.fromEntries(rows.map((row) => [String(row.collection), String(row.version)] as const))
+        countsOf(rows.map((row) => ({ key: String(row.collection), version: String(row.version) })))
       )
     );
 
-  // In collection order, so two pushes writing the same collections take their row locks in
-  // the same order.
-  const record = (collections: Iterable<string>): Effect.Effect<void, BackendError> =>
-    Effect.forEach(
+  // One shard for the whole push, at random so that no client group shares its shard with a busy
+  // one for good. In collection order, so two pushes writing the same collections take their row
+  // locks in the same order.
+  const record = Effect.fnUntraced(function* (
+    collections: Iterable<string>
+  ): Effect.fn.Return<void, BackendError> {
+    const shard = yield* Random.nextIntBetween(0, SHARDS);
+    yield* Effect.forEach(
       Arr.sort(Arr.dedupe(Arr.fromIterable(collections)), Str.Order),
       (collection) =>
         executor.run({
           text:
             `INSERT INTO ${q(table)} (${q("collection")}, ${q("version")}) VALUES (${dialect.placeholder(1)}, 1) ` +
             `ON CONFLICT (${q("collection")}) DO UPDATE SET ${q("version")} = ${q(table)}.${q("version")} + 1`,
-          params: [collection],
+          params: [dialect.serializable === undefined ? collection : shardKey(collection, shard)],
         }),
       { concurrency: 1, discard: true }
     );
+  });
 
   const changeLog: Backend.ChangeLog = {
     position: () => Effect.map(counters, (now) => `${prefix}${encodeCounters(now)}`),

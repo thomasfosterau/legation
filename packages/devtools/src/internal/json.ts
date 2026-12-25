@@ -12,7 +12,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 /** The placeholder a `Redacted` value becomes. */
-const redacted = { "~redacted": true } as const;
+export const redacted = { "~redacted": true } as const;
 
 /** A value that is JSON on its own, without walking into it. */
 const scalar = (value: unknown): Option.Option<Schema.Json> => {

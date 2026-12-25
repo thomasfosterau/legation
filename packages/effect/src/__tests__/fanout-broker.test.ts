@@ -71,6 +71,9 @@ const Review = Node.make("reviews", {
 const nodes = Node.registry([Product, Review]);
 const reviewDerivable = FanoutTopics.derivableSets(nodes).get("reviews");
 
+const productTopic = (where: Predicate.Predicate) =>
+  FanoutTopics.topicForSubset(Subset.make({ collection: "reviews", where }), reviewDerivable);
+
 describe("FanoutTopics", () => {
   it("registers the finest legal topic for a window", () => {
     // An equality conjunct on a derivable field → the fine topic.
@@ -79,7 +82,7 @@ describe("FanoutTopics", () => {
         Subset.make({ collection: "reviews", where: Predicate.eq("productId", "p-1") }),
         reviewDerivable
       )
-    ).toBe("reviews/productId=p-1");
+    ).toEqual(Option.some("reviews/productId=p-1"));
     // Conjunctions qualify through their derivable equality.
     expect(
       FanoutTopics.topicForSubset(
@@ -89,30 +92,56 @@ describe("FanoutTopics", () => {
         }),
         reviewDerivable
       )
-    ).toBe("reviews/productId=p-1");
+    ).toEqual(Option.some("reviews/productId=p-1"));
     // Hint keys are derivable too (ADR-0023).
     expect(
       FanoutTopics.topicForSubset(
         Subset.make({ collection: "reviews", where: Predicate.eq("moderatorId", "m-1") }),
         reviewDerivable
       )
-    ).toBe("reviews/moderatorId=m-1");
+    ).toEqual(Option.some("reviews/moderatorId=m-1"));
     // Non-derivable equality, ranges, whole collections → coarse.
     expect(
       FanoutTopics.topicForSubset(
         Subset.make({ collection: "reviews", where: Predicate.eq("body", "x") }),
         reviewDerivable
       )
-    ).toBe("reviews");
+    ).toEqual(Option.some("reviews"));
     expect(
       FanoutTopics.topicForSubset(
         Subset.make({ collection: "reviews", where: Predicate.gt("createdAt", "2026") }),
         reviewDerivable
       )
-    ).toBe("reviews");
+    ).toEqual(Option.some("reviews"));
     expect(
       FanoutTopics.topicForSubset(Subset.make({ collection: "reviews" }), reviewDerivable)
-    ).toBe("reviews");
+    ).toEqual(Option.some("reviews"));
+  });
+
+  it("registers no topic for a window its own literals leave empty", () => {
+    // What a client asks for, ANDed with an auth filter that refuses it.
+    const asked = Predicate.eq("productId", "p-secret");
+    expect(productTopic(Predicate.and(asked, Predicate.eq("productId", "p-1")))).toEqual(
+      Option.none()
+    );
+    expect(productTopic(Predicate.and(asked, Predicate.isIn("productId", ["p-1", "p-2"])))).toEqual(
+      Option.none()
+    );
+    expect(
+      productTopic(
+        Predicate.and(
+          asked,
+          Predicate.or(Predicate.eq("productId", "p-1"), Predicate.eq("productId", "p-2"))
+        )
+      )
+    ).toEqual(Option.none());
+    // A filter the value passes, or one on another field, leaves the fine topic.
+    expect(productTopic(Predicate.and(asked, Predicate.isIn("productId", ["p-secret"])))).toEqual(
+      Option.some("reviews/productId=p-secret")
+    );
+    expect(productTopic(Predicate.and(asked, Predicate.eq("body", "x")))).toEqual(
+      Option.some("reviews/productId=p-secret")
+    );
   });
 
   it("derives write topics from old AND new values", () => {

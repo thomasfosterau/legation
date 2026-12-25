@@ -22,6 +22,7 @@ import {
   Collection,
   MemoryBackend,
   Mutation,
+  Predicate,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -220,6 +221,22 @@ describe("DevtoolsServer", () => {
 
       const problems = yield* mcp.call("list_problems");
       expect(problems.value).toMatchObject({ session: "s1", total: 0, problems: [] });
+    }).pipe(Effect.scoped)
+  );
+
+  it.live("shows a read's filter without the values its Schema redacts", () =>
+    Effect.gen(function* () {
+      const { engine, mcp } = yield* connected({ actions: false });
+      yield* engine.subscribe(
+        Subset.make({
+          collection: "todos",
+          where: Predicate.and(Predicate.eq("title", "ship it"), Predicate.eq("secret", "hunter2")),
+        })
+      );
+      const reads = yield* mcp.call("list_reads");
+      expect(reads.text).not.toContain("hunter2");
+      expect(reads.text).toContain("ship it");
+      expect(reads.text).toContain("~redacted");
     }).pipe(Effect.scoped)
   );
 

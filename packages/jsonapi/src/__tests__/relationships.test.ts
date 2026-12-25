@@ -390,4 +390,21 @@ describe("Relationships", () => {
       { includes: { issues: ["author", "comments"] } }
     );
   });
+
+  it.effect("an included row answers for its own request alone, never a later one", () => {
+    const server = makeServer(seed);
+    return provide(
+      Effect.gen(function* () {
+        const engine = yield* ClientEngine.ClientEngine;
+        yield* Stream.runHead(yield* Relationships.related(engine, issues, ["comments"]));
+        // The server withdraws the comment, and the issue no longer brings it along.
+        MutableHashMap.remove(server.store, "comments:c1");
+        yield* engine.pull;
+        const comments = yield* engine.query(Subset.make({ collection: "comments" }));
+        expect(comments.map((row) => row.id)).toEqual(["c2"]);
+      }),
+      server,
+      { includes: { issues: ["comments"] } }
+    );
+  });
 });

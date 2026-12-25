@@ -12,7 +12,9 @@ import * as Option from "effect/Option";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as InvalidationSink from "../InvalidationSink.js";
 import * as PageSizes from "../PageSizes.js";
+import { RowId } from "../Protocol.js";
 import * as ReadThroughCache from "../ReadThroughCache.js";
 
 const Post = Schema.Struct({ id: Schema.String, title: Schema.String, at: Schema.DateTimeUtc });
@@ -90,6 +92,25 @@ describe("ReadThroughCache", () => {
       expect(yield* one).toEqual(Option.some(post("1")));
       yield* two;
       expect(yield* Ref.get(loads)).toBe(5);
+    })
+  );
+
+  it.effect("misses every row of a collection a change names without its rows", () =>
+    Effect.gen(function* () {
+      const { cache, loads, counted } = yield* setup();
+      const one = cache.row("posts", "1", Post, counted(Option.some(post("1"))));
+      const other = cache.row("notes", "1", Post, counted(Option.some(post("1"))));
+      yield* Effect.all([one, other], { concurrency: "unbounded" });
+      // One hint names a row, another only the collection, as a bulk write's does.
+      yield* cache.invalidate(
+        InvalidationSink.touchedBy([
+          { collection: "posts", ids: [RowId.make("2")] },
+          { collection: "posts", ids: [] },
+          { collection: "notes", ids: [RowId.make("2")] },
+        ])
+      );
+      yield* Effect.all([one, other], { concurrency: "unbounded" });
+      expect(yield* Ref.get(loads)).toBe(3);
     })
   );
 

@@ -231,6 +231,9 @@ describe("ActivityLog", () => {
           "todos",
         ]);
         expect(ofTag(held, "ReadHeld")[0]?.idleTimeToLive).toBe(1000);
+        // One read, one key, which says nothing of what the read asks for.
+        expect(ofTag(held, "ReadHeld")[0]?.key).toBe(ofTag(held, "ReadRegistered")[0]?.key);
+        expect(ofTag(held, "ReadRegistered")[0]?.key).not.toContain("todos");
         expect(ofTag(held, "ReadReleased")).toHaveLength(0);
         yield* TestClock.adjust("1 second");
         expect(ofTag(yield* entriesOf(memory), "ReadReleased")).toHaveLength(1);

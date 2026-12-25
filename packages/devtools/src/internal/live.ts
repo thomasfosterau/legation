@@ -14,9 +14,10 @@ import * as P from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { Collection, Mutation } from "@thomasfosterau/legation";
-import { Subset, type MutationState } from "@thomasfosterau/legation/internal";
+import type { MutationState } from "@thomasfosterau/legation/internal";
 import type * as Devtools from "../Devtools.js";
 import { stringify, toJson } from "./json.js";
+import { maskSubset } from "./maskSubset.js";
 
 const Phase = Schema.Literals(["pending", "acknowledged", "rejected", "dropped"]);
 
@@ -57,8 +58,6 @@ export interface Page {
   /** Whether action requests are answered. */
   readonly actions: boolean;
 }
-
-const encodeSubset = Schema.encodeSync(Subset.Subset);
 
 /** What a request can fail with: a message, or a typed error carrying one. */
 type Failure = string | { readonly message: string };
@@ -110,7 +109,7 @@ const reads = (page: Page) =>
       cookie: page.core.cookie,
       subscriptions: Effect.map(
         page.core.subscriptions,
-        Arr.map((subset) => encodeSubset(subset))
+        Arr.map((subset) => maskSubset(page.collections, subset))
       ),
       collections: page.core.collections,
     },
