@@ -11,7 +11,28 @@ A replica belongs to one identity, and any change of identity but a first sign-i
 - **Public content.** Each account keeps its own copy of rows that everyone may read.
 - **Unsent work.** The journal is quarantined, but in plain text. Local rows, and the input `Paced` is still holding, are dropped.
 
-The threat is **someone who uses the same browser later**, developer tools included. Out of scope: a script running in the app's own origin, which can do whatever the app can; and forensic recovery of deleted data from the disk.
+## Principle: the app decides
+
+Apps trade performance against privacy differently, so Legation supplies the mechanism and the app makes the choice:
+
+| The app decides                                         | If it says nothing                          |
+| ------------------------------------------------------- | ------------------------------------------- |
+| whether a sign-in locks the last account or keeps it    | it can't: the argument is required          |
+| how much a locked account keeps                         | `unsent`                                    |
+| when to lock, beyond a sign-out (an expiry, a time out) | only on a sign-out                          |
+| what holds the wrapping key, or that nothing is sealed  | it can't: a provider or an opt-out is named |
+| which collections are shared, and when to clear them    | none are                                    |
+
+Legation keeps two rules for itself: one account's writes are never sent as another's, and unsent work is deleted only by an explicit call.
+
+## Threat model
+
+Sealing protects a signed-out account from **someone who uses the same browser later**, developer tools included. It cannot protect against:
+
+- **The signed-in user.** Whoever is signed in can run scripts in the console, and so read and change everything their account holds on the device, and send any request it may send. The server must check every push, as it does today; nothing on the client is a security control against its own user. This covers an open account too: anyone at the browser can read it.
+- **A script running in the app's own origin**, by injection or a bad dependency, while an account is active or open.
+- **The browser, its extensions or the operating system**, if they are compromised.
+- **Forensic recovery** of deleted data from the disk.
 
 ## Decision
 
@@ -54,7 +75,7 @@ Attachments held in another store are sealed before step 3 and their plain files
 
 ### 5. The app chooses how much a locked account keeps
 
-- `unsent` (proposed default): the unsent changes, local rows and unsent attachments. Synced rows are pulled again after the next sign-in.
+- `unsent` (the default): the unsent changes, local rows and unsent attachments. Synced rows are pulled again after the next sign-in.
 - `everything`: the whole replica. Signing in again is faster. The cost is encrypting it at sign-out and decrypting it at sign-in.
 
 ### 6. The server holds the key that unlocks
@@ -65,7 +86,7 @@ Attachments held in another store are sealed before step 3 and their plain files
 - Unlocking needs a connection: sign in, fetch the wrapping key, unwrap, decrypt. The unsent changes then go back to the journal under their own client id, as a quarantine is released today.
 - Each sealed record has a fresh nonce, and is bound to its account, key and storage key as additional data.
 
-The seam is a wrapping-key provider, so a passkey (WebAuthn PRF) or a passphrase can wrap the same data key later, without encrypting anything again.
+The seam is a wrapping-key provider that the app supplies, and the server's is the one Legation ships first. A passkey (WebAuthn PRF) or a passphrase can wrap the same data key, without encrypting anything again. An app may instead opt out of sealing, and a lock then sets unsent work aside in plain text, as a quarantine does today.
 
 **Unsent work is never dropped for want of a key.** If the data key could not be set up, or the page has no `crypto.subtle` (it needs a secure context), a lock with unsent work fails with a typed error and changes nothing. The app may then push first, discard explicitly, or accept plain storage explicitly.
 
