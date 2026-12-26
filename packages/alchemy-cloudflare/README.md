@@ -24,7 +24,7 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   leased topic set is persisted in the object's storage, so an instance woken
   from hibernation or rebuilt after an eviction leases it again at once. A
   polling `hints` source holds a timer, which keeps its room resident. Each shard call, room poke and lease
-  registration is bounded by `publishTimeout` (default 5 seconds): a hung shard
+  registration is bounded by `publishTimeout` (default 5 seconds; a poke by a fifth of it): a hung shard
   is dropped with its poke, so it cannot hold a push open, and a lost poke only
   delays the next pull.
   A poke socket is closed after `maxSocketAge` (default 15 minutes) and its
@@ -57,7 +57,10 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
   `/attachments`) over an Alchemy R2 bucket client, which
   `Attachment.httpRemote` speaks. It checks each type's `maxBytes` and
   `mediaTypes`, asks a required `authorize` hook, and answers `Option.none()`
-  outside its base path, so it composes beside `routeSync`. Files are users'
+  outside its base path, so it composes beside `routeSync`. An upload is read
+  no further than its type's `maxBytes`, or `maxBodySize` (default 10 MiB) for
+  a type that declares none, and must name exactly one media type; a download
+  is streamed from the bucket. Files are users'
   uploads on your origin, so each is served with `nosniff` and a sandboxing
   `Content-Security-Policy`, and all but plain text and common raster images
   download (`Content-Disposition: attachment`) instead of opening.
@@ -213,6 +216,9 @@ whoever asks, and its `sharedCache` keeps the answers at the edge:
 ```ts
 Worker.routeSync({ rooms, roomIdOf: resolveSession, sharedCache: caches.default });
 ```
+
+A cached answer is kept per origin. When two deployments answer on one origin
+and share the cache, give each its own `sharedCacheNamespace`.
 
 Both sides opt in. Without `sharedCache` (or `sharedPulls: true`, for a router
 with no cache) the route is a 404, and so it is in a room without `shared`. An

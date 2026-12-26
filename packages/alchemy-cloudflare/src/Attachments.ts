@@ -9,13 +9,16 @@
 import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Arr from "effect/Array";
+import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import * as Str from "effect/String";
 import { Attachment } from "@thomasfosterau/legation";
+import { declaresOver, limitOf } from "./internal/BodyLimit.js";
 
 /** What the caller asks to do with an attachment, for {@link Options.authorize}. */
 export interface Access {
@@ -30,6 +33,11 @@ export interface Options<R = never> {
    * one over the type's `maxBytes` or outside its `mediaTypes` a 413 or a 415.
    */
   readonly types: ReadonlyArray<Attachment.AttachmentType>;
+  /**
+   * The largest file of a type that declares no `maxBytes`, since an upload is read into memory.
+   * Default 10 MiB.
+   */
+  readonly maxBodySize?: ByteSize.Input;
   /**
    * Whether the caller may do this: `false` answers a 403. Required, since the ids are not secrets:
    * an attachment id names a type and a random UUID, and a row that references it is readable by
@@ -88,20 +96,37 @@ const inertTypes = HashSet.make(
   "text/plain"
 );
 
+/** The type of a file whose own is missing or malformed. */
+const unknownType = "application/octet-stream";
+
+const token = "[!#$%&'*+.^_`|~0-9a-zA-Z-]+";
+
+/** One `type/subtype` with its parameters. No comma may appear, quoted or not. */
+const mediaTypePattern = new RegExp(
+  `^(${token}/${token})(?:[ \\t]*;[ \\t]*${token}=(?:${token}|"[^",\\\\]*"))*$`,
+  "u"
+);
+
+/**
+ * A media type's `type/subtype`, lowercased, or nothing for a value that is not exactly one media
+ * type: a browser reads `image/png;, text/html` as a list and takes its last entry.
+ */
+const essenceOf = (mediaType: string): Option.Option<string> =>
+  Option.map(Option.fromNullishOr(mediaTypePattern.exec(mediaType)?.[1]), Str.toLowerCase);
+
 /**
  * The headers a file goes out with. Its media type is its uploader's claim and the route is on
  * the app's origin, so a browser must not sniff another type, and an HTML or SVG file opened by
  * its URL must neither run script nor read the app: it is sandboxed, and anything not known to be
  * inert is a download. `<img>`, `<video>` and `fetch` ignore both headers.
  */
-const contentHeaders = (contentType: string) => {
-  const essence = (contentType.split(";")[0] ?? "").trim().toLowerCase();
-  return {
-    "x-content-type-options": "nosniff",
-    "content-security-policy": "default-src 'none'; sandbox",
-    "content-disposition": HashSet.has(inertTypes, essence) ? "inline" : "attachment",
-  };
-};
+const contentHeaders = (essence: Option.Option<string>) => ({
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox",
+  "content-disposition": Option.exists(essence, (type) => HashSet.has(inertTypes, type))
+    ? "inline"
+    : "attachment",
+});
 
 const unavailable = (method: string, id: string) => (cause: unknown) =>
   Effect.as(
@@ -128,6 +153,7 @@ export const make = <R = never>(
   Effect.map(Effect.service(RuntimeContext), (runtime) => {
     const base = withoutTrailingSlashes(options.basePath ?? "/attachments");
     const prefix = options.keyPrefix ?? "attachments/";
+    const defaultLimit = limitOf(options.maxBodySize);
     const typeNamed = (name: string) => Arr.findFirst(options.types, (type) => type.name === name);
 
     const put = (request: HttpServerRequest.HttpServerRequest, id: Attachment.Id) =>
@@ -135,32 +161,36 @@ export const make = <R = never>(
         onNone: () => Effect.succeed(text("unknown attachment type", 404)),
         onSome: (type) => {
           const mediaType = Option.getOrElse(
-            Option.fromNullishOr(request.headers["content-type"]),
-            () => "application/octet-stream"
+            Option.filter(Option.fromNullishOr(request.headers["content-type"]), Str.isNonEmpty),
+            () => unknownType
           );
-          if (!Attachment.accepts(type, mediaType)) {
+          if (
+            !Option.exists(essenceOf(mediaType), (essence) => Attachment.accepts(type, essence))
+          ) {
             return Effect.succeed(text("unsupported media type", 415));
           }
-          const { maxBytes } = type;
-          // The declared length, before the body is read into memory; the body's own is checked below.
-          if (maxBytes !== undefined && Number(request.headers["content-length"] ?? 0) > maxBytes) {
-            return Effect.succeed(text("too large", 413));
-          }
-          return Effect.flatMap(Effect.option(request.arrayBuffer), (body) =>
-            Option.match(body, {
-              onNone: () => Effect.succeed(text("unreadable body", 400)),
-              onSome: (buffer) =>
-                maxBytes !== undefined && buffer.byteLength > maxBytes
-                  ? Effect.succeed(text("too large", 413))
-                  : bucket
-                      .put(`${prefix}${id}`, new Uint8Array(buffer), {
-                        httpMetadata: { contentType: mediaType },
-                      })
-                      .pipe(
-                        Effect.as(Option.some(HttpServerResponse.empty({ status: 204 }))),
-                        Effect.provideService(RuntimeContext, runtime),
-                        Effect.catchCause(unavailable("put", id))
-                      ),
+          const limit = type.maxBytes === undefined ? defaultLimit : ByteSize.bytes(type.maxBytes);
+          if (declaresOver(request, limit)) return Effect.succeed(text("too large", 413));
+          return request.arrayBuffer.pipe(
+            // A body can come without a length, so what is read is counted too.
+            Effect.provideService(HttpServerRequest.MaxBodySize, limit),
+            Effect.matchEffect({
+              onFailure: ({ reason }) =>
+                Effect.succeed(
+                  P.isTagged(reason, "RequestParseError") && reason.reason === "BodyTooLarge"
+                    ? text("too large", 413)
+                    : text("unreadable body", 400)
+                ),
+              onSuccess: (buffer) =>
+                bucket
+                  .put(`${prefix}${id}`, new Uint8Array(buffer), {
+                    httpMetadata: { contentType: mediaType },
+                  })
+                  .pipe(
+                    Effect.as(Option.some(HttpServerResponse.empty({ status: 204 }))),
+                    Effect.provideService(RuntimeContext, runtime),
+                    Effect.catchCause(unavailable("put", id))
+                  ),
             })
           );
         },
@@ -168,19 +198,19 @@ export const make = <R = never>(
 
     const get = (id: Attachment.Id) =>
       bucket.get(`${prefix}${id}`).pipe(
-        Effect.flatMap((object) =>
-          object === null
-            ? Effect.succeed(text("not found", 404))
-            : Effect.map(object.bytes(), (bytes) => {
-                const contentType = object.httpMetadata?.contentType ?? "application/octet-stream";
-                return Option.some(
-                  HttpServerResponse.uint8Array(bytes, {
-                    contentType,
-                    headers: contentHeaders(contentType),
-                  })
-                );
-              })
-        ),
+        Effect.map((object) => {
+          if (object === null) return text("not found", 404);
+          const stored = object.httpMetadata?.contentType ?? unknownType;
+          const essence = essenceOf(stored);
+          return Option.some(
+            // Streamed: a few large files held whole at once would exhaust the isolate.
+            HttpServerResponse.stream(object.body, {
+              contentType: Option.isSome(essence) ? stored : unknownType,
+              contentLength: object.size,
+              headers: contentHeaders(essence),
+            })
+          );
+        }),
         Effect.provideService(RuntimeContext, runtime),
         Effect.catchCause(unavailable("get", id))
       );

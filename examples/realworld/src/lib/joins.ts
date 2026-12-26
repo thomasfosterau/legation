@@ -27,7 +27,10 @@ export type ArticleRow = Client.ResolvedRow<typeof allArticles>;
 
 export const PAGE_SIZE = 10;
 
-const DEFAULT_IMAGE = "https://static.productionready.io/images/smiley-cyrus.jpg";
+/** Part of the page, not a file on another host. */
+const DEFAULT_IMAGE = `data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#cfd8cf"/><circle cx="20" cy="15" r="7" fill="#6c7a6c"/><path d="M6 40a14 14 0 0 1 28 0z" fill="#6c7a6c"/></svg>`
+)}`;
 
 /** A profile from a user row (or a placeholder), plus the viewer's follow state. */
 export const profileOf = (

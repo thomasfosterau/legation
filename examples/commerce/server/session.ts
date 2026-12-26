@@ -36,6 +36,37 @@ export const forwardedSession = (header: string | null): string | undefined =>
 /** The cookie holds `<token>.<signature>`; the token is the secret, and what the table is keyed by. */
 const tokenOf = (value: string) => value.split(".", 1)[0]!;
 
+/** Whether a table exists: Better Auth creates its own from the SvelteKit process, which may not have started yet. */
+const hasTable = (name: string): Effect.Effect<boolean, SqlError, SqlClient> =>
+  Effect.flatMap(SqlClient, (sql) =>
+    Effect.map(
+      sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${name}`,
+      (tables) => tables.length > 0
+    )
+  );
+
+/**
+ * The name a user's public reviews are signed with: their account's, whatever
+ * their client sends. An account made without a name once took its email
+ * address for one, which must not be published. Nothing without Better Auth's
+ * `user` table.
+ */
+export const publicName = (
+  userId: string
+): Effect.Effect<Option.Option<string>, SqlError, SqlClient> =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    if (!(yield* hasTable("user"))) return Option.none();
+    const users = yield* sql<{ name: string; email: string }>`
+      SELECT name, email FROM "user" WHERE id = ${userId}`;
+    return Option.some(
+      Option.match(Arr.head(users), {
+        onNone: () => "Customer",
+        onSome: ({ name, email }) => (name.trim() === "" || name === email ? "Customer" : name),
+      })
+    );
+  });
+
 /** The user whose live session a `cookie` header names, if any. */
 export const sessionUser = (
   header: Option.Option<string>
@@ -45,9 +76,7 @@ export const sessionUser = (
     onSome: ({ value }) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient;
-        // Better Auth creates its tables from the SvelteKit process, which may not have started yet.
-        const tables = yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session'`;
-        if (tables.length === 0) return undefined;
+        if (!(yield* hasTable("session"))) return undefined;
         const sessions = yield* sql<{ userId: string }>`
           SELECT userId FROM session
           WHERE token = ${tokenOf(value)} AND expiresAt > ${new Date().toISOString()}`;

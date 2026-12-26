@@ -17,7 +17,9 @@
  *   resent remove is not a rejection.
  * - **A review** is of a known product, its rating a whole number from 1 to 5
  *   and its text of a bounded length, and one person writes at most
- *   {@link maxReviewsPerProduct} of a product: every visitor reads them.
+ *   {@link maxReviewsPerProduct} of a product: every visitor reads them. It is
+ *   signed with the account's name and never dated ahead of the server's
+ *   clock, and an edit changes neither.
  * - **An order** is recomputed from the authoritative cart: its items, total
  *   and the stock it takes all derive server-side, and the cart is emptied.
  *   Its lines' quantities are checked again, and the stock of each variant
@@ -37,6 +39,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { MAX_QTY, Qty } from "../src/lib/domain.js";
+import { publicName } from "./session.js";
 
 /** A rule's refusal: the status a request answers, and the reason a push records. */
 export class RuleRejected extends Data.TaggedError("RuleRejected")<{
@@ -130,6 +133,13 @@ export const loadOrder = (id: string): Rule<OrderRow | undefined> =>
 
 const isRating = Schema.is(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })));
 
+/** When a review says it was written, which may be a while ago offline, or now if that is no date or still to come. */
+const writtenAt = (claimed: string): string => {
+  const now = Date.now();
+  const at = Date.parse(claimed);
+  return new Date(Number.isNaN(at) || at > now ? now : at).toISOString();
+};
+
 /**
  * Write a review authored by the caller, or replace one of theirs: a resend of
  * its create, or an edit.
@@ -144,7 +154,8 @@ export const writeReview = (input: Readonly<ReviewRow>): Rule<Written<ReviewRow>
       body: input.body,
       createdAt: input.createdAt,
     });
-    yield* ownedOrFree(input.userId, yield* loadReview(input.id), "review");
+    const existing = yield* loadReview(input.id);
+    yield* ownedOrFree(input.userId, existing, "review");
     const product = yield* sql`SELECT 1 FROM products WHERE id = ${input.productId}`;
     if (product.length === 0) return yield* reject(422, "Review rejected", "unknown product");
     const others = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM reviews
@@ -152,8 +163,12 @@ export const writeReview = (input: Readonly<ReviewRow>): Rule<Written<ReviewRow>
     if (others[0]!.n >= maxReviewsPerProduct) {
       return yield* reject(422, "Review rejected", "you have already reviewed this product");
     }
+    const authorName =
+      existing?.authorName ??
+      Option.getOrElse(yield* publicName(input.userId), () => input.authorName);
+    const createdAt = existing?.createdAt ?? writtenAt(input.createdAt);
     yield* sql`INSERT OR REPLACE INTO reviews (id, productId, userId, authorName, rating, body, createdAt)
-      VALUES (${input.id}, ${input.productId}, ${input.userId}, ${input.authorName}, ${input.rating}, ${input.body}, ${input.createdAt})`;
+      VALUES (${input.id}, ${input.productId}, ${input.userId}, ${authorName}, ${input.rating}, ${input.body}, ${createdAt})`;
     return {
       row: (yield* loadReview(input.id))!,
       touched: [{ collection: "reviews", ids: [input.id] }],

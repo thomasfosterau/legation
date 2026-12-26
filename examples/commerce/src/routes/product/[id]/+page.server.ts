@@ -31,13 +31,6 @@ export const load = (async ({ locals, params }) => {
   };
 }) satisfies PageServerLoad;
 
-/**
- * The name a public review is signed with. An account made without a name once
- * took its email address for one, which must not be published.
- */
-const authorName = (user: { readonly name: string; readonly email: string }): string =>
-  user.name.trim() === "" || user.name === user.email ? "Customer" : user.name;
-
 export const actions = {
   addToCart: async ({ request, locals }) => {
     if (locals.user === undefined) redirect(303, "/account");
@@ -69,7 +62,8 @@ export const actions = {
           data: {
             type: "reviews",
             attributes: {
-              authorName: authorName(locals.user),
+              // The server signs it with the account's name.
+              authorName: "Customer",
               rating: Number(form.get("rating") ?? 5),
               body: String(form.get("body") ?? ""),
               createdAt: new Date().toISOString(),

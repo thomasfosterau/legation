@@ -149,3 +149,59 @@ it.effect("migrating an older database drops cart lines and stock that broke the
     })
   )
 );
+
+it.effect("a review is signed with the account's name and dated no later than now", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { sql, outcome } = yield* makeShop;
+      // Better Auth's own table, by the columns the server reads.
+      yield* sql`CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL)`;
+      yield* sql`INSERT INTO "user" (id, name, email) VALUES
+        ('u1', 'Ada', 'ada@example.com'), ('u2', 'bob@example.com', 'bob@example.com')`;
+      const stored = (id: string) =>
+        Effect.map(
+          sql<{ authorName: string; body: string; createdAt: string }>`
+            SELECT authorName, body, createdAt FROM reviews WHERE id = ${id}`,
+          (rows) => rows[0]!
+        );
+      const review = {
+        userId: "u1",
+        id: "r-1",
+        productId: "p-01",
+        authorName: "Grace",
+        rating: 5,
+        body: "Good.",
+        createdAt: "2026-07-01T00:00:00.000Z",
+      };
+      // Written offline a while ago: the date stands, the name does not.
+      expect(yield* outcome(writeReview(review))).toBe("ok");
+      expect(yield* stored("r-1")).toEqual({
+        authorName: "Ada",
+        body: "Good.",
+        createdAt: "2026-07-01T00:00:00.000Z",
+      });
+      // An edit changes neither.
+      const edit = { ...review, body: "Better.", createdAt: "2026-07-02T00:00:00.000Z" };
+      expect(yield* outcome(writeReview(edit))).toBe("ok");
+      expect(yield* stored("r-1")).toEqual({
+        authorName: "Ada",
+        body: "Better.",
+        createdAt: "2026-07-01T00:00:00.000Z",
+      });
+      // A date to come, or no date at all, would sort above every other review.
+      yield* Effect.forEach(
+        ["9999-01-01T00:00:00.000Z", "zzzz"],
+        (createdAt, index) =>
+          Effect.gen(function* () {
+            const id = `r-late-${index}`;
+            expect(yield* outcome(writeReview({ ...review, id, createdAt }))).toBe("ok");
+            expect(Date.parse((yield* stored(id)).createdAt)).toBeLessThanOrEqual(Date.now());
+          }),
+        { discard: true }
+      );
+      // An account named after its email address does not publish it.
+      expect(yield* outcome(writeReview({ ...review, id: "r-2", userId: "u2" }))).toBe("ok");
+      expect((yield* stored("r-2")).authorName).toBe("Customer");
+    })
+  )
+);

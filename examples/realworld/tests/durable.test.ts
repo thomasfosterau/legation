@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { KeyValueStore } from "effect/persistence";
 import { Client, ClientStore } from "@thomasfosterau/legation";
-import { type User, allUsers } from "../src/lib/domain";
+import { type Article, type User, allArticles, allUsers } from "../src/lib/domain";
 import { type World, createWorld } from "../src/lib/sync";
 import { fakeLocks } from "./support/locks";
 
@@ -67,6 +67,51 @@ describe("RealWorld world over durable storage", () => {
         Effect.runPromise(pending).then((journal) => journal.length === 0)
       );
       yield* Effect.promise(() => second.runtime.dispose());
+    })
+  );
+
+  it.live("only its author changes an article, whatever the write claims", () =>
+    Effect.gen(function* () {
+      const storage = Layer.succeedContext(yield* Layer.build(KeyValueStore.layerMemory));
+      const world = yield* Effect.promise(() => createWorld({ storage, locks: fakeLocks() }));
+      const run = <A, E>(use: (client: Client.Client) => Effect.Effect<A, E>) =>
+        Effect.promise(() => world.runtime.runPromise(Effect.flatMap(Client.Client, use)));
+      const article = (slug: string) =>
+        run((client) =>
+          Effect.map(client.query(allArticles), (rows) =>
+            rows.map((row) => row.value as Article).find((row) => row.slug === slug)
+          )
+        );
+      const slug = "welcome-to-conduit"; // seeded, by emma
+      yield* eventually("the seed", () =>
+        Effect.runPromise(article(slug)).then((row) => row !== undefined)
+      );
+      const { createdAt } = (yield* article(slug))!;
+      const draft = { slug, title: "Taken", description: "", body: "", tagList: [], updatedAt: 1 };
+      const byLiang = { ...draft, authorId: "liang", createdAt: 1 };
+
+      yield* Effect.promise(() => Promise.resolve(world.setIdentity("liang")));
+      yield* run((client) => client.mutate("article/update", byLiang));
+      yield* run((client) => client.mutate("article/create", byLiang));
+      // A write behind the refused ones still lands, so they did not block the queue.
+      yield* run((client) => client.mutate("article/create", { ...byLiang, slug: "liang-writes" }));
+      yield* eventually("the refused writes to drop", () =>
+        Effect.runPromise(Effect.all([article(slug), article("liang-writes")])).then(
+          ([welcome, own]) => welcome?.title === "Welcome to Conduit" && own !== undefined
+        )
+      );
+      expect((yield* article(slug))?.authorId).toBe("emma");
+
+      yield* Effect.promise(() => Promise.resolve(world.setIdentity("emma")));
+      yield* run((client) =>
+        client.mutate("article/update", { ...byLiang, authorId: "emma", title: "Edited" })
+      );
+      yield* eventually("the author's edit to sync", () =>
+        Effect.runPromise(article(slug)).then(
+          (row) => row?.title === "Edited" && row.createdAt === createdAt
+        )
+      );
+      yield* Effect.promise(() => world.runtime.dispose());
     })
   );
 });

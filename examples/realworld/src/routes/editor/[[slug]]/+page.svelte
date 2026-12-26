@@ -25,6 +25,11 @@
   const rows = useQuery(() => (slug === undefined ? undefined : articleBySlug(slug)));
   const existing = $derived(toArticle(AsyncResult.getOrElse(rows.current, () => []), [], null));
 
+  // Only the author may edit; the server refuses anyone else's.
+  const isOthers = $derived(
+    slug !== undefined && existing !== undefined && existing.author.username !== session.username
+  );
+
   let title = $state("");
   let description = $state("");
   let body = $state("");
@@ -72,6 +77,10 @@
 
 {#if actions.current === null}
   <div class="editor-page"></div>
+{:else if isOthers}
+  <div class="editor-page">
+    <div class="container page">Only its author can edit this article.</div>
+  </div>
 {:else}
   <div class="editor-page">
     <div class="container page">

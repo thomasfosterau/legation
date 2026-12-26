@@ -98,6 +98,8 @@ Sign in as `emma / demo` or `liang / demo`, or register a new user.
   reload the client's cookie is unknown, so its first pull is a full one.
   Clearing the site's storage (or a store with no log, like one left by an
   older version of this example) starts over from the seed.
+- **Nothing is loaded from another host.** `src/app.css` is this example's own
+  stylesheet for the spec's class names, not the spec's hosted one.
 - **One tab at a time.** Both stores assume a single writer, so the world takes
   a Web Lock before it opens them. A second tab shows a notice and starts once
   the first tab closes. `ElectedHost` from `@thomasfosterau/legation-browser` is

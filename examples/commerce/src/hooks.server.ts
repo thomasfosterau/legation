@@ -8,7 +8,7 @@
  * Better Auth's tables are created by the first request, not at import.
  */
 import type { Handle } from "@sveltejs/kit/hooks";
-import { auth, migrateAuth } from "#lib/server/auth.js";
+import { auth, clientAddressHeader, migrateAuth } from "#lib/server/auth.js";
 import { svelteKitHandler } from "better-auth/svelte-kit";
 import { building } from "$app/env";
 import { forwardedSession } from "../server/session.js";
@@ -24,6 +24,7 @@ const migrateOnce = () =>
 
 export const handle: Handle = async ({ event, resolve }) => {
   await migrateOnce();
+  if (!building) event.request.headers.set(clientAddressHeader, event.getClientAddress());
 
   const session = await auth.api.getSession({ headers: event.request.headers });
   if (session?.user) {

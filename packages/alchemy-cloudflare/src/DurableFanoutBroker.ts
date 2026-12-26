@@ -57,8 +57,9 @@ export interface MakeOptions {
   ) => Effect.Effect<void, never, RuntimeContext>;
   /**
    * Bound on one shard or room call. A call that exceeds it is logged and
-   * dropped, so a hung shard cannot hold the publish that awaits it. Default 5
-   * seconds.
+   * dropped, so a hung shard cannot hold the publish that awaits it. A poke of a
+   * room gets a fifth of it, so rooms that do not answer cannot hold every slot
+   * until the publish is out of time. Default 5 seconds.
    */
   readonly timeout?: Duration.Input | undefined;
 }
@@ -91,8 +92,17 @@ export interface DurableBroker {
 /** A shard's answer when its call failed or timed out: nobody to poke. */
 const noRooms: ReadonlyArray<string> = [];
 
-/** How many shard (or room) calls run at once. */
+/** How many shard calls run at once. */
 const CONCURRENCY = 8;
+
+/**
+ * How many rooms are poked at once. Each room is its user's own, which they can keep busy, so
+ * slow ones must take neither most of the slots nor the whole of the publish's time.
+ */
+const POKE_CONCURRENCY = 32;
+
+/** The share of a publish's bound that one poke gets. */
+const POKE_SHARE = 1 / 5;
 
 /**
  * Build the room's {@link DurableBroker} over the shard namespace; its poke feed
@@ -109,7 +119,8 @@ export const make: (
     PubSub.dropping<FanoutBroker.Poke>({ capacity: 256 }),
     (pubsub) => PubSub.shutdown(pubsub)
   );
-  const timeout = options.timeout ?? "5 seconds";
+  const timeout = Duration.fromInputUnsafe(options.timeout ?? "5 seconds");
+  const pokeTimeout = Duration.times(timeout, POKE_SHARE);
 
   /**
    * One bounded, fire-and-forget call: a failure (the stub's `RpcCallError`
@@ -119,14 +130,15 @@ export const make: (
   const call = <A>(
     what: string,
     effect: Effect.Effect<A, never, RuntimeContext>,
-    fallback: A
+    fallback: A,
+    bound: Duration.Duration = timeout
   ): Effect.Effect<A> =>
     effect.pipe(
       Effect.provideService(RuntimeContext, runtime),
       Effect.exit,
       Effect.map(Exit.match({ onFailure: () => fallback, onSuccess: (value) => value })),
       Effect.timeoutOrElse({
-        duration: timeout,
+        duration: bound,
         orElse: () =>
           Effect.as(Effect.logWarning(`DurableFanoutBroker: ${what} timed out; dropped`), fallback),
       })
@@ -173,10 +185,11 @@ export const make: (
               hints === undefined
                 ? options.poke(roomId, roomTopics)
                 : options.poke(roomId, roomTopics, FanoutBroker.hintsFor(roomTopics, hints)),
-              undefined
+              undefined,
+              pokeTimeout
             );
           },
-          { discard: true, concurrency: CONCURRENCY }
+          { discard: true, concurrency: POKE_CONCURRENCY }
         );
       }),
       pokes: () => Effect.map(PubSub.subscribe(hub), Stream.fromSubscription),
@@ -204,8 +217,8 @@ export interface OutOfBandOptions {
   /** The node graph the rooms derive their topics from, so the writer derives the same fine topics. */
   readonly nodes: Node.NodeRegistry;
   /**
-   * Bound on the whole publish and on each shard or room call in it; a call past it is logged and
-   * dropped. Default 5 seconds.
+   * Bound on the whole publish and on each shard call in it; a room's poke gets a fifth of it. A
+   * call past its bound is logged and dropped. Default 5 seconds.
    */
   readonly timeout?: Duration.Input;
   /**

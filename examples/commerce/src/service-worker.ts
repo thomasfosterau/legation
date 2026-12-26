@@ -59,7 +59,18 @@ declare const self: ServiceWorkerGlobalScope;
 const ASSETS = new Set(
   [...immutable, ...assets].map(({ path }) => asset(path as AssetPath))
 );
-const CACHE_NAME = `commerce-${version}`;
+const CACHE_PREFIX = "commerce-";
+const CACHE_NAME = `${CACHE_PREFIX}${version}`;
+
+/** Delete what earlier builds cached: nothing reads it, and it holds pages rendered for whoever was signed in. */
+const deleteOldCaches = async (): Promise<void> => {
+  const names = await caches.keys();
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)
+      .map((name) => caches.delete(name))
+  );
+};
 
 const policy = (request: Request): Option.Option<HttpCache.HttpCachePolicy> => {
   const url = new URL(request.url);
@@ -127,6 +138,7 @@ const accountPost = async (request: Request): Promise<Response> => {
       Effect.ignore
     )
   );
+  await deleteOldCaches().catch(() => undefined);
   return response;
 };
 
@@ -148,7 +160,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
 });
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(Promise.all([self.clients.claim(), deleteOldCaches()]));
 });
 
 self.addEventListener("fetch", (event) => {
