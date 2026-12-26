@@ -41,6 +41,21 @@ import Testing
     #expect(try JSONCoding.decode(JSONValue.self, from: row) == row)
   }
 
+  @Test func theDeepestValueReadFitsABackgroundThreadsStack() async throws {
+    let levels = WireText.depthLimit - 5
+    let json = String(repeating: #"{"a":"#, count: levels) + "1" + String(repeating: "}", count: levels)
+    let fits = await withCheckedContinuation { continuation in
+      let thread = Thread {
+        let row = try? value(json)
+        continuation.resume(returning: row != nil && (try? JSONCoding.decode(JSONValue.self, from: row ?? .null)) == row)
+      }
+      // As on Apple platforms, with a third of it left for what calls the engine.
+      thread.stackSize = 340 * 1024
+      thread.start()
+    }
+    #expect(fits)
+  }
+
   @Test func rowsWhoseIdsAreCanonicallyEquivalentAreTwoRows() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("legation-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: url) }

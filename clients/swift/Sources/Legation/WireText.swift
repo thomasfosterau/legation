@@ -3,10 +3,12 @@ import Foundation
 /// Makes JSON from the server safe to read. Its strings and nesting come from
 /// other users' rows, and a JavaScript client writes two things `JSONDecoder`
 /// throws on: a string holding half a surrogate pair, and a value nested past
-/// the decoder's limit. One such row must not cost a client the rest of its sync.
+/// its limit, or past what a small stack holds, which ends the app. One such row must not cost a client the rest of its sync.
 enum WireText {
-  /// How deep a value may nest before it is dropped. `JSONDecoder` stops at 512.
-  static let depthLimit = 256
+  /// How deep a value may nest before it is dropped. An Apple app's background
+  /// threads have 512 KB of stack, and decoding a ``JSONValue`` there overflows it
+  /// before 200 levels.
+  static let depthLimit = 64
 
   /// One JSON text, with each unpaired surrogate escape as `\ufffd`, as any
   /// UTF-8 encoder writes it, and each value nested past ``depthLimit`` as `null`.
