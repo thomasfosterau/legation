@@ -44,7 +44,10 @@
  * DB's `createPacedMutations` debounce/throttle strategies exactly. `coalesce`
  * has no such window — every call journals immediately — so its tradeoff is
  * the opposite one: momentarily more journal entries (until the next call's
- * compaction catches up), never a lost edit.
+ * compaction catches up), never a lost edit. A change of user is not such a
+ * loss: what is held is journaled before the reset, and quarantined with the
+ * rest of that user's unsent writes. A held write the engine refuses is reported as a
+ * `Problems.BufferedWriteLost`.
  *
  * ## Compaction renumbers
  *
@@ -79,16 +82,18 @@ import * as Semaphore from "effect/Semaphore";
 import type * as Duration from "effect/Duration";
 import type * as Scope from "effect/Scope";
 import type { ClientEngine } from "./ClientEngine.js";
-import type { MutatorError, StoreError } from "./Errors.js";
+import { type MutatorError, StoreError } from "./Errors.js";
+import * as Problems from "./Problems.js";
 
 /** A paced mutation bound to one mutator: `call(key, args)` supersedes any of
- * this key's own prior calls per the strategy's rule. What it has buffered when
- * the replica is reset for another user is dropped, not sent. */
+ * this key's own prior calls per the strategy's rule. What it is holding when the
+ * replica is reset for another user is journaled first, for the user who typed it. */
 export interface PacedMutation {
   /**
    * Journal `args` for `key`. `key` scopes compaction — calls with different
    * keys (e.g. different row ids) never supersede one another, only
-   * consecutive calls sharing a key do.
+   * consecutive calls sharing a key do. A call a reset overtakes fails with a
+   * `StoreError`: it was the last user's to make.
    */
   readonly call: (key: string, args: unknown) => Effect.Effect<void, MutatorError | StoreError>;
 }
@@ -158,23 +163,34 @@ interface Entry {
 }
 
 /**
- * Forgets what an instance held for a user who is gone, when run before each of its steps: the ids
- * it tracked at any change of identity, since they name another client's entries now, and what was
- * buffered at a reset, since the next user must not send it.
+ * Runs an instance's steps one at a time, each for the user the replica belonged to when it was
+ * asked for. The ids it tracks are forgotten at any change of identity, since they name another
+ * client's entries now.
  */
-const forgetting = (
-  engine: ClientEngine,
-  lastIdByKey: Tracker,
-  entries?: MutableHashMap.MutableHashMap<string, Entry>
-): Effect.Effect<Effect.Effect<void>> =>
-  Effect.map(Effect.flatMap(engine.identityEpoch, Ref.make), (seen) =>
-    Effect.flatMap(engine.identityEpoch, (now) =>
-      Effect.map(Ref.getAndSet(seen, now), (before) => {
+const stepsOf = Effect.fnUntraced(function* (engine: ClientEngine, lastIdByKey: Tracker) {
+  const lock = yield* Semaphore.make(1);
+  const seen = yield* Effect.flatMap(engine.identityEpoch, Ref.make);
+  const step = Effect.fnUntraced(function* <A, E>(run: Effect.Effect<A, E>) {
+    const asked = yield* engine.identityEpoch;
+    return yield* Semaphore.withPermit(
+      lock,
+      Effect.gen(function* () {
+        const now = yield* engine.identityEpoch;
+        const before = yield* Ref.getAndSet(seen, now);
         if (now.changes !== before.changes) MutableHashMap.clear(lastIdByKey);
-        if (now.resets !== before.resets && entries !== undefined) MutableHashMap.clear(entries);
+        if (now.resets !== asked.resets) {
+          return yield* new StoreError({
+            message: "Paced: the replica changed hands while the call waited; it was not made",
+          });
+        }
+        return yield* run;
       })
-    )
-  );
+    );
+  });
+  // A timer's step. A reset took what the timer was for, so one it overtakes is `idle`.
+  const tick = <A>(run: Effect.Effect<A>, idle: A) => Effect.orElseSucceed(step(run), () => idle);
+  return { lock, step, tick };
+});
 
 /**
  * Journal `args` for `mutator`/`key` via `mutateWithAck`, then drop this
@@ -190,11 +206,23 @@ const flush = Effect.fnUntraced(function* (
   key: string,
   args: unknown
 ): Effect.fn.Return<void, MutatorError | StoreError> {
+  const previous = yield* journal(engine, mutator, lastIdByKey, key, args);
+  if (Option.isSome(previous)) yield* compact(engine, previous.value);
+});
+
+/** The first half of {@link flush}: answers the entry this one supersedes. */
+const journal = Effect.fnUntraced(function* (
+  engine: ClientEngine,
+  mutator: string,
+  lastIdByKey: Tracker,
+  key: string,
+  args: unknown
+): Effect.fn.Return<Option.Option<number>, MutatorError | StoreError> {
   track(engine, lastIdByKey);
   // Journaling and remembering the id are one uninterruptible step: an
   // interrupt between them would leave an entry no tracker
   // knows, which a later compaction could renumber without anyone noticing.
-  const previous = yield* Effect.uninterruptible(
+  return yield* Effect.uninterruptible(
     Effect.gen(function* () {
       const handle = yield* engine.mutateWithAck(mutator, args);
       const before = MutableHashMap.get(lastIdByKey, key);
@@ -202,15 +230,13 @@ const flush = Effect.fnUntraced(function* (
       return before;
     })
   );
-  if (Option.isSome(previous)) yield* compact(engine, previous.value);
 });
 
 /**
- * A background flush (debounce's trailing edge, throttle's periodic tick)
- * that isn't awaited by any caller: failures would otherwise die silently in
- * the forked fiber, so log them instead. The entry this call would have
- * compacted simply stays journaled uncompacted — never lost, just uncoalesced
- * (the same "short-lived extra entries" tradeoff `coalesce` always accepts).
+ * A flush no caller awaits (debounce's trailing edge, throttle's periodic tick, a
+ * reset). A write that cannot be journaled is lost, so it is reported as a problem. One
+ * that is journaled but not compacted is only uncoalesced (the same "short-lived extra
+ * entries" tradeoff `coalesce` always accepts), so that is logged.
  */
 const flushBackground = (
   engine: ClientEngine,
@@ -219,13 +245,48 @@ const flushBackground = (
   key: string,
   args: unknown
 ): Effect.Effect<void> =>
-  flush(engine, mutator, lastIdByKey, key, args).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("Paced: background flush failed; entry left journaled uncompacted", {
-        mutator,
-        key,
-        error,
-      })
+  Effect.matchEffect(journal(engine, mutator, lastIdByKey, key, args), {
+    onFailure: (error) =>
+      Problems.report(new Problems.BufferedWriteLost({ mutator, key, reason: error.message })),
+    onSuccess: Option.match({
+      onNone: () => Effect.void,
+      onSome: (previous) =>
+        Effect.catch(compact(engine, previous), (error) =>
+          Effect.logWarning("Paced: compaction failed; entry left journaled uncompacted", {
+            mutator,
+            key,
+            error,
+          })
+        ),
+    }),
+  });
+
+/**
+ * Before each reset, journal what `entries` holds for the user who typed it, then keep the
+ * instance's lock until the reset is done, so nothing more is buffered for them.
+ */
+const settleBeforeReset = (
+  engine: ClientEngine,
+  mutator: string,
+  lastIdByKey: Tracker,
+  entries: MutableHashMap.MutableHashMap<string, Entry>,
+  lock: Semaphore.Semaphore
+): Effect.Effect<void, never, Scope.Scope> =>
+  engine.beforeReset(
+    Effect.acquireRelease(Semaphore.take(lock, 1), () => Semaphore.release(lock, 1)).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          const held = Arr.fromIterable(entries);
+          MutableHashMap.clear(entries);
+          return Effect.forEach(
+            held,
+            ([key, { dirty, latestArgs }]) =>
+              dirty ? flushBackground(engine, mutator, lastIdByKey, key, latestArgs) : Effect.void,
+            { concurrency: 1, discard: true }
+          );
+        })
+      ),
+      Effect.uninterruptible
     )
   );
 
@@ -242,14 +303,10 @@ const flushBackground = (
  */
 export const coalesce: (engine: ClientEngine, mutator: string) => Effect.Effect<PacedMutation> =
   Effect.fn("legation/Paced.coalesce")(function* (engine, mutator) {
-    const lock = yield* Semaphore.make(1);
     const lastIdByKey = MutableHashMap.empty<string, number>();
-    const forget = yield* forgetting(engine, lastIdByKey);
+    const { step } = yield* stepsOf(engine, lastIdByKey);
     const call: PacedMutation["call"] = (key, args) =>
-      Semaphore.withPermit(
-        lock,
-        Effect.andThen(forget, flush(engine, mutator, lastIdByKey, key, args))
-      );
+      step(flush(engine, mutator, lastIdByKey, key, args));
     return { call };
   });
 
@@ -269,20 +326,19 @@ export const debounce: (
   duration: Duration.Input
 ) => Effect.Effect<PacedMutation, never, Scope.Scope> = Effect.fn("legation/Paced.debounce")(
   function* (engine, mutator, duration) {
-    const lock = yield* Semaphore.make(1);
     const lastIdByKey = MutableHashMap.empty<string, number>();
     const entries = MutableHashMap.empty<string, Entry>();
-    const forget = yield* forgetting(engine, lastIdByKey, entries);
+    const { lock, step, tick } = yield* stepsOf(engine, lastIdByKey);
     // Each key's trailing timer; running a new one for a key interrupts the old.
     const timers = yield* FiberMap.make<string, void>();
+
+    yield* settleBeforeReset(engine, mutator, lastIdByKey, entries, lock);
 
     const trailing = (key: string): Effect.Effect<void> =>
       Effect.sleep(duration).pipe(
         Effect.andThen(
-          Semaphore.withPermit(
-            lock,
+          tick(
             Effect.gen(function* () {
-              yield* forget;
               const entry = MutableHashMap.get(entries, key);
               if (Option.isNone(entry) || !entry.value.dirty) {
                 MutableHashMap.remove(entries, key);
@@ -291,21 +347,20 @@ export const debounce: (
               const args = entry.value.latestArgs;
               MutableHashMap.remove(entries, key); // idle again: the next call is a fresh leading edge
               yield* flushBackground(engine, mutator, lastIdByKey, key, args);
-            })
+            }),
+            undefined
           )
         )
       );
 
     const call: PacedMutation["call"] = (key, args) =>
-      Semaphore.withPermit(
-        lock,
+      step(
         Effect.gen(function* () {
-          yield* forget;
           const found = MutableHashMap.get(entries, key);
           if (Option.isNone(found)) {
             // Leading edge: journal now so the overlay reflects it immediately.
-            MutableHashMap.set(entries, key, { latestArgs: args, dirty: false });
             yield* flush(engine, mutator, lastIdByKey, key, args);
+            MutableHashMap.set(entries, key, { latestArgs: args, dirty: false });
           } else {
             // Stop the running timer first: only the restarted one may flush.
             yield* FiberMap.remove(timers, key);
@@ -333,22 +388,21 @@ export const throttle: (
   duration: Duration.Input
 ) => Effect.Effect<PacedMutation, never, Scope.Scope> = Effect.fn("legation/Paced.throttle")(
   function* (engine, mutator, duration) {
-    const lock = yield* Semaphore.make(1);
     const lastIdByKey = MutableHashMap.empty<string, number>();
     const entries = MutableHashMap.empty<string, Entry>();
-    const forget = yield* forgetting(engine, lastIdByKey, entries);
+    const { lock, step, tick } = yield* stepsOf(engine, lastIdByKey);
     // Each key's window loop, from its leading edge until a window passes idle.
     const windows = yield* FiberMap.make<string, void>();
+
+    yield* settleBeforeReset(engine, mutator, lastIdByKey, entries, lock);
 
     // One window: wait it out, then flush what it buffered. `true` while the key
     // is still busy, so the loop runs another window.
     const oneWindow = (key: string): Effect.Effect<boolean> =>
       Effect.sleep(duration).pipe(
         Effect.andThen(
-          Semaphore.withPermit(
-            lock,
+          tick(
             Effect.gen(function* () {
-              yield* forget;
               const found = MutableHashMap.get(entries, key);
               if (Option.isNone(found)) return false;
               const entry = found.value;
@@ -359,7 +413,8 @@ export const throttle: (
               entry.dirty = false;
               yield* flushBackground(engine, mutator, lastIdByKey, key, entry.latestArgs);
               return true;
-            })
+            }),
+            false
           )
         )
       );
@@ -367,15 +422,13 @@ export const throttle: (
       Effect.flatMap(oneWindow(key), (busy) => (busy ? windowsOf(key) : Effect.void));
 
     const call: PacedMutation["call"] = (key, args) =>
-      Semaphore.withPermit(
-        lock,
+      step(
         Effect.gen(function* () {
-          yield* forget;
           const found = MutableHashMap.get(entries, key);
           if (Option.isNone(found)) {
             // Leading edge: journal now and start this key's window.
-            MutableHashMap.set(entries, key, { latestArgs: args, dirty: false });
             yield* flush(engine, mutator, lastIdByKey, key, args);
+            MutableHashMap.set(entries, key, { latestArgs: args, dirty: false });
             yield* FiberMap.run(windows, key, windowsOf(key));
             return;
           }

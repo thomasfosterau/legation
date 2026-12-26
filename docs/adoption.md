@@ -179,8 +179,8 @@ rows to the next user on a shared device.
   ([ADR-0029 §4](adr/0029-replica-served-jsonapi-facade.md)), not a failed
   fetch.
 - Signing out and in as someone else on the same device shows none of the
-  first user's rows. Their unpushed writes are quarantined, not pushed
-  (`Client.quarantines`). Going from anonymous to signed in keeps the warm
+  first user's rows. Their unpushed writes and local rows are quarantined, not
+  pushed or dropped (`Client.quarantines`). Going from anonymous to signed in keeps the warm
   replica, unless `keepAnonymous` is `false`: it is the one benign transition.
 
 **With effect-auth.** [`examples/audience`](../examples/audience) is the

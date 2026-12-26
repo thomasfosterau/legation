@@ -7,6 +7,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import type { ViewChange } from "../ClientEngine.js";
 import * as ClientStoreModule from "../ClientStore.js";
 import { StoreError } from "../Errors.js";
@@ -50,6 +51,8 @@ const setup = Effect.fn("setup")(function* (options: {
   const note = (step: string) => Ref.update(log, (steps) => [...steps, step]);
   const reset = EngineReset.make({
     gate: yield* IdentityGate.make,
+    turn: yield* Semaphore.make(1),
+    holdInput: note("holdInput"),
     renewTransport: Effect.void,
     adoptBeside: () => Effect.void,
     transitionTo: (next) =>
@@ -98,6 +101,7 @@ describe("Reset", () => {
       expect(yield* store.getIdentity).toBe("bob");
       expect(yield* store.pendingMutations).toEqual([]);
       expect(yield* Ref.get(log)).toEqual([
+        "holdInput",
         "clearRows",
         "forgetSession",
         "switchClient:bob",
@@ -115,7 +119,7 @@ describe("Reset", () => {
       expect(error._tag).toBe("StoreError");
       expect(yield* store.getIdentity).toBe("ada");
       // The view is emptied, so nobody goes on reading the last user's rows.
-      expect(yield* Ref.get(log)).toEqual(["reseed:0", "publish:Rebuild"]);
+      expect(yield* Ref.get(log)).toEqual(["holdInput", "reseed:0", "publish:Rebuild"]);
     })
   );
 

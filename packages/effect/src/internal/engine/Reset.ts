@@ -6,9 +6,10 @@
  * applied at two moments: a sign-out mid-session and a reload under a new
  * session must not disagree about whether the replica survives.
  *
- * On a `Reset` the order matters: quarantine the journal first (nothing is
- * destroyed, and the entries leave the keyspace `push` reads), then drop rows,
- * the local rows, the cookie and the session's subscriptions. The stamp is written last, so an
+ * On a `Reset` the order matters: journal the input held outside the engine, then
+ * quarantine the journal and the local rows (nothing is destroyed, and the
+ * entries leave the keyspace `push` reads), then drop the confirmed rows,
+ * the cookie and the session's subscriptions. The stamp is written last, so an
  * interrupted reset leaves the store stamped for the superseded identity and
  * the next open re-runs the whole transition rather than trusting a
  * half-applied one.
@@ -22,6 +23,7 @@
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
+import type * as Scope from "effect/Scope";
 import type { ClientEngine, ViewChange } from "../../ClientEngine.js";
 import type { ClientStore } from "../../ClientStore.js";
 import * as Defined from "../../Defined.js";
@@ -35,6 +37,13 @@ import { REBUILD } from "./Overlay.js";
 interface ResetDeps {
   /** Ends the requests in flight, and holds their answers off while the reset runs. */
   readonly gate: Pick<IdentityGate, "supersede">;
+  /** One reset at a time, from holding the input to its end. */
+  readonly turn: Semaphore.Semaphore;
+  /**
+   * `ClientEngine.beforeReset`: journals the input held outside the engine, and keeps more from
+   * being taken for the life of the scope.
+   */
+  readonly holdInput: Effect.Effect<void, never, Scope.Scope>;
   /** {@link Identity.transitionOf}, under the app's options. */
   readonly transitionTo: (
     identity: Identity.Fingerprint
@@ -53,6 +62,7 @@ interface ResetDeps {
     | "setIdentity"
     | "quarantinePending"
     | "releaseQuarantine"
+    | "quarantines"
     | "clearUnpulled"
     | "clearCookie"
     | "pendingMutations"
@@ -100,7 +110,8 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
             // here, would never be sent again to the user they belong to.
             yield* store.clearCookie;
             yield* deps.clearConfirmedRows;
-            // Local rows are the superseded identity's too (ADR-0038 §4).
+            // Local rows are the superseded identity's too (ADR-0038 §4), and set aside with the
+            // journal above. Whatever a store left in place must not reach the next identity.
             yield* store.clearLocalRows;
             yield* deps.forgetSession;
             // Before the stamp, so no view holds the superseded identity's rows after it.
@@ -119,9 +130,10 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
     // identity's own quarantined entries pushable again, and running it
     // unconditionally also closes the window where a reset was
     // interrupted between stamping and releasing.
+    const held = (yield* store.quarantines).includes(next);
     const released = yield* store.releaseQuarantine(next);
     const unfinished = yield* Ref.getAndSet(sealed, false);
-    if (transition === "Unchanged" && released === 0 && !unfinished) {
+    if (transition === "Unchanged" && !held && !unfinished) {
       return { transition, quarantined: 0, released: 0 };
     }
     // The journal and the confirmed rows both moved: reseed the keyed
@@ -146,6 +158,14 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
     Effect.andThen(deps.publishChange(REBUILD))
   );
   return Effect.fn("legation/ClientEngine.reset")((next) =>
-    deps.gate.supersede(resetTo(next).pipe(Effect.onError(() => seal)))
+    Effect.gen(function* () {
+      // Before the gate ends the session, or the engine would refuse to journal it. A transition
+      // that cannot be read fails the reset below, which is no reason to lose the input.
+      const { transition } = yield* Effect.orElseSucceed(deps.transitionTo(next), () => ({
+        transition: "Reset" as const,
+      }));
+      if (transition === "Reset") yield* deps.holdInput;
+      return yield* deps.gate.supersede(resetTo(next).pipe(Effect.onError(() => seal)));
+    }).pipe(Effect.scoped, Semaphore.withPermit(deps.turn))
   );
 };

@@ -296,7 +296,7 @@ import type { Identity } from "@thomasfosterau/legation";
 import { IndexedDbClientStore } from "@thomasfosterau/legation-browser";
 
 // One replica for whoever is signed in. A sign-in change resets it, and the
-// unpushed journal is quarantined under the old identity, never discarded.
+// unpushed journal and the local rows are quarantined under the old identity, never discarded.
 export const sharedReplica = (fingerprint: Identity.Fingerprint) =>
   IndexedDbClientStore.layerWindow({ database: "todo-app", identity: fingerprint });
 

@@ -37,6 +37,14 @@ A reset cleared the replica and stamped it for the new identity, but four things
 - **Cached responses are kept beside the replica.** `CacheApiHttpCache.identityScoped` empties a cache on a reset, and `identityScoped` takes several.
 - **A sign-in keeps the signed-out writes unless the app says otherwise.** The person who signs in is usually the one who made them, and losing them is worse. `keepAnonymous: false` makes a sign-in a reset, for browsers that strangers share.
 
+## Amendment (2026-12-27): held input is journaled, not dropped
+
+`Paced` dropped what it was holding at a reset, so the last thing a user typed before signing out was lost. Now `ClientEngine.beforeReset` lets what holds input outside the engine finish first: before a reset ends the identity session, `Paced` journals what it holds, and the reset quarantines it with the rest of that user's writes.
+
+- Each instance stays shut until the reset is over. A call that waited through it fails, as a mutation a reset overtakes does.
+- A held write the engine refuses is reported as `Problems.BufferedWriteLost`, naming the mutator and the key but never the args.
+- A sign-in that keeps the replica (`Upgrade`) holds nothing up: the input stays where it is and is sent as whoever signed in, like the journal.
+
 ## Alternatives
 
 - **Hold the reset until requests finish.** A sign-out would wait on the network, or never finish offline.

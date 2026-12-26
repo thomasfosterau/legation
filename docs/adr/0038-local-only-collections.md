@@ -49,7 +49,7 @@ Local rows live in the same `ClientStore`, under `local/{collection}/{id}`. Each
 - **The layout stays 3.** The prefix is purely additive: an older engine that opens the store never reads `local/` keys and never writes them. Downgrading keeps the local rows on disk without serving them, and they come back on the next upgrade.
 - **What clears them, and what doesn't.**
   - `clearRows` (a cookie or namespace reset, ADR-0015) does not touch local rows. Those resets discard _server_ state, and the device's own state is still valid.
-  - An identity change (`Identity` reset, legation-auth's sign-out) clears them, through a new `ClientStore.clearLocalRows`. Local rows belong to the identity that wrote them, as the journal does, so they are dropped rather than quarantined.
+  - An identity change (`Identity` reset, legation-auth's sign-out) clears them, through a new `ClientStore.clearLocalRows`. Local rows belong to the identity that wrote them, as the journal does, so they are dropped rather than quarantined. (Amended: they are quarantined, see below.)
 - The memory store keeps them in a separate map with the same semantics.
 
 ### 5. Tabs see one copy
@@ -62,10 +62,19 @@ The mirror protocol marks a local collection's rows only through the collection 
 
 Devtools list local collections separately from synced ones, with their row counts, and show local mutations in the activity log as `local` with no mutation id.
 
+## Amendment (2026-12-27): local rows are quarantined
+
+An identity change sets local rows aside instead of dropping them, as [ADR-0050](0050-several-accounts-on-one-device.md) asks: losing a draft is losing unsent work, whatever it was stored as.
+
+- **With the journal, under the same fingerprint.** `ClientStore.quarantinePending` moves both, `releaseQuarantine` puts both back, and `discardQuarantine` is still the only thing that deletes either. `quarantines` lists a fingerprint that holds local rows alone. The counts these answer are still of mutations.
+- **Storage.** `localQuarantine/{fingerprint}` holds the rows as one body beside `quarantine/{fingerprint}`, and the two share an index. It is purely additive, so the layout stays 3. An older engine never reads it; if it releases or discards that quarantine it drops the fingerprint from the index and leaves the rows on disk, unlisted, until the user it belongs to signs in again on a newer engine.
+- **A release never overwrites silently.** A sign-in that keeps the signed-out replica can find a signed-out row under the id of one being released. The released row takes its place, and the signed-out one is set aside under `Identity.anonymous`.
+- `clearLocalRows` still runs on a reset, after the rows are set aside, so a custom store that quarantines only the journal loses them rather than showing them to the next user.
+
 ## Consequences
 
 - A local node costs nothing on the server or the wire, and a declaration error catches any attempt to serve or sync one.
-- Local rows survive resets that discard server state and are cleared on sign-out. That matches how a user thinks about drafts: they belong to the account on this device.
+- Local rows survive resets that discard server state and are set aside on sign-out. That matches how a user thinks about drafts: they belong to the account on this device.
 - The `ClientStore` interface gains `getLocalRow`, `listLocalRows`, `applyLocalOps` and `clearLocalRows`. Every store implementation (memory, key-value, IndexedDB) implements them, and the shared `ClientStore` conformance suite tests them.
 - An app that needs a local row to become a synced one writes that handoff itself (out of scope, #950).
 
@@ -74,4 +83,4 @@ Devtools list local collections separately from synced ones, with their row coun
 - **A separate store per local collection.** This was TanStack DB's localStorage collections. It loses the atomic batch with pulls, the engine host's single writer and the identity reset.
 - **Journaling local mutations and filtering them out of push.** Rebase would replay them, so a local mutation would have to be idempotent, for no benefit: nothing on the server can reject one.
 - **Allowing mixed handlers.** See the single-writer rule above: a rejected synced write could not take its local half with it.
-- **Quarantining local rows on an identity change, as the journal is.** A quarantined journal can be released to the same identity later. Local rows would need the same machinery, and drafts are cheap to lose compared with unpushed writes. If that turns out wrong, quarantine can be added without changing the layout.
+- **Quarantining local rows on an identity change, as the journal is.** A quarantined journal can be released to the same identity later. Local rows would need the same machinery, and drafts are cheap to lose compared with unpushed writes. If that turns out wrong, quarantine can be added without changing the layout. (It was: see the amendment.)
