@@ -16,6 +16,11 @@ public struct Row: Codable, Sendable, Hashable {
     self.version = version
     self.value = value
   }
+
+  /// Equal when the ids have the same code points, and the rest is equal.
+  public static func == (a: Row, b: Row) -> Bool {
+    a.id.isExactly(b.id) && a.version == b.version && a.value == b.value
+  }
 }
 
 enum Collation {
@@ -146,7 +151,7 @@ extension Subset {
   /// Filter, sort, then window (cursor, then limit): the reference evaluation.
   public func apply<S: Sequence>(to rows: S) -> [Row] where S.Element == Row {
     var result = rows.filter { self.where.test($0.value) }.sorted(by: areInIncreasingOrder)
-    if let cursor, let index = result.firstIndex(where: { $0.id == cursor }) {
+    if let cursor, let index = result.firstIndex(where: { $0.id.isExactly(cursor) }) {
       result = Array(result[(index + 1)...])
     }
     if let limit { result = Array(result.prefix(limit)) }

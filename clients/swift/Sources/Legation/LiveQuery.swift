@@ -10,7 +10,8 @@
   @Observable
   public final class LiveQuery<Element: Decodable & Sendable> {
     public private(set) var rows: [Element] = []
-    /// A row that failed to decode: a schema mismatch between app and server.
+    /// Why a row is missing from `rows`: it failed to decode, a schema mismatch
+    /// between app and server. The other rows are still there.
     public private(set) var decodeError: String?
 
     public let subset: Subset
@@ -21,12 +22,16 @@
       task = Task { [weak self] in
         for await rows in await engine.observe(subset) {
           guard let self else { return }
-          do {
-            self.rows = try rows.map { try JSONCoding.decode(Element.self, from: $0.value) }
-            self.decodeError = nil
-          } catch {
-            self.decodeError = "\(error)"
+          var failure: String?
+          self.rows = rows.compactMap { row in
+            do {
+              return try JSONCoding.decode(Element.self, from: row.value)
+            } catch {
+              failure = failure ?? "\(error)"
+              return nil
+            }
           }
+          self.decodeError = failure
         }
       }
     }

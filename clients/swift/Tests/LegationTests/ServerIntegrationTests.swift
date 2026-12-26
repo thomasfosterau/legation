@@ -62,8 +62,9 @@ struct ServerIntegrationTests {
     await #expect {
       try await transport.push(PushRequest(clientGroupId: "swift-gap", mutations: [mutation]))
     } throws: { error in
-      guard case SyncError.server(let message) = error else { return false }
-      return message.contains("gap")
+      // The server logs what was wrong, and tells the client no more than this.
+      guard case SyncError.syncRejected(reason: .unavailable, _) = error else { return false }
+      return true
     }
   }
 }

@@ -17,7 +17,8 @@ let engine = try await SyncEngine(
   transport: HTTPSyncTransport(origin: URL(string: "https://sync.example.com")!),
   store: FileClientStore.applicationSupport(named: "todos"),
   mutators: [setTodo.erased],
-  clientGroupId: "todos")
+  clientGroupId: "todos",
+  identity: hash(user.id)) // whose replica this is
 try await engine.subscribe(allTodos) // pin a read so the replica holds it
 await engine.start()                 // pokes, polling, push after each write
 try await engine.mutate(setTodo, Todo(id: "1", title: "ship it", done: false, createdAt: 0))
@@ -27,6 +28,10 @@ let todos = LiveQuery<Todo>(engine, allTodos) // todos.rows re-renders on every 
 ```
 
 The full example is [`examples/swiftui-todo`](../../examples/swiftui-todo): a SwiftUI app and a command-line client over the same domain.
+
+### Signing in and out
+
+Pass `identity` when opening the replica, and call `reset(identity:transport:)` on every sign-in and sign-out. The last user's rows, cookie and subscriptions are deleted, and their unsent mutations are held back until they return. The next user starts under a new client id, so nothing is pushed under the wrong sign-in. Signing in deletes the signed-out replica too, where the TypeScript client can keep it. Without an `identity`, the engine can't tell one user from the next.
 
 ## How it maps to the TypeScript client
 

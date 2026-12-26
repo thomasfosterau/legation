@@ -18,6 +18,20 @@ public enum JSONValue: Sendable, Hashable {
     return nil
   }
 
+  /// Strings are equal when their code points are, as on the server, not when
+  /// they are canonically equivalent.
+  public static func == (a: JSONValue, b: JSONValue) -> Bool {
+    switch (a, b) {
+    case (.null, .null): return true
+    case (.bool(let x), .bool(let y)): return x == y
+    case (.number(let x), .number(let y)): return x == y
+    case (.string(let x), .string(let y)): return x.isExactly(y)
+    case (.array(let x), .array(let y)): return x == y
+    case (.object(let x), .object(let y)): return x == y
+    default: return false
+    }
+  }
+
   /// Whether this is JSON `null`.
   public var isNull: Bool {
     if case .null = self { return true }

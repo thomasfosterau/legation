@@ -3,11 +3,11 @@ import Foundation
 /// The rows a mutator's optimistic body reads and writes: the local view as
 /// it stands before this mutation, with every earlier pending mutation applied.
 public struct WriteTransaction: Sendable {
-  var collections: [String: [String: Row]]
+  var rows: ReplicaRows
 
   /// A row's current value, or `nil` when absent.
   public func get(_ collection: String, _ id: String) -> JSONValue? {
-    collections[collection]?[id]?.value
+    rows[collection, id]?.value
   }
 
   /// A row decoded to an app type, or `nil` when absent.
@@ -17,14 +17,13 @@ public struct WriteTransaction: Sendable {
 
   /// Every row of a collection, in no particular order.
   public func scan(_ collection: String) -> [Row] {
-    Array(collections[collection]?.values ?? [:].values)
+    rows.rows(in: collection)
   }
 
   /// Create or replace a row. An optimistic row keeps its confirmed version
   /// until the server's patch replaces it.
   public mutating func put(_ collection: String, _ id: String, _ value: JSONValue) {
-    let version = collections[collection]?[id]?.version ?? .null
-    collections[collection, default: [:]][id] = Row(id: id, version: version, value: value)
+    rows[collection, id] = Row(id: id, version: rows[collection, id]?.version ?? .null, value: value)
   }
 
   /// Create or replace a row from an app type.
@@ -34,7 +33,7 @@ public struct WriteTransaction: Sendable {
 
   /// Delete a row; a no-op when it is absent.
   public mutating func del(_ collection: String, _ id: String) {
-    collections[collection]?[id] = nil
+    rows[collection, id] = nil
   }
 }
 

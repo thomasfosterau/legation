@@ -206,7 +206,7 @@ func titles(_ engine: SyncEngine) async -> [String] {
     let store = FileClientStore(url: url)
     #expect(try await store.load() == nil)
     var snapshot = ReplicaSnapshot(clientGroupId: "g", clientId: "c")
-    snapshot.confirmed = ["todos": ["1": Row(id: "1", version: "v1", value: ["id": "1"])]]
+    snapshot.confirmed["todos", "1"] = Row(id: "1", version: "v1", value: ["id": "1"])
     snapshot.subscriptions = [allTodos]
     try await store.save(snapshot)
     #expect(try await store.load() == snapshot)

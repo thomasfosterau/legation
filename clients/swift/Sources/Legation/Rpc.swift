@@ -106,7 +106,7 @@ enum Rpc {
   static func decodeMessage(_ data: Data) throws -> ServerMessage {
     let message: JSONValue
     do {
-      message = try JSONDecoder().decode(JSONValue.self, from: data)
+      message = try JSONDecoder().decode(JSONValue.self, from: WireText.clean(data))
     } catch {
       throw SyncError.protocolViolation("undecodable RPC line: \(error)")
     }
@@ -168,7 +168,7 @@ enum Rpc {
   /// `SyncRejectedError` or `VersionNotSupportedError` body as itself, anything
   /// else as carrier trouble.
   static func decodeErrorBody(_ data: Data, statusCode: Int) -> SyncError {
-    guard let body = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+    guard let body = try? JSONDecoder().decode(JSONValue.self, from: WireText.clean(data)) else {
       return .transport("HTTP \(statusCode)")
     }
     let message = body["error"]?.stringValue ?? body["message"]?.stringValue ?? "HTTP \(statusCode)"
