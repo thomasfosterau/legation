@@ -15,6 +15,7 @@ val client = LegationClient(
     RpcTransport("http://localhost:8787/sync", "ws://localhost:8787/sync-ws"),
     FileClientStore(Path.of("replica.json")),
     listOf(SetTodo),
+    identity = hash(user.id), // whose replica this is
 )
 client.start(scope)
 client.mutate(SetTodo, Todo("1", "ship it", false, now))
@@ -23,6 +24,8 @@ client.mutate(SetTodo, Todo("1", "ship it", false, now))
     val todos by client.rememberQuery(Subset("todos", Predicate.eq("done", false)), Todo.serializer())
 }
 ```
+
+Pass `identity` when opening the replica, and call `reset(identity, transport)` on every sign-in and sign-out. The last user's rows and cookie are deleted, and their unsent mutations are held back until they return. The next user starts under a new client id, so nothing is pushed under the wrong sign-in. Signing in deletes the signed-out replica too, where the TypeScript client can keep it. Without an `identity`, the client can't tell one user from the next.
 
 JVM 21 and Kotlin; the core depends on kotlinx.coroutines, kotlinx.serialization and Ktor (CIO), so it runs on Android too, though only desktop is built here.
 
