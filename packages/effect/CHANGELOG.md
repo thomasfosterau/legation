@@ -1,5 +1,70 @@
 # @thomasfosterau/legation
 
+## 0.17.0
+
+### Minor Changes
+
+- 6947514: Row versions, server caches and attachments hold up against input a client chose.
+
+  **When you upgrade:**
+
+  - **Every row is sent once more.** `Hash.contentHash` is now 128 bits of SHA-256 instead of 32-bit FNV-1a, for which anyone can find two values with one hash, so a changed row could look unchanged. Backends that version rows by it (JSON:API, and SQL tables with no version column) give every row a new version. No store needs a migration.
+  - **SQL change log on PostgreSQL:** a collection's count is spread over 16 rows, so pushes to one collection rarely conflict. The table and the positions clients hold keep their format, but servers of the previous version misread the new rows. Stop them before starting this one, or name a new table in `changeLog`.
+
+  **Breaking:**
+
+  - `Attachment.Ref(type)` decodes only ids of its own type, and `Attachment.Id` and `isId` only `att:{type}:{uuid}`.
+  - `FanoutTopics.topicForSubset` returns an `Option`: `None` for a window its own literals leave empty, which would otherwise tell a client when rows it may not read are written.
+  - The `key` of `ReadRegistered`, `ReadHeld` and `ReadReleased` activity entries is `ActivityLog.readKey` of the ledger key, not the key, which holds the read's filter values.
+  - `Hash.fnv1a` spreads keys over buckets and rooms. Use it where you used `contentHash` to pick a shard, to keep the same shards.
+
+  **Fixed:**
+
+  - The attachment queue downloads only registered types, refuses a file its type would not accept, stops reading at `maxBytes`, and gives up on a file the device has no room for.
+  - `MaintainedView` could keep a deleted row, take a short window for a complete one, or go on serving a view it had failed to mark stale. It also stored a window for any group a reader named.
+  - `ReadThroughCache.row` misses after a change that names its collection but no rows. `HttpCache.Touched` carries those as `anyRowOf`.
+  - Servers sharing a CVR store no longer use one name for two shared generations.
+  - An SQLite tombstone on a generated column hides its rows.
+  - Row ids chosen to share an index bucket no longer double the stored index without end.
+  - The WebSocket and BroadcastChannel brokers bound what they queue (`capacity`) and drop past it, as the other buses do.
+  - JSON:API: an included row answers only for the request that brought it, and `loadOne` returns `None` for an id a URL would resolve elsewhere.
+  - Devtools show a read's filter values only where the collection's Schema says they are not redacted.
+
+- 5d5efa1: The sync server keeps what it remembers per identity, not per client group, since anyone may name a group.
+
+  - **Breaking for custom backends:** `lastMutationIds`, `rejections` and `ledger` report only the clients that `context.principal` owns and those no one does. `BackendContract` rule 19 checks it.
+  - **Breaking for custom backends:** `getRows` must return the version `evaluate` gives a row. A pull, read or shared pull leaves out a row fetched at another version than the one it evaluated, after trying again, so a row hidden in between is never sent.
+  - A client id is claimed only by a push that commits a mutation, not by a replay or a failed push. `TransactionSteps.bind` is now called with no principal before the push, and with it after the first commit.
+  - Another identity's pull under the same client group no longer replaces a reader's subscriptions or streamed session, or removes its stored views. A streamed patch is sent only when its pull resolves to the identity it is for, and presenting an unknown cookie never removes what is stored under it.
+  - Presence members are identities. `ServerHandler.presenceFrames` takes the listener's `HandleOptions`: a carrier must pass the request's credentials. The server chooses the peer ids others see (`PresenceResponse.self`), bounds peers and state size, and forgets empty instances.
+
+- 307bd50: What one user leaves on a shared browser no longer reaches the next.
+
+  **Breaking, `legation`:**
+
+  - A `reset` that fails shuts the Client or engine until one succeeds: reads are empty, mutations fail with a `StoreError`, and pushes and pulls wait. Before, it went on with a half-reset replica. Call `reset` again; `SignOut.follow` does so by itself.
+  - A mutation made while a reset runs fails with a `StoreError` rather than being journaled for the next user.
+  - `HttpCache.ResponseCacheStore` gains `clear` and `watch`, which a custom store must implement.
+  - A tab and an engine host of different versions no longer agree on the key of a named query (`MirrorProtocol.namedKey`), so its rows stay empty until both run this version. Reload the tabs when the worker updates.
+
+  **Breaking, `legation-browser`:**
+
+  - `ServiceWorkerHost.run` / `start` require `identity`: who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in. The host sends nothing while its replica belongs to someone else.
+  - `CacheApiHttpCache.fetchHandler` no longer stores, by default, a response marked `private` or `no-store`, or one to a request with `Authorization` that isn't `public`. Pass `cacheable` to decide for yourself. A response whose entry is removed while the network answers is not stored either.
+
+  **New:**
+
+  - `keepAnonymous: false`, on the store, `Client.make` and the engine, makes a sign-in reset the signed-out replica and quarantine its unsent writes, for browsers strangers share. By default whoever signs in still keeps both.
+  - `CacheApiHttpCache.identityScoped(name)` empties a response cache when another user takes over. Pass it as `identityScoped`, which `Client.make` now takes and which may be a list.
+  - `identityEpoch` counts a replica's changes of identity, `guardRequests` stops its requests while a check fails, and `transitionTo` says what a reset would do. `UndoManager.clear` forgets the history.
+
+  **Fixed:**
+
+  - `Paced` drops what it had buffered, and `Undo` its history, when another user takes over.
+  - A mirror drops the rows nobody in its tab reads any more, and ignores rows only another tab asked for.
+  - A row write, or a journal compaction, interrupted by a crash no longer leaves data that a reset misses, and a half-finished reset no longer leaves a pull cookie for rows that are gone.
+  - The OPFS SQLite store overwrites deleted rows on disk (`secure_delete`).
+
 ## 0.16.0
 
 ### Minor Changes
