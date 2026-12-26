@@ -1,4 +1,4 @@
-# ADR-0050: Several accounts on one device, and a key for the ones signed out
+# ADR-0050: Several accounts on one device, and a lock for the ones signed out
 
 Date: 2026-12-26
 Status: Proposed. Would amend [ADR-0047](0047-one-identity-per-session.md) (every change of identity is a reset), [ADR-0038](0038-local-only-collections.md) (local rows are dropped on one) and [ADR-0032](0032-shared-anonymous-cvrs.md) (a signed-in client leaves shared pulls).
@@ -15,13 +15,14 @@ A replica belongs to one identity, and any change of identity but a first sign-i
 
 Apps trade performance against privacy differently, so Legation supplies the mechanism and the app makes the choice:
 
-| The app decides                                         | If it says nothing                          |
-| ------------------------------------------------------- | ------------------------------------------- |
-| whether a sign-in locks the last account or keeps it    | it can't: the argument is required          |
-| how much a locked account keeps                         | `unsent`                                    |
-| when to lock, beyond a sign-out (an expiry, a time out) | only on a sign-out                          |
-| what holds the wrapping key, or that nothing is sealed  | it can't: a provider or an opt-out is named |
-| which collections are shared, and when to clear them    | none are                                    |
+| The app decides                                         | If it says nothing                        |
+| ------------------------------------------------------- | ----------------------------------------- |
+| whether a sign-in locks the last account or keeps it    | it can't: the argument is required        |
+| how much a locked account keeps                         | `unsent`                                  |
+| when to lock, beyond a sign-out (an expiry, a time out) | only on a sign-out                        |
+| what unlocks an account, or that nothing is sealed      | it can't: a method or an opt-out is named |
+| whether open accounts sync, and with which credentials  | only the active account syncs             |
+| which collections are shared, and when to clear them    | none are                                  |
 
 Legation keeps two rules for itself: one account's writes are never sent as another's, and unsent work is deleted only by an explicit call.
 
@@ -33,21 +34,29 @@ Sealing protects a signed-out account from **someone who uses the same browser l
 - **A script running in the app's own origin**, by injection or a bad dependency, while an account is active or open.
 - **The browser, its extensions or the operating system**, if they are compromised.
 - **Forensic recovery** of deleted data from the disk.
+- **Deletion.** Anyone at the browser can clear its storage, sealed work included.
 
 ## Decision
 
 ### 1. An account is active, open, locked or gone
 
-| State      | Session        | On the device                              | How it gets there                    |
-| ---------- | -------------- | ------------------------------------------ | ------------------------------------ |
-| **Active** | the app's own  | its replica and its data key               | sign in, or switch to it             |
-| **Open**   | not signed out | its replica and its data key               | switch to another account, keep this |
-| **Locked** | signed out     | sealed data, and a wrapped copy of its key | sign out, or be replaced             |
-| **Gone**   | none           | nothing                                    | an explicit removal, and only that   |
+| State      | On the device                 | How it gets there                           |
+| ---------- | ----------------------------- | ------------------------------------------- |
+| **Active** | its replica, shown by the app | sign in, switch to it, or unlock it         |
+| **Open**   | its replica, not shown        | switch to another account and keep this one |
+| **Locked** | sealed data, and no key to it | sign out, or be replaced                    |
+| **Gone**   | nothing                       | an explicit removal, and only that          |
 
-Each account has its own replica, under the prefix `layerNamespaced` derives. An existing replica stays where it is and is listed as its stamped identity's. One `Client` moves between accounts, swapping the engine underneath it as `ElectedHost` swaps a mirror for a host. A switch ends the identity session as a reset does (ADR-0047): requests stop and the transport is renewed.
+Each account has its own replica, under the prefix `layerNamespaced` derives. An existing replica stays where it is and is listed as its stamped identity's. One `Client` moves between accounts, swapping the engine underneath it as `ElectedHost` swaps a mirror for a host.
 
-Only the active account syncs. A transport carries one session's credentials, so an open account's unsent changes wait until it is active again.
+**Open accounts can sync too, if the app allows it.** The app then gives a transport per account, with that account's credentials, instead of one for the `Client`. Each syncing account runs its own engine in the same host, under a client group of its own, so a poke or a streamed patch for one never reaches another. An account whose credentials are refused stops syncing alone.
+
+A single session cookie names one user, so an app that wants this needs credentials that can sit side by side:
+
+- **a cookie per account**, each limited by its `Path` to that account's own sync URL, which scripts cannot read and a WebSocket upgrade also carries; or
+- **a token per account**, sent as `Authorization: Bearer`, which scripts can read.
+
+The wire does not change: the `IdentityResolver` still resolves one identity from each request (ADR-0035). Background Sync flushes every account that may sync.
 
 ### 2. Only a sign-out locks
 
@@ -61,34 +70,45 @@ When a different account signs in and the last one never signed out, the caller 
 
 ### 4. Data is sealed at sign-out, not as it is written
 
-While an account is active or open its data is plain. The data key has to be on the device then, or an offline reload could not read the replica, so encrypting earlier would keep nothing from anyone who can use that browser.
+While an account is active or open its data is plain. An offline reload has to read the replica without asking for anything, so whatever opened it would be on the device, and encrypting earlier would keep nothing from anyone who can use that browser.
 
-A lock runs in this order:
+A sign-out first tries to send what is unsent, for a short time the app sets. What was sent need not be kept, so a lost key usually costs nothing. The lock then runs in this order:
 
 1. `Paced` journals what it holds, and no further write is taken.
 2. The journal, the local rows and the unsent attachments are encrypted.
 3. In one atomic batch where the store offers one, the sealed copies are written, the plain ones and the pull cookie are deleted, and the account is marked as locking.
 4. The synced rows are deleted, or sealed in batches (decision 5).
-5. The data key is deleted, and the account is marked locked.
+5. The wrapping keys (decision 6) are deleted, and the account is marked locked.
 
 Attachments held in another store are sealed before step 3 and their plain files deleted after it. A lock that is interrupted is finished at the next start, before any account is served.
 
 ### 5. The app chooses how much a locked account keeps
 
 - `unsent` (the default): the unsent changes, local rows and unsent attachments. Synced rows are pulled again after the next sign-in.
-- `everything`: the whole replica. Signing in again is faster. The cost is encrypting it at sign-out and decrypting it at sign-in.
+- `everything`: the whole replica. Signing in again is faster. The cost is encrypting it at sign-out and decrypting it on unlocking.
 
-### 6. The server holds the key that unlocks
+### 6. What unlocks an account is held by its user, not by the server
 
-- Each sign-in makes a random AES-256-GCM **data key**. It is stored as a non-extractable `CryptoKey`, beside a copy wrapped by a **wrapping key**.
-- The server gives the wrapping key to an authenticated request from that user. It derives it with HKDF from a secret of its own, the principal and a random id the device chose, so it stores nothing per device. The client never stores it.
-- All of this happens at sign-in, so a sign-out works offline.
-- Unlocking needs a connection: sign in, fetch the wrapping key, unwrap, decrypt. The unsent changes then go back to the journal under their own client id, as a quarantine is released today.
-- Each sealed record has a fresh nonce, and is bound to its account, key and storage key as additional data.
+An **unlock method** gives a 256-bit **wrapping key**. An app offers one or more, and each opens the account by itself:
 
-The seam is a wrapping-key provider that the app supplies, and the server's is the one Legation ships first. A passkey (WebAuthn PRF) or a passphrase can wrap the same data key, without encrypting anything again. An app may instead opt out of sealing, and a lock then sets unsent work aside in plain text, as a quarantine does today.
+| Method            | Wrapping key from                            | Protects against                                                                                     | Lost when                                            |
+| ----------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| **Passkey**       | the WebAuthn PRF output, through HKDF        | anyone who cannot pass the authenticator's check; on a shared OS login, its PIN may be known to both | the passkey is deleted, or its authenticator is lost |
+| **Recovery code** | a random code shown once, through HKDF       | anyone without the code                                                                              | the code is lost                                     |
+| **Passphrase**    | PBKDF2, the only password hash in Web Crypto | a casual reader; a weak one can be guessed offline by whoever copies the sealed data                 | it is forgotten                                      |
 
-**Unsent work is never dropped for want of a key.** If the data key could not be set up, or the page has no `crypto.subtle` (it needs a secure context), a lock with unsent work fails with a typed error and changes nothing. The app may then push first, discard explicitly, or accept plain storage explicitly.
+- A method is set up while the account is active, and used once to unwrap a test value before it counts. Registration alone does not show that a passkey gives a PRF output.
+- The wrapping keys are stored with the replica while the account is active or open, so a sign-out needs no prompt and works offline.
+- A lock makes a random AES-256-GCM **data key**, seals with it, and stores one copy wrapped by each wrapping key. The wrapping keys are sealed too, then deleted, so opening with one method restores the others.
+- Each sealed record has a fresh nonce, and is bound to its account and storage key as additional data. Nobody can add a change to a locked account that its user would then send, as nothing left on the device can seal.
+- Unlocking needs no connection. The unsent changes go back to the journal under their own client id, as a quarantine is released today, and are sent once the user has a session again.
+- Where the app signs in with a passkey, the same prompt can return the PRF output. The prompt needs a page: a service worker cannot unlock.
+
+**Losing every method loses the unsent work in a locked account.** Nothing in Legation, and nobody on the server, can recover it. So a passkey should not be the only method: the app is warned (`Problems`) when it is. An app that prefers recovery by its server can write a method that fetches the wrapping key; Legation does not ship one.
+
+**Unsent work is never dropped for want of a key.** A lock with unsent work and no working method, or on a page with no `crypto.subtle` (it needs a secure context), fails with a typed error and changes nothing. The app may then offer another method, send first, discard explicitly, or accept plain storage explicitly. An app may also opt out of sealing altogether, and a lock then sets unsent work aside in plain text, as a quarantine does today.
+
+**Support, December 2026.** PRF works with iCloud Keychain on macOS 15 and iOS 18, with Google Password Manager on Android, and with Windows Hello on Windows 11 since its February 2026 update. It does not on Windows 10, and some password managers return nothing. The browser offers no other hardware-backed key a page can encrypt with: a non-extractable `CryptoKey` is not promised to be in hardware and can be used by whoever has the browser, and Device Bound Session Credentials only renew cookies.
 
 ### 7. Public rows may be kept once, for everyone
 
@@ -102,11 +122,12 @@ A Node may declare that its rows are shared. They live in one public replica on 
 
 - Breaking: a change of identity takes a required argument, and `SignOut.follow` needs to be told of a sign-out.
 - A session that ends while nobody signs out leaves its data readable on that device. That includes "sign out everywhere", which the device sees as a revoked session. An app that wants otherwise locks the account itself when it is told the session has ended.
-- Unsent changes in a locked account are not sent until its user signs in on that device again.
-- If the server loses its secret, locked accounts cannot be opened and their unsent work is lost. Rotating it means keeping the old versions.
+- Unsent changes in a locked account are not sent until its user unlocks it on that device and signs in.
+- A sign-out can fail, when there is unsent work and nothing to seal it with. An app has to handle that.
+- Each account that syncs costs an engine, a connection and its server state.
 - The account list shows how many accounts have used the device, by fingerprint.
 - Open accounts add up on disk, and a browser may evict the origin's storage, unsent work included, unless it grants persistence.
-- The storage layout gains the account list, sealed records and the public replica, which needs a migration.
+- The storage layout gains the account list, wrapping keys, sealed records and the public replica, which needs a migration.
 
 ## Open questions
 
@@ -118,10 +139,11 @@ A Node may declare that its rows are shared. They live in one public replica on 
 
 - **Encrypt as data is written.** It slows every read and write, and protects nothing while the key is on the device.
 - **Leave the key on the device as a non-extractable `CryptoKey`.** That stops it being copied, not used.
-- **A passkey or passphrase only.** It would hide the data from the server and unlock offline, but losing it loses unsent work, and PRF support is uneven.
+- **A wrapping key the server releases at sign-in.** Any sign-in would recover the work, but the server's secret would open every locked account and losing it would lose them all, and unlocking would need a connection.
+- **Seal to a public key**, so that no secret is stored while signed in. Anyone could then seal a forged change for the account's user to send.
 - **Lock when the server says a session has ended.** It covers an expired session on a shared computer, but locks people who did not ask for it.
-- **Sync every open account.** It needs credentials per account, which a cookie session does not give.
+- **Several accounts in one client group.** Pokes and streamed patches are routed by group, so one account's could reach another.
 
 ## Later: peer to peer
 
-Not decided here. Two parts carry over: sealed records that a carrier cannot read, and a key per device. What is missing is trust, because the server alone decides who may read and write. A device relaying another's changes would need them signed by their author and checked by the server (ADR-0045 ties a client id to the user who pushes), and rows read from a peer would need the server's signature.
+Not decided here. Two parts carry over: sealed records that a carrier cannot read, and unlock methods the server knows nothing of. What is missing is a signing key per device, and trust, because the server alone decides who may read and write. A device relaying another's changes would need them signed by their author and checked by the server (ADR-0045 ties a client id to the user who pushes), and rows read from a peer would need the server's signature.
