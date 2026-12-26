@@ -237,8 +237,10 @@ throw it). Refused:
 - `Live` sees only the rows its reads hold. Filter in the read what must be complete.
 - `Live` compares each new page with the last, so a change costs time in the page's size
   before the dataflow's own step.
-- On the client, a named query whose `exists` nests, or crosses an `Edge.through`, cannot
-  sync: use it in the server half only.
+- On the client, a named query whose `exists` nests, or crosses an `Edge.through`, also syncs
+  the outer rows that only the inner test rules out: for a join, every link row the user may
+  read. Where those are too many, use it in the server half only. The client reads the rows
+  an `exists` tests, so the fields it tests must be `filterable`.
 - Order differs from `Query.run` in two places: NULLs sort last ascending, and text sorts
   by code point.
 - `Live` outputs records, not `{ id, value }` rows. For an atom, use `Atom.make(Live.rows(...))`.

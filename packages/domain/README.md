@@ -66,8 +66,8 @@ const backend = SqlBackend.make({
 - With `handlers` and the memory backend, a push is not one transaction across
   effect-domain and legation: each mutation commits on its own, then its rows are
   written. `sqlHandlers` closes that on the SQL backend (below).
-- On the client, a named query whose `exists` nests in another cannot sync: the server
-  refuses the rows it asks for.
+- On the client, a named query whose `exists` nests in another also syncs the outer rows
+  that only the inner test rules out.
 - Rows hold each declared field in its base locale, which is what filters test; the
   other locales are in the row's `localisation`, served with `collections.resolve`.
   Rows hold no open statements.

@@ -210,9 +210,10 @@ export const read = <N extends Node.AnyNode>(
  * included, for a named query's `local` and `server` halves. A subset has no
  * offset: its limit is the window's end, and the caller slices.
  *
- * A client pulls the rows an `Exists` tests as reads of its own, which the
- * server refuses where they hold another `Exists`. So a query whose `Exists`
- * nests, or crosses an `Edge.through`, works in the `server` half only.
+ * A client pulls the rows an `Exists` tests as reads of its own. Where an
+ * `Exists` nests, or crosses an `Edge.through`, the outer read leaves the inner
+ * test out, so the client also syncs the rows (of the join node, say) that only
+ * the inner test rules out. Leave out the `local` half where those are too many.
  */
 export const subsetResult = <N extends Node.AnyNode>(
   nodes: Node.NodeRegistry,

@@ -369,8 +369,10 @@ export const EngineEvent: Pick<Data.TaggedEnum.Constructor<EngineEvent>, "$is" |
 /**
  * The subsets a pull asks for: the raw subscriptions, then the foreign rows
  * each `exists` filter of a subscription tests (its collection where its
- * `where` holds), so the replica can resolve the filter itself. A window
- * already asked for is not repeated.
+ * `where` holds), so the replica can resolve the filter itself. The server
+ * refuses an `Exists` from a client, so a window whose own `where` nests one is
+ * widened past it; the nested one has a window too, and the replica applies
+ * both. A window already asked for is not repeated.
  */
 const withExistsWindows = (
   raw: ReadonlyArray<Subset.Subset>,
@@ -378,7 +380,7 @@ const withExistsWindows = (
 ): ReadonlyArray<Subset.Subset> => {
   const windows = [...raw, ...named].flatMap((subset) =>
     PredicateModule.existsNodes(subset.where).map((node) =>
-      Subset.make({ collection: node.collection, where: node.where })
+      Subset.make({ collection: node.collection, where: PredicateModule.widenExists(node.where) })
     )
   );
   const asked = new Set(raw.map(Subset.hash));
