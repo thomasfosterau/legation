@@ -272,6 +272,22 @@ describe("ClientStore.appendNext", () => {
   });
 
   layer(KeyValueStore.layerMemory)((scoped) => {
+    scoped.effect("sees what another store over the same keys journaled since its own append", () =>
+      Effect.gen(function* () {
+        const first = yield* ClientStoreModule.makeKeyValue();
+        const second = yield* ClientStoreModule.makeKeyValue();
+        const draft = { clientId: "c1", mutator: "noop", args: {}, createdAt: 0 };
+        expect((yield* first.appendNext(draft)).mutationId).toBe(1);
+        expect((yield* second.appendNext(draft)).mutationId).toBe(2);
+        expect((yield* first.appendNext(draft)).mutationId).toBe(3);
+        yield* second.acknowledge("c1", 2);
+        expect(yield* first.pendingCount).toBe(1);
+        expect((yield* first.pendingMutations).map((m) => m.mutationId)).toEqual([3]);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((scoped) => {
     scoped.effect("memory store: ids are consecutive per client", () =>
       Effect.gen(function* () {
         const store = yield* ClientStoreModule.makeMemory;

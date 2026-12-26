@@ -222,20 +222,17 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
   const indexForCollection = (
     collection: string
   ): Effect.Effect<Index.CollectionIndex | undefined, StoreError> =>
-    deps.journal.pipe(
-      Effect.flatMap((pending) => {
-        if (Arr.isReadonlyArrayEmpty(pending)) return ensureIndexBuilt(collection);
-        return deps
-          .collectionsTouchedByMutations(pending)
-          .pipe(
-            Effect.flatMap((touched) =>
-              Option.exists(touched, (scoped) => !scoped.has(collection))
-                ? ensureIndexBuilt(collection)
-                : Effect.undefined
-            )
-          );
-      })
-    );
+    Effect.gen(function* () {
+      // Asked first: the journal is read in full, and a collection with no indexed field has no use for it.
+      const fields = HashMap.get(yield* Ref.get(indexFields), collection);
+      if (Option.isNone(fields) || HashSet.size(fields.value) === 0) return undefined;
+      const pending = yield* deps.journal;
+      if (Arr.isReadonlyArrayEmpty(pending)) return yield* ensureIndexBuilt(collection);
+      const touched = yield* deps.collectionsTouchedByMutations(pending);
+      return Option.exists(touched, (scoped) => !scoped.has(collection))
+        ? yield* ensureIndexBuilt(collection)
+        : undefined;
+    });
 
   // Forget every built index, and bump every collection's generation, so the next
   // access rebuilds from the store and an in-flight build discards its result. For a
