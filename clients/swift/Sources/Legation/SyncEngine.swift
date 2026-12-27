@@ -33,17 +33,21 @@ public enum MutationOutcome: Sendable, Equatable {
 /// replayed on top. That rebuild is the rebase.
 public actor SyncEngine {
   public let clientGroupId: String
-  public let clientId: String
+  /// The client id mutations are journaled under: another one after a ``reset(identity:transport:)``.
+  public var clientId: String { snapshot.clientId }
   public nonisolated let schemaVersion: String?
 
-  private let transport: any SyncTransport
+  private var transport: any SyncTransport
   private let store: any ClientStore
   private let mutators: [String: AnyMutator]
   private let pollInterval: Duration
 
   private var snapshot: ReplicaSnapshot
   /// Confirmed rows plus the pending mutations replayed: what reads see.
-  private var view: [String: [String: Row]] = [:]
+  private var view = ReplicaRows()
+  /// Counts resets, so an answer that was under way for the last user is dropped.
+  private var session = 0
+  private var saveTail: Task<Void, Never>?
   /// The highest id a push response acknowledged; not persisted, so a
   /// restart re-pushes the journal and the server skips what it applied.
   private var pushedUpTo = 0
@@ -54,11 +58,18 @@ public actor SyncEngine {
   private var outcomeObservers: [UUID: AsyncStream<MutationOutcome>.Continuation] = [:]
 
   private var syncTail: Task<Void, Never>?
+  /// The syncs under way or waiting, for a reset to stop.
+  private var runs: [UUID: Task<Void, Error>] = [:]
   private var loop: Task<Void, Never>?
   private var syncRequested = false
   private var draining = false
 
   /// Open a replica: load it from `store`, or start an empty one.
+  ///
+  /// `identity` says whose it is to be: a hash of the signed-in user's id, never
+  /// the id itself, and a constant of the app's while nobody is signed in. A
+  /// replica that is someone else's is reset first (``reset(identity:transport:)``).
+  /// `nil` leaves the replica as it was found.
   public init(
     transport: any SyncTransport,
     store: any ClientStore,
@@ -66,7 +77,8 @@ public actor SyncEngine {
     clientGroupId: String,
     clientId: String = UUID().uuidString,
     schemaVersion: String? = nil,
-    pollInterval: Duration = .seconds(30)
+    pollInterval: Duration = .seconds(30),
+    identity: String? = nil
   ) async throws {
     self.transport = transport
     self.store = store
@@ -74,10 +86,14 @@ public actor SyncEngine {
     self.schemaVersion = schemaVersion
     self.pollInterval = pollInterval
     // A persisted replica keeps its client id: its mutation ids continue.
-    let loaded = try await store.load().flatMap { $0.clientGroupId == clientGroupId ? $0 : nil }
-    self.snapshot = loaded ?? ReplicaSnapshot(clientGroupId: clientGroupId, clientId: clientId)
+    let loaded = try await store.load().flatMap { $0.clientGroupId.isExactly(clientGroupId) ? $0 : nil }
+    var opened = loaded ?? ReplicaSnapshot(clientGroupId: clientGroupId, clientId: clientId)
+    if let identity {
+      opened = opened.adopted(by: identity, newClientId: loaded == nil ? clientId : UUID().uuidString)
+      if opened != loaded { try await store.save(opened) }
+    }
+    self.snapshot = opened
     self.clientGroupId = clientGroupId
-    self.clientId = snapshot.clientId
     self.view = Self.rebase(confirmed: snapshot.confirmed, pending: snapshot.pending, mutators: self.mutators)
     self.status.pending = snapshot.pending.count
   }
@@ -86,7 +102,7 @@ public actor SyncEngine {
 
   /// The rows a subset selects from the local view, now.
   public func query(_ subset: Subset) -> [Row] {
-    subset.apply(to: view[subset.collection]?.values ?? [:].values)
+    subset.apply(to: view.rows(in: subset.collection))
   }
 
   /// The subset's rows now and after every change that alters them.
@@ -149,15 +165,48 @@ public actor SyncEngine {
   public func subscribe(_ subset: Subset) async throws {
     guard !snapshot.subscriptions.contains(subset) else { return }
     snapshot.subscriptions.append(subset)
-    try await store.save(snapshot)
+    try await persist()
     if loop != nil { requestSync() }
   }
 
   /// Unpin a subset; the next pull deletes the rows no other subset covers.
   public func unsubscribe(_ subset: Subset) async throws {
     snapshot.subscriptions.removeAll { $0 == subset }
-    try await store.save(snapshot)
+    try await persist()
     if loop != nil { requestSync() }
+  }
+
+  // ─── Identity ──────────────────────────────────────────────────────────────
+
+  /// The fingerprint the replica is stamped with, if any.
+  public var identity: String? { snapshot.identity }
+
+  /// Hand the replica to `identity`, on every sign-in and sign-out: the last
+  /// user's rows, cookie and subscriptions are deleted, their unsent mutations are held
+  /// back until they return, and `identity` starts under a client id of its own.
+  /// Pass the `transport` that carries the new user's credentials, and subscribe
+  /// again. Does nothing to a replica that is `identity`'s already.
+  ///
+  /// When it throws, the replica on the device is still the last user's: call it again.
+  public func reset(identity: String, transport: (any SyncTransport)? = nil) async throws {
+    let adopted = snapshot.adopted(by: identity, newClientId: UUID().uuidString)
+    if adopted != snapshot {
+      snapshot = adopted
+      view = Self.rebase(confirmed: adopted.confirmed, pending: adopted.pending, mutators: mutators)
+      pushedUpTo = 0
+    } else if transport == nil {
+      // Written again, for a reset that could not write it.
+      return try await persist()
+    }
+    session += 1
+    if let transport { self.transport = transport }
+    let running = loop != nil
+    stop()
+    setStatus { $0 = SyncStatus(pending: adopted.pending.count) }
+    notify()
+    for run in runs.values { run.cancel() }
+    if running { start() }
+    try await persist()
   }
 
   // ─── Writes ────────────────────────────────────────────────────────────────
@@ -168,7 +217,7 @@ public actor SyncEngine {
   @discardableResult
   public func mutate<Args>(_ mutator: Mutator<Args>, _ args: Args) async throws -> Int {
     let encoded = try JSONCoding.encode(args)
-    var tx = WriteTransaction(collections: view)
+    var tx = WriteTransaction(rows: view)
     try mutator.erased.apply(encoded, &tx)
 
     let mutation = Mutation(
@@ -176,8 +225,9 @@ public actor SyncEngine {
       createdAt: (Date().timeIntervalSince1970 * 1000).rounded())
     snapshot.nextMutationId += 1
     snapshot.pending.append(mutation)
-    try await store.save(snapshot)
-    view = tx.collections
+    // Before the save, during which another call may change either.
+    view = tx.rows
+    try await persist()
     setStatus { $0.pending = self.snapshot.pending.count }
     notify()
     if loop != nil { requestSync() }
@@ -187,18 +237,36 @@ public actor SyncEngine {
   // ─── Sync ──────────────────────────────────────────────────────────────────
 
   /// Push the journal, then pull and rebase. Serialized: a call waits for
-  /// any sync in flight, so two never interleave their awaits.
+  /// any sync in flight, so two never interleave their awaits. Throws a
+  /// `CancellationError` when a reset overtakes it.
   public func sync() async throws {
     let previous = syncTail
     let run = Task { () async throws -> Void in
       await previous?.value
       try await self.syncOnce()
     }
+    let id = UUID()
+    runs[id] = run
+    defer { runs[id] = nil }
     syncTail = Task { _ = try? await run.value }
     try await run.value
   }
 
+  /// Save the replica as it stands, after every save asked for before it.
+  private func persist() async throws {
+    let previous = saveTail
+    let (store, current) = (store, snapshot)
+    let run = Task { () async throws -> Void in
+      await previous?.value
+      try await store.save(current)
+    }
+    saveTail = Task { _ = try? await run.value }
+    try await run.value
+  }
+
   private func syncOnce() async throws {
+    try Task.checkCancellation()
+    let started = session
     do {
       // A refused push still pulls: the confirmed rows move on, and the
       // journal rebases over them until the push gets through.
@@ -206,12 +274,15 @@ public actor SyncEngine {
       do { try await pushPending() } catch { pushError = error }
       try await pull()
       if let pushError { throw pushError }
+      guard started == session else { throw CancellationError() }
       setStatus {
         $0.connected = true
         $0.lastError = nil
         $0.lastSyncedAt = Date()
       }
     } catch let error as SyncError {
+      // A failure of the last user's requests says nothing about the next one's.
+      guard started == session else { throw CancellationError() }
       setStatus {
         $0.connected = false
         $0.lastError = error
@@ -224,34 +295,38 @@ public actor SyncEngine {
   private func pushPending() async throws {
     let unpushed = snapshot.pending.filter { $0.mutationId > pushedUpTo }
     guard !unpushed.isEmpty else { return }
+    let started = session
     let response = try await transport.push(
       PushRequest(clientGroupId: clientGroupId, mutations: unpushed, schemaVersion: schemaVersion))
-    pushedUpTo = max(pushedUpTo, response.lastMutationIds[clientId] ?? 0)
+    guard started == session else { throw CancellationError() }
+    pushedUpTo = max(pushedUpTo, response.lastMutationIds.value(exactly: clientId) ?? 0)
   }
 
   private func pull() async throws {
+    let started = session
     let response = try await transport.pull(
       PullRequest(
         clientGroupId: clientGroupId, cookie: snapshot.cookie, subscriptions: snapshot.subscriptions,
         namedSubscriptions: nil, schemaVersion: schemaVersion))
 
+    guard started == session else { throw CancellationError() }
     for op in response.patch {
       switch op {
       case .clear:
-        snapshot.confirmed = [:]
+        snapshot.confirmed = ReplicaRows()
       case .put(let collection, let id, let version, let value):
-        snapshot.confirmed[collection, default: [:]][id] = Row(id: id, version: version, value: value)
+        snapshot.confirmed[collection, id] = Row(id: id, version: version, value: value)
       case .del(let collection, let id):
-        snapshot.confirmed[collection]?[id] = nil
+        snapshot.confirmed[collection, id] = nil
       }
     }
     snapshot.cookie = response.cookie
 
     // The pull's watermark acknowledges every pending id it covers; its
     // effects are in this patch, so the optimistic copy can drop now.
-    let applied = response.lastMutationIds[clientId] ?? 0
+    let applied = response.lastMutationIds.value(exactly: clientId) ?? 0
     let rejected = Dictionary(
-      (response.rejected ?? []).filter { $0.clientId == clientId }.map { ($0.mutationId, $0.reason) },
+      (response.rejected ?? []).filter { $0.clientId.isExactly(clientId) }.map { ($0.mutationId, $0.reason) },
       uniquingKeysWith: { first, _ in first })
     let settled = snapshot.pending.filter { $0.mutationId <= applied }
     snapshot.pending.removeAll { $0.mutationId <= applied }
@@ -260,10 +335,12 @@ public actor SyncEngine {
     // watermark than our ids; keep counting from ours.
     snapshot.nextMutationId = max(snapshot.nextMutationId, applied + 1)
 
-    try await store.save(snapshot)
+    // Before the save, during which another call may change either.
     let rebuilt = Self.rebase(confirmed: snapshot.confirmed, pending: snapshot.pending, mutators: mutators)
     let changed = rebuilt != view
     view = rebuilt
+    try await persist()
+    guard started == session else { throw CancellationError() }
     setStatus { $0.pending = self.snapshot.pending.count }
     if changed { notify() }
     for mutation in settled {
@@ -278,15 +355,15 @@ public actor SyncEngine {
   /// mutation whose mutator is unknown or whose body throws is skipped: the
   /// server's verdict arrives with the pull that acknowledges it.
   static func rebase(
-    confirmed: [String: [String: Row]], pending: [Mutation], mutators: [String: AnyMutator]
-  ) -> [String: [String: Row]] {
-    var tx = WriteTransaction(collections: confirmed)
+    confirmed: ReplicaRows, pending: [Mutation], mutators: [String: AnyMutator]
+  ) -> ReplicaRows {
+    var tx = WriteTransaction(rows: confirmed)
     for mutation in pending {
       guard let mutator = mutators[mutation.mutator] else { continue }
       var attempt = tx
       if (try? mutator.apply(mutation.args, &attempt)) != nil { tx = attempt }
     }
-    return tx.collections
+    return tx.rows
   }
 
   // ─── The background loop ───────────────────────────────────────────────────
@@ -356,6 +433,9 @@ public actor SyncEngine {
       } catch let error as SyncError where !error.isRetryable {
         // A permanent refusal or a version verdict: no retry can succeed.
         break
+      } catch is CancellationError {
+        // A reset overtook it: sync again, as the next user.
+        syncRequested = loop != nil
       } catch {
         // Retry with backoff while there is work the server hasn't seen.
         if loop != nil || !snapshot.pending.isEmpty {

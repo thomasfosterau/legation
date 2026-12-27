@@ -145,15 +145,25 @@ public struct HTTPSyncTransport: SyncTransport {
     request.setValue("application/ndjson", forHTTPHeaderField: "Content-Type")
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     request.httpBody = try? Rpc.requestLine(id: id, tag: .pokes, payload: Payload(clientGroupId: clientGroupId))
-    let configuration = session.configuration
+    let session = self.session
     return AsyncThrowingStream { continuation in
-      let delegate = PokeStreamDelegate(requestId: id, continuation: continuation)
-      let streaming = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-      let task = streaming.dataTask(with: request)
-      continuation.onTermination = { _ in
-        task.cancel()
-        streaming.invalidateAndCancel()
-      }
+      // The app's session delegate still decides whom to trust and where to follow.
+      let delegate = PokeStreamDelegate(requestId: id, continuation: continuation, app: session)
+      #if canImport(FoundationNetworking)
+        // Foundation on Linux ignores the delegate of a task that has no completion
+        // handler, so the stream has a session of its own and asks the app's delegate.
+        let streaming = URLSession(
+          configuration: session.configuration, delegate: delegate, delegateQueue: session.delegateQueue)
+        let task = streaming.dataTask(with: request)
+        continuation.onTermination = { _ in
+          task.cancel()
+          streaming.invalidateAndCancel()
+        }
+      #else
+        let task = session.dataTask(with: request)
+        task.delegate = delegate
+        continuation.onTermination = { _ in task.cancel() }
+      #endif
       task.resume()
     }
   }
@@ -184,8 +194,10 @@ private final class PokeStreamDelegate: NSObject, URLSessionDataDelegate, @unche
   private let lock = NSLock()
   private var buffer = Data()
   private var finished = false
+  private let app: URLSession
 
-  init(requestId: String, continuation: AsyncThrowingStream<Poke, Error>.Continuation) {
+  init(requestId: String, continuation: AsyncThrowingStream<Poke, Error>.Continuation, app: URLSession) {
+    self.app = app
     self.requestId = requestId
     self.continuation = continuation
   }
@@ -233,8 +245,30 @@ private final class PokeStreamDelegate: NSObject, URLSessionDataDelegate, @unche
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     finish(throwing: error.map { SyncError.transport("pokes: \($0.localizedDescription)") })
-    session.finishTasksAndInvalidate()
   }
+
+  #if canImport(FoundationNetworking)
+    // Apple's Foundation asks the session's delegate whatever a task's own does not implement.
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+      completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+      guard let rules = app.delegate as? URLSessionTaskDelegate else {
+        return completionHandler(.performDefaultHandling, nil)
+      }
+      rules.urlSession(app, task: task, didReceive: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+      newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+      guard let rules = app.delegate as? URLSessionTaskDelegate else { return completionHandler(request) }
+      rules.urlSession(
+        app, task: task, willPerformHTTPRedirection: response, newRequest: request,
+        completionHandler: completionHandler)
+    }
+  #endif
 
   private func finish(throwing error: Error?) {
     lock.lock()

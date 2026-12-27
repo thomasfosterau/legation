@@ -12,7 +12,14 @@ import TodoDomain
 // Environment: LEGATION_SYNC_ORIGIN (default http://127.0.0.1:8787),
 // TODO_STORE (default ./todo-replica.json).
 
-func say(_ line: String) { FileHandle.standardOutput.write(Data((line + "\n").utf8)) }
+/// Print one line. Titles and ids come from other users, and a terminal obeys the
+/// escape sequences in them, so control characters print as U+FFFD.
+func say(_ line: String) {
+  let shown = String(
+    String.UnicodeScalarView(
+      line.unicodeScalars.map { $0.properties.generalCategory == .control ? "\u{FFFD}" : $0 }))
+  FileHandle.standardOutput.write(Data((shown + "\n").utf8))
+}
 
 func render(_ rows: [Row]) {
   for row in rows {
