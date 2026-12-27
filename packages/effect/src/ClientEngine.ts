@@ -50,7 +50,7 @@ import * as LocalRows from "./internal/engine/LocalRows.js";
 import type { Indexes } from "./internal/engine/Indexes.js";
 import * as EngineEvents from "./internal/engine/Events.js";
 import * as EnginePullLoop from "./internal/engine/PullLoop.js";
-import type { PullLoop, PullTouched, SharedPullDeps } from "./internal/engine/PullLoop.js";
+import type { Asked, PullLoop, PullTouched, SharedPullDeps } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
 import * as EngineNamedQueries from "./internal/engine/NamedQueries.js";
 import * as EngineForms from "./internal/engine/Forms.js";
@@ -91,7 +91,6 @@ import type {
   ClientGroupId,
   Mutation,
   MutationId,
-  NamedSubscription,
   PatchOp,
   PullResponse,
   PushResponse,
@@ -603,8 +602,6 @@ export interface Replicas {
   readonly attach: (engine: AttachedEngine) => Effect.Effect<void>;
   /** What `Accounts.switchTo` moves with, where it is more than the engine's own reset. */
   readonly resetWith: (reset: AttachedEngine["reset"]) => Effect.Effect<void>;
-  /** Keep what the active account was just pulled for, to sync it by once it is not active. */
-  readonly pulledFor: (reads: Reads) => Effect.Effect<void>;
   /** Sync the open accounts too, for the scope's life, where the app lets them. */
   readonly runSync: Effect.Effect<void, never, Scope.Scope>;
   /** The engines the open accounts sync on. */
@@ -619,12 +616,6 @@ export interface OpenEngines {
   readonly failures: Stream.Stream<SyncFailure>;
 }
 
-/** What a replica is pulled for: its subscriptions, the named ones with their args encoded. */
-export interface Reads {
-  readonly subsets: ReadonlyArray<Subset.Subset>;
-  readonly named: ReadonlyArray<NamedSubscription>;
-}
-
 /** What {@link Replicas} needs of the engine that runs on them. */
 export interface AttachedEngine {
   readonly reset: (
@@ -635,13 +626,15 @@ export interface AttachedEngine {
   readonly push: ClientEngine["push"];
   /** Everything the app keeps beside the replica. */
   readonly beside: Required<IdentityScoped>;
-  /** Another engine with this one's mutations and queries, over the replica of an open account. */
+  /**
+   * Another engine with this one's mutations and queries, over the replica of an open account.
+   * Nothing subscribes on it, so it pulls for what the replica was last pulled for.
+   */
   readonly open: (replica: {
     readonly clientId: string;
     readonly clientGroupId: ClientGroupId;
     readonly store: ClientStore;
     readonly transport: ClientTransport;
-    readonly reads: Reads;
   }) => Effect.Effect<ClientEngine, never, Scope.Scope>;
 }
 
@@ -1460,7 +1453,7 @@ const isVersionNotSupported = (error: {
  */
 const openWith =
   (options: ClientEngineOptions): AttachedEngine["open"] =>
-  ({ clientId, clientGroupId, store, transport, reads }) =>
+  ({ clientId, clientGroupId, store, transport }) =>
     Effect.gen(function* () {
       const {
         accounts: _accounts,
@@ -1469,7 +1462,7 @@ const openWith =
         pushGate,
         ...shared
       } = options;
-      const engine = yield* make({
+      return yield* make({
         ...shared,
         clientId,
         clientGroupId,
@@ -1488,19 +1481,6 @@ const openWith =
         Effect.provideService(ClientStore, store),
         Effect.provideService(ClientTransport, transport)
       );
-      yield* Effect.forEach(reads.subsets, engine.subscribe, { concurrency: 1, discard: true });
-      yield* Effect.forEach(
-        reads.named,
-        ({ name, args }) =>
-          Effect.fromNullishOr(options.queries?.queries.get(name)).pipe(
-            Effect.flatMap((query) => Schema.decodeUnknownEffect(query.args)(args)),
-            Effect.flatMap((decoded) => engine.subscribeQuery(name, decoded)),
-            // The app no longer has this query, or not with these args: it is not pulled.
-            Effect.ignore
-          ),
-        { concurrency: 1, discard: true }
-      );
-      return engine;
     });
 
 /** The ids to sync under: the active account's, where there are several. */
@@ -2350,16 +2330,56 @@ export const make: (
     return touched;
   });
 
+  // What the last pull asked for, for an engine nothing is subscribed to: a worker woken with no page
+  // open, or whose last page has closed. What the app no longer has is left out, as the server
+  // refuses it.
+  const lastReads = Effect.fnUntraced(function* () {
+    const held = yield* store.getReads ?? Effect.succeedNone;
+    if (Option.isNone(held)) return { subsets: [], entries: [] };
+    const entries = yield* Effect.filter(
+      Arr.map(held.value.named, ({ name, args }): NamedEntry => ({ name, argsEncoded: args })),
+      (entry) => Effect.map(named.resolve(entry), Option.isSome),
+      { concurrency: 1 }
+    );
+    const subsets = Arr.filter(
+      held.value.subsets,
+      ({ collection }) => !Arr.contains(localCollections, collection)
+    );
+    return { subsets, entries };
+  });
+
+  const keepReads = Effect.fnUntraced(
+    function* (subsets: ReadonlyArray<Subset.Subset>, entries: ReadonlyArray<NamedEntry>) {
+      if (store.setReads === undefined) return;
+      if (Arr.isReadonlyArrayEmpty(subsets) && Arr.isReadonlyArrayEmpty(entries)) return;
+      yield* store.setReads({
+        subsets,
+        named: Arr.map(entries, ({ name, argsEncoded }) => ({ name, args: argsEncoded })),
+      });
+    },
+    // The rows are in place, and only an engine with nothing subscribed reads this.
+    Effect.catch((error) =>
+      Effect.logWarning("ClientEngine: what the replica was pulled for could not be kept", error)
+    )
+  );
+
   // The raw subscriptions plus the foreign windows their `exists` filters and
   // the named subscriptions' local subsets test (`withExistsWindows`).
-  const subsetsToPull = (
-    entries: ReadonlyArray<NamedEntry>
-  ): Effect.Effect<ReadonlyArray<Subset.Subset>> =>
-    Effect.gen(function* () {
-      const raw = yield* Ref.get(subscriptions);
-      const resolved = yield* Effect.forEach(entries, named.resolve, { concurrency: 1 });
-      return withExistsWindows(raw, Arr.getSomes(resolved));
-    });
+  const asked = Effect.fnUntraced(function* (): Effect.fn.Return<Asked, StoreError> {
+    const now = yield* Effect.all(
+      { subsets: Ref.get(subscriptions), entries: named.entries },
+      { concurrency: 1 }
+    );
+    const isIdle = Arr.isReadonlyArrayEmpty(now.subsets) && Arr.isReadonlyArrayEmpty(now.entries);
+    const { subsets, entries } = isIdle ? yield* lastReads() : now;
+    const resolved = yield* Effect.forEach(entries, named.resolve, { concurrency: 1 });
+    return {
+      named: entries,
+      subsets: withExistsWindows(subsets, Arr.getSomes(resolved)),
+      shareable: Arr.filter(subsets, (subset) => !PredicateModule.hasExists(subset.where)),
+      keep: keepReads(subsets, entries),
+    };
+  });
 
   // Shared pulls (ADR-0032): plain subscriptions, applied outside a per-session pull.
   const sharedPullDeps: Option.Option<SharedPullDeps> = Option.fromUndefinedOr(
@@ -2368,9 +2388,6 @@ export const make: (
     Option.filter(() => options.sharedPulls === true),
     Option.map((sharedPull) => ({
       pull: sharedPull,
-      candidates: Effect.map(Ref.get(subscriptions), (raw) =>
-        Arr.filter(raw, (subset) => !PredicateModule.hasExists(subset.where))
-      ),
       journalEmpty: Effect.gen(function* () {
         const pending = yield* store.pendingCount;
         const tail = yield* Ref.get(unpulled);
@@ -2398,18 +2415,6 @@ export const make: (
     }))
   );
 
-  // What a pull asks for, read before it is sent, kept once its rows are in place.
-  const { accounts } = options;
-  const keepReads =
-    accounts === undefined
-      ? undefined
-      : Effect.zipWith(Ref.get(subscriptions), named.entries, (subsets, entries) =>
-          accounts.pulledFor({
-            subsets,
-            named: Arr.map(entries, ({ name, argsEncoded }) => ({ name, args: argsEncoded })),
-          })
-        );
-
   // The pull loop: serialised pulls, their counters and streamed patches.
   const pullLoop: PullLoop = yield* EnginePullLoop.make({
     store,
@@ -2417,8 +2422,7 @@ export const make: (
     gate,
     clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
-    namedSubs: named.entries,
-    subsetsToPull,
+    asked: asked(),
     applyPull,
     totals,
     parkedMutations: activity.enabled ? Ref.get(unpulled) : Effect.succeed([]),
@@ -2426,7 +2430,7 @@ export const make: (
     currentClientId,
     emitEngineEventSeq,
     withVersionLatch,
-    ...Defined.fields({ shared: Option.getOrUndefined(sharedPullDeps), keepReads }),
+    ...Defined.fields({ shared: Option.getOrUndefined(sharedPullDeps) }),
   });
   const pull: ClientEngine["pull"] = pullLoop.pull.pipe(
     Telemetry.withTriggerSpan(Telemetry.span.clientPull)
@@ -2705,7 +2709,7 @@ export const make: (
     );
 
   const runSync = Effect.fnUntraced(function* (): Effect.fn.Return<void, never, Scope.Scope> {
-    if (accounts !== undefined) yield* accounts.runSync;
+    if (options.accounts !== undefined) yield* options.accounts.runSync;
     // Subscribe to the push trigger here, before anything is forked.
     // `Stream.fromPubSub` would subscribe only once the debounce's forked
     // upstream fibre first pulls, a few scheduler turns after this returns,

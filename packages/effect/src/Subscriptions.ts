@@ -10,7 +10,9 @@
  * When the last holder releases a subscription it is kept for `ttl` (default
  * 5 minutes) so a quick re-subscribe reuses the already-synced rows; if the
  * grace elapses, the engine unsubscribes and the next pull drops the rows
- * (CONTEXT.md: time to live / expiry, never "garbage collection"). Preloading
+ * (CONTEXT.md: time to live / expiry, never "garbage collection"). The last
+ * subscription of all is the exception: its rows stay until another replaces it
+ * (`ClientStore.getReads`). Preloading
  * acquires without ever releasing.
  */
 

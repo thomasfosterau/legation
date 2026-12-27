@@ -150,6 +150,18 @@ const expectLocked = Effect.map(everything, (stored) => {
 });
 
 describe("a locked account that keeps everything", () => {
+  it.effect("keeps its rows through a pull made before the app reads them again", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer(3);
+      const app = yield* atWork(server);
+      yield* app.accounts.signOut;
+      yield* app.accounts.switchTo(ALICE, { last: "lock" });
+      yield* app.accounts.unlock(quick, "s");
+      yield* app.pull;
+      expect(yield* app.shown).toBe(4);
+    }).pipe(Effect.scoped, onDevice)
+  );
+
   it.effect("has nothing readable, and is back whole before any pull, which is then a patch", () =>
     Effect.gen(function* () {
       const server = yield* makeServer(SYNCED);

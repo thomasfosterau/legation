@@ -18,38 +18,17 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ActivityLog from "../ActivityLog.js";
-import type { AttachedEngine, ClientEngine, Reads, SyncFailure } from "../ClientEngine.js";
+import type { AttachedEngine, ClientEngine, SyncFailure } from "../ClientEngine.js";
 import type { ClientStore } from "../ClientStore.js";
 import type { StoreError } from "../Errors.js";
 import * as Identity from "../Identity.js";
 import * as Problems from "../Problems.js";
 import type { ClientGroupId } from "../Protocol.js";
-import { NamedSubscription } from "../Protocol.js";
-import { Subset } from "../Subset.js";
 import type { CallError, ClientTransport } from "../Transport.js";
 import { all, type Book, type Kept } from "./AccountBook.js";
-
-const ReadsFromJson = Schema.fromJsonString(
-  Schema.Struct({ subsets: Schema.Array(Subset), named: Schema.Array(NamedSubscription) })
-);
-
-const encodeReads = Schema.encodeEffect(ReadsFromJson);
-const decodeReads = Schema.decodeEffect(ReadsFromJson);
-
-/** The text of what an account was last pulled for, as it is stored. */
-export const writtenReads = (reads: Reads): Effect.Effect<string, Schema.SchemaError> =>
-  encodeReads(reads);
-
-/** What an account was last pulled for, from its stored text. */
-export const readReads = (text: string): Effect.Effect<Reads, Schema.SchemaError> =>
-  decodeReads(text);
-
-/** Where what an account was last pulled for is kept, given the prefix of its replica. */
-export const readsKey = ({ prefix }: Pick<Kept, "prefix">): string => `${prefix}reads`;
 
 interface Options {
   /** The connection of one account, with that account's credentials. */
@@ -61,8 +40,6 @@ interface Options {
     prefix: string,
     identity: Identity.Fingerprint
   ) => Effect.Effect<ClientStore, StoreError>;
-  /** What the account was last pulled for; `None` where it never was with this turned on. */
-  readonly readsOf: (kept: Kept) => Effect.Effect<Option.Option<Reads>, StoreError>;
   /** The list as it is now. */
   readonly book: Effect.Effect<Book>;
 }
@@ -106,8 +83,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
 
   const syncing = Effect.fnUntraced(function* (
-    { identity, prefix, clientId, clientGroupId }: Kept,
-    reads: Reads,
+    { identity, clientId, clientGroupId }: Kept,
+    store: ClientStore,
     open: AttachedEngine["open"],
     ready: Deferred.Deferred<Option.Option<ClientEngine>>
   ) {
@@ -115,8 +92,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const engine = yield* open({
       clientId,
       clientGroupId,
-      reads,
-      store: yield* options.storeOf(prefix, identity),
+      store,
       transport: watched(
         yield* options.connect({ identity, clientGroupId }),
         Deferred.succeed(refused, undefined)
@@ -147,12 +123,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     );
     if (!isClaimed) return;
     yield* Effect.gen(function* () {
-      const reads = yield* options.readsOf(kept);
-      if (Option.isNone(reads)) {
+      const store = yield* options.storeOf(kept.prefix, identity);
+      // Nothing subscribes for it, so its engine pulls for what it was last pulled for while active.
+      if (Option.isNone(yield* store.getReads ?? Effect.succeedNone)) {
         yield* Ref.update(statuses, HashMap.remove(identity));
         return;
       }
-      yield* syncing(kept, reads.value, open, engine);
+      yield* syncing(kept, store, open, engine);
       yield* Ref.update(
         statuses,
         HashMap.set<Identity.Fingerprint, Status>(identity, { _tag: "Refused" })

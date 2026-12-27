@@ -659,7 +659,8 @@ export interface ViewOptions {
    * live; Effect UI's `idleTimeToLive`). Observing or pinning the read again
    * inside this time keeps them, so moving away from a page and straight back
    * neither re-registers nor re-downloads its rows. Timed on the `Clock`.
-   * A read can override it ({@link ReadOptions}). Defaults to 5 minutes; zero
+   * With no read left at all, the last ones' rows stay, and stay up to date, until
+   * another read replaces them. A read can override it ({@link ReadOptions}). Defaults to 5 minutes; zero
    * releases at once.
    */
   readonly idleTimeToLive?: Duration.Input;
