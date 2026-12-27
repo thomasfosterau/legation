@@ -29,6 +29,7 @@ import {
   Mutation,
   Node,
   StoreError,
+  SyncRejectedError,
   Transport,
 } from "@thomasfosterau/legation";
 import {
@@ -90,10 +91,9 @@ const recordingTransport = Effect.fn("recordingTransport")(function* () {
   return { transport, pushes, pulls };
 });
 
-/** A Client over a durable store stamped with `identity`. */
-const clientFor = (identity: Identity.Fingerprint) =>
+/** A Client over a durable store stamped with `identity`, and the engine under it. */
+const clientOver = (transport: Transport.ClientTransport, identity: Identity.Fingerprint) =>
   Effect.gen(function* () {
-    const { transport, pushes, pulls } = yield* recordingTransport();
     const store = yield* ClientStore.makeKeyValue({ identity });
     const engine = yield* ClientEngine.make({
       clientId: "client-shared",
@@ -104,7 +104,14 @@ const clientFor = (identity: Identity.Fingerprint) =>
       Effect.provideService(Transport.ClientTransport, transport)
     );
     const client = Client.fromView(nodes, ClientView.fromEngine(engine));
-    return { client, engine, store, pushes, pulls };
+    return { client, engine, store };
+  });
+
+/** {@link clientOver} a transport that records what it sends. */
+const clientFor = (identity: Identity.Fingerprint) =>
+  Effect.gen(function* () {
+    const { transport, pushes, pulls } = yield* recordingTransport();
+    return { ...(yield* clientOver(transport, identity)), pushes, pulls };
   });
 
 const testLayer = Layer.mergeAll(KeyValueStore.layerMemory, Digest.layerWebCrypto);
@@ -414,6 +421,10 @@ const messageTurn = Effect.callback<void>((resume) => {
   return Effect.sync(() => clearTimeout(timer));
 });
 
+/** Let other fibres run until `isDone`, for a bounded number of turns. */
+const turnsUntil = <E>(isDone: Effect.Effect<boolean, E>) =>
+  Effect.repeat(Effect.andThen(messageTurn, isDone), { until: (done) => done, times: 200 });
+
 /** A settled store with no session in it. */
 const NOBODY = { data: Option.none<SignOut.SessionSubject>(), isPending: false };
 const signedIn = (user: SignOut.SessionSubject) => ({ data: Option.some(user), isPending: false });
@@ -510,6 +521,55 @@ layer(testLayer)("SignOut.follow", (it) => {
         expect(yield* Ref.get(pushes)).toHaveLength(2);
         // From where she stopped, not from the start.
         expect((yield* Ref.get(pulls)).map((pull) => pull.cookie)).toEqual([undefined, cookie]);
+      })
+    ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
+  );
+
+  it.effect("what was refused as the session ended goes out once its user is back", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { transport, pushes, pulls } = yield* recordingTransport();
+        const isOver = yield* Ref.make(false);
+        const refused = yield* Ref.make(0);
+        const check = Ref.update(refused, (n) => n + 1).pipe(
+          Effect.andThen(
+            new SyncRejectedError({ reason: "Unauthorized", message: "session over" })
+          ),
+          Effect.when(Ref.get(isOver))
+        );
+        const { client, engine, store } = yield* clientOver(
+          {
+            ...transport,
+            push: (request) => Effect.andThen(check, transport.push(request)),
+            pull: (request) => Effect.andThen(check, transport.pull(request)),
+          },
+          yield* SignOut.fingerprintOf(alice.user.id)
+        ).pipe(
+          // Its own, as the ids in another test's journal would leave a gap on this server.
+          Effect.provideContext(yield* Layer.build(Layer.fresh(KeyValueStore.layerMemory)))
+        );
+        const session = movingStore(signedIn(alice));
+        const following = yield* SignOut.follow(client, session.store);
+        yield* following.settled;
+        yield* engine.subscribe(Subset.make({ collection: "notes" }));
+        yield* engine.runSync;
+        yield* turnsUntil(Effect.map(Ref.get(pulls), (all) => all.length === 1));
+
+        // The server knows before the store does.
+        yield* Ref.set(isOver, true);
+        yield* engine.mutate("note/set", { id: "n1", body: "draft" });
+        yield* turnsUntil(Effect.map(Ref.get(refused), (n) => n === 1));
+        yield* session.move(NOBODY);
+        yield* following.settled;
+        expect(yield* store.pendingCount).toBe(1);
+
+        yield* Ref.set(isOver, false);
+        yield* session.move(signedIn(alice));
+        yield* following.settled;
+        yield* turnsUntil(Effect.map(store.pendingCount, (count) => count === 0));
+        expect(yield* store.pendingCount).toBe(0);
+        expect(yield* Ref.get(pushes)).toHaveLength(1);
+        expect(yield* Ref.get(refused)).toBe(1);
       })
     ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
   );

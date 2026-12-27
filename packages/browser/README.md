@@ -304,6 +304,8 @@ Effect.runFork(Effect.scoped(program));
 
 **A session that expires is not a sign-out.** While nobody has signed out, `identity` goes on answering the user it was, or their replica is reset. Hold requests with `guardRequests` until they sign in again: it runs before each push, pull and server read, with that kind as its argument. Make it wait for pushes and pulls, which then go out once the session is back, and fail for reads, so that a query answers from the replica. A request sent without a session is refused (`Unauthorized`) and leaves the replica as it is; an older server answers a pull as signed out, which empties the replica down to its public rows. `ServiceWorkerHost.run` takes `guardRequests` too.
 
+Once the same user is signed in again, call the engine's `reset` with their fingerprint: it changes nothing in the replica, and sends what the server had refused before you held the requests.
+
 The elected tab's host serves the same request kinds as `ServiceWorkerHost`: the introspection and `hydrate` kinds over the engine's store from `dependencies`, plus any `requests` you pass. `hydrationWindow` holds a newly elected host's first pull over an empty store for another tab's snapshot. The elected tab's own Client does not offer a snapshot: it is the host, so seed its hooks from the snapshot (`initial`) and let its first pull fill the store.
 
 ### Several accounts across tabs

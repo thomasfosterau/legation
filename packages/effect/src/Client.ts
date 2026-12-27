@@ -533,7 +533,8 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    * the new principal (never PII, never a credential; see the type's docs).
    * The engine applies one rule, the same one the store applies at boot:
    *
-   * - **Unchanged** — same principal; the replica is untouched.
+   * - **Unchanged** — same principal; the replica is untouched. If the server had refused a push
+   *   or pull (`Unauthorized`), as after their session expired, the sync loop makes both again.
    * - **Upgrade** — {@link Identity.anonymous} → signed in: the warm replica
    *   survives, with its subscriptions and journal. The rows a public
    *   session synced are a subset of what the new identity may read, so
