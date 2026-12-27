@@ -5,7 +5,8 @@ namespace Legation.Client;
 
 /// <summary>
 /// The replica in one SQLite file: the native counterpart of the browser's IndexedDB store.
-/// Tables <c>meta</c> (client id, cookie, last mutation id), <c>rows</c> and <c>journal</c>.
+/// Tables <c>meta</c> (client id, identity, cookie, last mutation id), <c>rows</c>, <c>journal</c>
+/// and <c>held</c>, the journals of the users who are not signed in.
 /// </summary>
 public sealed class SqliteClientStore : IClientStore, IDisposable
 {
@@ -29,6 +30,9 @@ public sealed class SqliteClientStore : IClientStore, IDisposable
               PRIMARY KEY (collection, id));
             CREATE TABLE IF NOT EXISTS journal (
               client_id TEXT NOT NULL, mutation_id INTEGER NOT NULL, mutator TEXT NOT NULL,
+              args TEXT, created_at REAL NOT NULL, PRIMARY KEY (client_id, mutation_id));
+            CREATE TABLE IF NOT EXISTS held (
+              identity TEXT NOT NULL, client_id TEXT NOT NULL, mutation_id INTEGER NOT NULL, mutator TEXT NOT NULL,
               args TEXT, created_at REAL NOT NULL, PRIMARY KEY (client_id, mutation_id));
             """);
     }
@@ -62,6 +66,7 @@ public sealed class SqliteClientStore : IClientStore, IDisposable
         var state = new ReplicaState
         {
             ClientId = clientId,
+            Identity = Meta("identity"),
             Cookie = Meta("cookie"),
             LastMutationId = long.Parse(Meta("lastMutationId") ?? "0", System.Globalization.CultureInfo.InvariantCulture),
         };
@@ -81,6 +86,38 @@ public sealed class SqliteClientStore : IClientStore, IDisposable
                 state.Journal.Add(new Mutation(reader.GetString(0), reader.GetInt64(1), reader.GetString(2), ParseOrNull(reader, 3), reader.GetDouble(4)));
         }
         return state;
+    }
+
+    /// <inheritdoc />
+    public ReplicaState Adopt(string identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        var current = Load();
+        if (current.Identity == identity) return current;
+        using (var tx = _connection.BeginTransaction())
+        {
+            Execute(tx, "INSERT INTO held SELECT $i, client_id, mutation_id, mutator, args, created_at FROM journal",
+                ("$i", current.Identity ?? Replica.Unstamped));
+            Execute(tx, "DELETE FROM journal");
+            Execute(tx, "DELETE FROM rows");
+            Execute(tx, "DELETE FROM meta WHERE key = 'cookie'");
+            Execute(tx, "INSERT INTO journal SELECT client_id, mutation_id, mutator, args, created_at FROM held WHERE identity = $i",
+                ("$i", identity));
+            Execute(tx, "DELETE FROM held WHERE identity = $i", ("$i", identity));
+
+            // A journal's newest entry is the last mutation its client made: pulls drop the oldest first.
+            var (clientId, last) = (Guid.NewGuid().ToString("N"), 0L);
+            using (var back = Command(tx, "SELECT client_id, mutation_id FROM journal ORDER BY mutation_id DESC LIMIT 1"))
+            using (var reader = back.ExecuteReader())
+            {
+                if (reader.Read()) (clientId, last) = (reader.GetString(0), reader.GetInt64(1));
+            }
+            SetMeta(tx, "clientId", clientId);
+            SetMeta(tx, "lastMutationId", last.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            SetMeta(tx, "identity", identity);
+            tx.Commit();
+        }
+        return Load();
     }
 
     /// <inheritdoc />
@@ -163,9 +200,12 @@ public sealed class SqliteClientStore : IClientStore, IDisposable
         upsert.ExecuteNonQuery();
     }
 
-    private void Execute(string sql)
+    private void Execute(string sql) => Execute(null, sql);
+
+    private void Execute(SqliteTransaction? tx, string sql, params ReadOnlySpan<(string Name, string Value)> parameters)
     {
-        using var command = Command(null, sql);
+        using var command = Command(tx, sql);
+        foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value);
         command.ExecuteNonQuery();
     }
 

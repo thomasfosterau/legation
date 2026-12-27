@@ -11,8 +11,11 @@ public sealed record StoredRow(JsonNode? Version, JsonNode? Value);
 /// <summary>What a store holds: the confirmed replica, the pull cookie and the pending journal.</summary>
 public sealed class ReplicaState
 {
-    /// <summary>This install's client id, minted once and kept.</summary>
+    /// <summary>The client id its user journals under: one per user of this install.</summary>
     public required string ClientId { get; init; }
+
+    /// <summary>Whose replica this is; null when no one ever said (<see cref="IClientStore.Adopt"/>).</summary>
+    public string? Identity { get; init; }
 
     /// <summary>The cookie of the last applied pull; null before the first.</summary>
     public string? Cookie { get; set; }
@@ -36,6 +39,14 @@ public interface IClientStore
     /// <summary>Reads the whole replica, minting a client id on first use.</summary>
     ReplicaState Load();
 
+    /// <summary>
+    /// Hands the replica to <paramref name="identity"/> and answers what it now holds. When it was
+    /// someone else's, or no one ever said whose, the rows and cookie are deleted, the journal is
+    /// held back until its user returns, and <paramref name="identity"/> gets back what was held
+    /// for them, or a client id of their own. Changes nothing when it is theirs already.
+    /// </summary>
+    ReplicaState Adopt(string identity);
+
     /// <summary>Journals a new mutation and records its id as the last one.</summary>
     void Append(Mutation mutation);
 
@@ -49,15 +60,33 @@ public interface IClientStore
 /// <summary>A store that forgets on exit: for tests and previews.</summary>
 public sealed class MemoryClientStore : IClientStore
 {
-    private readonly ReplicaState _state = new() { ClientId = Guid.NewGuid().ToString("N") };
+    private readonly Dictionary<string, ReplicaState> _held = [];
+    private ReplicaState _state = new() { ClientId = Guid.NewGuid().ToString("N") };
 
     /// <inheritdoc />
     public ReplicaState Load()
     {
-        var copy = new ReplicaState { ClientId = _state.ClientId, Cookie = _state.Cookie, LastMutationId = _state.LastMutationId };
+        var copy = new ReplicaState { ClientId = _state.ClientId, Identity = _state.Identity, Cookie = _state.Cookie, LastMutationId = _state.LastMutationId };
         foreach (var (key, row) in _state.Rows) copy.Rows[key] = row;
         copy.Journal.AddRange(_state.Journal);
         return copy;
+    }
+
+    /// <inheritdoc />
+    public ReplicaState Adopt(string identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        if (_state.Identity == identity) return Load();
+        if (_state.Journal.Count > 0) _held[_state.Identity ?? Replica.Unstamped] = _state;
+        _held.Remove(identity, out var back);
+        _state = new ReplicaState
+        {
+            ClientId = back?.ClientId ?? Guid.NewGuid().ToString("N"),
+            Identity = identity,
+            LastMutationId = back?.LastMutationId ?? 0,
+        };
+        if (back is not null) _state.Journal.AddRange(back.Journal);
+        return Load();
     }
 
     /// <inheritdoc />
@@ -80,6 +109,9 @@ public sealed class MemoryClientStore : IClientStore
 /// <summary>Pure replica operations shared by the stores and the engine.</summary>
 public static class Replica
 {
+    /// <summary>Who the journal of a replica that names no one is held for: nobody.</summary>
+    internal const string Unstamped = "@legation/unstamped";
+
     /// <summary>Applies patch ops in order: <c>Clear</c> empties, <c>Put</c> upserts, <c>Del</c> removes.</summary>
     public static void ApplyPatch(Dictionary<RowKey, StoredRow> rows, IReadOnlyList<PatchOp> patch)
     {
