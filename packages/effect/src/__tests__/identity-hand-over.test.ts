@@ -3,8 +3,10 @@
  * requests, buffered input and undo history.
  */
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -12,6 +14,7 @@ import {
   ClientStore,
   Identity,
   Mutation,
+  Problems,
   StoreError,
   Transport,
   TransportError,
@@ -135,7 +138,7 @@ describe("guardRequests", () => {
 });
 
 describe("Paced across a reset", () => {
-  it.effect("what was buffered for the last user is dropped, and hers are not compacted", () =>
+  it.effect("what is held for the last user is set aside as hers, and never sent as his", () =>
     Effect.gen(function* () {
       const { store, engine } = yield* harness();
       const typed = yield* Paced.debounce(engine, "draft/set", "1 second");
@@ -147,12 +150,125 @@ describe("Paced across a reset", () => {
       yield* engine.reset(BOB);
       yield* TestClock.adjust("1 second");
       expect(yield* store.pendingMutations).toEqual([]);
+      expect(ids(yield* store.quarantinedMutations(ALICE))).toEqual(["hers", "hers, typed"]);
 
       // His mutation takes an id hers had: compacting by a remembered id would drop it.
       yield* typed.call("field", { id: "his" });
       yield* every.call("other", { id: "his too" });
       expect(ids(yield* store.pendingMutations)).toEqual(["his", "his too"]);
+
+      yield* engine.reset(ALICE);
+      expect(ids(yield* store.pendingMutations)).toEqual(["hers", "hers, typed"]);
     }).pipe(Effect.scoped)
+  );
+
+  it.effect("throttled input is set aside too, and his own is still sent after her window", () =>
+    Effect.gen(function* () {
+      const { store, engine } = yield* harness();
+      const dragged = yield* Paced.throttle(engine, "draft/set", "1 second");
+      yield* dragged.call("slider", { id: "hers, first" });
+      yield* dragged.call("slider", { id: "hers, last" });
+      yield* engine.reset(BOB);
+      expect(ids(yield* store.quarantinedMutations(ALICE))).toEqual(["hers, last"]);
+
+      yield* dragged.call("slider", { id: "his, first" });
+      yield* dragged.call("slider", { id: "his, last" });
+      yield* TestClock.adjust("1 second");
+      expect(ids(yield* store.pendingMutations)).toEqual(["his, last"]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a call the reset overtakes fails, and is not made for the next user", () =>
+    Effect.gen(function* () {
+      const { store, engine } = yield* harness();
+      const reached = yield* Deferred.make<void>();
+      const go = yield* Deferred.make<void>();
+      const typed = yield* Paced.debounce(engine, "draft/set", "1 second");
+      yield* typed.call("field", { id: "hers" });
+      // Held after the instance's own, so the instance is already shut when the call is made.
+      yield* engine.beforeReset(
+        Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(go)))
+      );
+      const reset = yield* Effect.forkChild(engine.reset(BOB));
+      yield* Deferred.await(reached);
+      const late = yield* Effect.forkChild(Effect.exit(typed.call("field", { id: "too late" })));
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(go, undefined);
+      yield* Fiber.join(reset);
+      expect(Exit.isFailure(yield* Fiber.join(late))).toBe(true);
+      yield* TestClock.adjust("1 second");
+      expect(yield* store.pendingMutations).toEqual([]);
+      expect(ids(yield* store.quarantinedMutations(ALICE))).toEqual(["hers"]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a held write the engine refuses is reported, without what was typed", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* harness();
+      const typed = yield* Paced.debounce(engine, "draft/set", "1 second");
+      yield* typed.call("field", { id: "hers" });
+      yield* typed.call("field", { id: 42 });
+      const reported: Array<Problems.Any> = [];
+      yield* engine
+        .reset(BOB)
+        .pipe(Effect.provideService(Problems.Problems, (problem) => reported.push(problem)));
+      expect(reported).toMatchObject([
+        { _tag: "BufferedWriteLost", mutator: "draft/set", key: "field" },
+      ]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("input held at a sign-in that keeps the replica is still sent", () =>
+    Effect.gen(function* () {
+      const { store, engine } = yield* harness(Identity.anonymous);
+      const typed = yield* Paced.debounce(engine, "draft/set", "1 second");
+      yield* typed.call("field", { id: "first" });
+      yield* typed.call("field", { id: "last" });
+      yield* engine.reset(ALICE);
+      yield* TestClock.adjust("1 second");
+      expect(ids(yield* store.pendingMutations)).toContain("last");
+    }).pipe(Effect.scoped)
+  );
+});
+
+describe("Paced after a refused leading call", () => {
+  it.effect("sends the next one, rather than holding it for a window that never opened", () =>
+    Effect.gen(function* () {
+      const { store, engine } = yield* harness();
+      const dragged = yield* Paced.throttle(engine, "draft/set", "1 second");
+      yield* Effect.flip(dragged.call("slider", { id: 42 }));
+      yield* dragged.call("slider", { id: "good" });
+      expect(ids(yield* store.pendingMutations)).toEqual(["good"]);
+    }).pipe(Effect.scoped)
+  );
+});
+
+const note = Mutation.local("note/set", Draft, (args, writer) =>
+  writer.put("notes", RowId.make(args.id), args)
+);
+
+describe("local rows across a reset", () => {
+  it.effect("are not the next user's to read, and are back when hers does", () =>
+    Effect.gen(function* () {
+      const { store, engine } = yield* harness(ALICE, {
+        mutators: Mutation.registry([note]),
+        localCollections: ["notes"],
+      });
+      const notes = Subset.make({ collection: "notes" });
+      const read = Effect.map(engine.query(notes), (rows) => rows.map((row) => row.id));
+      yield* engine.mutate("note/set", { id: "hers" });
+      yield* engine.reset(BOB);
+      expect(yield* read).toEqual([]);
+      expect(yield* engine.quarantines).toEqual([ALICE]);
+      yield* engine.reset(ALICE);
+      expect(yield* read).toEqual(["hers"]);
+
+      // Set aside by a reset that stopped before the release: the same user adopting again finds
+      // them, though no mutation is released and the identity is unchanged.
+      yield* store.quarantinePending(ALICE);
+      expect((yield* engine.reset(ALICE)).transition).toBe("Unchanged");
+      expect(yield* read).toEqual(["hers"]);
+    })
   );
 });
 

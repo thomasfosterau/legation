@@ -20,6 +20,7 @@
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Eq from "effect/Equal";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
@@ -188,7 +189,7 @@ export interface ClientStore {
 
   // Local rows (ADR-0038): a local node's rows, which never leave the device.
   // They sit apart from the synced rows above: `clearRows` and a `Clear` op
-  // leave them, and only `clearLocalRows` (an identity change) drops them.
+  // leave them, and an identity change sets them aside (`quarantinePending`).
   /** A local collection's row, if it has one. */
   readonly getLocalRow: (
     collection: string,
@@ -202,7 +203,10 @@ export interface ClientStore {
   readonly listLocalCollections: Effect.Effect<ReadonlyArray<string>, StoreError>;
   /** Write a local mutation's puts and deletes, grouped by collection as `applyRowOps` groups them. */
   readonly applyLocalOps: (ops: ReadonlyArray<LocalOp>) => Effect.Effect<void, StoreError>;
-  /** Drop every local row: an identity change, which local rows do not survive. */
+  /**
+   * Drop every local row in place, but none that is set aside. A reset runs it after
+   * {@link ClientStore.quarantinePending}, so no local row reaches the next identity.
+   */
   readonly clearLocalRows: Effect.Effect<void, StoreError>;
 
   // Journal
@@ -452,8 +456,10 @@ export interface ClientStore {
 
   // Quarantine
   /**
-   * Move every pending journal entry into the quarantine keyed by
-   * `fingerprint`, emptying the journal. Returns how many entries moved.
+   * Move every pending journal entry and every local row into the quarantine
+   * keyed by `fingerprint`, emptying the journal and the local collections.
+   * Returns how many journal entries moved. A local row already held under the
+   * same collection and id is replaced.
    *
    * This is the answer to the one question an identity change has no safe
    * default for: discarding a user's unsynced writes on sign-out is data
@@ -476,19 +482,28 @@ export interface ClientStore {
   readonly quarantinedMutations: (
     fingerprint: Identity.Fingerprint
   ) => Effect.Effect<ReadonlyArray<Mutation>, StoreError>;
-  /** Every fingerprint currently holding a quarantine — what an app lists to offer a discard. */
+  /**
+   * Every fingerprint currently holding a quarantine, of journal entries, local rows or both:
+   * what an app lists to offer a discard.
+   */
   readonly quarantines: Effect.Effect<ReadonlyArray<Identity.Fingerprint>, StoreError>;
   /**
    * Move `fingerprint`'s quarantined entries back into the journal, making
-   * them pushable again — what re-signing in as that identity does. Returns
-   * how many entries were released. Appends to whatever is already pending.
+   * them pushable again, and its local rows back into place — what re-signing
+   * in as that identity does. Returns how many journal entries were released.
+   * Appends to whatever is already pending.
+   *
+   * Only a sign-in that keeps the signed-out replica finds local rows in
+   * place. Where one of those has the collection and id of a row being
+   * released, the released row takes its place and the signed-out one is set
+   * aside under {@link Identity.anonymous}, back at the next sign-out.
    */
   readonly releaseQuarantine: (
     fingerprint: Identity.Fingerprint
   ) => Effect.Effect<number, StoreError>;
   /**
-   * Delete `fingerprint`'s quarantine outright. **The only path that destroys
-   * a quarantined write intent**, and deliberately an explicit call: no reset
+   * Delete `fingerprint`'s quarantine outright, its local rows included. **The
+   * only path that destroys what was set aside**, and deliberately an explicit call: no reset
    * and no boot may trigger it, because the alternative is an engine that
    * quietly throws away a departed user's unsynced work.
    */
@@ -601,6 +616,38 @@ const raisedCounterMap = (
   );
 };
 
+/** A local row with its collection, as a quarantine holds it. */
+const LocalRow = Schema.Struct({ collection: Schema.String, row: StoredRow });
+type LocalRow = typeof LocalRow.Type;
+
+const localRowKey = ({ collection, row }: LocalRow): string => `${collection}\u0000${row.id}`;
+
+/** `held` with `incoming` added, each replacing the row held under its collection and id. */
+const withHeld = (
+  held: ReadonlyArray<LocalRow>,
+  incoming: ReadonlyArray<LocalRow>
+): ReadonlyArray<LocalRow> => {
+  const replaced = new Set(Arr.map(incoming, localRowKey));
+  return [...Arr.filter(held, (entry) => !replaced.has(localRowKey(entry))), ...incoming];
+};
+
+/** The rows in place that putting `released` back would overwrite with something else. */
+const displacedBy = (
+  released: ReadonlyArray<LocalRow>,
+  inPlace: (entry: LocalRow) => Option.Option<StoredRow>
+): ReadonlyArray<LocalRow> =>
+  Arr.getSomes(
+    Arr.map(released, (entry) =>
+      inPlace(entry).pipe(
+        Option.filter((row) => !Eq.equals(row, entry.row)),
+        Option.map((row) => ({ collection: entry.collection, row }))
+      )
+    )
+  );
+
+const putsOf = (held: ReadonlyArray<LocalRow>): ReadonlyArray<LocalOp> =>
+  Arr.map(held, ({ collection, row }) => ({ _tag: "Put", collection, ...row }));
+
 /** In-memory implementation (tests, SSR, ephemeral clients). */
 export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
   const rows = yield* Ref.make(new Map<string, Map<RowId, StoredRow>>());
@@ -616,6 +663,8 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
     Ref.set(cookie, Option.some(value)).pipe(Effect.andThen(Ref.set(pulledWindows, windows ?? [])));
   const identity = yield* Ref.make(Option.none<Identity.Fingerprint>());
   const quarantine = yield* Ref.make(new Map<Identity.Fingerprint, ReadonlyArray<Mutation>>());
+  // The local rows set aside with each quarantine.
+  const heldRows = yield* Ref.make(new Map<Identity.Fingerprint, ReadonlyArray<LocalRow>>());
   // The acknowledged-but-unpulled tail, oldest first.
   const tail = yield* Ref.make<ReadonlyArray<Mutation>>([]);
   // The release in progress, if any. A memory store does not outlive the process, so the
@@ -672,6 +721,19 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       } else written.delete(op.id);
     }
     return next;
+  };
+
+  const holdRows = (fingerprint: Identity.Fingerprint, rowsToHold: ReadonlyArray<LocalRow>) =>
+    Ref.update(heldRows, (held) =>
+      new Map(held).set(fingerprint, withHeld(held.get(fingerprint) ?? [], rowsToHold))
+    );
+  const dropQuarantine = (fingerprint: Identity.Fingerprint) => {
+    const without = <A>(held: ReadonlyMap<Identity.Fingerprint, A>) => {
+      const next = new Map(held);
+      next.delete(fingerprint);
+      return next;
+    };
+    return Ref.update(quarantine, without).pipe(Effect.andThen(Ref.update(heldRows, without)));
   };
 
   // Finish the release in progress, if any: the same steps the key-value store's open runs.
@@ -988,6 +1050,11 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
     quarantinePending: (fingerprint) =>
       locked(
         Effect.gen(function* () {
+          const inPlace = yield* Ref.getAndSet(localRows, new Map<string, Map<RowId, StoredRow>>());
+          const local = Arr.flatMap(Arr.fromIterable(inPlace), ([collection, inCollection]) =>
+            Arr.map(Arr.fromIterable(inCollection.values()), (row) => ({ collection, row }))
+          );
+          if (Arr.isReadonlyArrayNonEmpty(local)) yield* holdRows(fingerprint, local);
           const entries = yield* Ref.get(journal);
           if (Arr.isReadonlyArrayEmpty(entries)) return 0;
           // The counters keep the high-water mark of what leaves the journal.
@@ -1001,30 +1068,33 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       ),
     quarantinedMutations: (fingerprint) =>
       Ref.get(quarantine).pipe(Effect.map((held) => held.get(fingerprint) ?? [])),
-    quarantines: Ref.get(quarantine).pipe(Effect.map((held) => [...held.keys()])),
+    quarantines: Effect.gen(function* () {
+      return Arr.dedupe([
+        ...(yield* Ref.get(quarantine)).keys(),
+        ...(yield* Ref.get(heldRows)).keys(),
+      ]);
+    }),
     releaseQuarantine: (fingerprint) =>
       locked(
         Effect.gen(function* () {
-          const held = yield* Ref.get(quarantine);
-          const entries = held.get(fingerprint) ?? [];
-          if (Arr.isReadonlyArrayEmpty(entries)) return 0;
+          const local = (yield* Ref.get(heldRows)).get(fingerprint) ?? [];
+          if (Arr.isReadonlyArrayNonEmpty(local)) {
+            const current = yield* Ref.get(localRows);
+            const displaced = displacedBy(local, ({ collection, row }) =>
+              Option.fromUndefinedOr(current.get(collection)?.get(row.id))
+            );
+            if (Arr.isReadonlyArrayNonEmpty(displaced)) {
+              yield* holdRows(Identity.anonymous, displaced);
+            }
+            yield* Ref.set(localRows, applyOpsTo(current, putsOf(local)));
+          }
+          const entries = (yield* Ref.get(quarantine)).get(fingerprint) ?? [];
           yield* Ref.update(journal, (pending) => [...pending, ...entries]);
-          yield* Ref.update(quarantine, (map) => {
-            const next = new Map(map);
-            next.delete(fingerprint);
-            return next;
-          });
+          yield* dropQuarantine(fingerprint);
           return entries.length;
         })
       ),
-    discardQuarantine: (fingerprint) =>
-      locked(
-        Ref.update(quarantine, (map) => {
-          const next = new Map(map);
-          next.delete(fingerprint);
-          return next;
-        })
-      ),
+    discardQuarantine: (fingerprint) => locked(dropQuarantine(fingerprint)),
   });
 }).pipe(Effect.withSpan("legation/ClientStore.makeMemory"));
 
@@ -1240,6 +1310,9 @@ const unpulledBodyKey = (clientId: string, mutationId: number) =>
  */
 const quarantineKey = (fingerprint: Identity.Fingerprint) =>
   `quarantine/${Identity.keySegment(fingerprint)}`;
+/** The local rows set aside with a quarantine, as one body too. An older engine never reads it. */
+const heldRowsKey = (fingerprint: Identity.Fingerprint) =>
+  `localQuarantine/${Identity.keySegment(fingerprint)}`;
 /** Legacy (layout 1) whole-collection / whole-journal blob keys. */
 const legacyRowsKey = (collection: string) => `rows/${collection}`;
 const LEGACY_JOURNAL_KEY = "journal";
@@ -1291,6 +1364,7 @@ const CompactionIntentFromJson = Schema.fromJsonString(
 );
 /** A quarantine body, and the index of fingerprints holding one. */
 const MutationsFromJson = Schema.fromJsonString(Schema.Array(Mutation));
+const HeldRowsFromJson = Schema.fromJsonString(Schema.Array(LocalRow));
 const FingerprintsFromJson = Schema.fromJsonString(Schema.Array(Schema.String));
 /** Legacy whole-blob codecs, read only on the migration / fallback path. */
 const RowMapFromJson = Schema.fromJsonString(Schema.Record(Schema.String, StoredRow));
@@ -2029,17 +2103,72 @@ export const makeKeyValue: (
   // idempotently (`appendDistinct`) — where the opposite order would lose
   // them. The identity stamp is written after all of this, so an
   // interrupted reset simply runs again on the next open.
-  const quarantinePendingInner = Effect.fnUntraced(function* (
-    fingerprint: Identity.Fingerprint
-  ): Effect.fn.Return<number, StoreError> {
-    const pending = yield* pendingMutationsOf;
-    if (Arr.isReadonlyArrayEmpty(pending)) return 0;
-    const held = yield* quarantinedOf(fingerprint);
-    yield* writeJson(quarantineKey(fingerprint), appendDistinct(held, pending));
+  const listQuarantine = Effect.fnUntraced(function* (fingerprint: Identity.Fingerprint) {
     const index = yield* quarantineIndexOf;
     if (!index.includes(fingerprint)) {
       yield* writeJson(QUARANTINE_INDEX_KEY, [...index, fingerprint]);
     }
+  });
+  const heldRowsOf = (fingerprint: Identity.Fingerprint) =>
+    readDecoded(heldRowsKey(fingerprint), HeldRowsFromJson).pipe(Effect.map((rows) => rows ?? []));
+  const holdRows = Effect.fnUntraced(function* (
+    fingerprint: Identity.Fingerprint,
+    rows: ReadonlyArray<LocalRow>
+  ) {
+    yield* writeJson(heldRowsKey(fingerprint), withHeld(yield* heldRowsOf(fingerprint), rows));
+    yield* listQuarantine(fingerprint);
+  });
+  // The local rows, in the same order: held first, cleared second.
+  const quarantineLocalRowsInner = Effect.fnUntraced(function* (
+    fingerprint: Identity.Fingerprint
+  ): Effect.fn.Return<void, StoreError> {
+    const local = localKeys(direct);
+    const byCollection = yield* Effect.forEach(
+      yield* collectionsWith(local.read),
+      (collection) =>
+        Effect.map(
+          listRowsWith(local.read, collection),
+          Arr.map((row) => ({ collection, row }))
+        ),
+      { concurrency: 1 }
+    );
+    const rows = Arr.flatten(byCollection);
+    if (Arr.isReadonlyArrayNonEmpty(rows)) yield* holdRows(fingerprint, rows);
+    if (Arr.isReadonlyArrayNonEmpty(byCollection)) yield* clearRowsWith(local);
+  });
+  const releaseLocalRowsInner = Effect.fnUntraced(function* (
+    fingerprint: Identity.Fingerprint
+  ): Effect.fn.Return<boolean, StoreError> {
+    const held = yield* heldRowsOf(fingerprint);
+    if (Arr.isReadonlyArrayEmpty(held)) return false;
+    const local = localKeys(direct);
+    const inPlace = yield* Effect.forEach(
+      held,
+      ({ collection, row }) =>
+        Effect.map(
+          local.read(rowKey(collection, row.id), RowFromJson),
+          (found) => [localRowKey({ collection, row }), found] as const
+        ),
+      { concurrency: 1 }
+    );
+    const rows = new Map(inPlace);
+    const displaced = displacedBy(held, (entry) =>
+      Option.fromUndefinedOr(rows.get(localRowKey(entry)))
+    );
+    if (Arr.isReadonlyArrayNonEmpty(displaced)) yield* holdRows(Identity.anonymous, displaced);
+    yield* applyRowOpsWith(local, putsOf(held));
+    return true;
+  });
+
+  const quarantinePendingInner = Effect.fnUntraced(function* (
+    fingerprint: Identity.Fingerprint
+  ): Effect.fn.Return<number, StoreError> {
+    yield* quarantineLocalRowsInner(fingerprint);
+    const pending = yield* pendingMutationsOf;
+    if (Arr.isReadonlyArrayEmpty(pending)) return 0;
+    const held = yield* quarantinedOf(fingerprint);
+    yield* writeJson(quarantineKey(fingerprint), appendDistinct(held, pending));
+    yield* listQuarantine(fingerprint);
     // Ids leaving the journal stay reserved (see `raiseCounters`).
     yield* raiseCounters(pending);
     yield* clearJournalInner();
@@ -2050,6 +2179,7 @@ export const makeKeyValue: (
     fingerprint: Identity.Fingerprint
   ): Effect.fn.Return<void, StoreError> {
     yield* remove(quarantineKey(fingerprint));
+    yield* remove(heldRowsKey(fingerprint));
     const index = yield* quarantineIndexOf;
     if (index.includes(fingerprint)) {
       yield* writeJson(
@@ -2062,8 +2192,13 @@ export const makeKeyValue: (
   const releaseQuarantineInner = Effect.fnUntraced(function* (
     fingerprint: Identity.Fingerprint
   ): Effect.fn.Return<number, StoreError> {
+    // Each step can be repeated, and the quarantine goes last: a crash before then releases it again.
+    const restoredRows = yield* releaseLocalRowsInner(fingerprint);
     const entries = yield* quarantinedOf(fingerprint);
-    if (Arr.isReadonlyArrayEmpty(entries)) return 0;
+    if (Arr.isReadonlyArrayEmpty(entries)) {
+      if (restoredRows) yield* discardQuarantineInner(fingerprint);
+      return 0;
+    }
     const index = yield* journalIndex;
     yield* Effect.forEach(
       entries,
@@ -2074,7 +2209,7 @@ export const makeKeyValue: (
       clientId: entry.clientId,
       mutationId: entry.mutationId,
     }));
-    yield* writeJournalIndex([...index, ...restored]);
+    yield* writeJournalIndex(appendMissing(index, restored));
     yield* discardQuarantineInner(fingerprint);
     return entries.length;
   });
@@ -2361,7 +2496,6 @@ export const makeKeyValue: (
           // the two then has the rows sent again, rather than missing for good.
           yield* remove("cookie");
           yield* clearRowsInner();
-          yield* clearRowsWith(localKeys(direct));
           yield* clearUnpulledInner();
         }
         if (transition !== "Unchanged") yield* stamp;

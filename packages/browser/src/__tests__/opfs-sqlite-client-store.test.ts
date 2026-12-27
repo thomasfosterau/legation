@@ -3,6 +3,7 @@
  * directly in this thread and across a `MessageChannel` as a page reaches the worker, and the same
  * cases against the IndexedDB store it stands beside.
  */
+import { ClientStore } from "@thomasfosterau/legation";
 import { IndexedDb } from "@effect/platform-browser";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { describe, expect, it, layer } from "@effect/vitest";
@@ -11,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { KeyValueStore } from "effect/persistence";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import * as IndexedDbClientStore from "../IndexedDbClientStore.js";
 import * as OpfsSqliteClientStore from "../OpfsSqliteClientStore.js";
@@ -66,6 +68,25 @@ layer(NodeFileSystem.layer)("OpfsSqliteClientStore", (withFs) => {
         Effect.scoped(Effect.flatMap(overChannel(), (open) => conformance.run(open)))
       );
     });
+  });
+});
+
+describe("the memory and key-value stores (the same cases)", () => {
+  Arr.forEach(cases, (conformance) => {
+    it.effect(`memory: ${conformance.name}`, () =>
+      Effect.flatMap(ClientStore.makeMemory, (held) =>
+        conformance.run(Layer.succeed(ClientStore.ClientStore)(held))
+      )
+    );
+    it.effect(`key-value: ${conformance.name}`, () =>
+      Effect.scoped(
+        Effect.flatMap(Layer.build(KeyValueStore.layerMemory), (storage) =>
+          conformance.run(
+            ClientStore.layerKeyValue().pipe(Layer.provide(Layer.succeedContext(storage)))
+          )
+        )
+      )
+    );
   });
 });
 

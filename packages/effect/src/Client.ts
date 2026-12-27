@@ -541,11 +541,13 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    * - **Reset** — every other change, sign-out included: confirmed rows, the
    *   pull cookie and every subscription this Client holds, those held for
    *   their idle time to live included, are dropped at once, and
-   *   unpushed journal entries are **quarantined** under the superseded
+   *   unpushed journal entries, with whatever `Paced` was still holding, and
+   *   the rows of local collections are **quarantined** under the superseded
    *   fingerprint — never discarded (that is the user's data) and never
    *   inherited by the new session (that is a forged write). They become
    *   pushable again only if that identity signs back in; until then only
-   *   {@link Client.discardQuarantine} can destroy them.
+   *   {@link Client.discardQuarantine} can destroy them. The local rows come
+   *   back with that identity too.
    *
    * A reset does not end live {@link Client.observe} streams that are already
    * open — it empties what they observe and releases their windows, so such a
@@ -580,20 +582,21 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
   /** The fingerprint this Client's replica is stamped with, if any. */
   readonly identity: Effect.Effect<Identity.Fingerprint | undefined, ClientView.ClientViewError>;
   /**
-   * Fingerprints currently holding quarantined write intents — what an app
-   * lists to offer "you have unsent changes from a previous session".
+   * Fingerprints currently holding quarantined write intents, local rows or
+   * both — what an app lists to offer "you have unsent changes from a previous
+   * session".
    */
   readonly quarantines: Effect.Effect<
     ReadonlyArray<Identity.Fingerprint>,
     ClientView.ClientViewError
   >;
-  /** The write intents quarantined under a fingerprint, in causal order. */
+  /** The write intents quarantined under a fingerprint, in causal order. Local rows are not among them. */
   readonly quarantinedMutations: (
     identity: Identity.Fingerprint
   ) => Effect.Effect<ReadonlyArray<Mutation>, ClientView.ClientViewError>;
   /**
    * Destroy a quarantine. The only path that discards a superseded
-   * identity's unpushed writes, and never a side effect of a reset or a boot
+   * identity's unpushed writes and local rows, and never a side effect of a reset or a boot
    * — an engine that silently threw away a user's unsynced work would be
    * trading one data-loss bug for another.
    */
@@ -1193,21 +1196,17 @@ const build = <Graph extends Node.NodeRegistry>(
 
   const boundary = view.identityBoundary;
 
-  // The ledger goes first: releasing through the view keeps the counted
+  // The ledger goes before the engine's own registrations, and after what holds input has journaled
+  // it (holds run in the order they were made), so those writes still have a read that covers
+  // them. Releasing through the view keeps the counted
   // subscription facade's holds in step, where clearing the engine's
   // registrations underneath it would strand them.
   const reset: Client["reset"] = (identity) =>
     boundary === undefined
       ? noBoundary()
-      : Effect.gen(function* () {
-          // A stamp that cannot be read is the engine's to report: it shuts until a reset succeeds.
-          const transition = yield* Effect.orElseSucceed(
-            boundary.transitionTo(identity),
-            () => "Reset" as const
-          );
-          if (transition === "Reset") yield* clearLedger;
-          return yield* boundary.reset(identity);
-        });
+      : boundary
+          .beforeReset(clearLedger)
+          .pipe(Effect.andThen(boundary.reset(identity)), Effect.scoped);
 
   // ─── Reads by value or by URL ────────────────────────────────────────────
 

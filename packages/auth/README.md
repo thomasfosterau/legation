@@ -284,7 +284,8 @@ effect-auth's store.
 and not discarded (they are the user's data): they are held under the
 superseded user's fingerprint, pushable again if that user signs back in
 (`Client.quarantines` / `discardQuarantine` manage them). To send them, push
-before signing out.
+before signing out. The rows of local-only collections are held and put back
+the same way, and input a `Paced` mutation was still holding is journaled first.
 
 `SignOut.fingerprintOfSession(session)` is the boot stamp for
 `Client.make({ identity })`: `Identity.anonymous` for `None`, else the user's

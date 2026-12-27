@@ -1086,7 +1086,8 @@ export interface ClientEngine {
   /**
    * How often the replica has changed hands since the engine was built. Anything that holds a
    * user's input or a mutation id outside the engine compares it, as `Paced` and `Undo` do: a
-   * mutation id is stale once `changes` moves, and what a user typed once `resets` does.
+   * mutation id is stale once `changes` moves, and what a user typed once `resets` does (see
+   * {@link beforeReset} to journal it in time).
    */
   readonly identityEpoch: Effect.Effect<IdentityEpoch>;
   /**
@@ -1097,7 +1098,15 @@ export interface ClientEngine {
   readonly guardRequests: (
     check: Effect.Effect<void, TransportError>
   ) => Effect.Effect<void, never, Scope.Scope>;
-  /** Fingerprints currently holding quarantined write intents. */
+  /**
+   * For the scope's life, acquire `hold` before each `Reset`, while the engine still belongs to
+   * the last user, and release it once the reset is done or has failed. What holds a user's input
+   * outside the engine journals it there, so it is quarantined with the rest, and lets no more in.
+   */
+  readonly beforeReset: (
+    hold: Effect.Effect<void, never, Scope.Scope>
+  ) => Effect.Effect<void, never, Scope.Scope>;
+  /** Fingerprints currently holding a quarantine: write intents, local rows or both. */
   readonly quarantines: Effect.Effect<ReadonlyArray<Identity.Fingerprint>, StoreError>;
   /** The entries quarantined under a fingerprint, in causal order. */
   readonly quarantinedMutations: (
@@ -1105,8 +1114,8 @@ export interface ClientEngine {
   ) => Effect.Effect<ReadonlyArray<Mutation>, StoreError>;
   /**
    * Destroy a quarantine. The **only** path that discards a superseded
-   * identity's unpushed write intents, and deliberately an explicit call —
-   * no reset and no boot triggers it. Holding a departed user's intents on
+   * identity's unpushed write intents and local rows, and deliberately an
+   * explicit call — no reset and no boot triggers it. Holding a departed user's intents on
    * the device indefinitely is the deliberate trade the quarantine makes, so
    * an app that needs them gone has to say so.
    */
@@ -1368,6 +1377,12 @@ export const make: (
     Effect.acquireRelease(
       Ref.update(checks, (all) => [...all, check]),
       () => Ref.update(checks, (all) => all.filter((held) => held !== check))
+    );
+  const holds = yield* Ref.make<ReadonlyArray<Effect.Effect<void, never, Scope.Scope>>>([]);
+  const beforeReset: ClientEngine["beforeReset"] = (hold) =>
+    Effect.acquireRelease(
+      Ref.update(holds, (all) => [...all, hold]),
+      () => Ref.update(holds, (all) => all.filter((held) => held !== hold))
     );
   const transport = checkedBefore(
     yield* ClientTransport,
@@ -1843,6 +1858,10 @@ export const make: (
   const reset: ClientEngine["reset"] = EngineReset.make({
     store,
     gate,
+    turn: yield* Semaphore.make(1),
+    holdInput: Effect.flatMap(Ref.get(holds), (all) =>
+      Effect.all(all, { concurrency: 1, discard: true })
+    ),
     transitionTo: boundaryTo,
     countChange: (transition) =>
       Ref.update(identityEpoch, (epoch) => ({
@@ -3151,6 +3170,7 @@ export const make: (
     transitionTo: (identity) => Effect.map(boundaryTo(identity), ({ transition }) => transition),
     identityEpoch: Ref.get(identityEpoch),
     guardRequests,
+    beforeReset,
     quarantines: store.quarantines,
     quarantinedMutations: store.quarantinedMutations,
     discardQuarantine: (identity) =>

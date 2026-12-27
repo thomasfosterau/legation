@@ -181,6 +181,27 @@ export class HandlerNotReplayable extends Schema.TaggedClass<
 }
 
 /**
+ * A write {@link Paced} was holding could not be journaled, so it is lost: its
+ * mutator refused the args, or the store failed.
+ */
+export class BufferedWriteLost extends Schema.TaggedClass<
+  BufferedWriteLost,
+  { readonly brand: unique symbol }
+>()("BufferedWriteLost", {
+  /** The mutator the write was for. */
+  mutator: Schema.String,
+  /** The key it was held under. */
+  key: Schema.String,
+  /** Why the engine refused it. */
+  reason: Schema.String,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return `Paced: the write held for "${this.key}" of mutator "${this.mutator}" is lost: ${this.reason}`;
+  }
+}
+
+/**
  * A mutator's optimistic write landed on a row no active subscription admits,
  * as it was or as written, so the confirmed patch never carries it and the
  * write disappears from the view once the mutation is confirmed. Reported
