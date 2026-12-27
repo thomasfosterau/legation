@@ -94,6 +94,13 @@ export const PushRequest = Schema.Struct({
    * (VersionNotSupportedError) so an obsolete build is told to update.
    */
   schemaVersion: Schema.optional(Schema.String),
+  /**
+   * Whether the sender's replica belongs to a signed-in user. A server that then finds nobody
+   * signed in refuses the request (`Unauthorized`), instead of answering as for a signed-out
+   * reader, which would empty the replica of that user's rows. Absent means no, which is what an
+   * older client sends; an older server ignores it.
+   */
+  signedIn: Schema.optional(Schema.Boolean),
 });
 
 /** The type {@link PushRequest} decodes to. */
@@ -179,6 +186,8 @@ export const PullRequest = Schema.Struct({
   sharedCollections: Schema.optional(Schema.Array(Schema.String)),
   /** {@inheritDoc PushRequest.schemaVersion} */
   schemaVersion: Schema.optional(Schema.String),
+  /** {@inheritDoc PushRequest.signedIn} */
+  signedIn: Schema.optional(Schema.Boolean),
 });
 
 /** The type {@link PullRequest} decodes to. */
@@ -263,6 +272,8 @@ export const ReadRequest = Schema.Struct({
   subsets: Schema.Array(Subset),
   /** {@inheritDoc PushRequest.schemaVersion} */
   schemaVersion: Schema.optional(Schema.String),
+  /** {@inheritDoc PushRequest.signedIn} */
+  signedIn: Schema.optional(Schema.Boolean),
 });
 
 /** The type {@link ReadRequest} decodes to. */

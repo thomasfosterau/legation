@@ -1235,7 +1235,7 @@ export const makeWithIntrospectionWith: (
 
   // The request's credentials go to the resolver and nowhere else (ADR-0035):
   // the SyncContext built here carries the group and the resolved identity only.
-  const contextFor = (
+  const contextOf = (
     clientGroupId: ClientGroupId,
     handleOptions?: HandleOptions
   ): Effect.Effect<SyncContext, SyncRejectedError> =>
@@ -1287,6 +1287,31 @@ export const makeWithIntrospectionWith: (
   const shareable = yield* Effect.cached(
     shareableCollections(authPolicy, { identity: anonymousIdentity })
   );
+  // Whether the resolver named nobody. An identity object with no `principal` to ask is somebody.
+  const isNobody = ({ identity, principal }: SyncContext, resolver: IdentityResolver): boolean =>
+    P.isNullish(identity) ||
+    identity === "" ||
+    (resolver.principal !== undefined && principal === undefined) ||
+    (anonymousIdentity !== undefined && Hash.canonicalJson(identity) === anonymousKey);
+
+  // The context of a push, pull or read. A signed-in user's request that resolves to nobody is
+  // refused: answered as a signed-out reader's, it would empty their replica. With no resolver
+  // there is nobody to tell apart.
+  const contextFor = Effect.fnUntraced(function* (
+    request: Pick<PullRequest, "clientGroupId" | "signedIn">,
+    handleOptions?: HandleOptions
+  ): Effect.fn.Return<SyncContext, SyncRejectedError> {
+    const context = yield* contextOf(request.clientGroupId, handleOptions);
+    const isRefused =
+      request.signedIn === true &&
+      Option.exists(identityOption, (resolver) => isNobody(context, resolver));
+    if (!isRefused) return context;
+    return yield* new SyncRejectedError({
+      reason: "Unauthorized",
+      message: "The request is a signed-in user's, but its credentials name nobody: sign in again",
+    });
+  });
+
   const sharedOptions: SharedConversations.SharedOptions = {
     namespace: cookieNamespace,
     maxAge: Duration.fromInputUnsafe(options?.shared?.maxAge ?? DEFAULT_SHARED_MAX_AGE),
@@ -1550,7 +1575,7 @@ export const makeWithIntrospectionWith: (
       Effect.andThen(withinLimits(RequestLimits.push(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
-          const context = yield* contextFor(request.clientGroupId, handleOptions);
+          const context = yield* contextFor(request, handleOptions);
           yield* warnUnbound(context);
           const checked = yield* middleware.onPush(context, request);
           // The push's one acquisition, opened after the middleware so a
@@ -1877,7 +1902,7 @@ export const makeWithIntrospectionWith: (
       Effect.andThen(withinLimits(RequestLimits.pull(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
-          const context = yield* contextFor(request.clientGroupId, handleOptions);
+          const context = yield* contextFor(request, handleOptions);
           yield* checkClientSubsets(request.subscriptions);
           const checked = yield* middleware.onPull(context, request);
 
@@ -2399,7 +2424,7 @@ export const makeWithIntrospectionWith: (
       Effect.andThen(withinLimits(RequestLimits.read(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
-          const context = yield* contextFor(request.clientGroupId, handleOptions);
+          const context = yield* contextFor(request, handleOptions);
           // `authorizeRead` checks again; checking first classes a refusal as `Invalid`.
           yield* checkClientSubsets(request.subsets);
           const deps: ReadDeps = { backend: configured, authPolicy, middleware };
@@ -2442,7 +2467,7 @@ export const makeWithIntrospectionWith: (
       Effect.andThen(withinLimits(RequestLimits.sharedPull(limits, request))),
       Effect.andThen(
         Effect.gen(function* () {
-          const context = yield* contextFor(SHARED_CLIENT_GROUP, handleOptions);
+          const context = yield* contextOf(SHARED_CLIENT_GROUP, handleOptions);
           if (Hash.canonicalJson(context.identity ?? null) !== anonymousKey) {
             return yield* new SyncRejectedError({
               reason: "Forbidden",
@@ -2527,7 +2552,7 @@ export const makeWithIntrospectionWith: (
     (clientGroupId, handleOptions) =>
       Effect.gen(function* () {
         yield* withinLimits(RequestLimits.group(limits, clientGroupId));
-        const context = yield* contextFor(clientGroupId, handleOptions);
+        const context = yield* contextOf(clientGroupId, handleOptions);
         const viewer = yield* identityKey(context);
         return { clientGroupId, viewer, context };
       }),
@@ -2555,7 +2580,7 @@ export const makeWithIntrospectionWith: (
   ): Effect.Effect<PokeHub.Viewer> =>
     Option.isNone(streamedMaxOps)
       ? Effect.succeedNone
-      : contextFor(clientGroupId, handleOptions).pipe(
+      : contextOf(clientGroupId, handleOptions).pipe(
           Effect.flatMap(viewerOf),
           Effect.catchCause((cause) =>
             Effect.as(

@@ -418,6 +418,16 @@ describe("Resolver behind SyncServer", () => {
         expect(signedIn.patch.flatMap((op) => (P.isTagged(op, "Put") ? [op.id] : []))).toEqual([
           "a1",
         ]);
+        // The same user's replica, once that session is gone.
+        const expired = server.handlePull(
+          {
+            clientGroupId: Protocol.ClientGroupId.make("group-1"),
+            subscriptions: [Subset.make({ collection: "posts" })],
+            signedIn: true,
+          },
+          { credentials: Option.some(withCookie("not-a-session")) }
+        );
+        expect(yield* Effect.flip(expired)).toMatchObject({ reason: "Unauthorized" });
         const forged = yield* pull(withCookie("forged"));
         expect(forged.patch.flatMap((op) => (P.isTagged(op, "Put") ? [op.id] : []))).toEqual([]);
         const identities = yield* Ref.get(seen);

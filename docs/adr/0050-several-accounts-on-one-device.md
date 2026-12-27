@@ -151,7 +151,7 @@ Decision 2 is built.
 - **`SignOut.follow` is told of a sign-out** (`Following.signOut`), and tells the other tabs over a `BroadcastChannel`, by fingerprint. A tab acts on it only while the account is its active one. A tab that is closed does not hear it.
 - **A missing session holds requests.** `Following.sessionEnded` says so. Pushes and pulls wait, so they go out by themselves once the same user is back. Server reads fail instead, because a query that waits answers nobody, and one that fails answers from the replica.
 - **The hosts leave it to the app.** `ElectedHost` and `ServiceWorkerHost` take `guardRequests`, and `identity` goes on answering the last user until someone signs out.
-- **One gap is left.** Between the moment a session expires and the moment the app learns of it, a pull is answered as signed out, and the replica is emptied down to its public rows. Unsent writes stay. The client cannot tell such an answer from a right one, since a response does not say who it is for (ADR-0047, "Alternatives").
+- **One gap is left** (closed by the last amendment). Between the moment a session expires and the moment the app learns of it, a pull is answered as signed out, and the replica is emptied down to its public rows. Unsent writes stay. The client cannot tell such an answer from a right one, since a response does not say who it is for (ADR-0047, "Alternatives").
 
 ## Amendment (2026-12-27): a lock seals
 
@@ -193,6 +193,18 @@ The last part of decision 1 is built: `Accounts.open({ syncOpen })`, which gives
 - **`Unauthorized` stops one account**, until the app calls `resume`. Any other failure is retried as the active account's is.
 - **A change that names an attachment waits**, and those after it, as the attachment queue is the active account's.
 - **Background Sync flushes every account that syncs, and a push may pull each.** These do not depend on who is signed in, since each sends its own credentials. The active account is flushed only while it is the signed-in user's, as before.
+
+## Amendment (2026-12-27): a request says that it is a signed-in user's
+
+This closes the gap between a session's expiry and the moment the app learns of it.
+
+- **`signedIn`, an optional boolean on push, pull and read**, is sent as `true` while the replica's stamp is a user's. The fingerprint is still never sent.
+- **The server refuses such a request as `Unauthorized` when its `IdentityResolver` names nobody**, before any middleware or filter runs. Nobody is a missing identity, `shared.anonymousIdentity`, or one whose `principal` is `None`. A server with no resolver cannot tell, so it refuses nothing.
+- **The refusal changes nothing on the device**: rows, cookie and unsent writes stay, and the failure is on `syncFailures`. Requests are not held for it, as only the app's session store knows when the user is back.
+- **A user's replica makes no shared pulls** (ADR-0032). They are for signed-out readers, so one could only succeed once the session was over.
+- **It is additive.** An older server ignores the field and an older client never sends it; either leaves the gap as it was.
+
+A response that says who it is for was turned down again (ADR-0047): the server would have to learn the client's fingerprint.
 
 ## Open questions
 

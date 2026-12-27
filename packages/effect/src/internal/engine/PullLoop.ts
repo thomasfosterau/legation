@@ -34,6 +34,7 @@ import type {
   Mutation,
   NamedSubscription,
   PatchOp,
+  PullRequest,
   PullResponse,
   SharedPullRequest,
   SharedPullResponse,
@@ -100,6 +101,8 @@ export interface PullLoopDeps {
   /** The group to pull under, read for each pull: an engine over several accounts moves between groups. */
   readonly clientGroupId: Effect.Effect<ClientGroupId>;
   readonly schemaVersion?: string;
+  /** `PullRequest.signedIn` as the replica's stamp has it, read for each request. */
+  readonly signedIn: Effect.Effect<Pick<PullRequest, "signedIn">, StoreError>;
   /** What a pull that starts now asks for. */
   readonly asked: Effect.Effect<Asked, StoreError>;
   /** Writes a response to the store and the view; `windows` are the hashes it was pulled for. */
@@ -163,6 +166,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     gate,
     clientGroupId,
     schemaVersion,
+    signedIn,
     asked,
     applyPull,
     totals,
@@ -286,16 +290,19 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
 
   // Pull the shareable subscriptions through their shared conversations, before
   // the per-session pull, so a row that moves between them is never released early.
-  // Returns their totals.
+  // Returns their totals. Shared pulls are for signed-out readers, so a signed-in user's replica
+  // makes none: one could only succeed once the session is over.
   const pullShared = Effect.fnUntraced(function* (
     session: IdentityGate.Session,
     { shareable }: Asked
   ) {
     if (shared === undefined) return [];
     const refusedNow = yield* Ref.get(refused);
-    const candidates = (yield* shared.journalEmpty)
-      ? Arr.filter(shareable, (subset) => !HashSet.has(refusedNow, Subset.hash(subset)))
-      : [];
+    const { signedIn: isSignedIn = false } = yield* signedIn;
+    const candidates =
+      !isSignedIn && (yield* shared.journalEmpty)
+        ? Arr.filter(shareable, (subset) => !HashSet.has(refusedNow, Subset.hash(subset)))
+        : [];
     if (Arr.isReadonlyArrayNonEmpty(candidates) && !(yield* Ref.getAndSet(sharingStarted, true))) {
       const held = yield* store.listCollections;
       if (Arr.isReadonlyArrayNonEmpty(held)) yield* gate.settle(session, shared.startOver);
@@ -367,6 +374,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
               ? sharedCollections
               : undefined,
           }),
+          ...(yield* signedIn),
         })
       );
       const hadShared = !HashMap.isEmpty((yield* Ref.get(membership)).conversations);

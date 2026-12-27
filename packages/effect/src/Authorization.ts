@@ -632,8 +632,10 @@ export interface IdentityRequest {
  * A failing `resolve` fails the request with its `AuthorizationError`, which
  * reaches the client: never put a credential in its message. A resolver that
  * wants to fail closed to anonymous returns its anonymous identity (for
- * example `undefined`) instead of failing. Optional: absent ⇒ `identity` stays
- * `undefined` (public/deny-by-default).
+ * example `undefined`) instead of failing. The server then refuses a request
+ * whose sender says it is a signed-in user's (`PullRequest.signedIn`), so an
+ * expired session does not empty that user's replica. Optional: absent ⇒
+ * `identity` stays `undefined` (public/deny-by-default), and nothing is refused.
  */
 export interface IdentityResolver {
   readonly resolve: (request: IdentityRequest) => Effect.Effect<unknown, AuthorizationError>;

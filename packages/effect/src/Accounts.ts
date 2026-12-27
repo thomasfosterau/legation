@@ -180,8 +180,9 @@ export interface Options {
    *
    * The connection must carry **that account's own credentials**, whoever the browser's session is
    * for: a bearer token per account, or a cookie per account limited by `Path` to a URL of its own.
-   * Where they are missing or out of date the server must refuse them (`Unauthorized`), and never
-   * answer as for someone signed out, which would empty the account's replica.
+   * Where they are missing or out of date the server must refuse them (`Unauthorized`), as
+   * `SyncServer` does when its `IdentityResolver` names nobody. A server that answers as for
+   * someone signed out empties the account's replica.
    *
    * An account is pulled for the reads it was last pulled for while it was active.
    */
