@@ -27,6 +27,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
+import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
@@ -49,6 +50,7 @@ import * as EngineIndexes from "./internal/engine/Indexes.js";
 import * as LocalRows from "./internal/engine/LocalRows.js";
 import type { Indexes } from "./internal/engine/Indexes.js";
 import * as EngineEvents from "./internal/engine/Events.js";
+import * as EnginePublicPulls from "./internal/engine/PublicPulls.js";
 import * as EnginePullLoop from "./internal/engine/PullLoop.js";
 import type { Asked, PullLoop, PullTouched, SharedPullDeps } from "./internal/engine/PullLoop.js";
 import * as EnginePushLoop from "./internal/engine/PushLoop.js";
@@ -57,6 +59,7 @@ import * as EngineForms from "./internal/engine/Forms.js";
 import * as EngineReset from "./internal/engine/Reset.js";
 import type { Forms } from "./internal/engine/Forms.js";
 import type { NamedEntry, NamedQueries } from "./internal/engine/NamedQueries.js";
+import type { SharedRows } from "./internal/SharedRows.js";
 import type { Events, SeqChange } from "./internal/engine/Events.js";
 import type { Overlay, OverlayState, OverlayOp, OverlayBase } from "./internal/engine/Overlay.js";
 import { REBUILD, rebuildFor, isClear } from "./internal/engine/Overlay.js";
@@ -604,6 +607,8 @@ export interface Replicas {
   readonly resetWith: (reset: AttachedEngine["reset"]) => Effect.Effect<void>;
   /** Sync the open accounts too, for the scope's life, where the app lets them. */
   readonly runSync: Effect.Effect<void, never, Scope.Scope>;
+  /** The public rows the device keeps once for every account, beside the active one's. */
+  readonly shared?: SharedRows;
   /** The engines the open accounts sync on. */
   readonly open: OpenEngines;
 }
@@ -635,6 +640,7 @@ export interface AttachedEngine {
     readonly clientGroupId: ClientGroupId;
     readonly store: ClientStore;
     readonly transport: ClientTransport;
+    readonly sharedRows?: SharedRows;
   }) => Effect.Effect<ClientEngine, never, Scope.Scope>;
 }
 
@@ -758,6 +764,8 @@ export interface ClientEngineOptions {
    * the ones here are not used.
    */
   readonly accounts?: Replicas;
+  /** The public rows beside the replica, for the engine of an account that is open and not active. */
+  readonly sharedRows?: SharedRows;
 }
 
 /** A count of the replica's changes of identity ({@link ClientEngine.identityEpoch}). */
@@ -1453,7 +1461,7 @@ const isVersionNotSupported = (error: {
  */
 const openWith =
   (options: ClientEngineOptions): AttachedEngine["open"] =>
-  ({ clientId, clientGroupId, store, transport }) =>
+  ({ clientId, clientGroupId, store, transport, sharedRows }) =>
     Effect.gen(function* () {
       const {
         accounts: _accounts,
@@ -1467,6 +1475,7 @@ const openWith =
         clientId,
         clientGroupId,
         ...Defined.fields({
+          sharedRows,
           pushGate:
             pushGate === undefined
               ? undefined
@@ -1579,7 +1588,12 @@ export const make: (
   // in chunks of this size, with a pull between them.
   const pullAheadAt = Math.min(Math.ceil(unpulledLimit / 2), MAX_PUSH);
   const localCollections = LocalRows.collections(options.localCollections);
-  const store = LocalRows.routed(yield* ClientStore, localCollections);
+  const replica = yield* ClientStore;
+  const sharedRows = Option.fromUndefinedOr(options.accounts?.shared ?? options.sharedRows);
+  const store = LocalRows.routed(
+    Option.match(sharedRows, { onNone: () => replica, onSome: ({ routed }) => routed }),
+    localCollections
+  );
   const mutators = LocalRows.guarded(options.mutators, localCollections);
   const checks = yield* Ref.make<ReadonlyArray<RequestCheck>>([]);
   const guardRequests: ClientEngine["guardRequests"] = (check) =>
@@ -2218,11 +2232,65 @@ export const make: (
     return { collections: [...collections], rows };
   });
 
+  const isSharedCollection = ({ collection }: { readonly collection: string }) =>
+    Option.exists(sharedRows, ({ collections }) => Arr.contains(collections, collection));
+  // The rows an account's replica still holds of a collection it no longer reads there. The server
+  // deletes the ones it sent; the others (a server's render, an earlier build's) it does not know.
+  const ownRowsLeft = Effect.fnUntraced(function* (own: Option.Option<HashSet.HashSet<string>>) {
+    if (Option.isNone(sharedRows) || Option.isNone(own)) return [];
+    const { account, collections } = sharedRows.value;
+    const left = Arr.filter(collections, (collection) => !HashSet.has(own.value, collection));
+    const dels = yield* Effect.forEach(
+      left,
+      (collection) =>
+        Effect.map(
+          account.listRows(collection),
+          Arr.map(({ id }): PatchOp => ({ _tag: "Del", collection, id }))
+        ),
+      { concurrency: 1 }
+    );
+    return Arr.flatten(dels);
+  });
+  // Read `own` from the account's replica, now that its rows are in: the collections that moved.
+  const takeOwnLocked = (own: Option.Option<HashSet.HashSet<string>>) =>
+    Option.match(Option.all([sharedRows, own]), {
+      onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
+      onSome: ([rows, next]) =>
+        rows
+          .take(next)
+          .pipe(
+            Effect.tap((moved) =>
+              Arr.isReadonlyArrayEmpty(moved)
+                ? Effect.void
+                : Effect.andThen(overlay.forgetConfirmedLocked(moved), indexes.invalidateAll)
+            )
+          ),
+    });
+  const adoptShared = Option.match(sharedRows, {
+    onNone: () => Effect.void,
+    onSome: ({ adopt }) => adopt,
+  });
+  // Which collections are own is stored with the rows, so it is read again with them.
+  const rollForward = (lastMutationIds: Readonly<Record<string, number>>) =>
+    Effect.andThen(rollForwardPullLocked(lastMutationIds), adoptShared);
+
   // `windows` are the hashes of the subscriptions the pull sent, stored beside its cookie.
+  // `own` names the shared collections the account's replica answers once the pull is in.
   const applyPull = Effect.fn("legation/ClientEngine.applyPull")(function* (
-    response: PullResponse,
-    windows: ReadonlyArray<string>
+    answer: PullResponse,
+    windows: ReadonlyArray<string>,
+    own: Option.Option<HashSet.HashSet<string>>
   ): Effect.fn.Return<PullTouched, StoreError> {
+    const response = { ...answer, patch: [...answer.patch, ...(yield* ownRowsLeft(own))] };
+    // The patch as reads see it: without the account's rows of what the public replica answers.
+    const visible = Option.match(own, {
+      onNone: () => response.patch,
+      onSome: (kept) =>
+        Arr.filter(
+          response.patch,
+          (op) => isClear(op) || HashSet.has(kept, op.collection) || !isSharedCollection(op)
+        ),
+    });
     // Settle the entries the pull reports as rejected before its watermark acknowledges
     // them. The watermark covers a rejected id (its bump is what rejects it), so
     // `settleOwnApplied` below would otherwise fold it as applied. The rejection
@@ -2271,23 +2339,24 @@ export const make: (
         // replayed over the committed rows.
         const commitPull = store.commitPull;
         if (commitPull !== undefined) {
-          yield* Effect.gen(function* () {
+          return yield* Effect.gen(function* () {
             yield* commitPull({
               lastMutationIds: response.lastMutationIds,
               cookie: response.cookie,
               windows,
               patch: response.patch,
             });
-            yield* overlay.foldPullLocked(response.patch, response.cookie);
-            yield* indexes.update(response.patch);
+            yield* overlay.foldPullLocked(visible, response.cookie);
+            yield* indexes.update(visible);
+            const moved = yield* takeOwnLocked(own);
             yield* settleOwnApplied(response.lastMutationIds);
             yield* Ref.update(unpulled, (tail) =>
               tail.filter((m) => !isCoveredBy(response.lastMutationIds, m))
             );
             yield* Ref.set(overlayCache, Option.none());
             yield* sampleJournalDepth;
-          }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
-          return { before, beforeWrites };
+            return { before, beforeWrites, moved };
+          }).pipe(Effect.onError(() => rollForward(response.lastMutationIds)));
         }
         // A failure in this scope is rolled forward here, from the same record, as the open does.
         // If that fails too, the store finishes the record on its next write or pull. It seals itself
@@ -2295,7 +2364,7 @@ export const make: (
         // part-written release. The marker is written inside this scope too: a
         // `beginRelease` that reports failure may still have written it, so it is finished
         // either way, and finishing is a no-op when nothing landed.
-        yield* Effect.gen(function* () {
+        return yield* Effect.gen(function* () {
           // The durable marker goes down before the first row, so a crash mid-section
           // is finished on the next open rather than double-counting.
           yield* store.beginRelease({
@@ -2304,27 +2373,35 @@ export const make: (
             windows,
             patch: response.patch,
           });
-          yield* applyPatch(response.patch);
+          yield* store.applyRowOps(response.patch);
+          yield* indexes.update(visible);
           // The cookie goes down before the release removes the record, so a crash between the
           // two leaves the next open to write it again, not an old cookie over new rows.
           yield* store.setCookie(response.cookie, windows);
-          yield* overlay.foldPullLocked(response.patch, response.cookie);
+          yield* overlay.foldPullLocked(visible, response.cookie);
+          const moved = yield* takeOwnLocked(own);
           yield* acknowledgeLocked(response.lastMutationIds);
-        }).pipe(Effect.onError(() => rollForwardPullLocked(response.lastMutationIds)));
-        return { before, beforeWrites };
+          return { before, beforeWrites, moved };
+        }).pipe(Effect.onError(() => rollForward(response.lastMutationIds)));
       })
     );
-    const { before: journalBefore, beforeWrites } = section;
+    const { before: journalBefore, beforeWrites, moved } = section;
     const hadPending = Arr.isReadonlyArrayNonEmpty(journalBefore);
     let change: ViewChange;
     if (hasClear) {
       change = REBUILD;
+    } else if (Arr.isReadonlyArrayNonEmpty(moved)) {
+      // Read from the other replica from now on, whose rows no patch describes.
+      const written = yield* collectionsTouchedByMutations(journalBefore);
+      change = rebuildFor(
+        Option.map(written, (scoped) => new Set([...touched.collections, ...moved, ...scoped]))
+      );
     } else if (!hadPending) {
-      change = { _tag: "Patch", ops: response.patch };
+      change = { _tag: "Patch", ops: visible };
     } else {
       const rebased = yield* Option.match(beforeWrites, {
         onNone: () => Effect.succeedNone,
-        onSome: (written) => rebasedPatch(response.patch, written),
+        onSome: (written) => rebasedPatch(visible, written),
       });
       if (Option.isSome(rebased)) {
         change = rebased.value;
@@ -2387,7 +2464,11 @@ export const make: (
     return {
       named: entries,
       subsets: withExistsWindows(subsets, Arr.getSomes(resolved)),
-      shareable: Arr.filter(subsets, (subset) => !PredicateModule.hasExists(subset.where)),
+      shareable: Arr.filter(
+        subsets,
+        (subset) => !PredicateModule.hasExists(subset.where) && !isSharedCollection(subset)
+      ),
+      namedCollections: Arr.map(Arr.getSomes(resolved), ({ collection }) => collection),
       keep: keepReads(subsets, entries),
     };
   });
@@ -2426,6 +2507,57 @@ export const make: (
     }))
   );
 
+  // The collections the overlay's mutations write to, from the rows their replay wrote: a handler
+  // that writes only to a row it finds names none to a caller with no rows.
+  const writtenNow = Effect.gen(function* () {
+    if (Arr.isReadonlyArrayEmpty(yield* overlayJournal)) {
+      return Option.some(HashSet.empty<string>());
+    }
+    const view = yield* overlay.materialize;
+    return Option.some(
+      HashSet.fromIterable(
+        Arr.map(Arr.fromIterable(writesOf(view).values()), ({ collection }) => collection)
+      )
+    );
+  }).pipe(Effect.catchTag("MutatorError", () => Effect.succeedNone));
+
+  const publicPulls = yield* Effect.transposeOption(
+    Option.map(sharedRows, (rows) =>
+      EnginePublicPulls.make({
+        rows,
+        gate,
+        ...Defined.fields({ schemaVersion: options.schemaVersion }),
+        written: writtenNow,
+        confirms: (lastMutationIds) =>
+          Effect.map(
+            overlayJournal,
+            Arr.some((mutation) => isCoveredBy(lastMutationIds, mutation))
+          ),
+        apply: Effect.fnUntraced(function* (write, ops) {
+          const visible = Arr.filter(ops, (op) => isClear(op) || rows.isPublic(op.collection));
+          const journalNow = yield* Semaphore.withPermit(
+            overlayLock,
+            Effect.gen(function* () {
+              const before = yield* overlayJournalLocked;
+              yield* write;
+              if (Arr.isReadonlyArrayEmpty(visible)) return before;
+              yield* overlay.foldConfirmedLocked(visible);
+              yield* indexes.update(visible);
+              yield* Ref.set(overlayCache, Option.none());
+              return before;
+            }).pipe(Effect.onError(() => overlay.discardLocked))
+          );
+          if (Arr.isReadonlyArrayEmpty(visible)) return;
+          yield* publishChange(
+            Arr.isReadonlyArrayEmpty(journalNow) && !Arr.some(visible, isClear)
+              ? { _tag: "Patch", ops: visible }
+              : REBUILD
+          );
+        }),
+      })
+    )
+  );
+
   // The pull loop: serialised pulls, their counters and streamed patches.
   const pullLoop: PullLoop = yield* EnginePullLoop.make({
     store,
@@ -2442,7 +2574,10 @@ export const make: (
     currentClientId,
     emitEngineEventSeq,
     withVersionLatch,
-    ...Defined.fields({ shared: Option.getOrUndefined(sharedPullDeps) }),
+    ...Defined.fields({
+      shared: Option.getOrUndefined(sharedPullDeps),
+      publicPulls: Option.getOrUndefined(publicPulls),
+    }),
   });
   const pull: ClientEngine["pull"] = pullLoop.pull.pipe(
     Telemetry.withTriggerSpan(Telemetry.span.clientPull)
@@ -2486,11 +2621,27 @@ export const make: (
             : [...current, subset]
         );
 
+  // Seeded rows are the account's. A few of them would hide the public rows of their collection,
+  // so they are left out where there are any; where there are none, the account's are read.
+  const seedable = Effect.fnUntraced(function* (rows: Parameters<ClientEngine["seed"]>[0]) {
+    if (Option.isNone(sharedRows)) return rows;
+    const { own, isPublic, store: publicRows, take } = sharedRows.value;
+    const publicly = Arr.filter(Arr.dedupe(Arr.map(rows, (row) => row.collection)), isPublic);
+    const bare = yield* Effect.filter(
+      publicly,
+      (collection) => Effect.map(publicRows.listRows(collection), Arr.isReadonlyArrayEmpty),
+      { concurrency: 1 }
+    );
+    yield* take(HashSet.union(yield* own, HashSet.fromIterable(bare)));
+    return Arr.filter(rows, ({ collection }) => !isPublic(collection));
+  });
+
   // Seed confirmed rows and reveal them with one scoped rebuild, so observers
   // of the seeded collections re-materialize while others stay put. Confirmed
   // rows shifted, so the overlay cache is invalidated first.
-  const seed: ClientEngine["seed"] = Effect.fn("legation/ClientEngine.seed")(function* (rows) {
+  const seed: ClientEngine["seed"] = Effect.fn("legation/ClientEngine.seed")(function* (given) {
     const touched = new Set<string>();
+    const rows = yield* seedable(given);
     // The row writes run under `overlayLock`, so a pull's release cannot be in flight across
     // them: the rows it writes and the release it records stay one section.
     yield* Semaphore.withPermit(
@@ -2561,7 +2712,8 @@ export const make: (
 
   // Re-read everything derived from the store and reveal it: the built indexes, the overlay
   // (confirmed rows plus the journal) and every observer. Shared by `clearRows` and `hydrate`.
-  const reloadFromStore: Effect.Effect<void> = indexes.invalidateAll.pipe(
+  const reloadFromStore: Effect.Effect<void> = adoptShared.pipe(
+    Effect.andThen(indexes.invalidateAll),
     Effect.andThen(adoptJournal),
     Effect.andThen(adoptUnpulled),
     Effect.andThen(adoptPulledWindows),

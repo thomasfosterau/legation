@@ -176,7 +176,7 @@ describe("Indexes", () => {
     })
   );
 
-  it.effect("update applies a Clear to every built index", () =>
+  it.effect("a Clear has every index built again from the rows that stay", () =>
     Effect.gen(function* () {
       const { indexes } = yield* makeIndexes({
         seedRows: [
@@ -189,11 +189,12 @@ describe("Indexes", () => {
       const other = yield* indexes.indexForCollection("other");
       expect(todos).toBeDefined();
       expect(other).toBeDefined();
-      if (todos === undefined || other === undefined) return;
       const clear: PatchOp = { _tag: "Clear" };
       yield* indexes.update([clear]);
-      expect(candidatesOf(todos, "done", true)).toEqual([]);
-      expect(candidatesOf(other, "done", true)).toEqual([]);
+      const rebuilt = yield* indexes.indexForCollection("todos");
+      expect(rebuilt).toBeDefined();
+      expect(rebuilt).not.toBe(todos);
+      expect(yield* indexes.indexForCollection("other")).not.toBe(other);
     })
   );
 

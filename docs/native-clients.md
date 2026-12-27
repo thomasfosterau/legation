@@ -108,6 +108,7 @@ The body's `error` field is the message (the room sends the fixed message per `r
 ← {"_tag":"Exit","requestId":"3","exit":{"_tag":"Success","value":{"cookie":"cvr-bc1cf156-a0ba-4c1b-a6fa-599458b0ece3","patch":[{"_tag":"Put","collection":"todos","id":"a","version":1,"value":{"id":"a","title":"hi","done":false,"createdAt":1}}],"lastMutationIds":{"c1":2},"totals":[2]}}}
 ```
 
+- `sharedCollections` (optional, a list of names) and the answer's `notShared` are for a device that keeps public rows once for several accounts (ADR-0050). `notShared` lists the named collections this user must pull for themselves, and is absent from a server that cannot tell. A client that does not share rows leaves the first out and ignores the second.
 - Omit `cookie` on the first pull. An unknown cookie (a restarted in-memory server, say) is answered with `[{"_tag":"Clear"}, …puts]`: drop every confirmed row, then apply the rest.
 - A deletion is `{"_tag":"Del","collection":"todos","id":"a"}`.
 - `subscriptions` is the full set each time; the server diffs it against the CVR and sends `Del`s for rows no subscription covers any more.

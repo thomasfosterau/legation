@@ -1937,6 +1937,19 @@ const keptBeside = (
       ]),
 ];
 
+/** `store`, listing the shared collections too: files that public rows name are kept as others are. */
+const withPublicCollections = (
+  store: ClientStore.ClientStore,
+  shared: Accounts.Accounts["replicas"]["shared"]
+): ClientStore.ClientStore =>
+  Option.match(Option.fromUndefinedOr(shared), {
+    onNone: () => store,
+    onSome: ({ collections }) => ({
+      ...store,
+      listCollections: Effect.map(store.listCollections, Arr.union(collections)),
+    }),
+  });
+
 /**
  * A Client that owns the engine in this thread. Zero wiring works:
  * `Client.make({ nodes, mutations })` is a purely local Client over an
@@ -2003,7 +2016,7 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
   if (options.attachments !== undefined) {
     const { queue } = options.attachments;
     const deps: Attachment.RoundDeps = {
-      store,
+      store: withPublicCollections(store, options.accounts?.replicas.shared),
       dropIfPending: engine.dropIfPending,
       push: sync ? Effect.ignore(engine.push) : Effect.void,
     };

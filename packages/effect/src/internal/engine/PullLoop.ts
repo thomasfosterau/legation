@@ -44,8 +44,10 @@ import * as Subset from "../../Subset.js";
 import * as Telemetry from "../../Telemetry.js";
 import type { CallError, ClientTransport } from "../../Transport.js";
 import * as IdentityGate from "../IdentityGate.js";
+import * as SharedRows from "../SharedRows.js";
 import type { Events } from "./Events.js";
 import type { NamedEntry } from "./NamedQueries.js";
+import * as PublicPulls from "./PublicPulls.js";
 import * as SharedMembership from "./SharedMembership.js";
 
 /** What a pull can fail with. */
@@ -88,6 +90,8 @@ export interface Asked {
   readonly subsets: ReadonlyArray<Subset.Subset>;
   /** The subscriptions that may be pulled shared: plain ones with no `exists` filter. */
   readonly shareable: ReadonlyArray<Subset.Subset>;
+  /** The collections the named queries read. */
+  readonly namedCollections: PublicPulls.PublicReads["namedCollections"];
   /** Records what was asked for, once its rows are in place. */
   readonly keep: Effect.Effect<void>;
 }
@@ -105,10 +109,14 @@ export interface PullLoopDeps {
   readonly signedIn: Effect.Effect<Pick<PullRequest, "signedIn">, StoreError>;
   /** What a pull that starts now asks for. */
   readonly asked: Effect.Effect<Asked, StoreError>;
-  /** Writes a response to the store and the view; `windows` are the hashes it was pulled for. */
+  /**
+   * Writes a response to the store and the view; `windows` are the hashes it was pulled for, and
+   * `own` the shared collections read from the account's replica from then on.
+   */
   readonly applyPull: (
     response: PullResponse,
-    windows: ReadonlyArray<string>
+    windows: ReadonlyArray<string>,
+    own: Option.Option<HashSet.HashSet<string>>
   ) => Effect.Effect<PullTouched, StoreError>;
   readonly totals: Ref.Ref<
     ReadonlyArray<{ readonly subset: Subset.Subset; readonly total: number }>
@@ -127,6 +135,8 @@ export interface PullLoopDeps {
   ) => Effect.Effect<A, E, R>;
   /** Shared pulls, when the engine and its carrier offer them. */
   readonly shared?: SharedPullDeps;
+  /** The public replica's pulls, on a device that keeps one. */
+  readonly publicPulls?: PublicPulls.PublicPulls;
 }
 
 /** The pull loop: a serialised pull, streamed patches, and the lock and counters around them. */
@@ -152,6 +162,9 @@ const pulledWith = (
   named: ReadonlyArray<NamedSubscription>
 ): string => Hash.canonicalJson({ subsets: subsets.map(Subset.hash), named });
 
+const namedOf = ({ named }: Asked): ReadonlyArray<NamedSubscription> =>
+  named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }));
+
 const isForbidden = (error: CallError | IdentityGate.Superseded): boolean =>
   P.isTagged(error, "SyncRejectedError") && error.reason === "Forbidden";
 
@@ -176,6 +189,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     emitEngineEventSeq,
     withVersionLatch,
     shared,
+    publicPulls,
   } = deps;
 
   // Shared conversations (ADR-0032): who holds which row, and the
@@ -185,21 +199,29 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   const sharingStarted = yield* Ref.make(false);
   const refused = yield* Ref.make(HashSet.empty<string>());
 
-  // The subscriptions the session pulls: all of them but the shared ones.
-  const sessionSubsets = ({ subsets }: Asked) =>
+  // The subscriptions the session pulls: all of them but the shared ones, and the ones the public
+  // replica answers.
+  const sessionSubsets = ({ subsets }: Asked, { asked: publicly, own }: PublicPulls.PublicPlan) =>
     Effect.map(Ref.get(membership), ({ conversations }) =>
-      Arr.filter(subsets, (subset) => !HashMap.has(conversations, Subset.hash(subset)))
+      Arr.filter(
+        subsets,
+        (subset) =>
+          !HashMap.has(conversations, Subset.hash(subset)) &&
+          (HashSet.has(own, subset.collection) || !Arr.contains(publicly, subset.collection))
+      )
     );
 
   // The collections of the subscriptions pulled through shared conversations,
   // named on the session pull so a write to one pokes this client (ADR-0032).
-  const sharedCollectionsOf = ({ subsets }: Asked) =>
+  // So are those of the public replica, for the server to say which differ for this user.
+  const sharedCollectionsOf = ({ subsets }: Asked, plan: PublicPulls.PublicPlan) =>
     Effect.map(Ref.get(membership), ({ conversations }) =>
-      Arr.dedupe(
-        Arr.flatMap(subsets, (subset) =>
+      Arr.dedupe([
+        ...plan.asked,
+        ...Arr.flatMap(subsets, (subset) =>
           HashMap.has(conversations, Subset.hash(subset)) ? [subset.collection] : []
-        )
-      )
+        ),
+      ])
     );
 
   // Fold a per-session patch through the membership.
@@ -349,14 +371,57 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     Effect.gen(function* () {
       const session = yield* gate.enter;
       const reads = yield* asked;
+      const planned =
+        publicPulls === undefined
+          ? PublicPulls.nothingShared
+          : yield* publicPulls.plan(session, reads);
       const sharedTotals = yield* pullShared(session, reads);
+      const { response, subsets, plan } = yield* request(session, reads, planned);
+      const publicly = PublicPulls.publicPart(plan);
+      const hadShared = !HashMap.isEmpty((yield* Ref.get(membership)).conversations);
+      yield* gate.settle(
+        session,
+        Effect.flatMap(sessionPatch(response.patch), (patch) =>
+          settlePull({ ...response, patch }, subsets, Ref.set(pullsApplied, number), {
+            totals: [
+              ...sharedTotals,
+              ...Arr.flatMap(publicly, ({ subset, total }) =>
+                Arr.map(Option.toArray(total), (count) => ({ subset, total: count }))
+              ),
+            ],
+            windows: Arr.map(publicly, ({ subset }) => Subset.hash(subset)),
+            own: publicPulls === undefined ? Option.none() : Option.some(plan.own),
+          })
+        ).pipe(Effect.andThen(reads.keep))
+      );
+      // A reset emptied the replica and forgot the shared conversations: pull them again now.
+      if (hadShared && Arr.some(response.patch, P.isTagged("Clear"))) {
+        const again = yield* pullShared(session, reads);
+        yield* Ref.update(totals, (current) => [...current, ...again]);
+      }
+      yield* Ref.set(lastPulledWith, Option.some(pulledWith(subsets, namedOf(reads))));
+    });
+
+  // Send the session's pull. An answer that shows it should have asked for more of the shared
+  // collections is not applied: it is asked again, with those too. Each time asks for more of them,
+  // so it ends.
+  const request = (
+    session: IdentityGate.Session,
+    reads: Asked,
+    plan: PublicPulls.PublicPlan
+  ): Effect.Effect<
+    {
+      readonly response: PullResponse;
+      readonly subsets: ReadonlyArray<Subset.Subset>;
+      readonly plan: PublicPulls.PublicPlan;
+    },
+    PullError | IdentityGate.Superseded
+  > =>
+    Effect.gen(function* () {
       const cookie = yield* store.getCookie;
-      const subsets = yield* sessionSubsets(reads);
-      const sharedCollections = yield* sharedCollectionsOf(reads);
-      const namedSubscriptions: ReadonlyArray<NamedSubscription> = reads.named.map((entry) => ({
-        name: entry.name,
-        args: entry.argsEncoded,
-      }));
+      const subsets = yield* sessionSubsets(reads, plan);
+      const sharedCollections = yield* sharedCollectionsOf(reads, plan);
+      const namedSubscriptions = namedOf(reads);
       const response = yield* gate.during(
         session,
         transport.pull({
@@ -377,19 +442,13 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
           ...(yield* signedIn),
         })
       );
-      const hadShared = !HashMap.isEmpty((yield* Ref.get(membership)).conversations);
-      yield* gate.settle(
-        session,
-        Effect.flatMap(sessionPatch(response.patch), (patch) =>
-          settlePull({ ...response, patch }, subsets, Ref.set(pullsApplied, number), sharedTotals)
-        ).pipe(Effect.andThen(reads.keep))
-      );
-      // A reset emptied the replica and forgot the shared conversations: pull them again now.
-      if (hadShared && Arr.some(response.patch, P.isTagged("Clear"))) {
-        const again = yield* pullShared(session, reads);
-        yield* Ref.update(totals, (current) => [...current, ...again]);
-      }
-      yield* Ref.set(lastPulledWith, Option.some(pulledWith(subsets, namedSubscriptions)));
+      const missing =
+        publicPulls === undefined
+          ? HashSet.empty<string>()
+          : yield* publicPulls.missing(plan, response);
+      return HashSet.isEmpty(missing)
+        ? { response, subsets, plan }
+        : yield* request(session, reads, { ...plan, own: HashSet.union(plan.own, missing) });
     });
 
   // Apply a pull's response: the rows, the totals, the metrics and
@@ -398,13 +457,23 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     response: PullResponse,
     subsets: ReadonlyArray<Subset.Subset>,
     applied: Effect.Effect<void>,
-    sharedTotals: ReadonlyArray<{ readonly subset: Subset.Subset; readonly total: number }> = []
+    beside: {
+      /** The totals and windows of the subscriptions it left out. */
+      readonly totals: ReadonlyArray<{ readonly subset: Subset.Subset; readonly total: number }>;
+      readonly windows: ReadonlyArray<string>;
+      readonly own: Option.Option<HashSet.HashSet<string>>;
+    }
   ) =>
     Effect.gen(function* () {
       // The pushed mutations parked until a pull reports them: the ones this
       // pull covers are what it confirmed, for the activity log.
       const parked = yield* parkedMutations;
-      const touched = yield* applyPull(response, subsets.map(Subset.hash));
+      const windows = [
+        ...subsets.map(Subset.hash),
+        ...beside.windows,
+        ...Arr.flatMap(Option.toArray(beside.own), SharedRows.marksOf),
+      ];
+      const touched = yield* applyPull(response, windows, beside.own);
       // The totals go in before the pull counts as applied, so a window the
       // marks call pulled has its total. One per subscription sent,
       // in order; anything else carries none.
@@ -416,7 +485,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
               return total === undefined ? [] : [{ subset, total }];
             })
           : []),
-        ...sharedTotals,
+        ...beside.totals,
       ]);
       yield* applied;
       yield* Metric.update(Telemetry.pullsTotal, 1);
@@ -463,7 +532,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     Effect.gen(function* () {
       const cookie = yield* store.getCookie;
       const reads = yield* asked;
-      const subsets = yield* sessionSubsets(reads);
+      const subsets = yield* sessionSubsets(reads, PublicPulls.nothingShared);
       const askedNow = pulledWith(
         subsets,
         reads.named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
@@ -472,6 +541,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       // conversations the poke it stands for may be for a shared row, so pull.
       if (
         !HashMap.isEmpty((yield* Ref.get(membership)).conversations) ||
+        publicPulls?.isConcerned(reads) === true ||
         cookie !== streamed.baseCookie ||
         !Option.contains(yield* Ref.get(lastPulledWith), askedNow)
       ) {
@@ -484,9 +554,11 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
         HashMap.has(conversations, Subset.hash(entry.subset))
       );
       const patch = yield* sessionPatch(streamed.response.patch);
-      yield* settlePull({ ...streamed.response, patch }, subsets, Effect.void, sharedTotals).pipe(
-        ActivityLog.causedBy(started)
-      );
+      yield* settlePull({ ...streamed.response, patch }, subsets, Effect.void, {
+        totals: sharedTotals,
+        windows: [],
+        own: Option.none(),
+      }).pipe(ActivityLog.causedBy(started));
       return true;
     }).pipe(
       gate.exclusively,
@@ -510,6 +582,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     applied: Ref.get(pullsApplied),
     forgetShared: Ref.set(membership, SharedMembership.empty).pipe(
       Effect.andThen(Ref.set(sharingStarted, false)),
+      Effect.andThen(publicPulls === undefined ? Effect.void : publicPulls.forget),
       Effect.andThen(Ref.set(lastPulledWith, Option.none()))
     ),
   };

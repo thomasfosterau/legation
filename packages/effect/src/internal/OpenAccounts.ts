@@ -23,12 +23,14 @@ import * as Stream from "effect/Stream";
 import * as ActivityLog from "../ActivityLog.js";
 import type { AttachedEngine, ClientEngine, SyncFailure } from "../ClientEngine.js";
 import type { ClientStore } from "../ClientStore.js";
+import * as Defined from "../Defined.js";
 import type { StoreError } from "../Errors.js";
 import * as Identity from "../Identity.js";
 import * as Problems from "../Problems.js";
 import type { ClientGroupId } from "../Protocol.js";
 import type { CallError, ClientTransport } from "../Transport.js";
 import { all, type Book, type Kept } from "./AccountBook.js";
+import type { SharedRows } from "./SharedRows.js";
 
 interface Options {
   /** The connection of one account, with that account's credentials. */
@@ -42,6 +44,8 @@ interface Options {
   ) => Effect.Effect<ClientStore, StoreError>;
   /** The list as it is now. */
   readonly book: Effect.Effect<Book>;
+  /** The public rows beside an open account's replica, on a device that keeps them. */
+  readonly sharedBeside: (store: ClientStore) => Effect.Effect<Option.Option<SharedRows>>;
 }
 
 type Status =
@@ -97,6 +101,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         yield* options.connect({ identity, clientGroupId }),
         Deferred.succeed(refused, undefined)
       ),
+      ...Defined.fields({ sharedRows: Option.getOrUndefined(yield* options.sharedBeside(store)) }),
     });
     yield* Effect.forkScoped(
       Stream.runForEach(engine.syncFailures, (failure) => PubSub.publish(failures, failure)),

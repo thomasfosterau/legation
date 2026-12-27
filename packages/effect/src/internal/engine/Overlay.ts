@@ -483,6 +483,13 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
       return next;
     });
 
+  // Forget what collections held: they are read from elsewhere in the store from now on.
+  const forgetConfirmedLocked = (collections: ReadonlyArray<string>): Effect.Effect<void> =>
+    Ref.update(confirmed, (held) => {
+      Arr.forEach(collections, (collection) => held.delete(collection));
+      return held;
+    });
+
   // Apply a committed pull's patch, and account for the cookie stored with it.
   const foldPullLocked = (patch: ReadonlyArray<PatchOp>, cookie: string): Effect.Effect<void> =>
     foldConfirmedLocked(patch).pipe(Effect.andThen(Ref.set(confirmedCookie, Option.some(cookie))));
@@ -867,6 +874,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     discardLocked,
     checkConfirmedLocked,
     foldConfirmedLocked,
+    forgetConfirmedLocked,
     foldPullLocked,
     rollForwardLocked,
     settleFailedTail,

@@ -108,6 +108,10 @@ cannot resolve identity, so a cached shared answer can still reach an
 authenticated client. That is safe: by decision 1 it holds only rows the
 anonymous identity may read, which are public.
 
+A device that keeps public rows once for several accounts makes shared pulls
+while someone is signed in too, without credentials, into a replica of its own
+(ADR-0050).
+
 ### 6. A shared CVR never holds a row the anonymous identity may not read
 
 The anonymous auth constant is part of the shared subscription's key and

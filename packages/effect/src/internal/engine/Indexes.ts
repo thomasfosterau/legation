@@ -261,15 +261,15 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
         if (isClear(op)) clears++;
         else generations.set(op.collection, (generations.get(op.collection) ?? 0) + 1);
       });
-      return [state.built, { built: state.built, generations, clears }] as const;
+      // Rebuilt from the store: a `Clear` leaves the rows that are not this replica's synced ones.
+      const built =
+        clears === state.clears ? state.built : new Map<string, Index.CollectionIndex>();
+      return [built, { built, generations, clears }] as const;
     }).pipe(
       Effect.map((built) => {
         if (built.size === 0) return;
         Arr.forEach(ops, (op) => {
-          if (isClear(op)) {
-            built.forEach(Index.clear);
-            return;
-          }
+          if (isClear(op)) return;
           const index = built.get(op.collection);
           if (index === undefined) return;
           if (P.isTagged(op, "Put")) Index.upsertRow(index, op.id, op.value);
