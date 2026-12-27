@@ -141,7 +141,7 @@ Decisions 1 and 3 are built for a `Client` that owns its engine (`Accounts.open`
 - **A tab follows the session; it does not choose an account.** Tabs share one session, so `TabAccounts.switchTo` takes only `last` and moves to whoever the app says is signed in. An app that moves without a session change, offline say, has its `identity` answer with the account it chose.
 - **One channel per account, and only the active one's is served.** A worker closes it before its engine moves and opens the next one after. An elected tab closes its engine, and the election is held again, so that a tab never hosts for an account it is not on. The other tabs of the last account go on showing what they held, are told (`IdentityChanged`), and have their writes refused until they move.
 - **A worker cannot ask.** Where it starts with someone else signed in than the active account, that account stays active and sends nothing until a tab says what becomes of it. A tab that would wait says so in `TabAccounts.undecided`.
-- **Background Sync flushes the active account**, and only while it is the signed-in user's.
+- **Background Sync flushes the active account**, and only while it is the signed-in user's (see the last amendment for the others).
 - **Attachments are not kept per account.** The queue changes hands at a switch, as at a reset: files not sent are set aside, and the others are fetched again.
 
 ## Amendment (2026-12-27): only a sign-out locks
@@ -155,7 +155,7 @@ Decision 2 is built.
 
 ## Amendment (2026-12-27): a lock seals
 
-Decisions 4 and 6 are built, with two methods: a recovery code and a passphrase (`Unlock`). Sealing the whole replica (decision 5) is not.
+Decisions 4 and 6 are built, with two methods: a recovery code and a passphrase (`Unlock`). Sealing the whole replica (decision 5) followed (see the last amendment).
 
 - **The app names its methods or `"none"`.** `Accounts.open({ unlockWith })` has no default.
 - **The data key is held while a lock is under way, not a mark alone.** One write to the account list stores the sealed wrapping keys and the wrapped data key, deletes the plain wrapping keys, and keeps the data key itself. The replica is then set aside and its sealed copies replace the plain ones, then the attachments, and the last write to the list deletes the data key. A lock that is cut short therefore finishes at the next start whoever signs in, and one that fails while the app runs can still be given up. Until that last write the account is not locked, and is readable.
@@ -174,6 +174,25 @@ Decisions 4 and 6 are built, with two methods: a recovery code and a passphrase 
 - **The PRF input is a constant**, so the prompt an app signs in with can give the output before it is known whose account it is. Each passkey answers with its own secret, and the wrapping key is derived with a salt of its own.
 - **The user must have been verified.** An authenticator answers with another secret when it did not verify them.
 - **The warning is for the methods an app offers**, when it opens the accounts, not for the ones an account has. A user who sets up only a passkey is the app's to remind (`accounts.methods`).
+
+## Amendment (2026-12-27): keeping everything
+
+Decision 5 is built: `Accounts.open({ lockedKeeps: "everything" })`.
+
+- **The rows are copied before the replica is emptied**, 250 to a sealed record, and then a manifest with the pull cookie, its windows and the unpulled tail. Batches without a manifest count for nothing, so a copy cut short is made again. The device holds the rows twice until the lock is done.
+- **The rows are only a copy of the server's, so they never stand in the way.** Where they cannot be written (a full disk) the lock goes on without them. Where they do not open, or were kept by another `storeVersion`, they are dropped and pulled again. The unsent work is opened or refused as before.
+- **Rows pulled since the lock stand**, as they are newer. Of several locks nobody opened, only the last one's rows are kept.
+- **An unlock leaves its data key in the account list until the rows are in place** (`restoring`), so one that is cut short finishes at the next start.
+
+## Amendment (2026-12-27): open accounts sync
+
+The last part of decision 1 is built: `Accounts.open({ syncOpen })`, which gives a connection for each account.
+
+- **The active account keeps the one engine, and each other open account gets one of its own**, over its own replica, client id and client group, in the host that runs the active one. A switch stops the engine of the account it moves to, and waits for it to close, before it moves: a replica has one writer.
+- **An account is pulled for the reads it was last pulled for while active.** Nothing subscribes for it, and a pull for no reads would empty it. The reads are kept in its prefix (`reads`), and deleted with its rows when it is locked. An account without them does not sync.
+- **`Unauthorized` stops one account**, until the app calls `resume`. Any other failure is retried as the active account's is.
+- **A change that names an attachment waits**, and those after it, as the attachment queue is the active account's.
+- **Background Sync flushes every account that syncs, and a push may pull each.** These do not depend on who is signed in, since each sends its own credentials. The active account is flushed only while it is the signed-in user's, as before.
 
 ## Open questions
 

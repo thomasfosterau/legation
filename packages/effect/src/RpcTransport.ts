@@ -355,6 +355,44 @@ export const make = (
 ): Effect.Effect<ClientTransport, never, RpcClient.Protocol | Scope.Scope> =>
   RpcClient.make(SyncRpcs).pipe(Effect.map((client) => fromRpcClient(client, options)));
 
+/**
+ * An RPC transport that sends `headers` with every push, pull, read and poke stream: a bearer token,
+ * say, over a WebSocket too. They are read for each call, so a token may be renewed meanwhile.
+ * Shared pulls (ADR-0032) carry no credentials and are left as they are.
+ *
+ * @example
+ * ```ts
+ * const transport = Effect.map(
+ *   RpcTransport.fromOrigin({ clientGroupId, origin: "https://sync.example.com" }),
+ *   RpcTransport.withHeaders(Effect.map(token, (value) => ({ authorization: `Bearer ${value}` })))
+ * );
+ * ```
+ */
+export const withHeaders =
+  (headers: Effect.Effect<Headers.Input>) =>
+  (transport: ClientTransport): ClientTransport => {
+    const { push, pull, read, pokes } = transport;
+    const send = <A, E>(call: Effect.Effect<A, E>) =>
+      Effect.flatMap(headers, (input) => RpcClient.withHeaders(call, input));
+    return {
+      ...transport,
+      push: (request) => send(push(request)),
+      pull: (request) => send(pull(request)),
+      ...Defined.fields({
+        read: read === undefined ? undefined : (request: ReadRequest) => send(read(request)),
+      }),
+      pokes: Stream.unwrap(
+        Effect.map(headers, (input) =>
+          Stream.updateService(
+            pokes,
+            RpcClient.CurrentHeaders,
+            Headers.merge(Headers.fromInput(input))
+          )
+        )
+      ),
+    };
+  };
+
 /** Layer building the ClientTransport from an in-context RPC protocol. */
 export const layer = (
   options: RpcTransportOptions

@@ -28,6 +28,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import type * as BackgroundSync from "../BackgroundSync.js";
 import * as PushPoke from "../PushPoke.js";
 
@@ -130,6 +131,25 @@ describe("PushPoke.listen", () => {
       expect(yield* outcome(self.push(Marker.payload))).toBe("Pulled");
       expect((yield* engine.pullCounts).applied).toBe(before.applied + 1);
       expect(self.tags).toEqual([]);
+    })
+  );
+
+  it.effect("pulls every account that syncs, whoever is signed in", () =>
+    Effect.gen(function* () {
+      const self = fakeScope();
+      const [active, other] = [yield* makeEngine(ALICE), yield* makeEngine(BOB)];
+      const listener = PushPoke.listen({
+        identity: Effect.succeed("someone else"),
+        action: "pull",
+        scope: self.scope,
+      });
+      yield* listener.serve(active, {
+        open: { engines: Effect.succeed([other]), failures: Stream.empty },
+      });
+      const before = yield* Effect.all([active.pullCounts, other.pullCounts], { concurrency: 1 });
+      expect(yield* outcome(self.push(Marker.payload))).toBe("IdentityChanged");
+      const after = yield* Effect.all([active.pullCounts, other.pullCounts], { concurrency: 1 });
+      expect(after.map(({ applied }, n) => applied - (before[n]?.applied ?? 0))).toEqual([0, 1]);
     })
   );
 

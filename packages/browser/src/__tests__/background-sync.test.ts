@@ -814,6 +814,59 @@ layer(KeyValueStore.layerMemory, { excludeTestServices: true })(
   }
 );
 
+describeWrapped("BackgroundSync over several accounts", (it) => {
+  it.live("a sync event flushes each account that syncs, whoever is signed in", () =>
+    Effect.gen(function* () {
+      const self = fakeScope();
+      const listener = listenOn(self, { identity: Effect.succeed(BOB) });
+      const active = yield* makeEngine(yield* ClientStore.makeMemory);
+      const down = yield* makeEngine(yield* ClientStore.makeMemory);
+      const other = yield* makeEngine(yield* ClientStore.makeMemory);
+      yield* active.engine.reset(ALICE);
+      yield* Effect.forEach(
+        [active, down, other],
+        ({ engine }) => engine.mutate("todo/set", { id: "1", title: "pending" }),
+        { concurrency: 1 }
+      );
+      yield* Ref.set(down.failure, "transport");
+      yield* listener.serve(active.engine, {
+        open: { engines: Effect.succeed([down.engine, other.engine]), failures: Stream.empty },
+      });
+
+      // One that is out of reach has the browser try again, and holds back no other.
+      const failed = yield* settle(self.dispatch(BackgroundSync.defaultTag).held[0]);
+      expect(failed.ok).toBe(false);
+      expect(yield* other.store.pendingMutations).toEqual([]);
+
+      yield* Ref.set(down.failure, "none");
+      const retried = yield* settle(self.dispatch(BackgroundSync.defaultTag).held[0]);
+      expect(retried).toEqual({ ok: true, value: "IdentityChanged" });
+      expect(yield* down.store.pendingMutations).toEqual([]);
+      // The active replica is not the signed-in user's, so its writes wait.
+      expect(yield* Ref.get(active.pushes)).toEqual([]);
+    }).pipe(Effect.scoped)
+  );
+
+  it.live("a push that fails for an open account registers the tag", () =>
+    Effect.gen(function* () {
+      const self = fakeScope();
+      const listener = listenOn(self, { offline: Effect.succeed(false) });
+      const { engine } = yield* makeEngine(yield* ClientStore.makeMemory);
+      const error = new TransportError({ message: "offline" });
+      yield* listener.serve(engine, {
+        open: {
+          engines: Effect.succeed([]),
+          failures: Stream.make({ operation: "push", error }),
+        },
+      });
+      yield* eventually(
+        Effect.sync(() => self.tags),
+        (tags) => tags.includes(BackgroundSync.defaultTag)
+      );
+    }).pipe(Effect.scoped)
+  );
+});
+
 describe("BackgroundSync identity boundary", () => {
   layer(KeyValueStore.layerMemory, { excludeTestServices: true })((scoped) => {
     scoped.effect("a sync event does not push a quarantined journal", () =>

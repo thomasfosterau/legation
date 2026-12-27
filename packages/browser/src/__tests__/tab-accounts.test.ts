@@ -154,7 +154,10 @@ const syncLoop = { pushDebounce: "5 millis", pullInterval: "20 millis" } as cons
 /** A browser with a session every tab shares, whose tabs are served by `host`. */
 const makeBrowser = Effect.fnUntraced(function* (
   host: "tab" | "worker",
-  unlockWith: Accounts.Options["unlockWith"] = "none"
+  {
+    unlockWith = "none",
+    syncsOpen = false,
+  }: { readonly unlockWith?: Accounts.Options["unlockWith"]; readonly syncsOpen?: boolean } = {}
 ) {
   const server = yield* makeServer();
   const session = yield* Ref.make(ALICE);
@@ -164,6 +167,11 @@ const makeBrowser = Effect.fnUntraced(function* (
   const locks = makeFakeLockManager();
   const problems: Array<ProblemsModule.Any> = [];
   const identity = Ref.get(session);
+  const opening = {
+    transport: server.transport,
+    unlockWith,
+    ...(syncsOpen ? { syncOpen: server.transport } : undefined),
+  };
   const hasSession = yield* Latch.make(true);
   const guardRequests: ClientEngine.RequestCheck = (request) =>
     request === "read" && !hasSession.isOpen()
@@ -177,9 +185,8 @@ const makeBrowser = Effect.fnUntraced(function* (
   const worker = Effect.gen(function* () {
     const accounts = yield* ServiceWorkerHost.openAccounts({
       identity,
-      transport: server.transport,
       clientGroupId,
-      unlockWith,
+      ...opening,
     });
     const engine = ClientEngine.layer({
       clientId: "worker",
@@ -210,7 +217,7 @@ const makeBrowser = Effect.fnUntraced(function* (
             locks,
             syncLoop,
             guardRequests,
-            accounts: { storage, transport: server.transport, unlockWith, ...choice },
+            accounts: { storage, ...opening, ...choice },
           });
     const { client, accounts } = yield* tab.pipe(reporting, Scope.provide(scope));
     return { client, accounts, close: Scope.close(scope, Exit.void) } satisfies Tab;
@@ -376,6 +383,33 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
     }).pipe(Effect.scoped)
   );
 
+  it.live("an account left open sends what it held, beside the active one", () =>
+    Effect.gen(function* () {
+      const browser = yield* makeBrowser(host, { syncsOpen: true });
+      const tab = yield* browser.open();
+      const { shown } = yield* watch(tab);
+      yield* write(tab, "a1", ALICE);
+      yield* eventually(browser.server.pushed, Arr.isReadonlyArrayNonEmpty);
+      yield* eventually(shown, has("a1"));
+      yield* browser.server.setOffline(true);
+      yield* write(tab, "a2", ALICE);
+      yield* browser.signIn(BOB);
+      yield* tab.accounts.switchTo({ last: "keep" });
+      yield* eventually(shown, Arr.isReadonlyArrayEmpty);
+      yield* browser.server.setOffline(false);
+
+      yield* eventually(browser.server.pushed, (all) =>
+        all.some(({ by, id }) => by === ALICE && id === "a2")
+      );
+      expect(yield* tab.accounts.list).toEqual([
+        { identity: BOB, state: "active" },
+        { identity: ALICE, state: "open", sync: "syncing" },
+      ]);
+      yield* tab.accounts.resume(ALICE);
+      expect(yield* shown).toEqual([]);
+    }).pipe(Effect.scoped)
+  );
+
   it.live("a first sign-in keeps what was made signed out", () =>
     Effect.gen(function* () {
       const browser = yield* makeBrowser(host);
@@ -424,7 +458,7 @@ describe.each(["tab", "worker"] as const)(
   (host) => {
     it.live("a tab that is not the host sets a method up, and opens the account with it", () =>
       Effect.gen(function* () {
-        const browser = yield* makeBrowser(host, METHODS);
+        const browser = yield* makeBrowser(host, { unlockWith: METHODS });
         const first = yield* browser.open();
         const tab = yield* browser.open();
         const { shown } = yield* watch(tab);
@@ -460,7 +494,7 @@ describe.each(["tab", "worker"] as const)(
 
     it.live("an account that cannot be locked is left as it was, until it is kept", () =>
       Effect.gen(function* () {
-        const browser = yield* makeBrowser(host, METHODS);
+        const browser = yield* makeBrowser(host, { unlockWith: METHODS });
         const tab = yield* browser.open();
         const { shown } = yield* watch(tab);
         yield* browser.server.setOffline(true);

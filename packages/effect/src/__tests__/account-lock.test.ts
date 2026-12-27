@@ -8,8 +8,6 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
-import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Redacted from "effect/Redacted";
@@ -29,8 +27,8 @@ import {
   Transport,
   Unlock,
 } from "../index.js";
-import { AtomicKeyValue } from "../internal.js";
 import { RowId } from "../Protocol.js";
+import { everything, failing, onDevice } from "./device.js";
 
 const Note = Node.make("notes", { attributes: { text: Schema.String } });
 const Draft = Node.make("drafts", { attributes: { text: Schema.String }, local: true });
@@ -124,25 +122,6 @@ const start = Effect.fnUntraced(function* (options: StartOptions) {
   };
 });
 
-/** One device: a store that outlives the app. */
-const onDevice = <A, E, R>(self: Effect.Effect<A, E, R>) =>
-  Effect.flatMap(Layer.build(KeyValueStore.layerMemory), (context) =>
-    Effect.provideContext(self, context)
-  ).pipe(Effect.scoped);
-
-/** Every key and value on the device, as text. */
-const everything = Effect.flatMap(KeyValueStore.KeyValueStore, (kv) =>
-  Effect.gen(function* () {
-    const decoder = new TextDecoder();
-    const stored = yield* Effect.forEach(
-      yield* kv.keys,
-      (key) => Effect.map(kv.getUint8Array(key), (bytes) => `${key} = ${decoder.decode(bytes)}`),
-      { concurrency: 1 }
-    );
-    return stored.join("\n");
-  })
-);
-
 /** Alice at work: a change, a draft and a file, none of them sent. */
 const atWork = Effect.fnUntraced(function* (options?: Partial<StartOptions>) {
   const app = yield* start({ identity: ALICE, ...options });
@@ -184,6 +163,7 @@ describe("a lock", () => {
         sealed: [
           {
             hasUnsent: true,
+            hasRows: false,
             methods: [
               { name: "recovery-code", params: expect.any(String) },
               { name: "passphrase", params: expect.any(String) },
@@ -495,81 +475,37 @@ describe("a sealed record", () => {
   );
 });
 
-describe("a lock cut short", () => {
-  /** A device whose writes fail after the next `n`, batches included where there are any. */
-  const failing = Effect.fnUntraced(function* (hasBatches: boolean) {
-    const inner = yield* KeyValueStore.KeyValueStore;
-    const left = yield* Ref.make(Number.POSITIVE_INFINITY);
-    const spend = (key: string) =>
-      Effect.flatMap(
-        Ref.updateAndGet(left, (n) => n - 1),
-        (n) =>
-          n < 0
-            ? Effect.fail(
-                new KeyValueStore.KeyValueStoreError({ method: "set", message: "disk full", key })
-              )
-            : Effect.void
-      );
-    const store = KeyValueStore.make({
-      ...inner,
-      set: (key, value) => Effect.andThen(spend(key), inner.set(key, value)),
-      remove: (key) => Effect.andThen(spend(key), inner.remove(key)),
-    });
-    const atomic: AtomicKeyValue.AtomicKeyValue = {
-      apply: (ops) =>
-        Effect.andThen(
-          spend("batch"),
-          Effect.forEach(
-            ops,
-            Match.valueTags({
-              Set: ({ key, value }) => inner.set(key, value),
-              Remove: ({ key }) => inner.remove(key),
-            }),
-            { concurrency: 1, discard: true }
-          )
-        ).pipe(Effect.orDie),
-    };
-    return {
-      failAfter: (n: number) => Ref.set(left, n),
-      on: <A, E, R>(self: Effect.Effect<A, E, R>) => {
-        const stored = Effect.provideService(self, KeyValueStore.KeyValueStore, store);
-        return hasBatches
-          ? Effect.provideService(stored, AtomicKeyValue.AtomicKeyValue, atomic)
-          : stored;
-      },
-    };
+/** Runs `check` after a sign-out that failed at each of its writes in turn. */
+const atEachWrite = <E, R>(
+  hasBatches: boolean,
+  check: (
+    app: App & { readonly file: Attachment.Id },
+    device: Effect.Success<ReturnType<typeof failing>>
+  ) => Effect.Effect<void, E, R>
+) =>
+  Effect.gen(function* () {
+    const writes = Arr.range(0, 80);
+    const failed = yield* Effect.forEach(
+      writes,
+      Effect.fnUntraced(function* (n) {
+        const device = yield* failing(hasBatches);
+        const app = yield* device.on(atWork());
+        yield* app.accounts.addMethod(quick, "one");
+        yield* device.failAfter(n);
+        const exit = yield* Effect.exit(app.accounts.signOut);
+        yield* device.failAfter(Number.POSITIVE_INFINITY);
+        if (Exit.isSuccess(exit)) return 0;
+        yield* check(app, device);
+        return 1;
+      }, onDevice),
+      { concurrency: 1 }
+    );
+    const count = failed.filter((n) => n === 1).length;
+    expect(count).toBeGreaterThan(5);
+    expect(count).toBeLessThan(writes.length);
   });
 
-  /** Runs `check` after a sign-out that failed at each of its writes in turn. */
-  const atEachWrite = <E, R>(
-    hasBatches: boolean,
-    check: (
-      app: App & { readonly file: Attachment.Id },
-      device: Effect.Success<ReturnType<typeof failing>>
-    ) => Effect.Effect<void, E, R>
-  ) =>
-    Effect.gen(function* () {
-      const writes = Arr.range(0, 80);
-      const failed = yield* Effect.forEach(
-        writes,
-        Effect.fnUntraced(function* (n) {
-          const device = yield* failing(hasBatches);
-          const app = yield* device.on(atWork());
-          yield* app.accounts.addMethod(quick, "one");
-          yield* device.failAfter(n);
-          const exit = yield* Effect.exit(app.accounts.signOut);
-          yield* device.failAfter(Number.POSITIVE_INFINITY);
-          if (Exit.isSuccess(exit)) return 0;
-          yield* check(app, device);
-          return 1;
-        }, onDevice),
-        { concurrency: 1 }
-      );
-      const count = failed.filter((n) => n === 1).length;
-      expect(count).toBeGreaterThan(5);
-      expect(count).toBeLessThan(writes.length);
-    });
-
+describe("a lock cut short", () => {
   const unlocked = Effect.fnUntraced(function* (app: App, file: Attachment.Id) {
     yield* app.accounts.switchTo(ALICE, { last: "lock" });
     yield* Effect.ignore(app.accounts.unlock(quick, "one"));

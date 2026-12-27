@@ -40,11 +40,9 @@ const failed = (cause: unknown) =>
 /** Where what is sealed for an account goes, within the shared prefix. */
 const underAccount = (identity: Identity.Fingerprint) => `sealed/${Identity.keySegment(identity)}/`;
 
-const recordKey = (
-  identity: Identity.Fingerprint,
-  id: string,
-  record: "mutations" | "rows" | "methods"
-) => `${underAccount(identity)}${id}/${record}`;
+/** Where a lock's `record` goes, within the shared prefix. */
+export const recordKey = (identity: Identity.Fingerprint, id: string, record: string): string =>
+  `${underAccount(identity)}${id}/${record}`;
 
 const wrapKey = (method: string) => `key/${method}`;
 
@@ -69,7 +67,12 @@ export interface AccountLock {
   /** Make the keys of a lock of `kept`, and the first write's account: step 1. */
   readonly begin: (
     kept: Kept,
-    options: { readonly hasUnsent: boolean; readonly clientId: string }
+    options: {
+      readonly hasUnsent: boolean;
+      /** Whether the synced rows are to be sealed too. */
+      readonly hasRows: boolean;
+      readonly clientId: string;
+    }
   ) => Effect.Effect<Begun, StoreError | SealError>;
   /** Replace what the replica set aside with sealed copies. */
   readonly sealReplica: (
@@ -91,7 +94,8 @@ export interface AccountLock {
   ) => Effect.Effect<Sealing, SealError>;
   /**
    * Set what a lock sealed aside in the replica again, but for the local rows named in `inPlace`,
-   * and give the account with its methods back. `save` records it before the sealed copies go.
+   * and give the account with its methods back, `restoring` the lock: its synced rows are still
+   * sealed, and its sealed copies still there. `save` records it.
    */
   readonly reopen: (
     kept: Kept,
@@ -110,7 +114,7 @@ export interface AccountLock {
   /** Delete the sealed copies of `works`. */
   readonly erase: (
     identity: Identity.Fingerprint,
-    works: ReadonlyArray<SealedWork>
+    works: ReadonlyArray<Pick<SealedWork, "id">>
   ) => Effect.Effect<void, StoreError>;
 }
 
@@ -163,7 +167,10 @@ export const make = (options: {
       }))
     );
 
-  const begin: AccountLock["begin"] = Effect.fnUntraced(function* (kept, { hasUnsent, clientId }) {
+  const begin: AccountLock["begin"] = Effect.fnUntraced(function* (
+    kept,
+    { hasUnsent, hasRows, clientId }
+  ) {
     const sealing: Sealing = { id: crypto.randomUUID(), key: yield* Seal.randomKey };
     const { methods = [], sealed = [], ...rest } = kept;
     const wrapped = yield* Effect.forEach(
@@ -181,7 +188,7 @@ export const make = (options: {
     const record = yield* Seal.sealText(by, key, text);
     // Methods sealed before with nothing else are superseded by these.
     const [standing, empty] = Arr.partition(sealed, (work) =>
-      work.hasUnsent ? Result.succeed(work) : Result.fail(work)
+      work.hasUnsent || work.hasRows === true ? Result.succeed(work) : Result.fail(work)
     );
     return {
       sealing,
@@ -190,7 +197,7 @@ export const make = (options: {
         // What is sealed keeps the last id. One sequence of ids cannot go on without its start, so
         // what is written before the account is unlocked goes under another.
         clientId,
-        sealed: [...standing, { id: sealing.id, methods: wrapped, hasUnsent }],
+        sealed: [...standing, { id: sealing.id, methods: wrapped, hasUnsent, hasRows }],
         locking: sealing,
       },
       before: [{ _tag: "Set", key: base + key, value: record }],
@@ -262,10 +269,10 @@ export const make = (options: {
       ...forgetSealing(kept),
       methods: [...own, ...Arr.filter(methods, ({ name }) => !HashSet.has(names, name))],
       sealed: Arr.filter(kept.sealed ?? [], ({ id }) => id !== sealing.id),
+      restoring: [...(kept.restoring ?? []), sealing],
       besideOwed: Arr.filter(kept.besideOwed ?? [], ({ id }) => id !== sealing.id),
     };
     yield* save(restored);
-    yield* write(eraseOps(identity, [sealing]));
     return restored;
   });
 
