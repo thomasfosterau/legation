@@ -147,8 +147,6 @@ const labelled = [
 ];
 
 const context = { clientGroupId: Client.ClientGroupId.make("server") };
-/** The queries of the `Exists` test a client can answer, by index. */
-const clientSide = [0, 1, 2];
 
 const NamedArgs = Schema.Struct({ index: Schema.Int });
 
@@ -269,9 +267,8 @@ layer(Put.layer)("over a server", (provided) => {
       );
       expect(onServer).toEqual(expected);
       expect(new Set(Arr.map(expected, (ids) => ids.join())).size).toBeGreaterThan(2);
-      // The client half answers those whose `Exists` neither nests nor crosses a join.
       const onClient = yield* Effect.forEach(
-        clientSide,
+        Arr.makeBy(queries.length, (index) => index),
         Effect.fnUntraced(function* (index) {
           const reader = yield* connect(`reader-${index}`);
           yield* reader.engine.subscribeQuery("lists", { index });
@@ -280,7 +277,7 @@ layer(Put.layer)("over a server", (provided) => {
         }),
         { concurrency: 1 }
       );
-      expect(onClient).toEqual(Arr.map(clientSide, (index) => expected[index]));
+      expect(onClient).toEqual(expected);
     }).pipe(Effect.scoped, Random.withSeed("linq exists"))
   );
 

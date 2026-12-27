@@ -702,6 +702,51 @@ export const existsNodes = (predicate: Predicate): ReadonlyArray<ExistsNode> =>
     InSet: () => [],
   });
 
+const never: Predicate = not(always);
+const isNever = (node: Predicate): boolean => P.isTagged(node, "Not") && isAlways(node.predicate);
+const isAlways = (node: Predicate): boolean => P.isTagged(node, "True");
+
+/**
+ * The predicate with every `Exists` replaced by the constant that admits more
+ * rows: true, or false under an odd number of `Not`s. The result holds no
+ * `Exists` and admits every row the original can, whatever the foreign rows
+ * are, so a reader that cannot send an `Exists` asks for these rows and tests
+ * the original over them.
+ */
+export const widenExists = (predicate: Predicate): Predicate => {
+  const widen = (node: Predicate, negated: boolean): Predicate =>
+    Match.valueTags(node, {
+      Exists: (): Predicate => (negated ? never : always),
+      And: ({ predicates }): Predicate => {
+        const parts = Arr.filter(
+          Arr.map(predicates, (inner) => widen(inner, negated)),
+          (inner) => !isAlways(inner)
+        );
+        if (Arr.isReadonlyArrayEmpty(parts)) return always;
+        return Arr.some(parts, isNever) ? never : and(...parts);
+      },
+      Or: ({ predicates }): Predicate => {
+        const parts = Arr.filter(
+          Arr.map(predicates, (inner) => widen(inner, negated)),
+          (inner) => !isNever(inner)
+        );
+        if (Arr.isReadonlyArrayEmpty(parts)) return never;
+        return Arr.some(parts, isAlways) ? always : or(...parts);
+      },
+      Not: ({ predicate: inner }): Predicate => {
+        const widened = widen(inner, !negated);
+        return isNever(widened) ? always : not(widened);
+      },
+      True: (leaf): Predicate => leaf,
+      Compare: (leaf): Predicate => leaf,
+      In: (leaf): Predicate => leaf,
+      NotIn: (leaf): Predicate => leaf,
+      IsNull: (leaf): Predicate => leaf,
+      InSet: (leaf): Predicate => leaf,
+    });
+  return hasExists(predicate) ? widen(predicate, false) : predicate;
+};
+
 // ─── Named sets ───────────────────────────────────────────────────────
 
 /** The sets a predicate's `InSet` nodes refer to, by name, with repeats. */

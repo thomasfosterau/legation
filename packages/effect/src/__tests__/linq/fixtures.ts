@@ -42,7 +42,10 @@ export const Task = Node.make("tasks", {
   sortable: ["title", "points", "due"],
 });
 
-export const Label = Node.make("labels", { attributes: { text: Schema.String } });
+export const Label = Node.make("labels", {
+  attributes: { text: Schema.String },
+  filterable: { text: every },
+});
 
 export const Labelled = Node.make("labelled", {
   attributes: {},
