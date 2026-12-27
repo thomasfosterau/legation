@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -22,6 +23,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
+import java.util.logging.Logger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -54,18 +56,36 @@ enum class ConnectionStatus { Connecting, Connected, Disconnected, UpdateNeeded 
  * woken by mutations, pokes, a timer and retries.
  */
 class LegationClient(
-    private val transport: SyncTransport,
+    transport: SyncTransport,
     private val store: ClientStore,
     mutators: List<MutatorDef<*>>,
     clientGroupId: String? = null,
     private val schemaVersion: String? = null,
     private val pullInterval: Duration = 30.seconds,
     private val clock: () -> Double = { System.currentTimeMillis().toDouble() },
+    /**
+     * Whose replica this is to be: a hash of the signed-in user's id, never the id
+     * itself, and a constant of the app's while nobody is signed in. One that is
+     * someone else's is [reset] first. Null leaves the replica as it was found.
+     */
+    identity: String? = null,
 ) {
+    /** Which transport to use, and for whom: a reset starts another. */
+    private class Session(val transport: SyncTransport)
+
+    private val session = MutableStateFlow(Session(transport))
     private val mutators = mutators.associateBy { it.name }
     private val lock = Mutex()
     private var state: ClientSnapshot = store.load()
         ?: ClientSnapshot(clientGroupId = clientGroupId ?: UUID.randomUUID().toString(), clientId = UUID.randomUUID().toString())
+
+    init {
+        val adopted = if (identity == null) state else state.adoptedBy(identity) { UUID.randomUUID().toString() }
+        if (adopted != state) {
+            store.save(adopted)
+            state = adopted
+        }
+    }
 
     private val subscriptions = MutableStateFlow<Map<Subset, Int>>(emptyMap())
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -92,13 +112,37 @@ class LegationClient(
     val clientGroupId: String get() = state.clientGroupId
     val clientId: String get() = state.clientId
 
+    /** The fingerprint the replica is stamped with, if any. */
+    val identity: String? get() = state.identity
+
+    /**
+     * Hand the replica to [identity], on every sign-in and sign-out: the last
+     * user's rows and cookie are deleted, their unsent mutations are held back until they return, and
+     * [identity] starts under a client id of its own. Pass the [transport] that carries the
+     * new user's credentials, unless it reads them for each request. What is subscribed stays so,
+     * and is pulled again. Does nothing to a replica that is [identity]'s already.
+     */
+    suspend fun reset(identity: String, transport: SyncTransport? = null) {
+        lock.withLock {
+            val adopted = state.adoptedBy(identity) { UUID.randomUUID().toString() }
+            if (adopted === state && transport == null) return
+            if (adopted !== state) commit(adopted)
+            session.value = Session(transport ?: session.value.transport)
+        }
+        _status.value = ConnectionStatus.Connecting
+        _lastError.value = null
+        wake.trySend(Unit)
+    }
+
     // ─── Writes ──────────────────────────────────────────────────────────────
 
     /** Run [def] optimistically, journal it durably, and schedule a push. */
     suspend fun <A> mutate(def: MutatorDef<A>, args: A): Mutation {
         require(mutators[def.name] === def) { "mutator ${def.name} is not registered" }
+        // Cleaned as the store and the wire would, so the row reads the same before and after a restart.
+        val encoded = LegationJson.parseToJsonElement(WireText.wellFormed(LegationJson.encodeToString(def.args, args)))
         val mutation = lock.withLock {
-            val m = Mutation(state.clientId, state.nextMutationId, def.name, LegationJson.encodeToJsonElement(def.args, args), clock())
+            val m = Mutation(state.clientId, state.nextMutationId, def.name, encoded, clock())
             commit(state.copy(nextMutationId = m.mutationId + 1, pending = state.pending + m))
             m
         }
@@ -123,9 +167,18 @@ class LegationClient(
     /** A live query over the optimistic replica: re-emits on every local or synced change. */
     fun query(subset: Subset): Flow<List<Row>> = view.map { evaluate(it, subset) }.distinctUntilChanged()
 
-    /** [query], decoded with [serializer]. */
+    /** [query], decoded with [serializer]. A row that doesn't decode is logged and left out. */
     fun <T> query(subset: Subset, serializer: KSerializer<T>): Flow<List<T>> =
-        query(subset).map { rows -> rows.map { LegationJson.decodeFromJsonElement(serializer, it.value) } }
+        query(subset).map { rows ->
+            rows.mapNotNull {
+                try {
+                    LegationJson.decodeFromJsonElement(serializer, it.value)
+                } catch (e: IllegalArgumentException) { // SerializationException, or the type's own checks
+                    log.warning("a row of ${subset.collection} did not decode: ${e::class.simpleName}")
+                    null
+                }
+            }
+        }
 
     private fun evaluate(view: Map<String, Map<String, JsonObject>>, subset: Subset): List<Row> =
         subset.apply(view[subset.collection].orEmpty().map { (id, value) -> Row(id, value) })
@@ -134,8 +187,9 @@ class LegationClient(
 
     /** Start the sync loop, the poke listener and the pull timer in [scope]. */
     fun start(scope: CoroutineScope): Job = scope.launch {
-        launch { syncLoop() }
-        launch { pokeLoop() }
+        // Each session's requests end with it.
+        launch { session.collectLatest { syncLoop() } }
+        launch { session.collectLatest { pokeLoop(it.transport) } }
         launch { while (true) { delay(pullInterval); wake.trySend(Unit) } }
         launch { subscriptions.collect { wake.trySend(Unit) } }
     }
@@ -182,7 +236,7 @@ class LegationClient(
         }
     }
 
-    private suspend fun pokeLoop() {
+    private suspend fun pokeLoop(transport: SyncTransport) {
         var backoff = 1_000L
         while (true) {
             try {
@@ -202,13 +256,17 @@ class LegationClient(
 
     /** One round: push the whole journal (idempotent by mutation id), then pull. */
     suspend fun syncOnce() {
-        val pending = lock.withLock { state.pending }
+        val (session, pending) = lock.withLock { session.value to state.pending }
         if (pending.isNotEmpty()) {
-            transport.push(PushRequest(state.clientGroupId, pending, schemaVersion))
+            session.transport.push(PushRequest(state.clientGroupId, pending, schemaVersion))
         }
-        val (cookie, subs) = lock.withLock { state.cookie to subscriptions.value.keys.toList() }
-        val response = transport.pull(PullRequest(state.clientGroupId, cookie, subs, schemaVersion))
-        lock.withLock { applyPull(response) }
+        val (cookie, subs) = lock.withLock {
+            if (this.session.value !== session) return
+            state.cookie to subscriptions.value.keys.toList()
+        }
+        val response = session.transport.pull(PullRequest(state.clientGroupId, cookie, subs, schemaVersion))
+        // An answer a reset overtook belongs to the last user.
+        lock.withLock { if (this.session.value === session) applyPull(response) }
     }
 
     private suspend fun applyPull(response: PullResponse) {
@@ -248,6 +306,8 @@ class LegationClient(
     private fun Map<String, Map<String, JsonObject>>.mutable() =
         mapValuesTo(mutableMapOf()) { (_, v) -> v.toMutableMap() }
 }
+
+private val log = Logger.getLogger("legation")
 
 private inline fun <T> MutableStateFlow<T>.update(f: (T) -> T) {
     while (true) { val prev = value; if (compareAndSet(prev, f(prev))) return }

@@ -125,7 +125,7 @@ class RpcTransport(
             throw TransportException("$tag: ${e.message}", e)
         }
         val exit = text.lineSequence().filter { it.isNotBlank() }
-            .map { LegationJson.parseToJsonElement(it).jsonObject }
+            .map { LegationJson.parseToJsonElement(WireText.clean(it)).jsonObject }
             .firstOrNull { it["_tag"]?.jsonPrimitive?.content == "Exit" && it["requestId"]?.jsonPrimitive?.content == id.toString() }
             ?: throw TransportException("$tag: no Exit for request $id")
         return decodeExit(tag, exit["exit"]!!.jsonObject, output)
@@ -139,7 +139,7 @@ class RpcTransport(
             for (frame in incoming) {
                 if (frame !is Frame.Text) continue
                 for (line in frame.readText().lineSequence().filter { it.isNotBlank() }) {
-                    val message = LegationJson.parseToJsonElement(line).jsonObject
+                    val message = LegationJson.parseToJsonElement(WireText.clean(line)).jsonObject
                     when (message["_tag"]?.jsonPrimitive?.content) {
                         "Chunk" -> {
                             // The server sends the next chunk only after this Ack.
@@ -185,7 +185,7 @@ class RpcTransport(
      * else as carrier trouble.
      */
     private fun decodeErrorBody(tag: String, body: String, statusCode: Int): TransportException {
-        val json = try { LegationJson.parseToJsonElement(body).jsonObject } catch (_: Exception) { null }
+        val json = try { LegationJson.parseToJsonElement(WireText.clean(body)).jsonObject } catch (_: Exception) { null }
         val message = json?.get("error")?.jsonPrimitive?.content
             ?: json?.get("message")?.jsonPrimitive?.content
             ?: "$tag: HTTP $statusCode"
