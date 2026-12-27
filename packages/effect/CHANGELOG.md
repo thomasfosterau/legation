@@ -1,5 +1,103 @@
 # @thomasfosterau/legation
 
+## 0.18.0
+
+### Minor Changes
+
+- f64cf67: Hold several accounts on one device where tabs share an engine. `ElectedHost.runAccounts` elects a hosting tab over `Accounts`, and `ServiceWorkerHost.openAccounts` with `ServiceWorkerHost.start({ accounts })` does it in a worker, which a tab joins with `ServiceWorkerHost.connect`. Either gives the tab one `Client` and a `TabAccounts`: `switchTo({ last })` moves the tab and its host to whoever is signed in now, `list` and `remove` are those of `Accounts`, and `undecided` says when an account that never signed out has to be kept or locked first.
+
+  Each account has a channel of its own and only the active one is served, so a tab left on another account sees none of its rows, and a write from that tab fails rather than being taken as the next user's.
+
+  Nothing changes for `ElectedHost.run`, or for a worker without `accounts`. The channel protocol gains no message: the new requests are host-request kinds (`accounts/list`, `accounts/remove`, `accounts/join`). `EngineHost` gains `serveRequests`, and its `Host` a `releaseAll`.
+
+- da69161: A write made offline costs the same however many are waiting to sync. The key-value and IndexedDB stores wrote the whole list of waiting writes again for each one.
+
+  Storage change: with more than 128 writes waiting, `journalIndex` holds the newest of them and names `journalBucket/{n}` values for the rest. Up to 128 it is the array it was. An existing store needs no step of its own: a list of any length is read, and split at its next write. **Going back to an earlier version** works while 128 or fewer writes wait. With more, that version refuses to use the waiting writes instead of sending part of them, and nothing is lost: this version reads them again.
+
+- e683772: Keep unsent work when the signed-in user changes. The rows of local-only collections are now set aside with the unpushed journal and put back when their user returns, instead of being deleted. What a `Paced` mutation was still holding is journaled for the user who typed it before the reset, instead of being dropped; if it can't be, `Problems.BufferedWriteLost` reports it. `Client.quarantines` lists a user who has either, and `Client.discardQuarantine` is still the only thing that deletes them, local rows included.
+
+  Storage addition: the key-value `ClientStore` writes the rows it sets aside under `localQuarantine/{fingerprint}`. The layout version is unchanged, nothing needs migrating, and an older version ignores the key.
+
+  A custom `ClientStore` should have `quarantinePending`, `releaseQuarantine`, `discardQuarantine` and `quarantines` cover local rows; one that doesn't drops them on a reset, as before. `ClientEngine` gains `beforeReset`, for anything else that holds a user's input outside the engine.
+
+  Also fixed: after a refused first call, `Paced.throttle` held every later call for that key and never sent it.
+
+- 19fdd84: Let a locked account keep its synced rows, encrypted. With `Accounts.open({ lockedKeeps: "everything" })`, an unlocked account can be read offline and its next pull is a patch. The default, `"unsent"`, keeps the unsent work alone. `Account.sealed` entries say whether they hold rows (`hasRows`).
+
+  Emptying a replica over IndexedDB, at a sign-out or an identity change, removes its rows many at a time, and is about five times as fast on a large one.
+
+  Storage addition: an entry of the `accounts` list may hold `restoring`, and a `sealed` one `hasRows`. The rows are under `sealed/{account}/{lock}/replica/` in the shared key prefix. Nothing needs migrating.
+
+- b72b3bf: A service worker that syncs with no page open keeps the replica, and brings it up to date. It pulled for nothing, so the server dropped every row: after a Web Push, a Background Sync, or a poke once the last tab had closed, the next visit started empty, and offline it showed nothing. An engine with nothing subscribed now pulls for the reads it was last pulled for, until something subscribes.
+
+  An app that releases its only read therefore keeps those rows until it makes another one. A read released while others are held is dropped by the next pull, as before.
+
+  Storage addition: a replica gains `reads`, what it was last pulled for, deleted with its cookie. Nothing needs migrating, and an earlier version ignores it. A replica from an earlier version gains it at its next pull with a page open.
+
+- 6bbf1d7: Tell a session that ended from a sign-out, so that an expired session no longer costs a user their offline rows.
+
+  `guardRequests` accepts a function of the request's kind (`"push"`, `"pull"` or `"read"`), so a check can hold pushes and pulls while a session is over and fail server reads, which a query then answers from the replica. `ElectedHost.run`, `ElectedHost.runAccounts` and `ServiceWorkerHost.run` take it as an option. Go on answering the last user from `identity` until someone signs out.
+
+  **Breaking in `@thomasfosterau/legation-auth`** (not published yet): `SignOut.follow` no longer takes a missing session for a sign-out. It keeps the replica, sends nothing until the same user signs in again, and says so in `sessionEnded`. Call the new `signOut` when a person signs out: it resets the replica or locks its account, in this tab and in the others.
+
+- 4a27644: Keep public rows once on a device, for every account on it. Declare a node `shared` and give `Accounts.open({ shared: { nodes, pull } })` the server's shared pull route: its public rows are then stored once, and each account reads them from there. `clearedByLock` has a lock delete them. Without `shared` nothing changes.
+
+  An account keeps its own copy of a shared collection where its user may see other rows than the public, and from a write of theirs until the public copy has caught up.
+
+  **Wire change, additive.** `PullResponse` gains an optional list, `notShared`: of the request's `sharedCollections`, those whose auth filter gives this user another scope than the public one. An older client ignores it. With an older server, which does not send it, a new client shares nothing. A client already using `sharedPulls` gets the field and needs no change.
+
+  **Storage change, additive.** The public rows are kept under a prefix of their own, `public/`, and an account's replica stores which shared collections are its own among its pulled windows. There is no migration, and an older version passes over both. If you go back to one, the public rows stay on the device, unread.
+
+  `Collection.make` and `Node.make` take `shared`, and `SharedPullHttp.sharedPull` takes `credentials: "omit"`.
+
+- f5a2a12: Send what the server refused as a session expired once the same user signs in again. A push or pull refused as `Unauthorized` is not retried, so a write made just before the app learned of the expiry waited for the next write or reconnect.
+
+  `Client.reset` (and `ClientEngine.reset`) for the user the replica already belongs to now has the sync loop renew the connection, push and pull, if one of their requests was refused. `SignOut.follow` calls it on every sign-in. An app that follows sessions itself should call it for the same user too.
+
+- b0c6c14: Encrypt the unsent work a locked account leaves on the device. A lock seals the unsent changes, the local rows and the attachments not yet uploaded with a fresh AES-256-GCM key, and keeps nothing that opens them. `accounts.unlock(method, secret)` brings them back without a connection.
+
+  The new `Unlock` module has the first two methods, `Unlock.recoveryCode` (with `generateRecoveryCode`) and `Unlock.passphrase`, and the `Unlock.Method` interface for an app's own. Set one up with `accounts.addMethod` while the account is active. Any one opens the account and restores the others. **Losing every method loses the unsent work of a locked account.**
+
+  `Accounts.open`, `ElectedHost.runAccounts` and `ServiceWorkerHost.openAccounts` require `unlockWith`: the methods the app offers, or `"none"` to set unsent work aside in plain text. A lock with unsent work and no method, or without `crypto.subtle`, fails with a `SealError` and changes nothing. `sendBeforeSignOut` has a sign-out try to send first. `TabAccounts` gains `methods`, `addMethod`, `removeMethod` and `unlock`.
+
+  Storage addition: an entry of the `accounts` list may hold `methods`, `sealed`, `locking` and `besideOwed`, and sealed records are kept under `sealed/`, in the shared key prefix and in the attachment queue's store. A list written without them is read as it is, so nothing needs migrating. The host-request kinds `accounts/methods`, `accounts/addMethod`, `accounts/removeMethod` and `accounts/unlock` are new.
+
+- 694c9cf: Hold several accounts on one device and move one `Client` between them. `Accounts.open` keeps a replica for each, with its own client id and client group, and `Client.make({ accounts })` runs on the active one. `accounts.switchTo(identity, { last })` says whether the account it leaves is kept, so that switching back needs no pull and its unsent work is pending again, or locked, which sets its unsent work aside and drops the rest. `accounts.signOut` locks, `accounts.list` lists them, and `accounts.remove` is the only thing that deletes an account's unsent work. `IndexedDbClientStore.layerKeyValue` and `layerKeyValueWindow` give `Accounts.open` its storage.
+
+  An app that does not use `Accounts` sees no change. One that does keeps the replica it already has, in place, whether it was kept by `ClientStore.makeKeyValue` or by `IndexedDbClientStore.layerNamespaced`.
+
+  Storage addition: `Accounts` writes its list under `accounts` in the shared key prefix, and each further account under `identity/{fingerprint}/`. The layout version is unchanged, nothing needs migrating, and a version without `Accounts` opens the first replica as before.
+
+  `Client.reset` and `ClientEngine.reset` take an optional `{ last }`, which matters only over several accounts.
+
+- 2c2bd41: Keep a signed-in user's offline copy when their session expires before the app knows. Such a pull was answered as a signed-out reader's, which deleted every row but the public ones.
+
+  **Wire change, additive.** `PushRequest`, `PullRequest` and `ReadRequest` gain an optional boolean, `signedIn`. A client sends `true` while its replica is stamped for a user (`identity`), and leaves the field out otherwise; the fingerprint is not sent. An older server ignores the field and an older client never sends it, so either can be updated first. Native clients have to send it to benefit.
+
+  A server refuses a request with `signedIn: true` as `Unauthorized` when its `IdentityResolver` names nobody: `undefined`, `null`, an empty string, `shared.anonymousIdentity`, or an identity whose `principal` is `None`. The client keeps its rows, cookie and unsent writes, and reports the failure on `syncFailures`. A server with no `IdentityResolver` refuses nothing.
+
+  - If your resolver has a `principal` that returns `None` for signed-in users, return their id instead, or their requests are refused.
+  - If your anonymous identity is an object, give the resolver a `principal`, or the server takes it for a user.
+  - A replica stamped for a user no longer makes shared pulls (`sharedPulls`), which are for signed-out readers.
+
+- 75ae208: Sync every open account, not only the active one. `Accounts.open({ syncOpen })` takes a connection for each account, with that account's own credentials, and runs an engine for each beside the active one's. An account the server refuses stops alone: `accounts.list` gives it as `sync: "refused"`, `Problems.AccountRefused` is reported, and `accounts.resume` starts it again. Background Sync flushes each of them, and `PushPoke` pulls each. Without `syncOpen` nothing changes.
+
+  `RpcTransport.withHeaders` sends headers, such as a bearer token, with every call of a transport.
+
+- 5fe5633: Unlock an account with a passkey. The browser package's new `Passkey` module has the unlock method `Passkey.passkey`, over WebAuthn's PRF extension. `Passkey.ask()` prompts for one, and an app that signs in with a passkey adds `Passkey.extensions` to that request and reads the answer with `Passkey.fromCredential`, for no second prompt. A passkey whose authenticator cannot do this fails as `Unsupported` when it is set up.
+
+  `Unlock.fromKey` makes a method from any secret that is already a strong key. A method can say it `needsAnother`, and `Accounts.open` reports the new `UnlockMethodAlone` problem when an app offers such a method, a passkey for one, by itself.
+
+### Patch Changes
+
+- deab4e3: Make offline writes and text ordering cheaper. With 5,000 mutations pending, a mutate takes about 0.4 ms instead of 2.9 ms, because the key-value `ClientStore` no longer decodes the journal index it last wrote, and a one-shot query over a collection with no indexed field no longer reads the journal. `Predicate.compareText` uses the runtime's own string comparison where that agrees with code point order, so sorting text that shares a prefix is two to five times faster; the order is unchanged. No stored format changes.
+- f07e980: An idle pull no longer loads the group's stored view. When the backend keeps a change log and nothing the group reads was written, the server answers from the view it already holds in memory. It still reads the stored view at least every five minutes while a client pulls, so a store that expires unused entries keeps it. The stored format is unchanged.
+- 36ef452: Sync a named query whose `Exists` nests in another, or crosses an `Edge.through`, on the client. Its pull was refused (`"Exists" is not allowed in a client predicate`), and every other subscription's pull with it.
+
+  The client asks for the rows the outer `Exists` tests without the inner one, and applies both itself, so it also syncs the outer rows that only the inner one rules out: for a join, every link row the user may read. Where those are too many, leave out the query's `local` half. `Predicate.widenExists` is the rewrite it uses.
+
+- ff97a2d: `Paced.debounce` and `Paced.throttle` journal the edit they are holding when their scope closes, so typing and then leaving the page no longer loses it. A call made after that is journaled at once.
+
 ## 0.17.0
 
 ### Minor Changes
