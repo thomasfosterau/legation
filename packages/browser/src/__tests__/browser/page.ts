@@ -14,6 +14,7 @@ import * as Order from "effect/Order";
 import * as IndexedDbClientStore from "../../IndexedDbClientStore.js";
 import * as OpfsSqliteClientStore from "../../OpfsSqliteClientStore.js";
 import { cases } from "../client-store-conformance.js";
+import { lockAndUnlock, refusal } from "./passkey.js";
 import { withLayer } from "../with-layer.js";
 
 /** A dedicated worker serving the OPFS database `file`, terminated with the scope. */
@@ -231,6 +232,8 @@ Object.assign(globalThis, {
   legation: {
     conformance: () => Effect.runPromise(conformance),
     durability: () => Effect.runPromise(durability()),
+    passkey: () => Effect.runPromise(lockAndUnlock),
+    passkeyRefusal: () => Effect.runPromise(refusal),
     measure: (rows: number) => Effect.runPromise(measure(rows)),
   },
 });

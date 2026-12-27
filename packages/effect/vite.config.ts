@@ -25,6 +25,7 @@ export default packageConfig({
     Client: "src/Client.ts",
     ClientStore: "src/ClientStore.ts",
     Accounts: "src/Accounts.ts",
+    Unlock: "src/Unlock.ts",
     Identity: "src/Identity.ts",
     Transport: "src/Transport.ts",
     Presence: "src/Presence.ts",

@@ -5,10 +5,12 @@
  * network that can go down, and the one `Client` over them.
  *
  * The cookie jar is read the way effect-auth's client session store is, and
- * legation-auth's `SignOut.follow` keeps the replica on it: each change of the
- * jar adopts the session's identity fingerprint with `Client.reset`: a sign-out or an account switch drops the replica's confirmed
- * rows and quarantines the superseded user's unpushed writes before the next
- * viewer can read anything.
+ * legation-auth's `SignOut.follow` keeps the replica on it: each session in the
+ * jar is adopted with `Client.reset`, and the device says when a person signs
+ * out (`Following.signOut`), since an empty jar may only mean that the session
+ * expired. A sign-out or an account switch drops the replica's confirmed rows
+ * and quarantines the superseded user's unpushed writes before the next viewer
+ * can read anything.
  *
  * The façade (`JsonApiFacade`) is the third front over the same replica: a
  * plain `fetch()` of a JSON:API URL answered locally when a subscription
@@ -128,10 +130,6 @@ export const makeDevice = (audience: AudienceServer, name: string) =>
     });
     // Every change of the jar resets the replica as needed, for the device's life.
     const following = yield* SignOut.follow(client, jar.store);
-    const change = (next: Option.Option<Session>) =>
-      jar
-        .set(next)
-        .pipe(Effect.andThen(following.settled), Effect.flatMap(Effect.fromOption), Effect.orDie);
 
     const facade = JsonApiFacade.fetchHandler({
       nodes,
@@ -149,11 +147,15 @@ export const makeDevice = (audience: AudienceServer, name: string) =>
       engine,
       store,
       facade,
-      signIn: (session) => change(Option.some(session)),
+      signIn: (session) =>
+        jar
+          .set(Option.some(session))
+          .pipe(Effect.andThen(following.settled), Effect.flatMap(Effect.fromOption), Effect.orDie),
       signOut: Effect.gen(function* () {
         const current = yield* jar.current;
         if (Option.isSome(current)) yield* audience.signOut(current.value);
-        return yield* change(Option.none());
+        yield* jar.set(Option.none());
+        return yield* Effect.orDie(following.signOut);
       }),
       setOnline: (next) =>
         Effect.sync(() => MutableRef.set(online, next)).pipe(

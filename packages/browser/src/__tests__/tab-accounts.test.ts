@@ -18,6 +18,7 @@ import {
   Problems,
   Transport,
   TransportError,
+  Unlock,
 } from "@thomasfosterau/legation";
 import {
   ClientEngine,
@@ -29,6 +30,7 @@ import {
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -150,7 +152,10 @@ interface Tab {
 const syncLoop = { pushDebounce: "5 millis", pullInterval: "20 millis" } as const;
 
 /** A browser with a session every tab shares, whose tabs are served by `host`. */
-const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
+const makeBrowser = Effect.fnUntraced(function* (
+  host: "tab" | "worker",
+  unlockWith: Accounts.Options["unlockWith"] = "none"
+) {
   const server = yield* makeServer();
   const session = yield* Ref.make(ALICE);
   const storage = Layer.succeedContext(yield* Layer.build(KeyValueStore.layerMemory));
@@ -159,6 +164,11 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
   const locks = makeFakeLockManager();
   const problems: Array<ProblemsModule.Any> = [];
   const identity = Ref.get(session);
+  const hasSession = yield* Latch.make(true);
+  const guardRequests: ClientEngine.RequestCheck = (request) =>
+    request === "read" && !hasSession.isOpen()
+      ? Effect.fail(new TransportError({ message: "no session" }))
+      : hasSession.await;
   const reporting = Effect.provideService(Problems.Problems, (problem) => {
     problems.push(problem);
   });
@@ -169,6 +179,7 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
       identity,
       transport: server.transport,
       clientGroupId,
+      unlockWith,
     });
     const engine = ClientEngine.layer({
       clientId: "worker",
@@ -177,9 +188,13 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
       syncLoop,
       accounts: accounts.replicas,
     }).pipe(Layer.provideMerge(Accounts.layer(accounts)));
-    return yield* ServiceWorkerHost.start({ identity, channelName, nodes, accounts }).pipe(
-      Effect.provideContext(yield* Layer.build(engine))
-    );
+    return yield* ServiceWorkerHost.start({
+      identity,
+      channelName,
+      nodes,
+      accounts,
+      guardRequests,
+    }).pipe(Effect.provideContext(yield* Layer.build(engine)));
   }).pipe(Effect.provideContext(yield* Layer.build(storage)));
 
   const open = Effect.fnUntraced(function* (last?: Accounts.Last) {
@@ -194,7 +209,8 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
             clientGroupId,
             locks,
             syncLoop,
-            accounts: { storage, transport: server.transport, ...choice },
+            guardRequests,
+            accounts: { storage, transport: server.transport, unlockWith, ...choice },
           });
     const { client, accounts } = yield* tab.pipe(reporting, Scope.provide(scope));
     return { client, accounts, close: Scope.close(scope, Exit.void) } satisfies Tab;
@@ -205,6 +221,7 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
     worker,
     server,
     problems,
+    hasSession,
     signIn: (user: Identity.Fingerprint) => Ref.set(session, user),
   };
 });
@@ -265,6 +282,34 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
       expect(pushed.filter(({ by, id }) => !id.startsWith(by.charAt(0)))).toEqual([]);
       yield* first.close;
     }).pipe(Effect.scoped)
+  );
+
+  it.live(
+    "a session that ends leaves its rows and takes writes, and sends them once it is back",
+    () =>
+      Effect.gen(function* () {
+        const browser = yield* makeBrowser(host);
+        const first = yield* browser.open();
+        const tab = yield* browser.open();
+        const { shown } = yield* watch(tab);
+        yield* write(tab, "a1", ALICE);
+        yield* eventually(browser.server.pushed, Arr.isReadonlyArrayNonEmpty);
+        yield* eventually(shown, has("a1"));
+
+        yield* browser.hasSession.close;
+        yield* write(tab, "a2", ALICE);
+        expect(yield* eventually(shown, has("a2"))).toEqual(["a1", "a2"]);
+        // One that opens meanwhile is served the same.
+        const { shown: shownLater } = yield* watch(yield* browser.open());
+        expect(yield* eventually(shownLater, has("a2"))).toEqual(["a1", "a2"]);
+        yield* sleepReal(60);
+        expect((yield* browser.server.pushed).map(({ id }) => id)).toEqual(["a1"]);
+        expect(browser.problems).toEqual([]);
+
+        yield* browser.hasSession.open;
+        yield* eventually(browser.server.pushed, (all) => all.some(({ id }) => id === "a2"));
+        yield* first.close;
+      }).pipe(Effect.scoped)
   );
 
   it.live("a tab left on the last account sees and writes nothing of the next one's", () =>
@@ -371,6 +416,72 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
     }).pipe(Effect.scoped)
   );
 });
+
+const METHODS = [Unlock.recoveryCode] as const;
+
+describe.each(["tab", "worker"] as const)(
+  "a sealed account across tabs, hosted by a %s",
+  (host) => {
+    it.live("a tab that is not the host sets a method up, and opens the account with it", () =>
+      Effect.gen(function* () {
+        const browser = yield* makeBrowser(host, METHODS);
+        const first = yield* browser.open();
+        const tab = yield* browser.open();
+        const { shown } = yield* watch(tab);
+        yield* browser.server.setOffline(true);
+        yield* write(tab, "a1", ALICE);
+        yield* eventually(shown, has("a1"));
+        const code = yield* Unlock.generateRecoveryCode;
+        yield* tab.accounts.addMethod(Unlock.recoveryCode, code);
+        expect(yield* first.accounts.methods).toEqual(["recovery-code"]);
+
+        yield* browser.signIn(Identity.anonymous);
+        yield* tab.accounts.switchTo({ last: "lock" });
+        yield* browser.signIn(ALICE);
+        yield* first.accounts.switchTo({ last: "lock" });
+        yield* tab.accounts.switchTo({ last: "lock" });
+        yield* sleepReal(60);
+        expect(yield* shown).toEqual([]);
+
+        const wrong = yield* Unlock.generateRecoveryCode;
+        expect(yield* Effect.flip(tab.accounts.unlock(Unlock.recoveryCode, wrong))).toMatchObject({
+          _tag: "TabAccountsError",
+          reason: "Refused",
+        });
+        expect(yield* tab.accounts.unlock(Unlock.recoveryCode, code)).toEqual({
+          released: 1,
+          isPartly: false,
+        });
+        yield* eventually(shown, has("a1"));
+        yield* tab.accounts.removeMethod("recovery-code");
+        expect(yield* tab.accounts.methods).toEqual([]);
+      }).pipe(Effect.scoped)
+    );
+
+    it.live("an account that cannot be locked is left as it was, until it is kept", () =>
+      Effect.gen(function* () {
+        const browser = yield* makeBrowser(host, METHODS);
+        const tab = yield* browser.open();
+        const { shown } = yield* watch(tab);
+        yield* browser.server.setOffline(true);
+        yield* write(tab, "a1", ALICE);
+        yield* eventually(shown, has("a1"));
+
+        yield* browser.signIn(BOB);
+        expect(yield* Effect.flip(tab.accounts.switchTo({ last: "lock" }))).toMatchObject({
+          reason: "NoMethod",
+        });
+        expect(yield* undecided(tab)).toEqual(Option.some(ALICE));
+        yield* tab.accounts.switchTo({ last: "keep" });
+        expect(yield* undecided(tab)).toEqual(Option.none());
+
+        yield* browser.signIn(ALICE);
+        yield* tab.accounts.switchTo({ last: "keep" });
+        yield* eventually(shown, has("a1"));
+      }).pipe(Effect.scoped)
+    );
+  }
+);
 
 describe("a worker that starts after someone else signed in", () => {
   it.live("sends nothing of the last account's until a tab says what becomes of it", () =>

@@ -49,6 +49,7 @@ import {
   Mutation,
   type Node,
   Problems,
+  type SealError,
   type StoreError,
 } from "@thomasfosterau/legation";
 import {
@@ -151,6 +152,13 @@ export interface ServiceWorkerHostOptions {
    * joins with {@link connect}, never on `channelName` itself.
    */
   readonly accounts?: Accounts.Accounts;
+  /**
+   * Run before each push, pull and server read (`ClientEngine.guardRequests`): the request waits
+   * for it, and fails with its error. While a session is over and nobody signed out, hold pushes and
+   * pulls with it, fail reads, and let `identity` go on naming the user it was. The replica then
+   * answers reads and takes writes, and sync goes on once the same user has signed in again.
+   */
+  readonly guardRequests?: ClientEngine.RequestCheck;
 }
 
 /** The default channel name; Mirror setups should use the same one. */
@@ -236,9 +244,15 @@ const serveAccounts = Effect.fnUntraced(function* (options: {
       if (isMoving) {
         yield* stop;
         // `last` is not consulted when leaving the signed-out replica, so neither answer matters.
-        yield* accounts
-          .switchTo(signedIn, { last: asked.last ?? "lock" })
-          .pipe(Effect.ensuring(serveActive));
+        const refused = yield* accounts.switchTo(signedIn, { last: asked.last ?? "lock" }).pipe(
+          Effect.as(Option.none<SealError>()),
+          Effect.catchTag("SealError", (error) => Effect.succeedSome(error)),
+          Effect.ensuring(serveActive)
+        );
+        if (Option.isSome(refused)) {
+          const { reason, message } = refused.value;
+          return { _tag: "NotLocked", last: now, reason, message };
+        }
       }
       yield* serveActive;
       return { _tag: "Joined" };
@@ -282,16 +296,19 @@ export interface OpenAccountsOptions extends Omit<Accounts.Options, "identity" |
  */
 export const openAccounts: (
   options: OpenAccountsOptions
-) => Effect.Effect<Accounts.Accounts, StoreError, KeyValueStore.KeyValueStore | Scope.Scope> =
-  Effect.fn("legation-browser/ServiceWorkerHost.openAccounts")(function* (options) {
-    const open = (identity: Identity.Fingerprint) => Accounts.open({ ...options, identity });
-    return yield* open((yield* options.identity) ?? Identity.anonymous).pipe(
-      // Its own account is never undecided.
-      Effect.catchTag("AccountUndecided", ({ last }) =>
-        open(last).pipe(Effect.catchTag("AccountUndecided", Effect.die))
-      )
-    );
-  });
+) => Effect.Effect<
+  Accounts.Accounts,
+  StoreError | SealError,
+  KeyValueStore.KeyValueStore | Scope.Scope
+> = Effect.fn("legation-browser/ServiceWorkerHost.openAccounts")(function* (options) {
+  const open = (identity: Identity.Fingerprint) => Accounts.open({ ...options, identity });
+  return yield* open((yield* options.identity) ?? Identity.anonymous).pipe(
+    // Its own account is never undecided.
+    Effect.catchTag("AccountUndecided", ({ last }) =>
+      open(last).pipe(Effect.catchTag("AccountUndecided", Effect.die))
+    )
+  );
+});
 
 /**
  * Start the host: serve mirrors over the broadcast channel and start the
@@ -340,6 +357,7 @@ export const start: (
           channelName,
           serve,
         });
+  if (options.guardRequests !== undefined) yield* engine.guardRequests(options.guardRequests);
   yield* IdentityCheck.guard(engine, options.identity);
   yield* engine.runSync;
   if (backgroundSync !== undefined) {
@@ -414,6 +432,8 @@ export const connect: <Graph extends Node.NodeRegistry>(
           Joined: () => session.served,
           Undecided: ({ last }) => session.undecided(last),
           IdentityChanged: () => session.over,
+          NotLocked: ({ last, reason, message }) =>
+            session.notLocked(last, new TabAccounts.TabAccountsError({ reason, message })),
         })
       ),
       Effect.catch((error) => session.failed(TabAccounts.errorOf(error)))
@@ -422,7 +442,12 @@ export const connect: <Graph extends Node.NodeRegistry>(
     yield* Effect.forkScoped(Effect.andThen(session.ended, session.over));
   });
 
-  const { view, switchTo, undecided } = yield* TabSession.make({
+  const {
+    view,
+    identity: account,
+    switchTo,
+    undecided,
+  } = yield* TabSession.make({
     channelName,
     identity: options.identity,
     mutations: options.mutations,
@@ -442,6 +467,7 @@ export const connect: <Graph extends Node.NodeRegistry>(
         control
           .request(TabAccounts.requests.remove, { identity })
           .pipe(Effect.mapError(TabAccounts.errorOf), Effect.asVoid),
+      ...TabAccounts.unlockingOver(control, account),
       switchTo,
       undecided,
     },

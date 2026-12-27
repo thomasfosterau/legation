@@ -111,8 +111,8 @@ const makeServer = Effect.fnUntraced(function* () {
 });
 
 /** The app as it starts on a device: its accounts, and one Client over them, synced by hand. */
-const start = Effect.fnUntraced(function* (options: Accounts.Options) {
-  const accounts = yield* Accounts.open(options);
+const start = Effect.fnUntraced(function* (options: Omit<Accounts.Options, "unlockWith">) {
+  const accounts = yield* Accounts.open({ unlockWith: "none", ...options });
   const { client, engine, store } = yield* Client.make({
     nodes,
     mutations,
@@ -291,7 +291,7 @@ describe("a start as another account", () => {
           yield* app.write("a1", ALICE);
         })
       );
-      const refused = yield* Effect.flip(Accounts.open({ identity: BOB }));
+      const refused = yield* Effect.flip(Accounts.open({ identity: BOB, unlockWith: "none" }));
       expect(refused).toMatchObject({ _tag: "AccountUndecided", last: ALICE });
       const app = yield* start({ identity: ALICE });
       expect(yield* app.pending).toEqual(["a1"]);
@@ -492,7 +492,7 @@ describe("a switch that fails", () => {
         (n) =>
           Effect.gen(function* () {
             const { store, failAfter } = yield* failing();
-            const open = (options: Accounts.Options) =>
+            const open = (options: Parameters<typeof start>[0]) =>
               Effect.provideService(start(options), KeyValueStore.KeyValueStore, store);
             // One replica, from before the app held several.
             const before = yield* ClientStore.makeKeyValue({ identity: ALICE }).pipe(
