@@ -15,9 +15,10 @@ import {
   Mutation,
   Node,
   Predicate,
+  Query,
   Transport,
 } from "../index.js";
-import { Cvr, InvalidationBus, SyncServer } from "../internal.js";
+import { Cvr, InvalidationBus, Subset, SyncServer } from "../internal.js";
 import { RowId } from "../Protocol.js";
 
 const Note = Node.make("notes", { attributes: { owner: Schema.String } });
@@ -28,6 +29,12 @@ export const mutations = Mutation.registry([
   { mutator: noteSet, local: (args, writer) => writer.put("notes", RowId.make(args.id), args) },
 ]);
 export const notes = { collection: "notes" };
+
+/** One note by its id, as a named query. */
+const byId = Query.make("notes/byId", Schema.Struct({ id: Schema.String }));
+const oneNote = ({ id }: { readonly id: string }) =>
+  Subset.make({ collection: "notes", where: Predicate.eq("id", id) });
+export const queries = Query.registry([{ query: byId, local: oneNote }]);
 
 export const noteId = (args: unknown) => Schema.decodeUnknownSync(NoteArgs)(args).id;
 export const sortedIds = (rows: ReadonlyArray<{ readonly id: string }>): ReadonlyArray<string> =>
@@ -79,6 +86,10 @@ export const makeServer = Effect.fnUntraced(function* () {
               : Effect.succeed(identity === Identity.anonymous ? undefined : identity)
           ),
       }),
+      Effect.provideService(
+        Query.QueryResolver,
+        Query.resolver([{ query: byId, server: (args) => Effect.succeed(oneNote(args)) }])
+      ),
       Effect.provideService(Cvr.CvrStore, cvrs),
       Effect.provideService(InvalidationBus.InvalidationBus, bus)
     );

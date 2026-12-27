@@ -55,8 +55,7 @@ const makePullLoop = Effect.fn("makePullLoop")(function* () {
     store,
     transport,
     clientGroupId: Effect.succeed(ClientGroupId.make("g1")),
-    namedSubs: Effect.succeed([]),
-    subsetsToPull: () => Effect.succeed([]),
+    asked: Effect.succeed({ named: [], subsets: [], shareable: [], keep: Effect.void }),
     applyPull: (pulled, windows) =>
       Effect.as(store.setCookie(pulled.cookie, windows), { collections: [], rows: [] }),
     totals: yield* Ref.make<

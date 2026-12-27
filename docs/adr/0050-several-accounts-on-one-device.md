@@ -189,7 +189,7 @@ Decision 5 is built: `Accounts.open({ lockedKeeps: "everything" })`.
 The last part of decision 1 is built: `Accounts.open({ syncOpen })`, which gives a connection for each account.
 
 - **The active account keeps the one engine, and each other open account gets one of its own**, over its own replica, client id and client group, in the host that runs the active one. A switch stops the engine of the account it moves to, and waits for it to close, before it moves: a replica has one writer.
-- **An account is pulled for the reads it was last pulled for while active.** Nothing subscribes for it, and a pull for no reads would empty it. The reads are kept in its prefix (`reads`), and deleted with its rows when it is locked. An account without them does not sync.
+- **An account is pulled for the reads it was last pulled for while active.** Nothing subscribes for it, and a pull for no reads would empty it. The reads are kept in its prefix (`reads`), and deleted with its rows when it is locked. Every replica keeps them, with or without `syncOpen`, and any engine with nothing subscribed pulls for them: a worker woken with no page open would otherwise empty the replica. Rows sealed with a locked account carry theirs. An account without them does not sync.
 - **`Unauthorized` stops one account**, until the app calls `resume`. Any other failure is retried as the active account's is.
 - **A change that names an attachment waits**, and those after it, as the attachment queue is the active account's.
 - **Background Sync flushes every account that syncs, and a push may pull each.** These do not depend on who is signed in, since each sends its own credentials. The active account is flushed only while it is the signed-in user's, as before.

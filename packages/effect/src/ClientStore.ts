@@ -40,7 +40,15 @@ import * as Ids from "./internal/Ids.js";
 import * as Quarantine from "./internal/Quarantine.js";
 import * as JournalIndex from "./internal/JournalIndex.js";
 import * as RowIndex from "./internal/RowIndex.js";
-import { LastMutationIds, Mutation, type MutationId, PatchOp, RowId } from "./Protocol.js";
+import {
+  LastMutationIds,
+  Mutation,
+  type MutationId,
+  NamedSubscription,
+  PatchOp,
+  RowId,
+} from "./Protocol.js";
+import { Subset } from "./Subset.js";
 
 /** Narrows a patch op to `Clear`, the one variant that names no row. */
 const isClear = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Clear" }> =>
@@ -153,6 +161,15 @@ export interface ReplicaState {
   /** Each client's mutation id counter, as {@link ClientStore.mutationCounters} reads it. */
   readonly counters: Readonly<Record<string, number>>;
 }
+
+/** What a replica is pulled for: its subscriptions, the named ones with their args encoded. */
+export const Reads = Schema.Struct({
+  subsets: Schema.Array(Subset),
+  named: Schema.Array(NamedSubscription),
+});
+
+/** The type {@link Reads} decodes to. */
+export type Reads = typeof Reads.Type;
 
 /** A client's durable state: confirmed rows, the pending-mutation journal and the sync cookie. */
 export interface ClientStore {
@@ -426,7 +443,15 @@ export interface ClientStore {
    */
   readonly getPulledWindows?: Effect.Effect<ReadonlyArray<string>, StoreError> | undefined;
   /**
-   * Forget the pull cookie and its windows, so the next pull is a full reset (`Cvr` sends
+   * What the replica was last pulled for ({@link Reads}), which an engine with nothing subscribed
+   * pulls for: a pull for no reads would have the server drop every row. `None` where it never was,
+   * and once the cookie is cleared. Optional: an engine over a store without it pulls for nothing.
+   */
+  readonly getReads?: Effect.Effect<Option.Option<Reads>, StoreError> | undefined;
+  /** Keep what the replica was just pulled for. Writes nothing where that has not changed. */
+  readonly setReads?: ((reads: Reads) => Effect.Effect<void, StoreError>) | undefined;
+  /**
+   * Forget the pull cookie, its windows and its {@link Reads}, so the next pull is a full reset (`Cvr` sends
    * `Clear` + full puts for an absent cookie). Part of dropping a replica on
    * an identity change — a cookie kept past its rows would ask the server for
    * a *diff* against rows this client no longer has.
@@ -649,6 +674,7 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
   const pulledWindows = yield* Ref.make<ReadonlyArray<string>>([]);
   const writeCookie = (value: string, windows: ReadonlyArray<string> | undefined) =>
     Ref.set(cookie, Option.some(value)).pipe(Effect.andThen(Ref.set(pulledWindows, windows ?? [])));
+  const reads = yield* Ref.make(Option.none<Reads>());
   const identity = yield* Ref.make(Option.none<Identity.Fingerprint>());
   const quarantine = yield* Ref.make(new Map<Identity.Fingerprint, ReadonlyArray<Mutation>>());
   // The local rows set aside with each quarantine.
@@ -1028,8 +1054,13 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
     // Locked so every writer of the snapshot's state takes the lock and the snapshot rule holds without case analysis.
     setCookie: (value, windows) => locked(writeCookie(value, windows)),
     getPulledWindows: Ref.get(pulledWindows),
+    getReads: Ref.get(reads),
+    setReads: (next) => Ref.set(reads, Option.some(next)),
     clearCookie: locked(
-      Ref.set(cookie, Option.none()).pipe(Effect.andThen(Ref.set(pulledWindows, [])))
+      Ref.set(cookie, Option.none()).pipe(
+        Effect.andThen(Ref.set(pulledWindows, [])),
+        Effect.andThen(Ref.set(reads, Option.none()))
+      )
     ),
 
     getIdentity: Ref.get(identity).pipe(Effect.map(Option.getOrUndefined)),
@@ -1149,6 +1180,8 @@ const sealed = (cause: StoreError): ClientStore => {
     getCookie: refuse(),
     setCookie: () => refuse(),
     getPulledWindows: refuse(),
+    getReads: refuse(),
+    setReads: () => refuse(),
     clearCookie: refuse(),
     getIdentity: refuse(),
     setIdentity: () => refuse(),
@@ -1278,6 +1311,8 @@ const UNPULLED_INDEX_KEY = "unpulledIndex";
 const RELEASE_KEY = "releaseIntent";
 /** The windows the stored cookie's pull sent, beside that cookie (`ClientStore.getPulledWindows`). */
 const PULLED_WINDOWS_KEY = "pulledWindows";
+/** What the replica was last pulled for (`ClientStore.getReads`). */
+const READS_KEY = "reads";
 
 /** How many rows a clear removes in one batch, few enough not to hold the page up. */
 const REMOVED_AT_ONCE = 1000;
@@ -1316,6 +1351,7 @@ const ReleaseIntentFromJson = Schema.fromJsonString(
 const PulledWindowsFromJson = Schema.fromJsonString(
   Schema.Struct({ cookie: Schema.String, windows: Schema.Array(Schema.String) })
 );
+const ReadsFromJson = Schema.fromJsonString(Reads);
 /**
  * The write-ahead record of an in-progress compaction: everything
  * needed to finish it from scratch, so replaying it is idempotent.
@@ -1707,7 +1743,7 @@ const migrateWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
  * however large it grows — and `acknowledge` drops acked bodies
  * without rewriting the survivors. `collections`, `counters`, and `cookie`
  * carry over unchanged, and `pulledWindows` (the windows the cookie's pull sent, stamped with that
- * cookie) is an addition an older engine ignores. A store opened at an earlier layout is migrated forward
+ * cookie) and `reads` (what the replica was last pulled for) are additions an older engine ignores. A store opened at an earlier layout is migrated forward
  * once, transparently.
  *
  * Read-modify-write operations are serialized through a semaphore, which
@@ -1798,6 +1834,20 @@ export const makeKeyValue: (
     } else {
       yield* writeJson(PULLED_WINDOWS_KEY, { cookie, windows });
     }
+  });
+  // The cookie, and what it was pulled for: query args may say what the last user looked at.
+  const forgetPull = remove("cookie").pipe(Effect.andThen(remove(READS_KEY)));
+  const writeReads = Effect.fnUntraced(function* (reads: Reads) {
+    const text = yield* Schema.encodeEffect(ReadsFromJson)(reads).pipe(
+      Effect.mapError(storeError(`Failed to encode "${READS_KEY}"`))
+    );
+    const held = yield* store
+      .get(READS_KEY)
+      .pipe(Effect.mapError(storeError(`Failed to read "${READS_KEY}"`)));
+    if (held === text) return;
+    yield* store
+      .set(READS_KEY, text)
+      .pipe(Effect.mapError(storeError(`Failed to write "${READS_KEY}"`)));
   });
   const pulledWindowsOf = Effect.fnUntraced(function* () {
     const stamped = yield* readDecoded(PULLED_WINDOWS_KEY, PulledWindowsFromJson);
@@ -2248,7 +2298,7 @@ export const makeKeyValue: (
   // cache of server state, so drop the rows + journal and reset the cookie,
   // leaving the client able to re-pull from scratch (counters survive).
   const resetToEmpty = Effect.fnUntraced(function* () {
-    yield* remove("cookie");
+    yield* forgetPull;
     yield* clearRowsInner();
     yield* remove(LEGACY_JOURNAL_KEY);
     yield* remove("journalIndex");
@@ -2407,7 +2457,7 @@ export const makeKeyValue: (
       .set(STORE_VERSION_KEY, desired)
       .pipe(Effect.mapError(storeError(`Failed to write "${STORE_VERSION_KEY}"`)));
     yield* locked(
-      remove("cookie").pipe(
+      forgetPull.pipe(
         Effect.andThen(clearRowsInner()),
         // Journal deliberately untouched: pending intents survive the buster.
         Effect.andThen(stampVersion)
@@ -2455,7 +2505,7 @@ export const makeKeyValue: (
           yield* quarantinePendingInner(current);
           // The cookie before the rows it vouches for, as in every clear: a crash between
           // the two then has the rows sent again, rather than missing for good.
-          yield* remove("cookie");
+          yield* forgetPull;
           yield* clearRowsInner();
           yield* clearUnpulledInner();
         }
@@ -2857,7 +2907,11 @@ export const makeKeyValue: (
     ),
     setCookie: (value, windows) => locked(writeCookie(value, windows)),
     getPulledWindows: unsealed(pulledWindowsOf()),
-    clearCookie: locked(remove("cookie").pipe(Effect.andThen(remove(PULLED_WINDOWS_KEY)))),
+    getReads: unsealed(
+      Effect.map(readDecoded(READS_KEY, ReadsFromJson), (reads) => Option.fromUndefinedOr(reads))
+    ),
+    setReads: (reads) => locked(writeReads(reads)),
+    clearCookie: locked(forgetPull.pipe(Effect.andThen(remove(PULLED_WINDOWS_KEY)))),
 
     getIdentity: unsealed(
       store

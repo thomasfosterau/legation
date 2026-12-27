@@ -12,7 +12,10 @@
  * which is the entire bug (northwind/realworld `?? ""` sentinels).
  */
 import { afterEach, describe, expect, it } from "vite-plus/test";
+import * as Effect from "effect/Effect";
 import { mount, unmount } from "svelte";
+import { Predicate } from "@thomasfosterau/legation";
+import { Subset } from "@thomasfosterau/legation/internal";
 import OptOutQueryHarness from "./fixtures/OptOutQueryHarness.svelte";
 import OptOutConnectionHarness from "./fixtures/OptOutConnectionHarness.svelte";
 import OptOutNamedQueryHarness from "./fixtures/OptOutNamedQueryHarness.svelte";
@@ -68,8 +71,10 @@ describe("read-thunk opt-out", () => {
     expect(text()).not.toContain("row:match");
     await untilSubscriptions(runtime, (n) => n === 0);
 
-    await run(runtime, (engine) => engine.pull);
-    expect(pulls.at(-1)?.subscriptions).toHaveLength(0);
+    // Beside another read, as an engine with none left pulls for the last one it had.
+    const other = Subset.make({ collection: "todos", where: Predicate.eq("title", "other") });
+    await run(runtime, (engine) => Effect.andThen(engine.subscribe(other), engine.pull));
+    expect(pulls.at(-1)?.subscriptions).toEqual([other]);
 
     await unmount(app);
     await runtime.dispose();

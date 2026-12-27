@@ -6,7 +6,7 @@
  */
 import * as Defined from "../Defined.js";
 import * as Effect from "effect/Effect";
-import type { ClientStore, PullRelease } from "../ClientStore.js";
+import type { ClientStore, PullRelease, Reads } from "../ClientStore.js";
 import type { StoreError } from "../Errors.js";
 import type { Mutation } from "../Protocol.js";
 
@@ -62,6 +62,9 @@ export const make = (current: () => ClientStore, first: ClientStore): ClientStor
     ...Defined.fields({
       snapshot: first.snapshot && read((store) => alike(store.snapshot)),
       getPulledWindows: first.getPulledWindows && read((store) => alike(store.getPulledWindows)),
+      getReads: first.getReads && read((store) => alike(store.getReads)),
+      setReads:
+        first.setReads && ((reads: Reads) => read((store) => alike(store.setReads?.(reads)))),
       commitPull:
         first.commitPull &&
         ((release: PullRelease) => read((store) => alike(store.commitPull?.(release)))),

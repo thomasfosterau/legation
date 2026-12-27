@@ -13,9 +13,10 @@
  */
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
-import type { ClientStore } from "../ClientStore.js";
+import { type ClientStore, Reads } from "../ClientStore.js";
 import * as Defined from "../Defined.js";
 import { type SealError, StoreError } from "../Errors.js";
 import type * as Identity from "../Identity.js";
@@ -39,6 +40,8 @@ const ManifestFromJson = Schema.fromJsonString(
     batches: Schema.Int,
     cookie: Schema.String,
     windows: Schema.Array(Schema.String),
+    /** What they were pulled for (`ClientStore.getReads`). */
+    reads: Schema.optionalKey(Reads),
     /** What the server had taken and the rows did not show yet. */
     unpulled: Schema.Array(Mutation),
     /** `ClientStore.KeyValueOptions.storeVersion`: rows of another version are not read. */
@@ -164,7 +167,10 @@ export const make = (options: {
         cookie,
         windows: yield* store.getPulledWindows ?? Effect.succeed([]),
         unpulled: yield* store.unpulled,
-        ...Defined.fields({ storeVersion }),
+        ...Defined.fields({
+          storeVersion,
+          reads: Option.getOrUndefined(yield* store.getReads ?? Effect.succeedNone),
+        }),
       }),
       failed
     );
@@ -197,6 +203,7 @@ export const make = (options: {
       { concurrency: 1, discard: true }
     );
     yield* store.parkUnpulled(manifest.unpulled);
+    if (manifest.reads !== undefined) yield* store.setReads?.(manifest.reads) ?? Effect.void;
     // Last, as it vouches for the rows.
     yield* store.setCookie(manifest.cookie, manifest.windows);
   });

@@ -68,8 +68,6 @@ export interface PullTouched {
 export interface SharedPullDeps {
   /** The carrier's shared pull. */
   readonly pull: (request: SharedPullRequest) => Effect.Effect<SharedPullResponse, CallError>;
-  /** The subscriptions that may be pulled shared: plain ones with no `exists` filter. */
-  readonly candidates: Effect.Effect<ReadonlyArray<Subset.Subset>>;
   /** Whether the journal is empty: a client with pending mutations pulls per session. */
   readonly journalEmpty: Effect.Effect<boolean, StoreError>;
   /** Writes ops to the replica and the view, outside a per-session pull. */
@@ -82,6 +80,17 @@ export interface SharedPullDeps {
   readonly startOver: Effect.Effect<void, StoreError>;
 }
 
+/** What a pull asks for, read once as it starts. */
+export interface Asked {
+  readonly named: ReadonlyArray<NamedEntry>;
+  /** The subscriptions, with the windows they and the named ones test. */
+  readonly subsets: ReadonlyArray<Subset.Subset>;
+  /** The subscriptions that may be pulled shared: plain ones with no `exists` filter. */
+  readonly shareable: ReadonlyArray<Subset.Subset>;
+  /** Records what was asked for, once its rows are in place. */
+  readonly keep: Effect.Effect<void>;
+}
+
 /** What the pull loop needs from the engine around it. */
 export interface PullLoopDeps {
   readonly store: ClientStore;
@@ -91,12 +100,8 @@ export interface PullLoopDeps {
   /** The group to pull under, read for each pull: an engine over several accounts moves between groups. */
   readonly clientGroupId: Effect.Effect<ClientGroupId>;
   readonly schemaVersion?: string;
-  /** The named subscriptions the next pull sends. */
-  readonly namedSubs: Effect.Effect<ReadonlyArray<NamedEntry>>;
-  /** The subsets a pull sends for the current subscriptions and these named ones. */
-  readonly subsetsToPull: (
-    named: ReadonlyArray<NamedEntry>
-  ) => Effect.Effect<ReadonlyArray<Subset.Subset>>;
+  /** What a pull that starts now asks for. */
+  readonly asked: Effect.Effect<Asked, StoreError>;
   /** Writes a response to the store and the view; `windows` are the hashes it was pulled for. */
   readonly applyPull: (
     response: PullResponse,
@@ -119,8 +124,6 @@ export interface PullLoopDeps {
   ) => Effect.Effect<A, E, R>;
   /** Shared pulls, when the engine and its carrier offer them. */
   readonly shared?: SharedPullDeps;
-  /** Reads what is subscribed now, and gives what keeps it, to run once the pull has landed. */
-  readonly keepReads?: Effect.Effect<Effect.Effect<void>>;
 }
 
 /** The pull loop: a serialised pull, streamed patches, and the lock and counters around them. */
@@ -160,8 +163,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     gate,
     clientGroupId,
     schemaVersion,
-    namedSubs,
-    subsetsToPull,
+    asked,
     applyPull,
     totals,
     parkedMutations,
@@ -170,7 +172,6 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     emitEngineEventSeq,
     withVersionLatch,
     shared,
-    keepReads = Effect.succeed(Effect.void),
   } = deps;
 
   // Shared conversations (ADR-0032): who holds which row, and the
@@ -181,28 +182,21 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   const refused = yield* Ref.make(HashSet.empty<string>());
 
   // The subscriptions the session pulls: all of them but the shared ones.
-  const sessionSubsets = (named: ReadonlyArray<NamedEntry>) =>
-    Effect.gen(function* () {
-      const subsets = yield* subsetsToPull(named);
-      const state = yield* Ref.get(membership);
-      return Arr.filter(
-        subsets,
-        (subset) => !HashMap.has(state.conversations, Subset.hash(subset))
-      );
-    });
+  const sessionSubsets = ({ subsets }: Asked) =>
+    Effect.map(Ref.get(membership), ({ conversations }) =>
+      Arr.filter(subsets, (subset) => !HashMap.has(conversations, Subset.hash(subset)))
+    );
 
   // The collections of the subscriptions pulled through shared conversations,
   // named on the session pull so a write to one pokes this client (ADR-0032).
-  const sharedCollectionsOf = (named: ReadonlyArray<NamedEntry>) =>
-    Effect.gen(function* () {
-      const state = yield* Ref.get(membership);
-      if (HashMap.isEmpty(state.conversations)) return [];
-      const subsets = yield* subsetsToPull(named);
-      const held = Arr.filter(subsets, (subset) =>
-        HashMap.has(state.conversations, Subset.hash(subset))
-      );
-      return Arr.dedupe(Arr.map(held, (subset) => subset.collection));
-    });
+  const sharedCollectionsOf = ({ subsets }: Asked) =>
+    Effect.map(Ref.get(membership), ({ conversations }) =>
+      Arr.dedupe(
+        Arr.flatMap(subsets, (subset) =>
+          HashMap.has(conversations, Subset.hash(subset)) ? [subset.collection] : []
+        )
+      )
+    );
 
   // Fold a per-session patch through the membership.
   const sessionPatch = (patch: ReadonlyArray<PatchOp>) =>
@@ -293,14 +287,14 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   // Pull the shareable subscriptions through their shared conversations, before
   // the per-session pull, so a row that moves between them is never released early.
   // Returns their totals.
-  const pullShared = Effect.fnUntraced(function* (session: IdentityGate.Session) {
+  const pullShared = Effect.fnUntraced(function* (
+    session: IdentityGate.Session,
+    { shareable }: Asked
+  ) {
     if (shared === undefined) return [];
     const refusedNow = yield* Ref.get(refused);
     const candidates = (yield* shared.journalEmpty)
-      ? Arr.filter(
-          yield* shared.candidates,
-          (subset) => !HashSet.has(refusedNow, Subset.hash(subset))
-        )
+      ? Arr.filter(shareable, (subset) => !HashSet.has(refusedNow, Subset.hash(subset)))
       : [];
     if (Arr.isReadonlyArrayNonEmpty(candidates) && !(yield* Ref.getAndSet(sharingStarted, true))) {
       const held = yield* store.listCollections;
@@ -347,13 +341,12 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   const pullApplied = (number: number) =>
     Effect.gen(function* () {
       const session = yield* gate.enter;
-      const keepAsked = yield* keepReads;
-      const sharedTotals = yield* pullShared(session);
+      const reads = yield* asked;
+      const sharedTotals = yield* pullShared(session, reads);
       const cookie = yield* store.getCookie;
-      const named = yield* namedSubs;
-      const subsets = yield* sessionSubsets(named);
-      const sharedCollections = yield* sharedCollectionsOf(named);
-      const namedSubscriptions: ReadonlyArray<NamedSubscription> = named.map((entry) => ({
+      const subsets = yield* sessionSubsets(reads);
+      const sharedCollections = yield* sharedCollectionsOf(reads);
+      const namedSubscriptions: ReadonlyArray<NamedSubscription> = reads.named.map((entry) => ({
         name: entry.name,
         args: entry.argsEncoded,
       }));
@@ -381,11 +374,11 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
         session,
         Effect.flatMap(sessionPatch(response.patch), (patch) =>
           settlePull({ ...response, patch }, subsets, Ref.set(pullsApplied, number), sharedTotals)
-        ).pipe(Effect.andThen(keepAsked))
+        ).pipe(Effect.andThen(reads.keep))
       );
       // A reset emptied the replica and forgot the shared conversations: pull them again now.
       if (hadShared && Arr.some(response.patch, P.isTagged("Clear"))) {
-        const again = yield* pullShared(session);
+        const again = yield* pullShared(session, reads);
         yield* Ref.update(totals, (current) => [...current, ...again]);
       }
       yield* Ref.set(lastPulledWith, Option.some(pulledWith(subsets, namedSubscriptions)));
@@ -461,18 +454,18 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     // the previous identity's rows.
     Effect.gen(function* () {
       const cookie = yield* store.getCookie;
-      const named = yield* namedSubs;
-      const subsets = yield* sessionSubsets(named);
-      const asked = pulledWith(
+      const reads = yield* asked;
+      const subsets = yield* sessionSubsets(reads);
+      const askedNow = pulledWith(
         subsets,
-        named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
+        reads.named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }))
       );
       // A streamed patch carries only the session's rows: with shared
       // conversations the poke it stands for may be for a shared row, so pull.
       if (
         !HashMap.isEmpty((yield* Ref.get(membership)).conversations) ||
         cookie !== streamed.baseCookie ||
-        !Option.contains(yield* Ref.get(lastPulledWith), asked)
+        !Option.contains(yield* Ref.get(lastPulledWith), askedNow)
       ) {
         return false;
       }

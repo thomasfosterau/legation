@@ -18,6 +18,7 @@ import * as Cvr from "../Cvr.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
+import * as Predicate from "../Predicate.js";
 import * as Subscriptions from "../Subscriptions.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
@@ -92,6 +93,10 @@ describe("Subscriptions", () => {
   it.effect("drops a released subscription after the TTL grace", () =>
     Effect.gen(function* () {
       const { engine, subs } = yield* setup();
+      // With nothing subscribed the engine would go on pulling for what it was last pulled for.
+      yield* subs.acquire(
+        Subset.make({ collection: "todos", where: Predicate.eq("title", "still read") })
+      );
 
       const handle = yield* subs.acquire(allTodos);
       yield* engine.pull;

@@ -460,8 +460,6 @@ export const open: (
   );
 
   const setAside = Effect.fnUntraced(function* (kept: Kept) {
-    // What it was pulled for may name what its user looked at.
-    yield* Effect.mapError(device.remove(OpenAccounts.readsKey(kept)), isStoreFailure);
     yield* storeOf(kept.prefix, Identity.locked);
     return yield* inShared(Quarantine.count(kept.prefix, kept.identity));
   });
@@ -697,36 +695,8 @@ export const open: (
       : yield* OpenAccounts.make({
           connect: syncOpen,
           storeOf,
-          readsOf: (kept) =>
-            device.get(OpenAccounts.readsKey(kept)).pipe(
-              Effect.flatMap((text) =>
-                text === undefined
-                  ? Effect.succeedNone
-                  : Effect.asSome(OpenAccounts.readReads(text))
-              ),
-              Effect.mapError(isStoreFailure)
-            ),
           book: Ref.get(books),
         });
-  // The last ones kept, so that a pull for the same reads writes nothing.
-  const keptReads = yield* Ref.make("");
-  const pulledFor: Replicas["pulledFor"] = Effect.fnUntraced(
-    function* (reads) {
-      // An engine nothing is subscribed to does not say what the account is for.
-      const isIdle = Arr.isReadonlyArrayEmpty([...reads.subsets, ...reads.named]);
-      if (openAccounts === undefined || isIdle) return;
-      const text = yield* OpenAccounts.writtenReads(reads);
-      const key = OpenAccounts.readsKey(yield* activeNow);
-      if ((yield* Ref.getAndSet(keptReads, `${key} ${text}`)) === `${key} ${text}`) return;
-      yield* device.set(key, text);
-    },
-    Effect.catch((error) =>
-      Effect.andThen(
-        Ref.set(keptReads, ""),
-        Effect.logWarning("Accounts: what an account syncs for could not be kept", error)
-      )
-    )
-  );
   /** Sync whichever accounts are open now. */
   const followOpen = openAccounts === undefined ? Effect.void : openAccounts.follow;
   const syncOf = (identity: Identity.Fingerprint): Effect.Effect<Pick<Account, "sync">> =>
@@ -777,7 +747,6 @@ export const open: (
         yield* Ref.set(books, entered.book);
         yield* Ref.set(isTorn, false);
         yield* Ref.set(isReopening, false);
-        yield* Ref.set(keptReads, "");
         yield* followOpen;
         return { quarantined: entered.quarantined, released: entered.released };
       }).pipe(Effect.mapError(asStoreError))
@@ -1069,7 +1038,6 @@ export const open: (
       sendFirst,
       prepare,
       attach,
-      pulledFor,
       runSync: Effect.flatMap(
         Ref.get(attached),
         Option.match({
