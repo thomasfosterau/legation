@@ -290,10 +290,10 @@ stopped; anyone else's is an account switch.
   say, runs `following.signOut` when `sessionEnded` turns `true`. "Sign out
   everywhere" reaches the other devices as a revoked session, so it needs the
   same.
-- **Learn of an expiry early**, with effect-auth's `refresh` options. A pull sent
-  after the session expired and before the store knows is answered as signed
-  out, which empties the replica down to its public rows. Unsent writes are
-  kept.
+- **A request sent before the store knows of the expiry is refused**
+  (`Unauthorized`) by a server that runs `Resolver`, and the replica keeps its
+  rows and unsent writes. A server from before `signedIn` was added to the wire
+  answers it as signed out, which empties the replica down to its public rows.
 
 Each adoption runs `Client.reset` with the session's fingerprint, whose rule
 decides what survives: the same user is `Unchanged`; signed out → signed in

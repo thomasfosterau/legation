@@ -18,7 +18,7 @@ import * as ActivityLog from "../../ActivityLog.js";
 import type { ClientStore } from "../../ClientStore.js";
 import * as Defined from "../../Defined.js";
 import { type StoreError, type SyncRejectedError, TransportError } from "../../Errors.js";
-import type { ClientGroupId, Mutation, PushResponse } from "../../Protocol.js";
+import type { ClientGroupId, Mutation, PushRequest, PushResponse } from "../../Protocol.js";
 import * as Telemetry from "../../Telemetry.js";
 import type { ClientTransport } from "../../Transport.js";
 import * as IdentityGate from "../IdentityGate.js";
@@ -37,6 +37,8 @@ export interface PushLoopDeps {
   /** The group to push under, read for each push: an engine over several accounts moves between groups. */
   readonly clientGroupId: Effect.Effect<ClientGroupId>;
   readonly schemaVersion?: string;
+  /** `PushRequest.signedIn` as the replica's stamp has it, read for each request. */
+  readonly signedIn: Effect.Effect<Pick<PushRequest, "signedIn">, StoreError>;
   /** The unpulled tail's bound, and the length at which a push pulls ahead of it. */
   readonly unpulledLimit: number;
   readonly pullAheadAt: number;
@@ -163,12 +165,14 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
             ? Effect.succeed(0)
             : Effect.gen(function* () {
                 const clientGroupId = yield* deps.clientGroupId;
+                const signedIn = yield* deps.signedIn;
                 const response = yield* deps.gate.during(
                   session,
                   deps.transport.push({
                     clientGroupId,
                     mutations: pending.slice(sent, sent + size),
                     ...Defined.fields({ schemaVersion: deps.schemaVersion }),
+                    ...signedIn,
                   })
                 );
                 yield* deps.gate.settle(session, settleChunk(response));

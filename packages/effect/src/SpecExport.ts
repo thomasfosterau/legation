@@ -239,7 +239,11 @@ const specialize = (api: SyncApi) => {
       );
 
   const pushRequest = id(
-    Schema.Struct({ clientGroupId: Schema.String, mutations: Schema.Array(mutation) }),
+    Schema.Struct({
+      clientGroupId: Schema.String,
+      mutations: Schema.Array(mutation),
+      signedIn: Schema.optional(Schema.Boolean),
+    }),
     "PushRequest"
   );
   const pullRequest = id(
@@ -248,6 +252,7 @@ const specialize = (api: SyncApi) => {
       cookie: Schema.optional(Schema.String),
       subscriptions: Schema.Array(id(Subset, "Subset")),
       namedSubscriptions: Schema.optional(Schema.Array(namedSubscription)),
+      signedIn: Schema.optional(Schema.Boolean),
     }),
     "PullRequest"
   );

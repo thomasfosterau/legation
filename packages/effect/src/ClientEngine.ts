@@ -685,9 +685,9 @@ export interface ClientEngineOptions {
    * Pull plain public subscriptions through shared conversations (ADR-0032)
    * when the carrier offers `sharedPull` and the journal is empty: every
    * anonymous reader at a cookie gets the same answer, which an edge can cache.
-   * A subscription the server will not share (a signed-in identity, a
-   * collection whose auth filter is not public) is pulled per session from
-   * then on. Defaults to `false`.
+   * A subscription the server will not share (a collection whose auth filter
+   * is not public) is pulled per session from then on, and a replica stamped
+   * for a signed-in user pulls every one per session. Defaults to `false`.
    */
   readonly sharedPulls?: boolean;
   /**
@@ -1543,6 +1543,9 @@ export type RequestCheck =
   | Effect.Effect<void, TransportError>
   | ((request: RequestKind) => Effect.Effect<void, TransportError>);
 
+/** The stamps of a replica that is no signed-in user's. */
+const NOBODY = [Identity.anonymous, Identity.unstamped, Identity.locked];
+
 /** The refusal of a write an identity reset overtook. */
 const overtaken = () =>
   new StoreError({
@@ -2155,6 +2158,13 @@ export const make: (
       )
     );
 
+  // Read from the stamp for each request, as a reset and an account switch move it.
+  const signedIn = Effect.map(store.getIdentity, (stamp) =>
+    Defined.fields({
+      signedIn: stamp !== undefined && !Arr.contains(NOBODY, stamp) ? true : undefined,
+    })
+  );
+
   // The push loop: claiming the journal, sending it in chunks the tail's bound allows, and
   // settling what each chunk's response reports.
   const pushLoop = yield* EnginePushLoop.make({
@@ -2165,6 +2175,7 @@ export const make: (
     events,
     clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
+    signedIn,
     unpulledLimit,
     pullAheadAt,
     inFlight: pushInFlight,
@@ -2422,6 +2433,7 @@ export const make: (
     gate,
     clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
+    signedIn,
     asked: asked(),
     applyPull,
     totals,
@@ -3353,19 +3365,24 @@ export const make: (
 
   // Fallthrough reads made in the same tick go to the server as one read (ADR-0025).
   const transportRead = transport.read;
+  const readSender = Effect.mapError(
+    signedIn,
+    (cause) => new TransportError({ message: "The replica's owner could not be read", cause })
+  );
   const readThrough =
     transportRead === undefined
       ? undefined
       : ReadBatch.make((subsets: ReadonlyArray<Subset.Subset>) =>
           IdentityGate.restarting(
             Effect.flatMap(gate.enter, (session) =>
-              Effect.flatMap(clientGroupId, (group) =>
+              Effect.flatMap(Effect.zip(clientGroupId, readSender), ([group, sender]) =>
                 gate.during(
                   session,
                   transportRead({
                     clientGroupId: group,
                     subsets,
                     ...Defined.fields({ schemaVersion: options.schemaVersion }),
+                    ...sender,
                   })
                 )
               )

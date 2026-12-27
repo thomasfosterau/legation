@@ -55,14 +55,14 @@ The **answer** to a push or pull is one `Exit` line, the HTTP response body:
 
 The Alchemy room (`packages/alchemy-cloudflare/src/RoomProtocol.ts`) answers a failed push, pull or read with a non-2xx HTTP status and a typed JSON body (`ErrorBody`) instead of an `Exit` line. Decode the body to tell a refusal from carrier trouble:
 
-| Status | Body `_tag`                                       | Meaning                                                          |
-| ------ | ------------------------------------------------- | ---------------------------------------------------------------- |
-| 401    | `SyncRejectedError` with `reason: "Unauthorized"` | The identity resolver refused the credentials                    |
-| 403    | `SyncRejectedError` with `reason: "Forbidden"`    | An auth filter or middleware denied the request                  |
-| 400    | `SyncRejectedError` with `reason: "Invalid"`      | An unknown or malformed query                                    |
-| 503    | `SyncRejectedError` with `reason: "Unavailable"`  | The backend failed; a retry may get past it                      |
-| 500    | `SyncRejectedError` with `reason: "Internal"`     | The server is misconfigured                                      |
-| 409    | `VersionNotSupportedError` with `schemaVersion?`  | This build's `schemaVersion` is refused; tell the user to update |
+| Status | Body `_tag`                                       | Meaning                                                                                      |
+| ------ | ------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 401    | `SyncRejectedError` with `reason: "Unauthorized"` | The identity resolver refused the credentials, or named nobody for a request with `signedIn` |
+| 403    | `SyncRejectedError` with `reason: "Forbidden"`    | An auth filter or middleware denied the request                                              |
+| 400    | `SyncRejectedError` with `reason: "Invalid"`      | An unknown or malformed query                                                                |
+| 503    | `SyncRejectedError` with `reason: "Unavailable"`  | The backend failed; a retry may get past it                                                  |
+| 500    | `SyncRejectedError` with `reason: "Internal"`     | The server is misconfigured                                                                  |
+| 409    | `VersionNotSupportedError` with `schemaVersion?`  | This build's `schemaVersion` is refused; tell the user to update                             |
 
 ```json
 HTTP 403 {"_tag":"SyncRejectedError","reason":"Forbidden","error":"the sync server denied the request"}
@@ -95,6 +95,7 @@ The body's `error` field is the message (the room sends the fixed message per `r
 ```
 
 - `createdAt` is client wall-clock milliseconds, informational. `schemaVersion` (a string) is optional on push, pull and read.
+- `signedIn` (a boolean) is optional on push, pull and read. Send `true` while the replica belongs to a signed-in user, and leave it out otherwise. A server that finds nobody signed in then refuses the request as `Unauthorized`; without it, an expired session is answered as a signed-out reader's, and the patch deletes the user's rows. On the refusal keep the rows, the cookie and the journal, and ask the user to sign in again. The .NET prototype does not send it yet.
 - A push acknowledges but does not confirm: keep the entries in the journal, and the overlay, until a pull's `lastMutationIds` covers them, since the patch carrying their effects comes with that pull.
 - `rejected` (optional) lists `{clientId, mutationId, reason}` the server's handler refused permanently: the ids are acknowledged and their effects never applied.
 - An id at or below the server's ledger is skipped silently; a gap (`got 3, expected 2`) fails the whole push.
