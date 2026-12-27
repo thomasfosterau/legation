@@ -43,6 +43,7 @@ import * as Digest from "effect/crypto/Digest";
 import {
   Backend,
   type ChangeHint,
+  type ChangeLog,
   evaluateAll,
   evaluateCountedAll,
   forRequest,
@@ -357,17 +358,32 @@ const touchedBy = (subset: Subset, written: HashSet.HashSet<string>): boolean =>
   HashSet.has(written, subset.collection) ||
   Arr.some(existsCollections(subset.where), (collection) => HashSet.has(written, collection));
 
+/** What a backend's change log answered for a position. */
+interface WrittenSince {
+  readonly position: string;
+  readonly written: Option.Option<HashSet.HashSet<string>>;
+}
+
+const writtenSince = (
+  log: ChangeLog,
+  context: SyncContext,
+  position: string
+): Effect.Effect<WrittenSince, BackendError> =>
+  Effect.map(log.changedSince(context, position), (written) => ({ position, written }));
+
 /**
  * The subsets of a pull whose stored answers still hold (ADR-0040): when the
  * backend keeps a change log and the presented CVR recorded a position, those
  * whose answer it holds and that read no collection written since. Empty when
- * either is missing, so every subset is evaluated.
+ * either is missing, so every subset is evaluated. `asked` is what the pull
+ * already asked the log, used again when it was for the same position.
  */
 const reusableAnswers = Effect.fnUntraced(function* (
   backend: Backend,
   context: SyncContext,
   subsets: ReadonlyArray<Subset>,
-  previous: Option.Option<Cvr.Cvr>
+  previous: Option.Option<Cvr.Cvr>,
+  asked: Option.Option<WrittenSince>
 ): Effect.fn.Return<HashMap.HashMap<number, Cvr.SubsetAnswer>, BackendError> {
   const log = backend.changeLog;
   const stored = Option.flatMap(previous, (cvr) =>
@@ -376,7 +392,11 @@ const reusableAnswers = Effect.fnUntraced(function* (
       : Option.some({ position: cvr.position, answers: cvr.subsets })
   );
   if (log === undefined || Option.isNone(stored)) return HashMap.empty();
-  const written = yield* log.changedSince(context, stored.value.position);
+  const { position } = stored.value;
+  const { written } =
+    Option.isSome(asked) && asked.value.position === position
+      ? asked.value
+      : yield* writtenSince(log, context, position);
   if (Option.isNone(written)) return HashMap.empty();
   return HashMap.fromIterable(
     Arr.flatMap(subsets, (subset, index) =>
@@ -840,8 +860,65 @@ interface Reader {
   readonly sharedReads: ReadonlyArray<string>;
   /** Its last-synced view, for matching a delete against the rows it holds. */
   readonly view: Option.Option<Cvr.Cvr>;
+  /** What an idle pull needs of the CVR that `view` was stored as. */
+  readonly known: Option.Option<KnownCvr>;
   readonly pulledAt: number;
 }
+
+/**
+ * What a server remembers of the last CVR it stored or read for a reader. Its
+ * rows are the reader's `view`, so a pull that finds nothing written since
+ * `position` answers without reading the CVR.
+ */
+interface KnownCvr {
+  readonly cookie: string;
+  /** The change-log position the view is right at. */
+  readonly position: string;
+  /** Each subscription's total, by `Subset.hash`. */
+  readonly totals: HashMap.HashMap<string, number | undefined>;
+  /** When the CVR store last read or wrote it. */
+  readonly touchedAt: number;
+}
+
+/** A reader's view and what is known of its CVR, for a pull that presents that CVR's cookie. */
+interface IdleView {
+  readonly view: Cvr.Cvr;
+  readonly known: KnownCvr;
+}
+
+/**
+ * How long idle pulls may go without reading the CVR. A store that drops what is
+ * used least, or that expires what nobody reads, then still sees it in use.
+ */
+const CVR_UNREAD_MILLIS = 5 * 60_000;
+
+/**
+ * The view a pull may answer from when nothing it reads was written since: the
+ * reader's last one, when the pull presents its cookie, under the same scope
+ * epoch, for exactly the same subsets.
+ */
+const idleViewOf = (
+  reader: Option.Option<Reader>,
+  pull: {
+    readonly cookie: Option.Option<string>;
+    readonly epoch: string;
+    readonly subsets: ReadonlyArray<Subset>;
+    readonly now: number;
+  }
+): Option.Option<IdleView> =>
+  Option.filter(
+    Option.flatMap(reader, ({ view, known }) => Option.all({ view, known })),
+    ({ known }) => {
+      const hashes = HashSet.fromIterable(Arr.map(pull.subsets, Subsets.hash));
+      return (
+        Option.contains(pull.cookie, known.cookie) &&
+        cookieEpochOf(known.cookie) === pull.epoch &&
+        pull.now - known.touchedAt < CVR_UNREAD_MILLIS &&
+        HashSet.size(hashes) === HashMap.size(known.totals) &&
+        HashSet.every(hashes, (hash) => HashMap.has(known.totals, hash))
+      );
+    }
+  );
 
 /**
  * A client group's pull as the streaming fan-out replays it: the request it
@@ -1396,6 +1473,7 @@ export const makeWithIntrospectionWith: (
         ],
         sharedReads,
         view: Option.flatMap(HashMap.get(current, identity), (before) => before.view),
+        known: Option.flatMap(HashMap.get(current, identity), (before) => before.known),
         pulledAt,
       };
       return HashMap.set(
@@ -1405,11 +1483,20 @@ export const makeWithIntrospectionWith: (
       );
     });
   });
-  const recordView = (clientGroupId: ClientGroupId, identity: string, view: Cvr.Cvr) =>
+  const recordView = (
+    clientGroupId: ClientGroupId,
+    identity: string,
+    view: Cvr.Cvr,
+    known: Option.Option<KnownCvr>
+  ) =>
     Ref.update(
       readers,
       HashMap.modify(clientGroupId, (current: HashMap.HashMap<string, Reader>) =>
-        HashMap.modify(current, identity, (reader) => ({ ...reader, view: Option.some(view) }))
+        HashMap.modify(current, identity, (reader) => ({
+          ...reader,
+          view: Option.some(view),
+          known,
+        }))
       )
     );
   // A cookie names what its holder has read, so it is random: no other client
@@ -1632,7 +1719,8 @@ export const makeWithIntrospectionWith: (
     backend: Backend,
     context: SyncContext,
     authorized: ReadonlyArray<Subset>,
-    cookie: Option.Option<string>
+    cookie: Option.Option<string>,
+    idle: Option.Option<IdleView>
   ) {
     const before = yield* backend.lastMutationIds(context);
     // The change-log position before evaluation: a write after it is
@@ -1640,8 +1728,36 @@ export const makeWithIntrospectionWith: (
     const log = backend.changeLog;
     const position =
       log === undefined ? Option.none<string>() : Option.some(yield* log.position(context));
+    const asked =
+      log === undefined || Option.isNone(idle)
+        ? Option.none<WrittenSince>()
+        : Option.some(yield* writtenSince(log, context, idle.value.known.position));
+    const untouched = Option.exists(
+      Option.flatMap(asked, ({ written }) => written),
+      (written) => !authorized.some((subset) => touchedBy(subset, written))
+    );
+    if (Option.isSome(idle) && untouched) {
+      const { view, known } = idle.value;
+      const { lastMutationIds: after, rejections } = yield* ledgerOf(backend, context);
+      return {
+        next: view,
+        totals: Arr.map(authorized, (subset) =>
+          Option.getOrUndefined(HashMap.get(known.totals, Subsets.hash(subset)))
+        ),
+        position,
+        answers: HashMap.empty<string, Cvr.SubsetAnswer>(),
+        patch: Arr.empty<PatchOp>(),
+        lastMutationIds: after,
+        rejections,
+        previous: Option.some(view),
+        unchanged: true,
+        idle: true,
+        consistent: sameWatermark(before, after),
+        settled: true,
+      };
+    }
     const previous = yield* resolvePrevious(context.clientGroupId, cookie);
-    const reused = yield* reusableAnswers(backend, context, authorized, previous);
+    const reused = yield* reusableAnswers(backend, context, authorized, previous, asked);
     const {
       view: next,
       totals,
@@ -1670,6 +1786,7 @@ export const makeWithIntrospectionWith: (
         Option.isSome(previous) &&
         Arr.isReadonlyArrayEmpty(difference.puts) &&
         Arr.isReadonlyArrayEmpty(difference.dels),
+      idle: false,
       consistent: sameWatermark(before, after),
       settled,
     };
@@ -1698,7 +1815,8 @@ export const makeWithIntrospectionWith: (
     backend: Backend,
     context: SyncContext,
     authorized: ReadonlyArray<Subset>,
-    cookie: Option.Option<string>
+    cookie: Option.Option<string>,
+    idle: Option.Option<IdleView>
   ) {
     // Read again while a push commits or a row changes mid-read, up to PULL_VIEW_ATTEMPTS reads.
     const read = (
@@ -1708,7 +1826,7 @@ export const makeWithIntrospectionWith: (
       Effect.Error<ReturnType<typeof readPullOnce>>
     > =>
       Effect.filterOrElse(
-        readPullOnce(backend, context, authorized, cookie),
+        readPullOnce(backend, context, authorized, cookie, idle),
         (view) => (view.consistent && view.settled) || attempt >= PULL_VIEW_ATTEMPTS,
         () => read(attempt + 1)
       );
@@ -1781,14 +1899,14 @@ export const makeWithIntrospectionWith: (
             )
           ).map((cached) => cached.source);
           const leased = Arr.dedupe(sources).map((collection) => Subsets.make({ collection }));
-          const known = HashMap.has(yield* Ref.get(readers), request.clientGroupId);
+          const isServed = HashMap.has(yield* Ref.get(readers), request.clientGroupId);
           const identity = Hash.canonicalJson(context.identity ?? null);
           yield* recordActive(request, identity, [...authorized, ...leased]);
           yield* Ref.update(
             lastPulled,
             HashMap.set(request.clientGroupId, yield* Clock.currentTimeMillis)
           );
-          if (!known) {
+          if (!isServed) {
             yield* note(() => ({
               _tag: "ClientGroupCreated",
               clientGroupId: request.clientGroupId,
@@ -1798,6 +1916,12 @@ export const makeWithIntrospectionWith: (
           // The pull's one acquisition: every pass over its view, ledger
           // reads included, goes through it.
           const backend = yield* forRequest(configured);
+          const presentedCookie = Option.fromUndefinedOr(checked.cookie);
+          const now = yield* Clock.currentTimeMillis;
+          const idleView = idleViewOf(
+            HashMap.get(readersOf(yield* Ref.get(readers), request.clientGroupId), identity),
+            { cookie: presentedCookie, epoch, subsets: authorized, now }
+          );
           const {
             next,
             totals,
@@ -1808,12 +1932,8 @@ export const makeWithIntrospectionWith: (
             rejections,
             previous,
             unchanged,
-          } = yield* readPullView(
-            backend,
-            context,
-            authorized,
-            Option.fromUndefinedOr(checked.cookie)
-          );
+            idle,
+          } = yield* readPullView(backend, context, authorized, presentedCookie, idleView);
 
           // The permanent rejections this pull's watermark covers. A
           // rejected id is bumped into the watermark, so the client must learn
@@ -1829,7 +1949,7 @@ export const makeWithIntrospectionWith: (
           // its cookie: the CVR stored under it is already `next`, so nothing
           // is written and nothing superseded.
           const kept = Option.filter(
-            Option.fromUndefinedOr(checked.cookie),
+            presentedCookie,
             (presented) => unchanged && cookieEpochOf(presented) === epoch
           );
           // The cookie this pull diffed against, unless the server no longer knows it.
@@ -1860,7 +1980,15 @@ export const makeWithIntrospectionWith: (
           }
           // Track this group's latest view so fan-out can match a delete against
           // the rows the group actually holds (CVR-precise deletes).
-          yield* recordView(request.clientGroupId, identity, { rows: next.rows });
+          const known = idle
+            ? Option.map(idleView, (held) => held.known)
+            : Option.map(position, (at): KnownCvr => ({
+                cookie,
+                position: at,
+                totals: HashMap.map(answers, (answer) => answer.total),
+                touchedAt: now,
+              }));
+          yield* recordView(request.clientGroupId, identity, { rows: next.rows }, known);
           yield* Metric.update(Telemetry.patchOps, patch.length);
           yield* Metric.update(Telemetry.serverPullsTotal, 1);
           yield* note(() => ({
