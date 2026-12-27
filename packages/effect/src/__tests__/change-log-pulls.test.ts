@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import { KeyValueStore } from "effect/persistence";
 import * as Authorization from "../Authorization.js";
 import { Backend } from "../Backend.js";
@@ -68,6 +69,13 @@ const countingServer = Effect.fn("countingServer")(function* (options: {
       ),
     ...Defined.fields({ changeLog: options.changeLog ? changeLog : undefined }),
   };
+  const store = yield* Cvr.makeKeyValueStore();
+  const read = yield* Ref.make<ReadonlyArray<string>>([]);
+  const cvrStore: Cvr.CvrStore = {
+    ...store,
+    get: (cookie) =>
+      Ref.update(read, (seen) => [...seen, cookie]).pipe(Effect.andThen(store.get(cookie))),
+  };
   const server = yield* SyncServer.make.pipe(
     Effect.provideService(Backend, backend),
     Effect.provideService(
@@ -81,11 +89,11 @@ const countingServer = Effect.fn("countingServer")(function* (options: {
         { collections: Authorization.filtersUnchecked }
       )
     ),
-    Effect.provideServiceEffect(Cvr.CvrStore, Cvr.makeKeyValueStore()),
+    Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)
   );
   const takeEvaluated = Ref.getAndSet(evaluated, []);
-  return { server, takeEvaluated };
+  return { server, takeEvaluated, takeRead: Ref.getAndSet(read, []) };
 });
 
 let nextId = 0;
@@ -208,6 +216,78 @@ describe("change-log pulls", () => {
         yield* seed(server);
         yield* pull(server, Option.some(first.cookie), [todos, notes]);
         expect(yield* takeEvaluated).toEqual(["todos", "notes"]);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((it) => {
+    it.effect("an idle pull answers without reading the stored CVR", () =>
+      Effect.gen(function* () {
+        const { server, takeEvaluated, takeRead } = yield* countingServer({ changeLog: true });
+        yield* seed(server);
+        const first = yield* pull(server, Option.none(), [todos, notes]);
+        yield* takeEvaluated;
+
+        // A write to a collection nobody here reads still moves the watermark.
+        yield* write(server, "owners", "o3");
+        const idle = yield* pull(server, Option.some(first.cookie), [todos, notes]);
+        expect(yield* takeRead).toEqual([]);
+        expect(yield* takeEvaluated).toEqual([]);
+        expect(idle).toEqual({
+          cookie: first.cookie,
+          patch: [],
+          lastMutationIds: { c: 5 },
+          totals: [2, 0],
+        });
+
+        // The position it kept is the first pull's, so the next write is not missed.
+        yield* write(server, "notes", "n1");
+        const changed = yield* pull(server, Option.some(first.cookie), [todos, notes]);
+        expect(yield* takeRead).toEqual([first.cookie]);
+        expect(putIds(changed.patch)).toEqual(["notes/n1"]);
+      })
+    );
+  });
+
+  layer(KeyValueStore.layerMemory)((it) => {
+    it.effect("a pull reads the CVR when the last view cannot answer it", () =>
+      Effect.gen(function* () {
+        const { server, takeRead } = yield* countingServer({ changeLog: true });
+        yield* seed(server);
+        yield* write(server, "notes", "n1");
+        const first = yield* pull(server, Option.none(), [todos, notes]);
+
+        // A dropped subscription: its rows leave the replica.
+        const fewer = yield* pull(server, Option.some(first.cookie), [todos]);
+        expect(yield* takeRead).toEqual([first.cookie]);
+        expect(fewer.patch).toEqual([{ _tag: "Del", collection: "notes", id: "n1" }]);
+
+        // Another cookie than the last one, from a client that lost the answer.
+        const again = yield* pull(server, Option.some(first.cookie), [todos]);
+        expect(yield* takeRead).toEqual([first.cookie]);
+        expect(again.patch).toEqual(fewer.patch);
+
+        // A server that has not served the group.
+        const other = yield* countingServer({ changeLog: true });
+        yield* pull(other.server, Option.some(again.cookie), [todos]);
+        expect(yield* other.takeRead).toEqual([again.cookie]);
+      })
+    );
+
+    it.effect("idle pulls read the CVR now and then, so its store sees it in use", () =>
+      Effect.gen(function* () {
+        const { server, takeRead } = yield* countingServer({ changeLog: true });
+        yield* seed(server);
+        const { cookie } = yield* pull(server, Option.none(), [todos]);
+        const idle = pull(server, Option.some(cookie), [todos]);
+        yield* TestClock.adjust("4 minutes");
+        yield* idle;
+        expect(yield* takeRead).toEqual([]);
+        yield* TestClock.adjust("1 minute");
+        yield* idle;
+        expect(yield* takeRead).toEqual([cookie]);
+        yield* idle;
+        expect(yield* takeRead).toEqual([]);
       })
     );
   });
