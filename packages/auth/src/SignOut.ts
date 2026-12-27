@@ -2,8 +2,8 @@
  * SignOut
  *
  * The client half: keep the durable replica scoped to the signed-in user
- * across a session change. When the session's
- * principal changes — sign-out, an account switch, a sign-in —
+ * across a session change. When the signed-in user
+ * changes — sign-out, an account switch, a sign-in —
  * {@link onSessionChange} adopts the new principal's fingerprint with
  * `Client.reset`, whose transition rule decides what survives:
  *
@@ -22,6 +22,11 @@
  * observed, which after a sign-out or an account switch are no longer the
  * author's. An app that wants them sent pushes before it signs out.
  *
+ * **A session that ends by itself is not a sign-out** (ADR-0050). It expired or
+ * was revoked, and nobody asked to leave the device: {@link follow} keeps the
+ * replica, sends nothing and says so ({@link Following.sessionEnded}). The app
+ * says when a person signs out ({@link Following.signOut}).
+ *
  * {@link follow} subscribes the listener to effect-auth's session Atoms
  * ({@link sessionStoreOf}), so an app wires nothing by hand; {@link fingerprintOfSession} is the
  * stamp to boot a Client with (`Client.make({ identity })`).
@@ -38,16 +43,20 @@ import * as Exit from "effect/Exit";
 import * as Duration from "effect/Duration";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Match from "effect/Match";
 import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Digest from "effect/crypto/Digest";
 import type { SessionState } from "@thomasfosterau/effect-auth/client/atoms";
-import { type Accounts, type Client, Identity } from "@thomasfosterau/legation";
+import { type Accounts, type Client, Identity, TransportError } from "@thomasfosterau/legation";
 import type { ClientEngine, ClientView } from "@thomasfosterau/legation/internal";
 
 /**
@@ -100,9 +109,9 @@ export interface FingerprintOptions {
 /**
  * The fingerprint a session stands for: its user's ({@link fingerprintOf}, or
  * `options.fingerprint`), or `Identity.anonymous` when signed out (`None`).
- * The stamp to boot a Client with, `Client.make({ identity })`, once the
- * session it boots under is known — a still-pending store's empty session
- * would reset a signed-in user's warm replica.
+ * The stamp to boot a Client with, `Client.make({ identity })`, under a session
+ * that is there. `None` resets a signed-in user's warm replica, and a missing
+ * session may only be pending, or have expired.
  */
 export const fingerprintOfSession = (
   session: Option.Option<SessionSubject>,
@@ -113,7 +122,7 @@ export const fingerprintOfSession = (
     onSome: options?.fingerprint ?? ((subject) => fingerprintOf(subject.user.id)),
   });
 
-/** Options for {@link onSessionChange} and {@link follow}. */
+/** Options for {@link onSessionChange}, and part of {@link follow}'s. */
 export interface SessionChangeOptions extends FingerprintOptions {
   /**
    * For a Client over several accounts (`Client.make({ accounts })`), what becomes of the last one
@@ -124,12 +133,26 @@ export interface SessionChangeOptions extends FingerprintOptions {
   readonly last?: Accounts.Last;
 }
 
+/** The `BroadcastChannel` {@link follow} uses unless the app names one. */
+export const defaultSignOutChannel = "legation-auth/sign-out";
+
+/** Options for {@link follow}. */
+export interface FollowOptions extends SessionChangeOptions {
+  /**
+   * The `BroadcastChannel` on which tabs tell each other of a sign-out. Two apps on one origin that
+   * give different people the same user id each name their own. Defaults to
+   * {@link defaultSignOutChannel}.
+   */
+  readonly signOutChannel?: string;
+}
+
 /** What one session change did to the replica: the transition `Client.reset` ran, and what it moved. */
 export type SessionChange = ClientEngine.ResetOutcome;
 
 /**
  * A session-change listener over a Client: `(previous, next)` with each
- * session as an `Option` (`None` is signed out). It adopts `next`'s
+ * session as an `Option`. `None` says that a person **signed out**: don't call
+ * it with one for a session that expired. It adopts `next`'s
  * fingerprint with `Client.reset`, which compares it with the replica's own
  * stamp — not with `previous` — so a missed or repeated notification can never
  * skip a reset. Unpushed writes of a superseded user are quarantined (see the
@@ -189,35 +212,97 @@ const RETRIES = 8;
 /** A running {@link follow}. */
 export interface Following {
   /**
-   * Wait until every store change notified so far has been adopted, and
-   * return the last adoption's outcome (`None` before the store has settled
-   * once). It fails as that adoption did. Yield it after signing out, before
-   * the next viewer can see the app, to know the replica is reset.
+   * Wait until every change notified so far has been adopted, and return the last one's outcome:
+   * `None` before the store has settled once, and where the session ended and nothing was adopted.
+   * It fails as that adoption did.
    */
   readonly settled: Effect.Effect<Option.Option<SessionChange>, ClientView.ClientViewError>;
+  /**
+   * A person signed out: reset the replica to signed out, or lock its account, here and in the
+   * other tabs that follow a session for the same user. Yield it once the session is over
+   * (`auth.signOut()`), before the next viewer can see the app. Nothing is sent while the store
+   * still shows the session.
+   */
+  readonly signOut: Effect.Effect<SessionChange, ClientView.ClientViewError>;
+  /**
+   * Whether the session is gone though nobody signed out: the current answer, then each change.
+   * While `true` the replica answers reads and takes writes but nothing is sent, so prompt for a
+   * sign-in. The same user's sign-in resumes sync where it stopped.
+   */
+  readonly sessionEnded: Stream.Stream<boolean>;
 }
+
+/** What {@link follow} takes in order. */
+type Change =
+  | { readonly _tag: "Session"; readonly next: Option.Option<SessionSubject> }
+  | { readonly _tag: "SignOut" }
+  | { readonly _tag: "SignedOutElsewhere"; readonly identity: Identity.Fingerprint };
+
+/** The signed-in user a Client's replica belongs to, if it is one's. */
+const ownerOf = (client: Client.Client) =>
+  Effect.map(client.identity, (identity) =>
+    Option.filter(Option.fromUndefinedOr(identity), (stamp) => stamp !== Identity.anonymous)
+  );
+
+type Adoption = Deferred.Deferred<Option.Option<SessionChange>, ClientView.ClientViewError>;
+
+/** Hear of the sign-outs other tabs make, and return how to tell them of one here. */
+const signOutsOn = Effect.fnUntraced(function* (
+  name: string,
+  heard: (identity: Identity.Fingerprint) => void
+): Effect.fn.Return<(identity: Identity.Fingerprint) => Effect.Effect<void>, never, Scope.Scope> {
+  if (globalThis.BroadcastChannel === undefined) return () => Effect.void;
+  const channel = yield* Effect.acquireRelease(
+    Effect.sync(() => new BroadcastChannel(name)),
+    (opened) => Effect.sync(() => opened.close())
+  );
+  channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
+    if (P.isString(data)) heard(data);
+  });
+  return (identity) => Effect.sync(() => channel.postMessage(identity));
+});
 
 /**
  * Keep a Client's replica scoped to an effect-auth client session store for
- * the life of the scope. Every settled state the store notifies, and the one
+ * the life of the scope. Every settled session the store notifies, and the one
  * it holds when this starts, is adopted with {@link onSessionChange}, one at a
- * time and in order, with the previous session tracked here. A pending state
- * (the store's first fetch, a refetch in flight) is skipped, so a reload does
- * not read as a sign-out; while one lasts, and until a settled one is adopted,
- * the Client sends nothing (`Client.guardRequests`), since its credentials may
- * already be the next user's. Fingerprints hash with the `Digest` in context,
- * else with `Digest.layerWebCrypto`. An adoption that fails is logged (its error
- * tag only, never the session) and tried again, at growing intervals and on the
+ * time and in order, with the previous session tracked here.
+ *
+ * A session that is missing is not a sign-out: a signed-in user's replica stays
+ * as it is, {@link Following.sessionEnded} turns `true`, and only
+ * {@link Following.signOut}, here or in another tab, resets it.
+ *
+ * The Client sends nothing (`Client.guardRequests`) while the session has
+ * ended, while the store is pending (its first fetch, a refetch in flight) and
+ * until a settled session is adopted, since its credentials may be nobody's or
+ * already the next user's. Pushes and pulls wait, and go out afterwards; once
+ * the session has ended a query answers from the replica, as it does offline.
+ *
+ * Fingerprints hash with the `Digest` in context, else with
+ * `Digest.layerWebCrypto`. An adoption that fails is logged (its error tag
+ * only, never the session) and tried again, at growing intervals and on the
  * next notification: the replica's stamp, not the tracked previous session,
- * decides each transition.
- * Closing the scope unsubscribes.
+ * decides each transition. Closing the scope unsubscribes.
  */
 export const follow: (
   client: Client.Client,
   store: SessionStore,
-  options?: SessionChangeOptions
+  options?: FollowOptions
 ) => Effect.Effect<Following, never, Scope.Scope> = Effect.fn("legation-auth/SignOut.follow")(
-  function* (client: Client.Client, store: SessionStore, options?: SessionChangeOptions) {
+  function* (client: Client.Client, store: SessionStore, options?: FollowOptions) {
+    // Closed while whose credentials a request would carry is not settled, and from the start: a
+    // sync loop already running would otherwise send first.
+    const adopted = Latch.makeUnsafe(false);
+    const sessionEnded = yield* SubscriptionRef.make(false);
+    const untilEnded = SubscriptionRef.changes(sessionEnded).pipe(
+      Stream.filter((isEnded) => isEnded),
+      Stream.runHead,
+      Effect.andThen(new TransportError({ message: "The session has ended, so nothing is sent" }))
+    );
+    yield* client.guardRequests((request) =>
+      // A query whose read fails answers from the replica; one that waits answers nobody.
+      request === "read" ? Effect.raceFirst(adopted.await, untilEnded) : adopted.await
+    );
     // The Digest in context, else WebCrypto's, built once for the scope.
     const digest = yield* Effect.flatMap(Effect.serviceOption(Digest.Digest), (service) =>
       Option.match(service, {
@@ -229,29 +314,62 @@ export const follow: (
       })
     );
     const onChange = onSessionChange(client, options);
-    const adopt = (previous: Option.Option<SessionSubject>, next: Option.Option<SessionSubject>) =>
-      Effect.provideService(onChange(previous, next), Digest.Digest, digest);
-    const changes = yield* Queue.unbounded<{
-      readonly next: Option.Option<SessionSubject>;
-      readonly done: Deferred.Deferred<SessionChange, ClientView.ClientViewError>;
-    }>();
-    const latest = MutableRef.make(
-      Option.none<Deferred.Deferred<SessionChange, ClientView.ClientViewError>>()
-    );
-    // Closed while whose credentials a request would carry is not settled.
-    const adopted = Latch.makeUnsafe(true);
-    yield* client.guardRequests(adopted.await);
+    const changes = yield* Queue.unbounded<{ readonly change: Change; readonly done: Adoption }>();
+    const latest = MutableRef.make(Option.none<Adoption>());
+    const previous = yield* Ref.make(Option.none<SessionSubject>());
+    // Stands until it is done or someone signs in, whatever the store says meanwhile.
+    const isSigningOut = yield* Ref.make(false);
+
+    const offer = (change: Change): Adoption => {
+      adopted.closeUnsafe();
+      const done: Adoption = Deferred.makeUnsafe();
+      MutableRef.set(latest, Option.some(done));
+      Queue.offerUnsafe(changes, { change, done });
+      return done;
+    };
     const notify = (): void => {
       const state = store.get();
       adopted.closeUnsafe();
-      if (state.isPending) return;
-      const done = Deferred.makeUnsafe<SessionChange, ClientView.ClientViewError>();
-      MutableRef.set(latest, Option.some(done));
-      Queue.offerUnsafe(changes, { next: state.data, done });
+      if (!state.isPending) offer({ _tag: "Session", next: state.data });
     };
-    const previous = yield* Ref.make(Option.none<SessionSubject>());
-    const attempt = Effect.fnUntraced(function* (next: Option.Option<SessionSubject>) {
-      const exit = yield* Effect.exit(adopt(yield* Ref.getAndSet(previous, next), next));
+    const tellTabs = yield* signOutsOn(
+      options?.signOutChannel ?? defaultSignOutChannel,
+      (identity) => void offer({ _tag: "SignedOutElsewhere", identity })
+    );
+
+    const adopt = Effect.fnUntraced(function* (next: Option.Option<SessionSubject>) {
+      const change = yield* onChange(yield* Ref.getAndSet(previous, next), next).pipe(
+        Effect.provideService(Digest.Digest, digest)
+      );
+      yield* Ref.set(isSigningOut, false);
+      yield* SubscriptionRef.set(sessionEnded, false);
+      return Option.some(change);
+    });
+    const signOut = Effect.andThen(Ref.set(isSigningOut, true), adopt(Option.none()));
+    const adoptSession = Effect.fnUntraced(function* (next: Option.Option<SessionSubject>) {
+      const isKept =
+        Option.isNone(next) &&
+        !(yield* Ref.get(isSigningOut)) &&
+        Option.isSome(yield* ownerOf(client));
+      if (!isKept) return yield* adopt(next);
+      yield* SubscriptionRef.set(sessionEnded, true);
+      return Option.none();
+    });
+    const signOutHere = Effect.flatMap(
+      ownerOf(client),
+      Option.match({ onNone: () => Effect.void, onSome: tellTabs })
+    ).pipe(Effect.andThen(signOut));
+    const take = (change: Change) =>
+      Match.valueTags(change, {
+        Session: ({ next }) => adoptSession(next),
+        SignOut: () => signOutHere,
+        SignedOutElsewhere: ({ identity }) =>
+          Effect.flatMap(client.identity, (own) =>
+            own === identity ? signOut : Effect.succeedNone
+          ),
+      });
+    const attempt = Effect.fnUntraced(function* (change: Change) {
+      const exit = yield* Effect.exit(take(change));
       if (Exit.isFailure(exit)) {
         yield* Effect.logWarning("legation-auth: session change not adopted").pipe(
           Effect.annotateLogs({
@@ -265,24 +383,33 @@ export const follow: (
       return exit;
     });
     // The replica is shut until an adoption succeeds, so a failed one is tried again.
-    const retry = (next: Option.Option<SessionSubject>, tries = 1): Effect.Effect<void> =>
+    const retry = (change: Change, tries = 1): Effect.Effect<boolean> =>
       Effect.sleep(Duration.times(FIRST_RETRY, 2 ** (tries - 1))).pipe(
-        Effect.andThen(attempt(next)),
+        Effect.andThen(attempt(change)),
         Effect.flatMap((exit) =>
-          Exit.isSuccess(exit) || tries === RETRIES ? Effect.void : retry(next, tries + 1)
+          Exit.isSuccess(exit) || tries === RETRIES
+            ? Effect.succeed(Exit.isSuccess(exit))
+            : retry(change, tries + 1)
         )
       );
+    // After a sign-out the store may still show the session, whose credentials are then in use.
+    const maySend = Effect.fnUntraced(function* () {
+      const { data, isPending } = store.get();
+      const isBehind = Option.isSome(data) && Option.isNone(yield* Ref.get(previous));
+      const isEnded = yield* SubscriptionRef.get(sessionEnded);
+      return Queue.sizeUnsafe(changes) === 0 && !isPending && !isBehind && !isEnded;
+    });
     yield* Effect.forkScoped(
       Effect.forever(
         Effect.gen(function* () {
-          const { next, done } = yield* Queue.take(changes);
-          const exit = yield* attempt(next);
+          const { change, done } = yield* Queue.take(changes);
+          const exit = yield* attempt(change);
           yield* Deferred.done(done, exit);
-          // A newer session replaces this one; its own turn adopts it.
-          if (Exit.isFailure(exit)) {
-            yield* Effect.raceFirst(retry(next), Queue.peek(changes));
-          }
-          if (Queue.sizeUnsafe(changes) === 0 && !store.get().isPending) yield* adopted.open;
+          // A newer change replaces a failed one; its own turn adopts it.
+          const isAdopted =
+            Exit.isSuccess(exit) ||
+            (yield* Effect.raceFirst(retry(change), Effect.as(Queue.peek(changes), false)));
+          if (isAdopted && (yield* maySend())) yield* adopted.open;
         })
       )
     );
@@ -295,9 +422,15 @@ export const follow: (
       settled: Effect.suspend(() =>
         Option.match(MutableRef.get(latest), {
           onNone: () => Effect.succeedNone,
-          onSome: (done) => Effect.asSome(Deferred.await(done)),
+          onSome: Deferred.await,
         })
       ),
+      signOut: Effect.suspend(() => Deferred.await(offer({ _tag: "SignOut" }))).pipe(
+        Effect.flatMap(Effect.fromOption),
+        // A sign-out made here always adopts.
+        Effect.catchTag("NoSuchElementError", Effect.die)
+      ),
+      sessionEnded: Stream.changes(SubscriptionRef.changes(sessionEnded)),
     };
   }
 );

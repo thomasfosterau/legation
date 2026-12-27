@@ -5,7 +5,7 @@
  * that moves between them (ADR-0050):
  *
  * ```ts
- * const accounts = yield* Accounts.open({ identity, transport: { url } });
+ * const accounts = yield* Accounts.open({ identity, transport: { url }, unlockWith: "none" });
  * const { client } = yield* Client.make({ nodes, mutations, accounts });
  * yield* accounts.switchTo(work, { last: "keep" });
  * ```
@@ -13,37 +13,62 @@
  * The replicas share one `KeyValueStore`, each under its own key prefix, client
  * id and client group. An account is **active** (the one the Client reads),
  * **open** (its replica kept as it is, not read) or **locked** (its unsent work
- * set aside, nothing else left). Only {@link Accounts.remove} deletes unsent work.
+ * sealed, nothing else left). Only {@link Accounts.remove} deletes unsent work.
  *
- * A locked account's unsent work is plain text for now: a lock keeps it from the
- * next user of the app, not from one who reads the browser's storage.
+ * A lock encrypts what was not sent, and leaves no key to it on the device: one
+ * of the account's unlock methods opens it again (`Unlock`).
  */
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue } from "./AtomicKeyValue.js";
-import type { Last, Replicas, ResetOptions, ResetOutcome } from "./ClientEngine.js";
+import type { AttachedEngine, Last, Replicas, ResetOptions, ResetOutcome } from "./ClientEngine.js";
 import * as ClientStore from "./ClientStore.js";
 import type { ClientViewError } from "./ClientView.js";
 import * as Defined from "./Defined.js";
-import { StoreError } from "./Errors.js";
+import { SealError, StoreError } from "./Errors.js";
 import * as Identity from "./Identity.js";
-import * as Json from "./internal/Json.js";
+import {
+  all,
+  type Book,
+  BOOK_KEY,
+  type Enrolment,
+  isOf,
+  type Kept,
+  read,
+  replacing,
+  type SealedWork,
+  type Sealing,
+  withOther,
+  without,
+  written,
+} from "./internal/AccountBook.js";
+import * as AccountLock from "./internal/AccountLock.js";
+import * as OpenAccounts from "./internal/OpenAccounts.js";
+import * as Problems from "./Problems.js";
 import * as Quarantine from "./internal/Quarantine.js";
+import * as ReplicaSeal from "./internal/ReplicaSeal.js";
+import * as Seal from "./internal/Seal.js";
 import * as SwitchedStore from "./internal/SwitchedStore.js";
 import { ClientGroupId } from "./Protocol.js";
 import * as RpcTransport from "./RpcTransport.js";
 import * as Transport from "./Transport.js";
+import type * as Unlock from "./Unlock.js";
 
 export type {
   /** What becomes of an account that never signed out when another takes over. */
@@ -76,6 +101,27 @@ export interface Account {
   readonly identity: Identity.Fingerprint;
   /** The Client reads the active one; an open one keeps its replica, a locked one its unsent work. */
   readonly state: "active" | "open" | "locked";
+  /**
+   * Whether an open account syncs ({@link Options.syncOpen}). `"refused"` once the server did not
+   * accept its credentials: nothing is sent for it until {@link Accounts.resume}. Absent where it is
+   * not synced, as it is the active account, or was never pulled with that option set.
+   */
+  readonly sync?: "syncing" | "refused";
+  /**
+   * What locks sealed for it and nobody has unlocked since. An account that signs in again is active
+   * without it, until {@link Accounts.unlock}.
+   */
+  readonly sealed?: ReadonlyArray<SealedAccount>;
+}
+
+/** What one lock sealed. */
+export interface SealedAccount {
+  /** The unlock methods that open it, each by itself, with what they keep beside their secret. */
+  readonly methods: ReadonlyArray<{ readonly name: string; readonly params: string }>;
+  /** `false` where there was no unsent work, and it only brings the unlock methods back. */
+  readonly hasUnsent: boolean;
+  /** Whether the synced rows are there too, for as long as nothing was pulled since the lock. */
+  readonly hasRows: boolean;
 }
 
 /** The account a transport is opened for. */
@@ -95,6 +141,32 @@ export interface Options {
    */
   readonly last?: Last;
   /**
+   * The unlock methods the app offers, which a lock seals an account's unsent work with, or
+   * `"none"`: a lock then sets that work aside in plain text, for anyone at the browser to read.
+   *
+   * With methods, an account must have one before it can be locked with unsent work
+   * ({@link Accounts.addMethod}). The signed-out replica belongs to nobody who could hold a key, so
+   * what is set aside of it is always plain text.
+   */
+  readonly unlockWith: Arr.NonEmptyReadonlyArray<Unlock.Method<never>> | "none";
+  /**
+   * What a lock keeps, sealed. `"unsent"`, the default, is the unsent work alone, and the account's
+   * synced rows are pulled again once it is back. `"everything"` keeps those too, so that an
+   * unlocked account can be read offline and its next pull is a patch, at the cost of encrypting
+   * them as someone signs out. An account with no unlock method keeps none of them.
+   *
+   * Rows pulled since the lock stand over the kept ones, so unlock before the account syncs.
+   */
+  readonly lockedKeeps?: "unsent" | "everything";
+  /**
+   * How long a sign-out may first try to send what is unsent, so that there is less to seal and to
+   * lose with a key. Unset, it does not try. It gives up where a request fails.
+   *
+   * It sends with the session there is, so with this set, sign out here **before** ending the
+   * session. A switch to another user does not try: by then the session may already be theirs.
+   */
+  readonly sendBeforeSignOut?: Duration.Input;
+  /**
    * The server connection, opened for one account at a time and again at each switch: `{ url }` for
    * the standard one, or a function that builds a carrier with that account's credentials and
    * client group. Unset, the Client is offline.
@@ -102,6 +174,20 @@ export interface Options {
   readonly transport?:
     | { readonly url: string }
     | ((account: Connecting) => Effect.Effect<Transport.ClientTransport, never, Scope.Scope>);
+  /**
+   * Sync the accounts that are open and not active too, each over the connection this gives for it.
+   * Unset, they are not synced until they are active again.
+   *
+   * The connection must carry **that account's own credentials**, whoever the browser's session is
+   * for: a bearer token per account, or a cookie per account limited by `Path` to a URL of its own.
+   * Where they are missing or out of date the server must refuse them (`Unauthorized`), and never
+   * answer as for someone signed out, which would empty the account's replica.
+   *
+   * An account is pulled for the reads it was last pulled for while it was active.
+   */
+  readonly syncOpen?: (
+    account: Connecting
+  ) => Effect.Effect<Transport.ClientTransport, never, Scope.Scope>;
   /**
    * The ids an app used before it held several accounts, for the replica it already has: with them
    * nothing is pulled again. Every other replica gets random ones, kept beside it.
@@ -120,6 +206,14 @@ export interface Options {
   readonly limits?: Pick<ClientStore.KeyValueOptions, "journalHighWater" | "storeVersion">;
 }
 
+/** What {@link Accounts.unlock} did. */
+export interface Unlocked {
+  /** How many unsent mutations are pending again. */
+  readonly released: number;
+  /** Whether something is still sealed, by methods or secrets other than this one. */
+  readonly isPartly: boolean;
+}
+
 /** The accounts of a device: pass it to `Client.make({ accounts })`. */
 export interface Accounts {
   /** The accounts this device holds. The signed-out replica is one, under `Identity.anonymous`. */
@@ -127,8 +221,11 @@ export interface Accounts {
   /**
    * Make `identity` the active account, creating its replica if it has none here. `last` says what
    * becomes of the account it takes over from, and has no default: `"keep"` leaves its replica open
-   * for a switch back without a pull, `"lock"` sets its unsent work aside and drops the rest. It is
-   * not consulted when leaving the signed-out replica, which `keepAnonymous` decides.
+   * for a switch back without a pull, `"lock"` seals its unsent work and drops the rest. It is not
+   * consulted when leaving the signed-out replica, which `keepAnonymous` decides.
+   *
+   * A lock fails with a {@link SealError}, having changed nothing, where there is unsent work and
+   * nothing to seal it with.
    *
    * What `Client.reset` says of live reads holds here: open them again after a switch. Needs the
    * Client, or the engine, to have been built over these accounts.
@@ -136,9 +233,36 @@ export interface Accounts {
   readonly switchTo: (
     identity: Identity.Fingerprint,
     options: { readonly last: Last }
-  ) => Effect.Effect<ResetOutcome, ClientViewError>;
+  ) => Effect.Effect<ResetOutcome, ClientViewError | SealError>;
   /** Lock the active account and go on signed out. */
-  readonly signOut: Effect.Effect<ResetOutcome, ClientViewError>;
+  readonly signOut: Effect.Effect<ResetOutcome, ClientViewError | SealError>;
+  /** The names of the unlock methods the active account has. */
+  readonly methods: Effect.Effect<ReadonlyArray<string>>;
+  /**
+   * Set an unlock method up for the active account, in place of the one of its name. The method is
+   * asked for its key twice, and counts only if the second opens what the first sealed.
+   *
+   * The key it gives is kept on the device in plain text until a lock, which is what lets a sign-out
+   * work offline and ask for nothing.
+   */
+  readonly addMethod: <Secret>(
+    method: Unlock.Method<Secret>,
+    secret: Secret
+  ) => Effect.Effect<void, SealError | StoreError>;
+  /** Forget an unlock method of the active account. What a past lock sealed still opens with it. */
+  readonly removeMethod: (name: string) => Effect.Effect<void, StoreError>;
+  /**
+   * Open what locks sealed for the active account, with any one method it had then. Its unsent work
+   * is pending again and its methods are back, all without a connection. Switch to the account
+   * first. A local row written since the lock stands over the sealed one of the same id.
+   *
+   * Fails as `Refused` where the secret opens nothing, and as `Altered` where a sealed record was
+   * changed, with everything left as it was.
+   */
+  readonly unlock: <Secret>(
+    method: Unlock.Method<Secret>,
+    secret: Secret
+  ) => Effect.Effect<Unlocked, ClientViewError | SealError>;
   /**
    * Delete everything this device holds for an account, its unsent work and set-aside files
    * included. Nothing else deletes unsent work.
@@ -146,6 +270,8 @@ export interface Accounts {
   readonly remove: (
     identity: Identity.Fingerprint
   ) => Effect.Effect<void, StoreError | AccountActive>;
+  /** Sync an open account again, after its credentials were refused and it has new ones. */
+  readonly resume: (identity: Identity.Fingerprint) => Effect.Effect<void>;
   /** The active account's store, whichever that is. */
   readonly store: ClientStore.ClientStore;
   /** The active account's connection. */
@@ -155,38 +281,6 @@ export interface Accounts {
   /** What an engine built without a Client takes as `ClientEngineOptions.accounts`. */
   readonly replicas: Replicas;
 }
-
-const Kept = Schema.Struct({
-  identity: Schema.String,
-  prefix: Schema.String,
-  clientId: Schema.String,
-  clientGroupId: ClientGroupId,
-  isLocked: Schema.Boolean,
-});
-/** One account's replica, as the list keeps it. */
-type Kept = typeof Kept.Type;
-
-const Book = Schema.Struct({ active: Kept, others: Schema.Array(Kept) });
-/** The device's list of accounts, under `accounts` in the shared prefix. */
-type Book = typeof Book.Type;
-
-const BookFromJson = Schema.fromJsonString(Book);
-
-const BOOK_KEY = "accounts";
-
-const all = (book: Book): ReadonlyArray<Kept> => [book.active, ...book.others];
-
-const isOf = (identity: Identity.Fingerprint) => (kept: Kept) => kept.identity === identity;
-
-/** The accounts of `book` but `identity`'s. */
-const without = (book: Book, identity: Identity.Fingerprint) =>
-  Arr.filter(all(book), (kept) => kept.identity !== identity);
-
-/** `book` with `kept` among the ones that are not active, in place of its identity's. */
-const withOther = (book: Book, kept: Kept): Book => ({
-  active: book.active,
-  others: [...Arr.filter(book.others, (other) => other.identity !== kept.identity), kept],
-});
 
 const freshIds = Effect.sync(() => ({
   clientId: `client-${crypto.randomUUID()}`,
@@ -222,18 +316,52 @@ const undecided = (last: Identity.Fingerprint) =>
       "Accounts: another account is active and never signed out; say whether to lock or keep it (`last`)",
   });
 
+const isLock = (step: Step) => P.isTagged(step, "Move") && step.last === "lock";
+
+const unattached = new StoreError({
+  message: "Accounts: no Client has been made over these accounts yet",
+});
+
+const notOffered = (name: string) =>
+  new SealError({
+    reason: "NotOffered",
+    message: `Accounts: "${name}" is not among \`unlockWith\`, or nobody is signed in to use it`,
+  });
+
+/** What {@link Account.sealed} says of `kept`. */
+const sealedOf = ({ sealed = [] }: Kept): Pick<Account, "sealed"> =>
+  Arr.isReadonlyArrayEmpty(sealed)
+    ? {}
+    : {
+        sealed: Arr.map(sealed, ({ methods, hasUnsent, hasRows = false }) => ({
+          methods: Arr.map(methods, ({ name, params }) => ({ name, params })),
+          hasUnsent,
+          hasRows,
+        })),
+      };
+
+/** A seal's failure as the engine's reset carries it. */
+const asStoreError = (error: SealError | StoreError): StoreError =>
+  P.isTagged(error, "SealError") ? new StoreError({ message: error.message, cause: error }) : error;
+
+/** The seal's failure a reset carried, as itself. */
+const unwrapped = (error: ClientViewError): ClientViewError | SealError =>
+  P.isTagged(error, "StoreError") && Schema.is(SealError)(error.cause) ? error.cause : error;
+
 const isStoreFailure = (cause: unknown) =>
   new StoreError({ message: "Accounts: the device's list of accounts could not be used", cause });
 
 /**
  * Open the accounts this device holds in the `KeyValueStore` in context, with `options.identity`
  * the active one. A single replica already there is kept in place, as the account it is stamped for.
+ *
+ * A lock that was cut short is finished first, whoever `options.identity` is.
  */
 export const open: (
   options: Options
 ) => Effect.Effect<
   Accounts,
-  StoreError | AccountUndecided,
+  StoreError | AccountUndecided | SealError,
   KeyValueStore.KeyValueStore | Scope.Scope
 > = Effect.fn("legation/Accounts.open")(function* (options: Options) {
   const base = options.prefix ?? "legation/";
@@ -244,9 +372,19 @@ export const open: (
   const atomic = yield* Effect.serviceOption(AtomicKeyValue);
   const shared = KeyValueStore.prefix(device, base);
   const turn = yield* Semaphore.make(1);
+  if (options.unlockWith !== "none" && options.unlockWith.length === 1) {
+    const [{ name: method, needsAnother = false }] = options.unlockWith;
+    if (needsAnother) yield* Problems.report(new Problems.UnlockMethodAlone({ method }));
+  }
 
   const save = (book: Book) =>
-    shared.set(BOOK_KEY, Json.stringify(book)).pipe(Effect.mapError(isStoreFailure));
+    shared.set(BOOK_KEY, written(book)).pipe(Effect.mapError(isStoreFailure));
+  const locks = AccountLock.make({
+    device,
+    atomic,
+    base,
+    bookOp: (book) => ({ _tag: "Set", key: base + BOOK_KEY, value: written(book) }),
+  });
 
   // A replica kept under the account's own prefix before there was a list of them.
   const unlisted = Effect.fnUntraced(function* (identity: Identity.Fingerprint) {
@@ -267,7 +405,7 @@ export const open: (
   // Before there is a list, the one replica is its stamp's, or the first account's when it has none.
   const load = Effect.gen(function* () {
     const raw = yield* shared.get(BOOK_KEY);
-    if (raw !== undefined) return yield* Schema.decodeEffect(BookFromJson)(raw);
+    if (raw !== undefined) return yield* read(raw);
     const stamp = yield* shared.get(Quarantine.IDENTITY_KEY);
     const identity = stamp ?? options.identity;
     const own = stamp === undefined ? yield* unlisted(identity) : Option.none<Kept>();
@@ -294,8 +432,36 @@ export const open: (
     return store;
   });
   const inShared = Effect.provideContext(kv);
+  const replicaSeal = ReplicaSeal.make({
+    device,
+    base,
+    keyOf: AccountLock.recordKey,
+    storeOf,
+    ...Defined.fields({ storeVersion: options.limits?.storeVersion }),
+  });
+  const hasRows = options.lockedKeeps === "everything";
 
-  const lock = Effect.fnUntraced(function* (kept: Kept) {
+  /** Finish an unlock: put its rows in place, if none were pulled since, and delete what was sealed. */
+  const restoreRows = Effect.fnUntraced(function* (kept: Kept) {
+    const { restoring = [], ...done } = kept;
+    // The last lock's rows are the newest: once they are in place, no others are.
+    yield* Effect.forEach(Arr.reverse(restoring), (sealing) => replicaSeal.open(kept, sealing), {
+      concurrency: 1,
+      discard: true,
+    });
+    yield* locks.erase(kept.identity, restoring);
+    return done;
+  });
+
+  const attached = yield* Ref.make(Option.none<AttachedEngine>());
+  const besideNow = Effect.map(
+    Ref.get(attached),
+    Option.map(({ beside }) => beside)
+  );
+
+  const setAside = Effect.fnUntraced(function* (kept: Kept) {
+    // What it was pulled for may name what its user looked at.
+    yield* Effect.mapError(device.remove(OpenAccounts.readsKey(kept)), isStoreFailure);
     yield* storeOf(kept.prefix, Identity.locked);
     return yield* inShared(Quarantine.count(kept.prefix, kept.identity));
   });
@@ -342,19 +508,138 @@ export const open: (
     return from;
   });
 
+  /** Whether the active account has work the server has not had, here or beside the replica. */
+  const hasUnsent = Effect.fnUntraced(function* ({ prefix, identity }: Kept) {
+    const store = yield* storeOf(prefix, identity);
+    if ((yield* store.pendingCount) > 0) return true;
+    if (Arr.isReadonlyArrayNonEmpty(yield* store.listLocalCollections)) return true;
+    const beside = yield* besideNow;
+    return Option.isSome(beside) ? yield* beside.value.unsent.exists(identity) : false;
+  });
+
+  /** Whether locking `kept` seals its work, or sets it aside as it is. */
+  const isSealing = (kept: Kept) =>
+    kept.identity !== Identity.anonymous &&
+    (options.unlockWith !== "none" || kept.locking !== undefined);
+
+  /** Fails if the active account would have to be sealed and cannot be. */
+  const checkLock = Effect.fnUntraced(function* (kept: Kept) {
+    if (!isSealing(kept) || kept.locking !== undefined) return;
+    if (Arr.isReadonlyArrayEmpty(kept.methods ?? [])) {
+      yield* Effect.filterOrFail(
+        hasUnsent(kept),
+        (isUnsent) => !isUnsent,
+        () => AccountLock.noMethod(kept.identity)
+      );
+      return;
+    }
+    yield* locks.begin(kept, { hasUnsent: true, hasRows, clientId: kept.clientId }).pipe(
+      Effect.catchTag("SealError", (error) =>
+        Effect.fail(
+          new SealError({
+            reason: error.reason,
+            message: error.message,
+            identity: kept.identity,
+            cause: error,
+          })
+        )
+      )
+    );
+  });
+
+  /**
+   * Seal the synced rows where the lock is to keep them. They replace the ones of a lock before it,
+   * which nobody opened.
+   */
+  const sealRows = Effect.fnUntraced(function* (kept: Kept, sealing: Sealing) {
+    const { sealed = [], identity } = kept;
+    const isThis = ({ id }: SealedWork) => id === sealing.id;
+    if (!Arr.some(sealed, (work) => isThis(work) && work.hasRows === true)) return kept;
+    const isKept = yield* replicaSeal.seal(kept, sealing);
+    if (!isKept) {
+      const rowless = Arr.map(sealed, (work) =>
+        isThis(work) ? { ...work, hasRows: false } : work
+      );
+      return { ...kept, sealed: rowless };
+    }
+    const [older, rest] = Arr.partition(sealed, (work) =>
+      !isThis(work) && work.hasRows === true ? Result.succeed(work) : Result.fail(work)
+    );
+    yield* Effect.forEach(older, (work) => replicaSeal.erase(identity, work), {
+      concurrency: 1,
+      discard: true,
+    });
+    const [standing, empty] = Arr.partition(older, (work) =>
+      work.hasUnsent ? Result.succeed({ ...work, hasRows: false }) : Result.fail(work)
+    );
+    yield* locks.erase(identity, empty);
+    return { ...kept, sealed: [...standing, ...rest] };
+  });
+
+  /** Do what a lock has left to do, and give the account without the data key. */
+  const finishLock = Effect.fnUntraced(function* (begun: Kept, sealing: Sealing) {
+    // Copied before the replica is emptied.
+    const kept = yield* sealRows(begun, sealing);
+    const quarantined = yield* setAside(kept);
+    yield* locks.sealReplica(kept, sealing);
+    const beside = yield* besideNow;
+    if (Option.isSome(beside)) yield* locks.sealBeside(kept, sealing, beside.value);
+    const done = AccountLock.forgetSealing(kept);
+    const owed = [...(kept.besideOwed ?? []), sealing];
+    return { kept: Option.isSome(beside) ? done : { ...done, besideOwed: owed }, quarantined };
+  });
+
+  const lock = Effect.fnUntraced(function* (book: Book) {
+    const from = yield* restoreRows(book.active);
+    if (from.locking !== undefined) return yield* finishLock(from, from.locking);
+    if (!isSealing(from) || Arr.isReadonlyArrayEmpty(from.methods ?? [])) {
+      if (isSealing(from) && (yield* hasUnsent(from)))
+        return yield* AccountLock.noMethod(from.identity);
+      const { methods: _methods, ...kept } = from;
+      return { kept, quarantined: yield* setAside(from) };
+    }
+    const beside = yield* besideNow;
+    const begun = yield* locks.begin(from, {
+      // What is beside the replica is not known before there is an engine.
+      hasUnsent: Option.isNone(beside) || (yield* hasUnsent(from)),
+      hasRows,
+      clientId: (yield* freshIds).clientId,
+    });
+    yield* locks.saveBegun({ ...book, active: begun.kept }, begun);
+    return yield* finishLock(begun.kept, begun.sealing);
+  });
+
   /** Lock or keep the active account, and put `active` in its place. */
   const leave = Effect.fnUntraced(function* (book: Book, active: Kept, last: Last) {
     const from = book.active;
     if (last === "lock") {
-      return { left: { ...from, isLocked: true }, quarantined: yield* lock(from) };
+      const { kept, quarantined } = yield* lock(book);
+      return { left: { ...kept, isLocked: true }, quarantined };
     }
     const left = from.identity === Identity.anonymous ? yield* takeUnsent(book, active) : from;
     return { left, quarantined: 0 };
   });
 
-  const run = (book: Book, next: Identity.Fingerprint, step: Step) =>
+  /**
+   * Stay with the active account. A lock of it that was cut short is finished at a start, and undone
+   * where the app goes back to the account within the session.
+   */
+  const stay = Effect.fnUntraced(function* (book: Book, isStart: boolean) {
+    const { active } = book;
+    if (active.locking === undefined) return { book, quarantined: 0 };
+    const { kept, quarantined } = yield* finishLock(active, active.locking);
+    if (isStart) return { book: { ...book, active: kept }, quarantined };
+    const undone = yield* locks.reopen(kept, active.locking, {
+      inPlace: HashSet.empty(),
+      beside: yield* besideNow,
+      save: (restored) => save({ ...book, active: restored }),
+    });
+    return { book: { ...book, active: undone }, quarantined: 0 };
+  });
+
+  const run = (book: Book, next: Identity.Fingerprint, step: Step, isStart: boolean) =>
     Match.valueTags(step, {
-      Stay: () => Effect.succeed({ book, quarantined: 0 }),
+      Stay: () => stay(book, isStart),
       Upgrade: () =>
         Effect.succeed({
           book: { active: { ...book.active, identity: next }, others: book.others },
@@ -373,26 +658,93 @@ export const open: (
 
   // The list is written last, so a move that fails or is cut short is made again from the start,
   // with nothing lost: a lock already made is undone by opening the account.
-  const enter = Effect.fnUntraced(function* (from: Book, next: Identity.Fingerprint, step: Step) {
-    const { book, quarantined } = yield* run(from, next, step);
-    const { active } = book;
-    yield* bringOver(active);
-    const held = yield* inShared(Quarantine.count(active.prefix, next));
+  const enter = Effect.fnUntraced(function* (
+    from: Book,
+    next: Identity.Fingerprint,
+    step: Step,
+    { isStart }: { readonly isStart: boolean }
+  ) {
+    const { book: moved, quarantined } = yield* run(from, next, step, isStart);
+    yield* bringOver(moved.active);
+    const held = yield* inShared(Quarantine.count(moved.active.prefix, next));
+    const active = yield* restoreRows(moved.active);
+    const book = { ...moved, active };
     const store = yield* storeOf(active.prefix, next);
     yield* save(book);
     return { book, store, quarantined, released: held };
   });
 
   const loaded = yield* listing(yield* load, options.identity);
-  const firstStep = yield* stepTo(loaded, options.identity, options.last);
+  // Whoever began a lock has already said what becomes of the account.
+  const said = loaded.active.locking === undefined ? options.last : "lock";
+  const firstStep = yield* stepTo(loaded, options.identity, said);
+  if (isLock(firstStep)) yield* checkLock(loaded.active);
   // Before anything moves: a lock replaces the stamp that says whose the one replica was.
   yield* save(loaded);
-  const first = yield* enter(loaded, options.identity, firstStep);
+  const first = yield* enter(loaded, options.identity, firstStep, { isStart: true });
   const books = yield* Ref.make(first.book);
   const current = MutableRef.make(first.store);
   // Set while a move has begun and not succeeded: the store in place may be neither account's.
   const isTorn = yield* Ref.make(false);
+  // Set while what was unlocked waits for the store to be opened again.
+  const isReopening = yield* Ref.make(false);
   const activeNow = Effect.map(Ref.get(books), ({ active }) => active);
+
+  const { syncOpen } = options;
+  const openAccounts =
+    syncOpen === undefined
+      ? undefined
+      : yield* OpenAccounts.make({
+          connect: syncOpen,
+          storeOf,
+          readsOf: (kept) =>
+            device.get(OpenAccounts.readsKey(kept)).pipe(
+              Effect.flatMap((text) =>
+                text === undefined
+                  ? Effect.succeedNone
+                  : Effect.asSome(OpenAccounts.readReads(text))
+              ),
+              Effect.mapError(isStoreFailure)
+            ),
+          book: Ref.get(books),
+        });
+  // The last ones kept, so that a pull for the same reads writes nothing.
+  const keptReads = yield* Ref.make("");
+  const pulledFor: Replicas["pulledFor"] = Effect.fnUntraced(
+    function* (reads) {
+      // An engine nothing is subscribed to does not say what the account is for.
+      const isIdle = Arr.isReadonlyArrayEmpty([...reads.subsets, ...reads.named]);
+      if (openAccounts === undefined || isIdle) return;
+      const text = yield* OpenAccounts.writtenReads(reads);
+      const key = OpenAccounts.readsKey(yield* activeNow);
+      if ((yield* Ref.getAndSet(keptReads, `${key} ${text}`)) === `${key} ${text}`) return;
+      yield* device.set(key, text);
+    },
+    Effect.catch((error) =>
+      Effect.andThen(
+        Ref.set(keptReads, ""),
+        Effect.logWarning("Accounts: what an account syncs for could not be kept", error)
+      )
+    )
+  );
+  /** Sync whichever accounts are open now. */
+  const followOpen = openAccounts === undefined ? Effect.void : openAccounts.follow;
+  const syncOf = (identity: Identity.Fingerprint): Effect.Effect<Pick<Account, "sync">> =>
+    openAccounts === undefined
+      ? Effect.succeed({})
+      : Effect.map(
+          openAccounts.status(identity),
+          Option.match({
+            onNone: () => ({}),
+            onSome: Match.valueTags({
+              Syncing: () => ({ sync: "syncing" }) as const,
+              Refused: () => ({ sync: "refused" }) as const,
+            }),
+          })
+        );
+  /** Have nothing but the caller use an account's replica. */
+  const stopOpen = (identity: Identity.Fingerprint) =>
+    openAccounts === undefined ? Effect.void : openAccounts.stop(identity);
 
   // A torn move is not over even for the account it left, whose replica may be half locked.
   const plan: Replicas["plan"] = Effect.fnUntraced(function* (next, { last }: ResetOptions) {
@@ -400,8 +752,9 @@ export const open: (
     const step = yield* stepTo(book, next, last).pipe(
       Effect.mapError((error) => new StoreError({ message: error.message, cause: error }))
     );
+    const stays = (yield* Ref.get(isReopening)) ? "Upgrade" : "Unchanged";
     const transitions = {
-      Stay: (yield* Ref.get(isTorn)) ? "Reset" : "Unchanged",
+      Stay: (yield* Ref.get(isTorn)) ? "Reset" : stays,
       Upgrade: "Upgrade",
       Move: "Reset",
     } as const;
@@ -418,15 +771,197 @@ export const open: (
           Effect.mapError((error) => new StoreError({ message: error.message, cause: error }))
         );
         yield* Ref.set(isTorn, true);
-        const entered = yield* enter(book, next, step);
+        yield* stopOpen(next);
+        const entered = yield* enter(book, next, step, { isStart: false });
         MutableRef.set(current, entered.store);
         yield* Ref.set(books, entered.book);
         yield* Ref.set(isTorn, false);
+        yield* Ref.set(isReopening, false);
+        yield* Ref.set(keptReads, "");
+        yield* followOpen;
         return { quarantined: entered.quarantined, released: entered.released };
-      })
+      }).pipe(Effect.mapError(asStoreError))
     );
 
-  const attached = yield* Ref.make(Option.none<Parameters<Replicas["attach"]>[0]>());
+  /** The active account, where moving to `next` would lock it. */
+  const lockedBy = Effect.fnUntraced(function* (
+    next: Identity.Fingerprint,
+    { last: chosen }: ResetOptions
+  ) {
+    const book = yield* load;
+    const step = yield* Effect.option(stepTo(book, next, chosen));
+    return Option.exists(step, isLock) ? Option.some(book.active) : Option.none<Kept>();
+  });
+
+  const prepare: Replicas["prepare"] = (next, resetOptions) =>
+    lockedBy(next, resetOptions).pipe(
+      Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: checkLock })),
+      Effect.mapError(asStoreError)
+    );
+
+  const { sendBeforeSignOut } = options;
+  const sendFirst: Replicas["sendFirst"] = Effect.fnUntraced(function* (next, resetOptions) {
+    const engine = yield* Ref.get(attached);
+    if (sendBeforeSignOut === undefined || next !== Identity.anonymous) return;
+    if (Option.isNone(engine) || (yield* Ref.get(isTorn))) return;
+    const leaving = yield* Effect.orElseSucceed(lockedBy(next, resetOptions), Option.none<Kept>);
+    if (Option.isNone(leaving)) return;
+    const { push, beside } = engine.value;
+    yield* beside.unsent.send.pipe(
+      Effect.andThen(push),
+      // A host may be moving accounts where it cannot be interrupted, and the time still counts.
+      Effect.interruptible,
+      Effect.timeoutOption(sendBeforeSignOut),
+      Effect.catch((error) => Effect.logDebug("Accounts: what is unsent is locked instead", error))
+    );
+  });
+
+  const update = Effect.fnUntraced(function* (book: Book) {
+    yield* save(book);
+    yield* Ref.set(books, book);
+  });
+
+  // What an app keeps beside its replicas is not known until there is an engine, so a lock made as
+  // the app started seals it here, before the engine serves anyone.
+  const sealOwed = Effect.fnUntraced(function* (kept: Kept, engine: AttachedEngine) {
+    yield* Effect.forEach(
+      kept.besideOwed ?? [],
+      (sealing) => locks.sealBeside(kept, sealing, engine.beside),
+      { concurrency: 1, discard: true }
+    );
+    const { besideOwed: _besideOwed, ...done } = kept;
+    yield* update(replacing(yield* Ref.get(books), done));
+  });
+  const attach: Replicas["attach"] = Effect.fnUntraced(function* (engine) {
+    yield* Ref.set(attached, Option.some(engine));
+    const owing = Arr.filter(all(yield* Ref.get(books)), ({ besideOwed = [] }) =>
+      Arr.isReadonlyArrayNonEmpty(besideOwed)
+    );
+    yield* Effect.forEach(owing, (kept) => sealOwed(kept, engine), {
+      concurrency: 1,
+      discard: true,
+    }).pipe(
+      Semaphore.withPermit(turn),
+      Effect.catch((error) =>
+        Effect.logError(
+          "Accounts: what a locked account keeps beside its replica is not sealed yet; the next " +
+            "start tries again",
+          error
+        )
+      )
+    );
+  });
+
+  const offers = (name: string) =>
+    options.unlockWith !== "none" &&
+    Arr.some(options.unlockWith, (method: { readonly name: string }) => method.name === name);
+
+  /** Fails unless `identity` is still the active account and may have the method `name`. */
+  const checkOffered = (name: string, identity: Identity.Fingerprint) =>
+    Effect.flatMap(activeNow, (active) =>
+      identity !== Identity.anonymous && active.identity === identity && offers(name)
+        ? Effect.void
+        : Effect.fail(notOffered(name))
+    );
+
+  const addMethod: Accounts["addMethod"] = Effect.fn("legation/Accounts.addMethod")(function* <
+    Secret,
+  >(method: Unlock.Method<Secret>, secret: Secret): Effect.fn.Return<void, SealError | StoreError> {
+    const { name } = method;
+    const { identity } = yield* activeNow;
+    yield* checkOffered(name, identity);
+    const { key, params } = yield* method.enrol(secret);
+    const enrolment: Enrolment = { name, params, key: Redacted.value(key) };
+    const trial = { id: "trial", identity };
+    const sealer = yield* Seal.sealer({ ...trial, key: enrolment.key });
+    const again = Redacted.value(yield* method.open(secret, params));
+    const opener = yield* Seal.sealer({ ...trial, key: again });
+    yield* opener.open(name, yield* sealer.seal(name, enrolment.key));
+    yield* Effect.gen(function* () {
+      // The method may have taken its time to ask.
+      yield* checkOffered(name, identity);
+      const book = yield* Ref.get(books);
+      const others = Arr.filter(book.active.methods ?? [], (held) => held.name !== name);
+      yield* update({ ...book, active: { ...book.active, methods: [...others, enrolment] } });
+    }).pipe(Semaphore.withPermit(turn));
+  });
+
+  const removeMethod: Accounts["removeMethod"] = (name) =>
+    Effect.flatMap(Ref.get(books), (book) =>
+      update({
+        ...book,
+        active: {
+          ...book.active,
+          methods: Arr.filter(book.active.methods ?? [], (held) => held.name !== name),
+        },
+      })
+    ).pipe(Semaphore.withPermit(turn));
+
+  /** Every row in place, which stands over a sealed one. */
+  const localRowsNow = Effect.fnUntraced(function* () {
+    const store = MutableRef.get(current);
+    const rows = yield* Effect.forEach(
+      yield* store.listLocalCollections,
+      (collection) =>
+        Effect.map(
+          store.listLocalRows(collection),
+          Arr.map((row) => Quarantine.localRowKey({ collection, row }))
+        ),
+      { concurrency: 1 }
+    );
+    return HashSet.fromIterable(Arr.flatten(rows));
+  });
+
+  const unlock: Accounts["unlock"] = Effect.fn("legation/Accounts.unlock")(function* <Secret>(
+    method: Unlock.Method<Secret>,
+    secret: Secret
+  ) {
+    const engine = yield* Effect.flatMap(Ref.get(attached), Effect.fromOption).pipe(
+      Effect.mapError(() => unattached)
+    );
+    const outcome = yield* Semaphore.withPermit(
+      turn,
+      Effect.gen(function* () {
+        const book = yield* Ref.get(books);
+        const works = book.active.sealed ?? [];
+        // One lock's failure does not keep another's work from its user.
+        const [opened, unopened] = Arr.partition(
+          yield* Effect.forEach(
+            works,
+            (work) =>
+              Effect.result(
+                Effect.gen(function* () {
+                  const params = Arr.findFirst(work.methods, ({ name }) => name === method.name);
+                  if (Option.isNone(params)) return yield* AccountLock.refused;
+                  const key = yield* method.open(secret, params.value.params);
+                  return yield* locks.unwrap(book.active, work, method.name, key);
+                })
+              ),
+            { concurrency: 1 }
+          ),
+          (result) => result
+        );
+        if (Arr.isReadonlyArrayEmpty(opened)) {
+          yield* Effect.forEach(Option.toArray(Arr.head(unopened)), Effect.fail, {
+            concurrency: 1,
+          });
+        }
+        const beside = Option.some(engine.beside);
+        const inPlace = yield* localRowsNow();
+        const reopen = (kept: Kept, sealing: Sealing) =>
+          locks.reopen(kept, sealing, {
+            inPlace,
+            beside,
+            save: (active) => update({ ...book, active }),
+          });
+        const active = yield* Effect.reduce(opened, () => book.active, reopen);
+        yield* Ref.set(isReopening, Arr.isReadonlyArrayNonEmpty(opened));
+        return { identity: active.identity, isPartly: Arr.isReadonlyArrayNonEmpty(unopened) };
+      })
+    );
+    const { released } = yield* engine.reset(outcome.identity);
+    return { released, isPartly: outcome.isPartly };
+  });
 
   const { transport } = options;
   const connect = Effect.flatMap(activeNow, ({ identity, clientGroupId }) =>
@@ -441,11 +976,8 @@ export const open: (
     Effect.flatMap(
       Ref.get(attached),
       Option.match({
-        onNone: () =>
-          Effect.fail(
-            new StoreError({ message: "Accounts: no Client has been made over these accounts yet" })
-          ),
-        onSome: (engine) => engine.reset(identity, { last }),
+        onNone: () => Effect.fail(unattached),
+        onSome: (engine) => Effect.mapError(engine.reset(identity, { last }), unwrapped),
       })
     );
 
@@ -462,7 +994,13 @@ export const open: (
             ),
     });
   const erase = Effect.fnUntraced(function* (kept: Kept) {
-    yield* lock(kept);
+    yield* setAside(kept);
+    yield* locks.erase(kept.identity, kept.sealed ?? []);
+    yield* Effect.forEach(
+      [...(kept.sealed ?? []), ...(kept.restoring ?? [])],
+      (work) => replicaSeal.erase(kept.identity, work),
+      { concurrency: 1, discard: true }
+    );
     const store = yield* storeOf(kept.prefix, Identity.locked);
     yield* store.discardQuarantine(kept.identity);
     yield* sweep(kept);
@@ -479,6 +1017,7 @@ export const open: (
             message: "Accounts: the active account cannot be removed; sign out or switch first",
           });
         }
+        yield* stopOpen(identity);
         // Set aside in the first replica, by one from before the account had its own.
         yield* inShared(Quarantine.discard(base, identity));
         const [kept, others] = Arr.partition(book.others, (other) =>
@@ -496,16 +1035,30 @@ export const open: (
   });
 
   return {
-    list: Effect.map(Ref.get(books), ({ active, others }) => [
-      { identity: active.identity, state: "active" },
-      ...Arr.map(others, ({ identity, isLocked }): Account => ({
-        identity,
-        state: isLocked ? "locked" : "open",
-      })),
-    ]),
+    list: Effect.gen(function* () {
+      const { active, others } = yield* Ref.get(books);
+      const kepts = yield* Effect.forEach(
+        others,
+        (kept) =>
+          Effect.map(syncOf(kept.identity), (sync): Account => ({
+            identity: kept.identity,
+            state: kept.isLocked ? "locked" : "open",
+            ...sync,
+            ...sealedOf(kept),
+          })),
+        { concurrency: 1 }
+      );
+      return [{ identity: active.identity, state: "active", ...sealedOf(active) }, ...kepts];
+    }),
     switchTo,
     signOut: switchTo(Identity.anonymous, { last: "lock" }),
+    methods: Effect.map(activeNow, ({ methods = [] }) => Arr.map(methods, ({ name }) => name)),
+    addMethod,
+    removeMethod,
+    unlock,
     remove,
+    resume: (identity) =>
+      openAccounts === undefined ? Effect.void : openAccounts.resume(identity),
     store: SwitchedStore.make(() => MutableRef.get(current), first.store),
     transport: transport === undefined ? Transport.offline : yield* Transport.renewable(connect),
     keepAnonymous,
@@ -513,7 +1066,33 @@ export const open: (
       current: activeNow,
       plan,
       move,
-      attach: (engine) => Ref.set(attached, Option.some(engine)),
+      sendFirst,
+      prepare,
+      attach,
+      pulledFor,
+      runSync: Effect.flatMap(
+        Ref.get(attached),
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (engine) =>
+            openAccounts === undefined ? Effect.void : openAccounts.run(engine.open),
+        })
+      ),
+      open: {
+        engines: openAccounts === undefined ? Effect.succeed([]) : openAccounts.engines,
+        failures: openAccounts === undefined ? Stream.empty : openAccounts.failures,
+      },
+      resetWith: (reset) =>
+        Ref.update(
+          attached,
+          Option.map(({ discardQuarantine, push, beside, open: openAnother }) => ({
+            reset,
+            discardQuarantine,
+            push,
+            beside,
+            open: openAnother,
+          }))
+        ),
     },
   };
 });

@@ -10,109 +10,26 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Order from "effect/Order";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { KeyValueStore } from "effect/persistence";
+import { Accounts, Client, ClientStore, Identity } from "../index.js";
+import { Paced, Subset } from "../internal.js";
+import { ClientGroupId } from "../Protocol.js";
 import {
-  Accounts,
-  Authorization,
-  Backend,
-  Client,
-  ClientStore,
-  Identity,
-  MemoryBackend,
-  Mutation,
-  Node,
-  Predicate,
-  Transport,
-} from "../index.js";
-import { Cvr, InvalidationBus, Paced, Subset, SyncServer } from "../internal.js";
-import { ClientGroupId, RowId } from "../Protocol.js";
-
-const Note = Node.make("notes", { attributes: { owner: Schema.String } });
-const nodes = Node.registry([Note]);
-const NoteArgs = Schema.Struct({ id: Schema.String, owner: Schema.String });
-const noteSet = Mutation.make("note/set", NoteArgs);
-const mutations = Mutation.registry([
-  { mutator: noteSet, local: (args, writer) => writer.put("notes", RowId.make(args.id), args) },
-]);
-const notes = { collection: "notes" };
-
-const noteId = (args: unknown) => Schema.decodeUnknownSync(NoteArgs)(args).id;
-const sortedIds = (rows: ReadonlyArray<{ readonly id: string }>): ReadonlyArray<string> =>
-  Arr.sort(
-    Arr.map(rows, ({ id }) => id),
-    Order.String
-  );
-
-const ALICE = "alice";
-const BOB = "bob";
-
-interface Seen {
-  readonly kind: "open" | "pull" | "push";
-  readonly by: Identity.Fingerprint;
-  readonly group: string;
-  /** The ids of the notes a push writes. */
-  readonly notes?: ReadonlyArray<unknown>;
-}
-
-/** A server that shows each account its own notes, and the connections and requests it saw. */
-const makeServer = Effect.fnUntraced(function* () {
-  const backend = yield* MemoryBackend.make(
-    MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(noteSet, (args, writer) =>
-        writer.put("notes", RowId.make(args.id), args)
-      ),
-    ])
-  );
-  const cvrs = yield* Cvr.makeMemoryStore;
-  const bus = yield* InvalidationBus.makeInProcess;
-  const seen = yield* Ref.make<ReadonlyArray<Seen>>([]);
-  const see = (entry: Seen) => Ref.update(seen, Arr.append(entry));
-  const transport = Effect.fnUntraced(function* ({ identity, clientGroupId }: Accounts.Connecting) {
-    const handler = yield* SyncServer.make.pipe(
-      Effect.provideService(Backend.Backend, backend),
-      Effect.provideService(
-        Authorization.AuthPolicy,
-        Authorization.policy(
-          { notes: () => Effect.succeed(Predicate.eq("owner", identity)) },
-          { collections: Authorization.filtersUnchecked }
-        )
-      ),
-      Effect.provideService(Authorization.IdentityResolver, {
-        resolve: () => Effect.succeed(identity === Identity.anonymous ? undefined : identity),
-      }),
-      Effect.provideService(Cvr.CvrStore, cvrs),
-      Effect.provideService(InvalidationBus.InvalidationBus, bus)
-    );
-    const inner = yield* Transport.makeInMemory(handler, clientGroupId);
-    yield* see({ kind: "open", by: identity, group: clientGroupId });
-    const carrier: Transport.ClientTransport = {
-      ...inner,
-      pull: (request) =>
-        Effect.andThen(
-          see({ kind: "pull", by: identity, group: request.clientGroupId }),
-          inner.pull(request)
-        ),
-      push: (request) =>
-        Effect.andThen(
-          see({
-            kind: "push",
-            by: identity,
-            group: request.clientGroupId,
-            notes: request.mutations.map((mutation) => noteId(mutation.args)),
-          }),
-          inner.push(request)
-        ),
-    };
-    return carrier;
-  });
-  return { transport, seen: Ref.getAndSet(seen, []) };
-});
+  ALICE,
+  BOB,
+  makeServer,
+  mutations,
+  nodes,
+  noteId,
+  notes,
+  type Seen,
+  sortedIds,
+} from "./notes-server.js";
 
 /** The app as it starts on a device: its accounts, and one Client over them, synced by hand. */
-const start = Effect.fnUntraced(function* (options: Accounts.Options) {
-  const accounts = yield* Accounts.open(options);
+const start = Effect.fnUntraced(function* (options: Omit<Accounts.Options, "unlockWith">) {
+  const accounts = yield* Accounts.open({ unlockWith: "none", ...options });
   const { client, engine, store } = yield* Client.make({
     nodes,
     mutations,
@@ -291,7 +208,7 @@ describe("a start as another account", () => {
           yield* app.write("a1", ALICE);
         })
       );
-      const refused = yield* Effect.flip(Accounts.open({ identity: BOB }));
+      const refused = yield* Effect.flip(Accounts.open({ identity: BOB, unlockWith: "none" }));
       expect(refused).toMatchObject({ _tag: "AccountUndecided", last: ALICE });
       const app = yield* start({ identity: ALICE });
       expect(yield* app.pending).toEqual(["a1"]);
@@ -492,7 +409,7 @@ describe("a switch that fails", () => {
         (n) =>
           Effect.gen(function* () {
             const { store, failAfter } = yield* failing();
-            const open = (options: Accounts.Options) =>
+            const open = (options: Parameters<typeof start>[0]) =>
               Effect.provideService(start(options), KeyValueStore.KeyValueStore, store);
             // One replica, from before the app held several.
             const before = yield* ClientStore.makeKeyValue({ identity: ALICE }).pipe(

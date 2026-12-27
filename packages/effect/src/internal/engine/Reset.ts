@@ -22,6 +22,7 @@
 
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
 import type {
@@ -64,7 +65,7 @@ interface ResetDeps {
     options: ResetOptions
   ) => Effect.Effect<unknown, StoreError>;
   /** The replicas of a device that holds several accounts: moving between them is then the reset. */
-  readonly accounts?: Pick<Replicas, "move">;
+  readonly accounts?: Pick<Replicas, "move" | "sendFirst" | "prepare">;
   /** Reads into memory what the engine keeps of a replica it has not run on yet. */
   readonly adoptReplica: Effect.Effect<void>;
   /** Counts the change of identity (`ClientEngine.identityEpoch`), before anything moves. */
@@ -219,7 +220,22 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
         transition: "Reset" as const,
       }));
       if (transition === "Reset") yield* deps.holdInput;
-      return yield* deps.gate.supersede(resetTo(next, options).pipe(Effect.onError(() => seal)));
+      const { accounts } = deps;
+      if (accounts !== undefined) yield* accounts.sendFirst(next, options);
+      const outcome = yield* deps.gate.supersede(
+        (accounts?.prepare(next, options) ?? Effect.void).pipe(
+          Effect.matchEffect({
+            // Nothing has moved, so the session goes on as it was.
+            onFailure: (error) =>
+              Effect.flatMap(Ref.get(sealed), (isShut) =>
+                isShut ? Effect.fail(error) : Effect.succeed(Result.fail(error))
+              ),
+            onSuccess: () =>
+              Effect.map(resetTo(next, options).pipe(Effect.onError(() => seal)), Result.succeed),
+          })
+        )
+      );
+      return yield* Effect.fromResult(outcome);
     }).pipe(Effect.scoped, Semaphore.withPermit(deps.turn))
   );
 };

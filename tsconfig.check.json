@@ -24,6 +24,7 @@
       "@thomasfosterau/legation/Client": ["./packages/effect/src/Client.ts"],
       "@thomasfosterau/legation/ClientStore": ["./packages/effect/src/ClientStore.ts"],
       "@thomasfosterau/legation/Accounts": ["./packages/effect/src/Accounts.ts"],
+      "@thomasfosterau/legation/Unlock": ["./packages/effect/src/Unlock.ts"],
       "@thomasfosterau/legation/Identity": ["./packages/effect/src/Identity.ts"],
       "@thomasfosterau/legation/Transport": ["./packages/effect/src/Transport.ts"],
       "@thomasfosterau/legation/Presence": ["./packages/effect/src/Presence.ts"],
@@ -51,6 +52,8 @@
         "./packages/browser/src/ServiceWorkerHost.ts"
       ],
       "@thomasfosterau/legation-browser/ElectedHost": ["./packages/browser/src/ElectedHost.ts"],
+      "@thomasfosterau/legation-browser/Passkey": ["./packages/browser/src/Passkey.ts"],
+      "@thomasfosterau/legation-browser/TabAccounts": ["./packages/browser/src/TabAccounts.ts"],
       "@thomasfosterau/legation-browser/CacheApiHttpCache": [
         "./packages/browser/src/CacheApiHttpCache.ts"
       ],

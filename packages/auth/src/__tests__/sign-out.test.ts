@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Digest from "effect/crypto/Digest";
 import { KeyValueStore } from "effect/persistence";
 import * as TestClock from "effect/testing/TestClock";
@@ -78,18 +79,21 @@ const recordingTransport = Effect.fn("recordingTransport")(function* () {
   );
   const inner = yield* Transport.makeInMemory(handler, Protocol.ClientGroupId.make("group-shared"));
   const pushes = yield* Ref.make<ReadonlyArray<Protocol.PushRequest>>([]);
+  const pulls = yield* Ref.make<ReadonlyArray<Protocol.PullRequest>>([]);
   const transport: Transport.ClientTransport = {
     ...inner,
+    pull: (request) =>
+      Ref.update(pulls, (seen) => [...seen, request]).pipe(Effect.andThen(inner.pull(request))),
     push: (request) =>
       Ref.update(pushes, (seen) => [...seen, request]).pipe(Effect.andThen(inner.push(request))),
   };
-  return { transport, pushes };
+  return { transport, pushes, pulls };
 });
 
 /** A Client over a durable store stamped with `identity`. */
 const clientFor = (identity: Identity.Fingerprint) =>
   Effect.gen(function* () {
-    const { transport, pushes } = yield* recordingTransport();
+    const { transport, pushes, pulls } = yield* recordingTransport();
     const store = yield* ClientStore.makeKeyValue({ identity });
     const engine = yield* ClientEngine.make({
       clientId: "client-shared",
@@ -99,7 +103,8 @@ const clientFor = (identity: Identity.Fingerprint) =>
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
-    return { client: Client.fromView(nodes, ClientView.fromEngine(engine)), engine, store, pushes };
+    const client = Client.fromView(nodes, ClientView.fromEngine(engine));
+    return { client, engine, store, pushes, pulls };
   });
 
 const testLayer = Layer.mergeAll(KeyValueStore.layerMemory, Digest.layerWebCrypto);
@@ -247,7 +252,7 @@ describe("a Client over several accounts", () => {
         Effect.gen(function* () {
           const aliceFp = yield* SignOut.fingerprintOf(alice.user.id);
           const bobFp = yield* SignOut.fingerprintOf(bob.user.id);
-          const accounts = yield* Accounts.open({ identity: aliceFp });
+          const accounts = yield* Accounts.open({ identity: aliceFp, unlockWith: "none" });
           const { client } = yield* Client.make({ nodes, mutations, accounts });
           const stateOf = (identity: Identity.Fingerprint) =>
             Effect.map(
@@ -357,7 +362,7 @@ layer(KeyValueStore.layerMemory)("SignOut.follow (no Digest in context)", (it) =
         yield* engine.mutate("note/set", { id: "n6", body: "alice's draft" });
 
         yield* run(() => auth.signOut());
-        const signedOut = adopted(yield* following.settled);
+        const signedOut = yield* following.signOut;
         expect(signedOut.transition).toBe("Reset");
         expect(signedOut.quarantinedUnder).toBe(aliceFp);
         expect(signedOut.quarantined).toBe(1);
@@ -403,6 +408,30 @@ const movingStore = (initial: ReturnType<SignOut.SessionStore["get"]>) => {
   return { store, move };
 };
 
+/** Give a `BroadcastChannel` message, which comes in real time, a chance to arrive. */
+const messageTurn = Effect.callback<void>((resume) => {
+  const timer = setTimeout(() => resume(Effect.void), 5);
+  return Effect.sync(() => clearTimeout(timer));
+});
+
+/** A settled store with no session in it. */
+const NOBODY = { data: Option.none<SignOut.SessionSubject>(), isPending: false };
+const signedIn = (user: SignOut.SessionSubject) => ({ data: Option.some(user), isPending: false });
+
+/** What {@link SignOut.Following.sessionEnded} says now. */
+const isEnded = (following: SignOut.Following) =>
+  Effect.map(Stream.runHead(following.sessionEnded), Option.contains(true));
+
+/** A `Client.reset` that fails as many times as `failures` says, then works. */
+const failingFirst =
+  (failures: Ref.Ref<number>, reset: Client.Client["reset"]): Client.Client["reset"] =>
+  (identity, options) =>
+    Effect.flatMap(
+      Ref.getAndUpdate(failures, (left) => left - 1),
+      (left) =>
+        left > 0 ? Effect.fail(new StoreError({ message: "disk full" })) : reset(identity, options)
+    );
+
 layer(testLayer)("SignOut.follow", (it) => {
   it.effect("a pending store is not a sign-out", () =>
     Effect.gen(function* () {
@@ -425,14 +454,183 @@ layer(testLayer)("SignOut.follow", (it) => {
   it.effect("adopts the store's settled state when it starts", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const aliceFp = yield* SignOut.fingerprintOf(alice.user.id);
-        const { client } = yield* clientFor(aliceFp);
-        const held = heldStore({ data: Option.none(), isPending: false });
+        const { client } = yield* clientFor(yield* SignOut.fingerprintOf(alice.user.id));
+        const held = heldStore({ data: Option.some(bob), isPending: false });
         const following = yield* SignOut.follow(client, held.store);
         expect(adopted(yield* following.settled).transition).toBe("Reset");
-        expect(yield* client.identity).toBe(Identity.anonymous);
+        expect(yield* client.identity).toBe(yield* SignOut.fingerprintOf(bob.user.id));
       })
     )
+  );
+
+  it.effect("a signed-out device with no session just goes on", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { client, engine, pushes } = yield* clientFor(Identity.anonymous);
+        const following = yield* SignOut.follow(client, movingStore(NOBODY).store);
+        expect(adopted(yield* following.settled).transition).toBe("Unchanged");
+        expect(yield* isEnded(following)).toBe(false);
+        yield* engine.mutate("note/set", { id: "n1", body: "signed out" });
+        yield* engine.push;
+        expect(yield* Ref.get(pushes)).toHaveLength(1);
+      })
+    )
+  );
+
+  it.effect("a session that ends keeps the replica and sends nothing until its user is back", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const aliceFp = yield* SignOut.fingerprintOf(alice.user.id);
+        const { client, engine, store, pushes, pulls } = yield* clientFor(aliceFp);
+        const session = movingStore(signedIn(alice));
+        const following = yield* SignOut.follow(client, session.store);
+        yield* following.settled;
+        yield* engine.subscribe(Subset.make({ collection: "notes" }));
+        yield* engine.mutate("note/set", { id: "n1", body: "synced" });
+        yield* engine.push;
+        yield* engine.pull;
+        const cookie = yield* store.getCookie;
+        expect(cookie).toBeDefined();
+
+        yield* session.move(NOBODY);
+        expect(yield* following.settled).toEqual(Option.none());
+        expect(yield* isEnded(following)).toBe(true);
+        expect(yield* client.identity).toBe(aliceFp);
+        yield* engine.mutate("note/set", { id: "n2", body: "written after" });
+        expect(yield* client.query({ collection: "notes" })).toHaveLength(2);
+        const requests = yield* Effect.forkChild(Effect.andThen(engine.push, engine.pull));
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+        expect(yield* Ref.get(pushes)).toHaveLength(1);
+        expect(yield* Ref.get(pulls)).toHaveLength(1);
+
+        yield* session.move(signedIn(alice));
+        expect(adopted(yield* following.settled).transition).toBe("Unchanged");
+        expect(yield* isEnded(following)).toBe(false);
+        yield* Fiber.join(requests);
+        expect(yield* Ref.get(pushes)).toHaveLength(2);
+        // From where she stopped, not from the start.
+        expect((yield* Ref.get(pulls)).map((pull) => pull.cookie)).toEqual([undefined, cookie]);
+      })
+    ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
+  );
+
+  it.effect("another user's sign-in after a session ended resets", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const aliceFp = yield* SignOut.fingerprintOf(alice.user.id);
+        const { client, engine } = yield* clientFor(aliceFp);
+        const session = movingStore(NOBODY);
+        const following = yield* SignOut.follow(client, session.store);
+        yield* following.settled;
+        yield* engine.mutate("note/set", { id: "n1", body: "alice's draft" });
+        yield* session.move(signedIn(bob));
+        expect(adopted(yield* following.settled)).toMatchObject({
+          transition: "Reset",
+          quarantinedUnder: aliceFp,
+          quarantined: 1,
+        });
+        expect(yield* isEnded(following)).toBe(false);
+      })
+    )
+  );
+
+  it.effect("a sign-out sends nothing while the store still shows the session", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { client, engine, pulls } = yield* clientFor(
+          yield* SignOut.fingerprintOf(alice.user.id)
+        );
+        const session = movingStore(signedIn(alice));
+        const following = yield* SignOut.follow(client, session.store);
+        yield* following.settled;
+        expect((yield* following.signOut).transition).toBe("Reset");
+        expect(yield* client.identity).toBe(Identity.anonymous);
+        // Her cookie would fill the signed-out replica with her rows.
+        const pull = yield* Effect.forkChild(engine.pull);
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+        expect(yield* Ref.get(pulls)).toEqual([]);
+        yield* session.move(NOBODY);
+        yield* Fiber.join(pull);
+        expect(yield* Ref.get(pulls)).toHaveLength(1);
+      })
+    ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
+  );
+
+  it.effect("a sign-out that fails is still one once the store shows no session", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { client } = yield* clientFor(yield* SignOut.fingerprintOf(alice.user.id));
+        const failures = yield* Ref.make(1);
+        const session = movingStore(signedIn(alice));
+        const following = yield* SignOut.follow(
+          { ...client, reset: failingFirst(failures, client.reset) },
+          session.store
+        );
+        yield* Effect.exit(following.settled);
+        yield* Ref.set(failures, 1);
+        expect((yield* Effect.flip(following.signOut))._tag).toBe("StoreError");
+        yield* session.move(NOBODY);
+        expect(adopted(yield* following.settled).transition).toBe("Reset");
+        expect(yield* isEnded(following)).toBe(false);
+        expect(yield* client.identity).toBe(Identity.anonymous);
+      })
+    ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
+  );
+
+  it.effect("a sign-out in one tab locks the account in the tabs that have it active", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const aliceFp = yield* SignOut.fingerprintOf(alice.user.id);
+        const tab = Effect.fnUntraced(function* (user: SignOut.SessionSubject) {
+          const accounts = yield* Accounts.open({
+            identity: yield* SignOut.fingerprintOf(user.user.id),
+            unlockWith: "none",
+          }).pipe(
+            Effect.provideContext(yield* Layer.build(Layer.fresh(KeyValueStore.layerMemory)))
+          );
+          const { client } = yield* Client.make({ nodes, mutations, accounts });
+          const session = movingStore(signedIn(user));
+          const following = yield* SignOut.follow(client, session.store, {
+            signOutChannel: "sign-out-test",
+          });
+          yield* following.settled;
+          return { accounts, client, following, session };
+        });
+        const here = yield* tab(alice);
+        const there = yield* tab(alice);
+        const bobs = yield* tab(bob);
+
+        yield* here.following.signOut;
+        // The other tab's store may show no session before it hears, or after.
+        yield* there.session.move(NOBODY);
+        yield* Effect.repeat(Effect.andThen(messageTurn, there.client.identity), {
+          while: (identity) => identity === aliceFp,
+          times: 200,
+        });
+        expect(yield* there.client.identity).toBe(Identity.anonymous);
+        expect(yield* there.accounts.list).toContainEqual({ identity: aliceFp, state: "locked" });
+        expect(yield* bobs.client.identity).toBe(yield* SignOut.fingerprintOf(bob.user.id));
+      })
+    )
+  );
+
+  it.effect("nothing is sent once the tries to adopt a session run out", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { client, engine, pushes } = yield* clientFor(
+          yield* SignOut.fingerprintOf(alice.user.id)
+        );
+        yield* engine.mutate("note/set", { id: "n1", body: "alice's draft" });
+        const refused: typeof client = {
+          ...client,
+          reset: () => Effect.fail(new StoreError({ message: "say what becomes of alice" })),
+        };
+        yield* SignOut.follow(refused, movingStore(signedIn(bob)).store);
+        yield* Effect.forkChild(engine.push);
+        yield* TestClock.adjust("10 minutes");
+        expect(yield* Ref.get(pushes)).toEqual([]);
+      })
+    ).pipe(Effect.provideService(Digest.Digest, immediateDigest))
   );
 
   it.effect("nothing is sent until the session is settled and adopted", () =>
@@ -467,14 +665,7 @@ layer(testLayer)("SignOut.follow", (it) => {
         const failures = yield* Ref.make(2);
         const flaky: typeof client = {
           ...client,
-          reset: (identity) =>
-            Effect.flatMap(
-              Ref.getAndUpdate(failures, (left) => left - 1),
-              (left) =>
-                left > 0
-                  ? Effect.fail(new StoreError({ message: "disk full" }))
-                  : client.reset(identity)
-            ),
+          reset: failingFirst(failures, client.reset),
         };
         const session = movingStore({ data: Option.some(bob), isPending: false });
         const following = yield* SignOut.follow(flaky, session.store);

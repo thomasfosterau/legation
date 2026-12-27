@@ -119,6 +119,8 @@ export interface PullLoopDeps {
   ) => Effect.Effect<A, E, R>;
   /** Shared pulls, when the engine and its carrier offer them. */
   readonly shared?: SharedPullDeps;
+  /** Reads what is subscribed now, and gives what keeps it, to run once the pull has landed. */
+  readonly keepReads?: Effect.Effect<Effect.Effect<void>>;
 }
 
 /** The pull loop: a serialised pull, streamed patches, and the lock and counters around them. */
@@ -168,6 +170,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     emitEngineEventSeq,
     withVersionLatch,
     shared,
+    keepReads = Effect.succeed(Effect.void),
   } = deps;
 
   // Shared conversations (ADR-0032): who holds which row, and the
@@ -344,6 +347,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   const pullApplied = (number: number) =>
     Effect.gen(function* () {
       const session = yield* gate.enter;
+      const keepAsked = yield* keepReads;
       const sharedTotals = yield* pullShared(session);
       const cookie = yield* store.getCookie;
       const named = yield* namedSubs;
@@ -377,7 +381,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
         session,
         Effect.flatMap(sessionPatch(response.patch), (patch) =>
           settlePull({ ...response, patch }, subsets, Ref.set(pullsApplied, number), sharedTotals)
-        )
+        ).pipe(Effect.andThen(keepAsked))
       );
       // A reset emptied the replica and forgot the shared conversations: pull them again now.
       if (hadShared && Arr.some(response.patch, P.isTagged("Clear"))) {

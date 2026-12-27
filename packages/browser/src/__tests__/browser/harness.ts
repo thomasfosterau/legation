@@ -50,7 +50,8 @@ export class ProbePage extends Context.Service<ProbePage, Page>()(
         }),
         (started) => Effect.ignore(Effect.tryPromise({ try: () => started.close(), catch: String }))
       );
-      const origin = server.resolvedUrls?.local[0];
+      // A passkey needs a site with a name.
+      const origin = server.resolvedUrls?.local[0]?.replace("127.0.0.1", "localhost");
       if (origin === undefined) {
         return yield* new TestFailure({ message: "Vite reported no local URL" });
       }

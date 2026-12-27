@@ -292,3 +292,26 @@ export class PresenceRejected extends Schema.TaggedError<
   id: Schema.String,
   message: Schema.String,
 }) {}
+
+/**
+ * An account could not be locked, or its unsent work not unlocked (ADR-0050), and nothing was
+ * changed. `reason` says why:
+ *
+ * - `NoMethod`: there is unsent work, and the account has no unlock method to seal it with.
+ * - `NotOffered`: the app does not offer the method, or nobody is signed in to set it up for.
+ * - `Unsupported`: the page has no `crypto.subtle`, which needs a secure context.
+ * - `Refused`: the secret opens nothing.
+ * - `Altered`: what is sealed was changed, or moved from another account or key.
+ *
+ * Where it stops a reset, it reaches `Client.reset` as the `cause` of a {@link StoreError}.
+ */
+export class SealError extends Schema.TaggedError<SealError, { readonly brand: unique symbol }>()(
+  "SealError",
+  {
+    reason: Schema.Literals(["NoMethod", "NotOffered", "Unsupported", "Refused", "Altered"]),
+    message: Schema.String,
+    /** The account that could not be locked. */
+    identity: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  }
+) {}

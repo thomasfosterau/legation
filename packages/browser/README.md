@@ -143,6 +143,8 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ServiceWorkerHost`      | `run` and `start`: the recommended host. It serves the engine to the tabs from a service worker, and `start` also returns what a JSON:API façade needs.                                                                                                                  |
 | `ElectedHost`            | `run`: elects one tab per client group, with `navigator.locks`, to host the engine on its main thread. The other tabs mirror it.                                                                                                                                         |
+| `Passkey`                | A passkey as an unlock method for `Accounts`: `passkey`, `ask` to prompt for one, and `extensions` with `fromCredential` for an app that signs in with one.                                                                                                              |
+| `TabAccounts`            | Several accounts on one device, from a tab: the interface `ElectedHost.runAccounts` and `ServiceWorkerHost.connect` return, its error and its host-request kinds.                                                                                                        |
 | `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`), `layerNamespaced` (one replica per identity) and `layerKeyValue` / `layerKeyValueWindow` (the storage alone, for `Accounts.open`).             |
 | `BroadcastMirrorChannel` | `make(name)`: the mirror seam over a named `BroadcastChannel`. The mirror types (`EngineHost`, `MirrorChannel`, `MirrorProtocol`, `Mirror`) are also re-exported from here.                                                                                              |
 | `CacheApiHttpCache`      | `open`, `fetchHandler`, `isPublic` and `identityScoped`: a `ResponseCacheStore` over the Cache API, with stale-while-revalidate. Also on `./http-cache`.                                                                                                                 |
@@ -221,26 +223,37 @@ For apps without a service worker. `ElectedHost.run` elects exactly one tab per 
 
 ```ts
 // elected.ts
-import { ClientStore, Identity, type StoreError, Transport } from "@thomasfosterau/legation";
+import {
+  ClientStore,
+  Identity,
+  type StoreError,
+  Transport,
+  TransportError,
+} from "@thomasfosterau/legation";
 import { RpcTransport } from "@thomasfosterau/legation/internal";
 import {
   BrowserConnectivity,
   ElectedHost,
   IndexedDbClientStore,
 } from "@thomasfosterau/legation-browser";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Latch, Layer, Stream } from "effect";
 import { mutations, nodes, openTodos } from "./domain.js";
 
 const clientGroupId = "todo-group";
 
-// Who is signed in now, read afresh each time. `/api/whoami` is the app's own
-// route: it answers with a hash of the signed-in user's id. Offline, the last answer stands.
-let lastKnown: Identity.Fingerprint = Identity.anonymous;
+// Who the device is signed in as, read afresh each time, and whether their session is still good.
+// `/api/whoami` is the app's own route: a hash of the signed-in user's id, or a 401 without a
+// session. A session that expired is not a sign-out, so the last user stands, as when offline.
+// The app's sign-out button calls `localStorage.removeItem("user")`, which every tab reads.
+const session = Latch.makeUnsafe(true);
+const lastUser = (): Identity.Fingerprint => localStorage.getItem("user") ?? Identity.anonymous;
 const identity = Effect.tryPromise(async () => {
   const response = await fetch("/api/whoami", { cache: "no-store" });
-  if (response.ok) lastKnown = await response.text();
-  return lastKnown;
-}).pipe(Effect.orElseSucceed(() => lastKnown));
+  if (response.ok) localStorage.setItem("user", await response.text());
+  if (response.ok || lastUser() === Identity.anonymous) session.openUnsafe();
+  else if (response.status === 401) session.closeUnsafe(); // and prompt for a sign-in
+  return lastUser();
+}).pipe(Effect.orElseSucceed(lastUser));
 
 // Only built once this tab wins the election: nothing connects, and nothing
 // opens IndexedDB, in a tab that is still mirroring.
@@ -265,6 +278,11 @@ const program = Effect.gen(function* () {
     nodes,
     mutations,
     dependencies,
+    // Without a session, pushes and pulls wait and queries answer from the replica.
+    guardRequests: (request) =>
+      request === "read" && !session.isOpen()
+        ? Effect.fail(new TransportError({ message: "The session has ended" }))
+        : session.await,
   });
   // `role` is for devtools and debug UI only. Never branch app logic on it.
   yield* Effect.forkScoped(
@@ -284,7 +302,113 @@ Effect.runFork(Effect.scoped(program));
 
 **`identity` is required.** It is an Effect that reads who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in. A tab hosts and mirrors only for the user it started for, so tabs of two users on one browser never share a replica. A tab reads `identity` again before it hosts, and whenever another tab opens. If someone else has signed in, it gives up hosting, reports an `ElectedHost.IdentityChanged` problem and syncs nothing until it is reloaded, so prompt for a reload there. Return the current session, not the value the page loaded with. A page that talks to the elected tab without `ElectedHost.run` opens the channel `ElectedHost.channelNameFor(channelName, identity)`.
 
+**A session that expires is not a sign-out.** While nobody has signed out, `identity` goes on answering the user it was, or their replica is reset. Hold requests with `guardRequests` until they sign in again: it runs before each push, pull and server read, with that kind as its argument. Make it wait for pushes and pulls, which then go out once the session is back, and fail for reads, so that a query answers from the replica. A pull sent without a session is answered as signed out, which empties the replica down to its public rows. `ServiceWorkerHost.run` takes `guardRequests` too.
+
 The elected tab's host serves the same request kinds as `ServiceWorkerHost`: the introspection and `hydrate` kinds over the engine's store from `dependencies`, plus any `requests` you pass. `hydrationWindow` holds a newly elected host's first pull over an empty store for another tab's snapshot. The elected tab's own Client does not offer a snapshot: it is the host, so seed its hooks from the snapshot (`initial`) and let its first pull fill the store.
+
+### Several accounts across tabs
+
+A device can hold several accounts, each with its own replica ([Several accounts](../effect/README.md#several-accounts-on-one-device)). Where tabs share an engine, a tab gets a `TabAccounts` beside its `Client`. Without a service worker, elect a tab with `runAccounts` in place of `run`:
+
+```ts
+const { client, accounts, role } =
+  yield *
+  ElectedHost.runAccounts({
+    clientGroupId,
+    identity,
+    nodes,
+    mutations,
+    accounts: {
+      unlockWith: [Unlock.recoveryCode], // or "none"
+      storage: IndexedDbClientStore.layerKeyValueWindow({ database: "todo-app" }),
+      transport: ({ clientGroupId }) =>
+        RpcTransport.fromOrigin({ clientGroupId, origin: "https://sync.example.com" }).pipe(
+          Effect.flatMap(BrowserConnectivity.withBrowserConnectivity)
+        ),
+    },
+  });
+```
+
+With one, open the accounts in the worker, build its engine over them, and connect each tab:
+
+```ts
+// service-worker.ts, given the KeyValueStore of `IndexedDbClientStore.layerKeyValue`
+const accounts =
+  yield *
+  ServiceWorkerHost.openAccounts({
+    identity,
+    transport,
+    clientGroupId,
+    unlockWith: [Unlock.recoveryCode],
+  });
+const engine = ClientEngine.layer({
+  clientId: `sw-${clientGroupId}`,
+  clientGroupId,
+  mutators: mutations,
+  accounts: accounts.replicas,
+}).pipe(Layer.provideMerge(Accounts.layer(accounts)));
+yield * ServiceWorkerHost.run({ identity, accounts, backgroundSync }).pipe(Effect.provide(engine));
+
+// page.ts
+const { client, accounts } = yield * ServiceWorkerHost.connect({ identity, nodes, mutations });
+```
+
+Then, from any tab:
+
+```ts
+// Sign the other user in first: the tab moves to whoever `identity` says is signed in now.
+yield * accounts.switchTo({ last: "keep" }); // or "lock"
+```
+
+- **Change the session, then call `switchTo`.** Tabs share one session, so a tab does not name an account. After a sign-out `identity` answers `Identity.anonymous`. After an expiry it goes on answering the last user ([above](#electedhost)). In a worker, `identity` must give the same answer as the tab's, so update what it reads first.
+- **The `Client` stays, and live reads go on** with the new account's rows.
+- **Other tabs of the last account are cut off.** They keep showing what they had, get an `IdentityChanged` problem, and their writes fail with a `TransportError`. Call `switchTo` there too, or reload them.
+- **A tab may start for another account than the last one, which never signed out.** Pass `last` if the answer is always the same. Otherwise the tab waits and `accounts.undecided` gives the account in question, so ask, and call `switchTo`.
+- **`list`, `remove`, `methods`, `addMethod`, `removeMethod` and `unlock`** are those of `Accounts` ([Locking and unlocking](../effect/README.md#locking-and-unlocking)). A method asks for its key in the tab that calls, so it may show a prompt; only the key crosses to the host. Offer the same methods in `unlockWith` as the tabs use.
+- **`switchTo({ last: "lock" })` can fail** with a `TabAccountsError` whose `reason` is `NoMethod` or `Unsupported`. The tab stays where it was, so add a method or call it again with `"keep"`.
+- **Every open account can sync, not only the active one**, with `syncOpen` ([Syncing every open account](../effect/README.md#syncing-every-open-account)): beside `transport` in both forms above. Wrap its connections with `BrowserConnectivity` too. A `sync` event then flushes each of them, and a push pulls each with `action: "pull"`, whoever is signed in. Send the push for every account that syncs on the device, not only for the one that subscribed. In a tab, `accounts.list` gives what each does and `accounts.resume` starts one that was refused.
+- **A tab connects with these, never with `Client.connect` on the shared channel name**, which nothing serves.
+
+### Unlocking with a passkey
+
+`Passkey` is an unlock method ([Locking and unlocking](../effect/README.md#locking-and-unlocking)) that uses WebAuthn's PRF extension: a passkey gives the same secret bytes each time it is used, and Legation derives the key from them. It works offline.
+
+```ts
+// unlockWith: [Passkey.passkey, Unlock.recoveryCode]
+const code = yield * Unlock.generateRecoveryCode; // show it once
+yield * accounts.addMethod(Unlock.recoveryCode, code);
+yield * accounts.addMethod(Passkey.passkey, yield * Passkey.ask()); // from a click
+
+// after a lock, signed in again
+yield * accounts.unlock(Passkey.passkey, yield * Passkey.ask());
+```
+
+The user must already have a passkey for the site. Register it with `extensions: Passkey.extensions`, as some security keys can only unlock if that was asked for when the passkey was made.
+
+An app that signs in with a passkey needs no second prompt. Add `Passkey.extensions` to that request and require user verification:
+
+```ts
+const credential = await navigator.credentials.get({
+  publicKey: { ...fromServer, userVerification: "required", extensions: Passkey.extensions },
+});
+const output = yield * Passkey.fromCredential(credential); // for addMethod or unlock
+```
+
+- **Always offer another method.** A passkey can be deleted, or lost with its device, and what it locked is then lost too. An app that offers it alone gets an `UnlockMethodAlone` problem.
+- **It may not be supported**, and then `ask` and `fromCredential` fail with a `SealError` whose `reason` is `Unsupported`, before the method is added. Registering a passkey shows nothing either way.
+- **On a shared computer login, the next person may know the PIN** that the passkey asks for. Prefer a recovery code or a passphrase there.
+- **A worker cannot prompt.** Call it from a page. It is still named in the worker's `unlockWith`.
+- **An account has one passkey at a time.** Another passkey gives another key, so it opens nothing the first one locked.
+
+As of December 2026 ([source](https://www.corbado.com/blog/passkeys-prf-webauthn)):
+
+| Where                                    | Support                                                                 |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| macOS 15 and iOS 18, iCloud Keychain     | Yes: Safari 18, Chrome 132, Firefox 139. Avoid iOS 18.0 to 18.3 (bugs). |
+| Android, Google Password Manager         | Yes: Chrome, Edge and Samsung Internet, and Firefox 149.                |
+| Windows 11 with the February 2026 update | Yes: Windows Hello in Chrome and Edge 147 and Firefox 148.              |
+| Windows 11 before it, Windows 10         | No with Windows Hello, and on Windows 10 no with security keys either.  |
+| Other password managers                  | Varies. 1Password works, and Dashlane returns nothing.                  |
 
 ### IndexedDbClientStore
 
@@ -314,7 +438,7 @@ import { IndexedDbClientStore } from "@thomasfosterau/legation-browser";
 import * as Effect from "effect/Effect";
 
 export const openAccounts = (identity: Identity.Fingerprint) =>
-  Accounts.open({ identity, transport: { url: "/sync" } }).pipe(
+  Accounts.open({ identity, transport: { url: "/sync" }, unlockWith: "none" }).pipe(
     Effect.provide(IndexedDbClientStore.layerKeyValueWindow({ database: "todo-app" }))
   );
 ```

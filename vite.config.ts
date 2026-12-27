@@ -60,6 +60,7 @@ const alias = {
   "@thomasfosterau/legation/Client": source("packages/effect/src/Client.ts"),
   "@thomasfosterau/legation/ClientStore": source("packages/effect/src/ClientStore.ts"),
   "@thomasfosterau/legation/Accounts": source("packages/effect/src/Accounts.ts"),
+  "@thomasfosterau/legation/Unlock": source("packages/effect/src/Unlock.ts"),
   "@thomasfosterau/legation/Identity": source("packages/effect/src/Identity.ts"),
   "@thomasfosterau/legation/Transport": source("packages/effect/src/Transport.ts"),
   "@thomasfosterau/legation/Presence": source("packages/effect/src/Presence.ts"),
@@ -85,6 +86,8 @@ const alias = {
     "packages/browser/src/ServiceWorkerHost.ts"
   ),
   "@thomasfosterau/legation-browser/ElectedHost": source("packages/browser/src/ElectedHost.ts"),
+  "@thomasfosterau/legation-browser/Passkey": source("packages/browser/src/Passkey.ts"),
+  "@thomasfosterau/legation-browser/TabAccounts": source("packages/browser/src/TabAccounts.ts"),
   "@thomasfosterau/legation-browser/CacheApiHttpCache": source(
     "packages/browser/src/CacheApiHttpCache.ts"
   ),

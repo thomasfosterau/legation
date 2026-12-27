@@ -135,6 +135,20 @@ describe("guardRequests", () => {
       expect(yield* Ref.get(sent)).toBe(1);
     })
   );
+
+  it.effect("a check that holds only pushes lets a pull through", () =>
+    Effect.gen(function* () {
+      const { engine, sent } = yield* harness();
+      yield* engine.guardRequests((request) => (request === "push" ? Effect.never : Effect.void));
+      yield* engine.mutate("draft/set", { id: "held" });
+      const push = yield* Effect.forkChild(engine.push);
+      yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+      yield* engine.pull;
+      expect(yield* Ref.get(sent)).toBe(1);
+      expect(push.pollUnsafe()).toBeUndefined();
+      yield* Fiber.interrupt(push);
+    }).pipe(Effect.scoped)
+  );
 });
 
 describe("Paced across a reset", () => {

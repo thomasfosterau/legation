@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -40,6 +41,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ActivityLog from "./ActivityLog.js";
+import * as Attachment from "./Attachment.js";
 import * as Aggregate from "./Aggregate.js";
 import * as Background from "./internal/Background.js";
 import * as EngineOverlay from "./internal/engine/Overlay.js";
@@ -77,7 +79,9 @@ import {
   SyncRejectedError,
   TransportError,
   VersionNotSupportedError,
+  type SealError,
 } from "./Errors.js";
+import type { Sealer } from "./internal/Seal.js";
 import * as LiveView from "./LiveView.js";
 import { isLocalMutation, type MutatorRegistry } from "./Mutator.js";
 import * as MutationState from "./MutationState.js";
@@ -87,6 +91,7 @@ import type {
   ClientGroupId,
   Mutation,
   MutationId,
+  NamedSubscription,
   PatchOp,
   PullResponse,
   PushResponse,
@@ -581,14 +586,63 @@ export interface Replicas {
     next: Identity.Fingerprint,
     options: ResetOptions
   ) => Effect.Effect<Pick<ResetOutcome, "quarantined" | "released">, StoreError>;
-  /** The engine that runs on them: what `Accounts.switchTo` moves. The last one built counts. */
-  readonly attach: (engine: {
-    readonly reset: (
-      identity: Identity.Fingerprint,
-      options?: ResetOptions
-    ) => Effect.Effect<ResetOutcome, ClientViewError>;
-    readonly discardQuarantine: ClientEngine["discardQuarantine"];
-  }) => Effect.Effect<void>;
+  /**
+   * Before a sign-out: try to send what is unsent, for the time the app sets. It cannot fail, as the
+   * lock seals what is left.
+   */
+  readonly sendFirst: (next: Identity.Fingerprint, options: ResetOptions) => Effect.Effect<void>;
+  /**
+   * Fails where the move would have to lock the active account and cannot, with a `SealError` as the
+   * cause, having changed nothing. Called with no write under way.
+   */
+  readonly prepare: (
+    next: Identity.Fingerprint,
+    options: ResetOptions
+  ) => Effect.Effect<void, StoreError>;
+  /** The engine that runs on them. The last one built counts. */
+  readonly attach: (engine: AttachedEngine) => Effect.Effect<void>;
+  /** What `Accounts.switchTo` moves with, where it is more than the engine's own reset. */
+  readonly resetWith: (reset: AttachedEngine["reset"]) => Effect.Effect<void>;
+  /** Keep what the active account was just pulled for, to sync it by once it is not active. */
+  readonly pulledFor: (reads: Reads) => Effect.Effect<void>;
+  /** Sync the open accounts too, for the scope's life, where the app lets them. */
+  readonly runSync: Effect.Effect<void, never, Scope.Scope>;
+  /** The engines the open accounts sync on. */
+  readonly open: OpenEngines;
+}
+
+/** The engines that sync the accounts that are open and not active. */
+export interface OpenEngines {
+  /** Those that run now, once any that are starting do. */
+  readonly engines: Effect.Effect<ReadonlyArray<ClientEngine>>;
+  /** What the sync loop of any of them could not get past ({@link ClientEngine.syncFailures}). */
+  readonly failures: Stream.Stream<SyncFailure>;
+}
+
+/** What a replica is pulled for: its subscriptions, the named ones with their args encoded. */
+export interface Reads {
+  readonly subsets: ReadonlyArray<Subset.Subset>;
+  readonly named: ReadonlyArray<NamedSubscription>;
+}
+
+/** What {@link Replicas} needs of the engine that runs on them. */
+export interface AttachedEngine {
+  readonly reset: (
+    identity: Identity.Fingerprint,
+    options?: ResetOptions
+  ) => Effect.Effect<ResetOutcome, ClientViewError>;
+  readonly discardQuarantine: ClientEngine["discardQuarantine"];
+  readonly push: ClientEngine["push"];
+  /** Everything the app keeps beside the replica. */
+  readonly beside: Required<IdentityScoped>;
+  /** Another engine with this one's mutations and queries, over the replica of an open account. */
+  readonly open: (replica: {
+    readonly clientId: string;
+    readonly clientGroupId: ClientGroupId;
+    readonly store: ClientStore;
+    readonly transport: ClientTransport;
+    readonly reads: Reads;
+  }) => Effect.Effect<ClientEngine, never, Scope.Scope>;
 }
 
 /**
@@ -731,6 +785,40 @@ export interface IdentityScoped {
   readonly adopt: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
   /** Destroy what was set aside for `identity`, with its quarantined mutations. */
   readonly discard: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
+  /**
+   * The user's work kept here that the server has not had, if any, so that locking an account
+   * (`Accounts`) seals it with the rest. Without it, what `adopt` sets aside stays readable.
+   */
+  readonly unsent?: UnsentBeside;
+}
+
+export type {
+  /** Seals and opens one account's records with one key. */
+  Sealer,
+} from "./internal/Seal.js";
+
+/** Work kept beside the replica that the server has not had: a queue of attachments to upload, say. */
+export interface UnsentBeside {
+  /** Try to send it, before the mutations that may need it. */
+  readonly send: Effect.Effect<void, StoreError>;
+  /** Whether there is any of `identity`'s, set aside or not. */
+  readonly exists: (identity: Identity.Fingerprint) => Effect.Effect<boolean, StoreError>;
+  /**
+   * Replace all of `identity`'s with sealed copies. It runs again if it is cut short, so it must
+   * carry on from what is already sealed under the same {@link Sealer.id}.
+   */
+  readonly seal: (
+    identity: Identity.Fingerprint,
+    sealer: Sealer
+  ) => Effect.Effect<void, StoreError | SealError>;
+  /**
+   * Replace what was sealed under {@link Sealer.id} with what it was, set aside for `identity`:
+   * `adopt` for it follows.
+   */
+  readonly unseal: (
+    identity: Identity.Fingerprint,
+    sealer: Sealer
+  ) => Effect.Effect<void, StoreError | SealError>;
 }
 
 /**
@@ -1151,11 +1239,10 @@ export interface ClientEngine {
   /**
    * For the scope's life, run `check` before each push, pull and read: the request waits for it,
    * and fails with its error. A host that can tell the signed-in user is not the one the replica
-   * belongs to stops its requests with it.
+   * belongs to stops its requests with it. A check that waits, as while a session is over, should
+   * fail a `"read"` instead: a query then answers from the replica, as it does offline.
    */
-  readonly guardRequests: (
-    check: Effect.Effect<void, TransportError>
-  ) => Effect.Effect<void, never, Scope.Scope>;
+  readonly guardRequests: (check: RequestCheck) => Effect.Effect<void, never, Scope.Scope>;
   /**
    * For the scope's life, acquire `hold` before each `Reset`, while the engine still belongs to
    * the last user, and release it once the reset is done or has failed. What holds a user's input
@@ -1367,43 +1454,114 @@ const isVersionNotSupported = (error: {
   readonly _tag: string;
 }): error is VersionNotSupportedError => P.isTagged(error, "VersionNotSupportedError");
 
+/**
+ * An engine for an account that is open and not active. What the app keeps beside the replica is the
+ * active account's, so the files a mutation names cannot be sent for this one: it waits.
+ */
+const openWith =
+  (options: ClientEngineOptions): AttachedEngine["open"] =>
+  ({ clientId, clientGroupId, store, transport, reads }) =>
+    Effect.gen(function* () {
+      const {
+        accounts: _accounts,
+        identityScoped: _identityScoped,
+        onUpdateNeeded: _onUpdateNeeded,
+        pushGate,
+        ...shared
+      } = options;
+      const engine = yield* make({
+        ...shared,
+        clientId,
+        clientGroupId,
+        ...Defined.fields({
+          pushGate:
+            pushGate === undefined
+              ? undefined
+              : (pending: ReadonlyArray<Mutation>) =>
+                  Effect.succeed(
+                    Arr.takeWhile(pending, ({ args }) =>
+                      Arr.isReadonlyArrayEmpty(Attachment.idsIn(args))
+                    )
+                  ),
+        }),
+      }).pipe(
+        Effect.provideService(ClientStore, store),
+        Effect.provideService(ClientTransport, transport)
+      );
+      yield* Effect.forEach(reads.subsets, engine.subscribe, { concurrency: 1, discard: true });
+      yield* Effect.forEach(
+        reads.named,
+        ({ name, args }) =>
+          Effect.fromNullishOr(options.queries?.queries.get(name)).pipe(
+            Effect.flatMap((query) => Schema.decodeUnknownEffect(query.args)(args)),
+            Effect.flatMap((decoded) => engine.subscribeQuery(name, decoded)),
+            // The app no longer has this query, or not with these args: it is not pulled.
+            Effect.ignore
+          ),
+        { concurrency: 1, discard: true }
+      );
+      return engine;
+    });
+
 /** The ids to sync under: the active account's, where there are several. */
 const idsOf = (options: ClientEngineOptions): Replicas["current"] =>
   options.accounts?.current ?? Effect.succeed(options);
 
 /** Have the accounts, if there are several, move this engine. */
-const attachTo = (
-  { accounts }: ClientEngineOptions,
-  engine: Pick<ClientEngine, "reset" | "discardQuarantine">
-) => (accounts === undefined ? Effect.void : accounts.attach(engine));
+const attachTo = ({ accounts }: ClientEngineOptions, engine: AttachedEngine) =>
+  accounts === undefined ? Effect.void : accounts.attach(engine);
 
 /** Everything the app keeps beside the replica, as one. */
-const besideOf = ({ identityScoped = [] }: ClientEngineOptions): IdentityScoped => {
+const besideOf = ({ identityScoped = [] }: ClientEngineOptions): Required<IdentityScoped> => {
   const each = (act: (kept: IdentityScoped) => Effect.Effect<void, StoreError>) =>
     Effect.forEach(Arr.ensure(identityScoped), act, { concurrency: 1, discard: true });
+  const unsents = Arr.filterMap(Arr.ensure(identityScoped), ({ unsent }) =>
+    unsent === undefined ? Result.failVoid : Result.succeed(unsent)
+  );
+  const eachUnsent = <E>(act: (unsent: UnsentBeside) => Effect.Effect<void, E>) =>
+    Effect.forEach(unsents, act, { concurrency: 1, discard: true });
   return {
     adopt: (identity) => each((kept) => kept.adopt(identity)),
     discard: (identity) => each((kept) => kept.discard(identity)),
+    unsent: {
+      send: eachUnsent((unsent) => unsent.send),
+      exists: (identity) =>
+        Effect.map(
+          Effect.forEach(unsents, (unsent) => unsent.exists(identity), { concurrency: 1 }),
+          Arr.some((exists) => exists)
+        ),
+      seal: (identity, sealer) => eachUnsent((unsent) => unsent.seal(identity, sealer)),
+      unseal: (identity, sealer) => eachUnsent((unsent) => unsent.unseal(identity, sealer)),
+    },
   };
 };
 
 /** `transport`, running `check` before each request. */
 const checkedBefore = (
   transport: ClientTransport,
-  check: Effect.Effect<void, TransportError>
+  check: (request: RequestKind) => Effect.Effect<void, TransportError>
 ): ClientTransport => {
   const { push, pull, read, sharedPull } = transport;
   return {
     ...transport,
-    push: (request) => Effect.andThen(check, push(request)),
-    pull: (request) => Effect.andThen(check, pull(request)),
+    push: (request) => Effect.andThen(check("push"), push(request)),
+    pull: (request) => Effect.andThen(check("pull"), pull(request)),
     ...Defined.fields({
-      read: read && ((request: ReadRequest) => Effect.andThen(check, read(request))),
+      read: read && ((request: ReadRequest) => Effect.andThen(check("read"), read(request))),
       sharedPull:
-        sharedPull && ((request: SharedPullRequest) => Effect.andThen(check, sharedPull(request))),
+        sharedPull &&
+        ((request: SharedPullRequest) => Effect.andThen(check("pull"), sharedPull(request))),
     }),
   };
 };
+
+/** What a {@link RequestCheck} is asked about: a shared pull is a `"pull"`, a server read a `"read"`. */
+export type RequestKind = "push" | "pull" | "read";
+
+/** What {@link ClientEngine.guardRequests} runs before a request, given its kind if it is a function. */
+export type RequestCheck =
+  | Effect.Effect<void, TransportError>
+  | ((request: RequestKind) => Effect.Effect<void, TransportError>);
 
 /** The refusal of a write an identity reset overtook. */
 const overtaken = () =>
@@ -1440,7 +1598,7 @@ export const make: (
   const localCollections = LocalRows.collections(options.localCollections);
   const store = LocalRows.routed(yield* ClientStore, localCollections);
   const mutators = LocalRows.guarded(options.mutators, localCollections);
-  const checks = yield* Ref.make<ReadonlyArray<Effect.Effect<void, TransportError>>>([]);
+  const checks = yield* Ref.make<ReadonlyArray<RequestCheck>>([]);
   const guardRequests: ClientEngine["guardRequests"] = (check) =>
     Effect.acquireRelease(
       Ref.update(checks, (all) => [...all, check]),
@@ -1452,9 +1610,14 @@ export const make: (
       Ref.update(holds, (all) => [...all, hold]),
       () => Ref.update(holds, (all) => all.filter((held) => held !== hold))
     );
-  const transport = checkedBefore(
-    yield* ClientTransport,
-    Effect.flatMap(Ref.get(checks), (all) => Effect.all(all, { concurrency: 1, discard: true }))
+  const transport = checkedBefore(yield* ClientTransport, (request) =>
+    Effect.flatMap(
+      Ref.get(checks),
+      Effect.forEach((check) => (P.isFunction(check) ? check(request) : check), {
+        concurrency: 1,
+        discard: true,
+      })
+    )
   );
   // What a request brings back stays with the identity it was sent under.
   const gate = yield* IdentityGate.make;
@@ -2235,6 +2398,18 @@ export const make: (
     }))
   );
 
+  // What a pull asks for, read before it is sent, kept once its rows are in place.
+  const { accounts } = options;
+  const keepReads =
+    accounts === undefined
+      ? undefined
+      : Effect.zipWith(Ref.get(subscriptions), named.entries, (subsets, entries) =>
+          accounts.pulledFor({
+            subsets,
+            named: Arr.map(entries, ({ name, argsEncoded }) => ({ name, args: argsEncoded })),
+          })
+        );
+
   // The pull loop: serialised pulls, their counters and streamed patches.
   const pullLoop: PullLoop = yield* EnginePullLoop.make({
     store,
@@ -2251,7 +2426,7 @@ export const make: (
     currentClientId,
     emitEngineEventSeq,
     withVersionLatch,
-    ...Defined.fields({ shared: Option.getOrUndefined(sharedPullDeps) }),
+    ...Defined.fields({ shared: Option.getOrUndefined(sharedPullDeps), keepReads }),
   });
   const pull: ClientEngine["pull"] = pullLoop.pull.pipe(
     Telemetry.withTriggerSpan(Telemetry.span.clientPull)
@@ -2530,6 +2705,7 @@ export const make: (
     );
 
   const runSync = Effect.fnUntraced(function* (): Effect.fn.Return<void, never, Scope.Scope> {
+    if (accounts !== undefined) yield* accounts.runSync;
     // Subscribe to the push trigger here, before anything is forked.
     // `Stream.fromPubSub` would subscribe only once the debounce's forked
     // upstream fibre first pulls, a few scheduler turns after this returns,
@@ -3194,7 +3370,7 @@ export const make: (
         );
   const discardQuarantine: ClientEngine["discardQuarantine"] = (identity) =>
     Effect.andThen(beside.discard(identity), store.discardQuarantine(identity));
-  yield* attachTo(options, { reset, discardQuarantine });
+  yield* attachTo(options, { reset, discardQuarantine, push, beside, open: openWith(options) });
   return ClientEngine.of({
     mutate: (mutator, args) =>
       encodeFor(mutator, args).pipe(
