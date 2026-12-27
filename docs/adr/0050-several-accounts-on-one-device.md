@@ -120,7 +120,7 @@ A Node may declare that its rows are shared. They live in one public replica on 
 
 ## Consequences
 
-- Breaking, once decision 2 is built: `SignOut.follow` needs to be told of a sign-out.
+- Breaking: `SignOut.follow` needs to be told of a sign-out.
 - A session that ends while nobody signs out leaves its data readable on that device. That includes "sign out everywhere", which the device sees as a revoked session. An app that wants otherwise locks the account itself when it is told the session has ended.
 - Unsent changes in a locked account are not sent until its user unlocks it on that device and signs in.
 - A sign-out can fail, when there is unsent work and nothing to seal it with. An app has to handle that.
@@ -143,6 +143,15 @@ Decisions 1 and 3 are built for a `Client` that owns its engine (`Accounts.open`
 - **A worker cannot ask.** Where it starts with someone else signed in than the active account, that account stays active and sends nothing until a tab says what becomes of it. A tab that would wait says so in `TabAccounts.undecided`.
 - **Background Sync flushes the active account**, and only while it is the signed-in user's.
 - **Attachments are not kept per account.** The queue changes hands at a switch, as at a reset: files not sent are set aside, and the others are fetched again.
+
+## Amendment (2026-12-27): only a sign-out locks
+
+Decision 2 is built.
+
+- **`SignOut.follow` is told of a sign-out** (`Following.signOut`), and tells the other tabs over a `BroadcastChannel`, by fingerprint. A tab acts on it only while the account is its active one. A tab that is closed does not hear it.
+- **A missing session holds requests.** `Following.sessionEnded` says so. Pushes and pulls wait, so they go out by themselves once the same user is back. Server reads fail instead, because a query that waits answers nobody, and one that fails answers from the replica.
+- **The hosts leave it to the app.** `ElectedHost` and `ServiceWorkerHost` take `guardRequests`, and `identity` goes on answering the last user until someone signs out.
+- **One gap is left.** Between the moment a session expires and the moment the app learns of it, a pull is answered as signed out, and the replica is emptied down to its public rows. Unsent writes stay. The client cannot tell such an answer from a right one, since a response does not say who it is for (ADR-0047, "Alternatives").
 
 ## Open questions
 

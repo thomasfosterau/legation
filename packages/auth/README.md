@@ -16,7 +16,8 @@ when they sign out.
   as legation auth filters. The translation is exact; whatever cannot be
   translated exactly **narrows to `Deny`**, never widens.
 - **`SignOut`** (on `@thomasfosterau/legation-auth/client`) — the session-change
-  listener that resets the durable replica when the signed-in user changes,
+  listener that resets the durable replica when the signed-in user changes or
+  signs out, and keeps it when their session only expires,
   quarantining their unpushed writes.
 
 ## Install
@@ -226,7 +227,7 @@ const authPolicy = Result.gen(function* () {
 
 ```ts
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { createAuthClient } from "@thomasfosterau/effect-auth/client";
 import { makeSessionAtoms } from "@thomasfosterau/effect-auth/client/atoms";
@@ -239,17 +240,21 @@ const registry = AtomRegistry.make();
 const atoms = makeSessionAtoms(auth);
 
 const program = Effect.gen(function* () {
-  // Boot under the session you know (e.g. `await auth.getSession()`):
-  const session = Option.fromNullishOr(yield* Effect.promise(() => auth.getSession()));
-  const { client } = yield* Client.make({
+  const { client, engine } = yield* Client.make({
     // ...nodes, mutations, store, transport
-    identity: yield* SignOut.fingerprintOfSession(session),
+    // Nothing is sent before `follow` knows whose session it is.
+    sync: false,
   });
-  // From here on every session change on the store resets the replica as needed.
+  // From here on every sign-in on the store is adopted, the one it already holds included.
   const following = yield* SignOut.follow(client, SignOut.sessionStoreOf(registry, atoms.state));
-  // After a sign-out, wait for the reset before the next viewer sees the app:
+  yield* engine.runSync;
+  // The session expired or was revoked: the replica stays, so ask the same user to sign in again.
+  yield* Effect.forkScoped(
+    Stream.runForEach(following.sessionEnded, (ended) => Effect.sync(() => showSignIn(ended)))
+  );
+  // A person signs out: end the session, then reset the replica before the next viewer sees the app.
   yield* Effect.promise(() => auth.signOut());
-  yield* following.settled;
+  yield* following.signOut;
 }).pipe(Effect.scoped, Effect.provide(Digest.layerWebCrypto));
 ```
 
@@ -257,17 +262,38 @@ const program = Effect.gen(function* () {
 the scope: `SignOut.sessionStoreOf(registry, atoms.state)` over effect-auth's
 `makeSessionAtoms(auth)` (from `@thomasfosterau/effect-auth/client/atoms`),
 read through the application's `AtomRegistry`. Every
-settled state the store notifies, and the one it holds when it starts, is
+settled session the store notifies, and the one it holds when it starts, is
 adopted in order with `SignOut.onSessionChange`, the previous session tracked
 for you; a pending state (the store's first fetch, a refetch in flight) is
-skipped, so a reload never reads as a sign-out. `following.settled` waits
+skipped. `following.settled` waits
 until every change notified so far is adopted and returns the last outcome
-(`None` before the store has settled once). It hashes with the `Digest` in
+(`None` before the store has settled once, or once the session has ended). It hashes with the `Digest` in
 context, else with `Digest.layerWebCrypto`. An adoption that fails is logged
 by its error tag and tried again, at growing intervals and on the next
 notification. The Client sends nothing while the store is pending or a settled
 session is not yet adopted, since its credentials may already be the next
 user's.
+
+**A session that ends is not a sign-out.** When the store settles with no
+session and nobody signed out, it expired or was revoked. The replica of the
+user it was stays as it is: queries answer from it, writes are journaled, and
+nothing is sent. `following.sessionEnded` turns `true`, so prompt for a sign-in
+there. The same user's sign-in sends what waited and pulls from where it
+stopped; anyone else's is an account switch.
+
+- **Say when a person signs out**, with `following.signOut`, after
+  `auth.signOut()`. It resets the replica, or locks its account, here and in
+  every other tab that follows a session for the same user (over a
+  `BroadcastChannel`, `signOutChannel` to rename it). A closed tab does not
+  hear it.
+- **An app that wants an expiry to reset the replica too**, on shared computers
+  say, runs `following.signOut` when `sessionEnded` turns `true`. "Sign out
+  everywhere" reaches the other devices as a revoked session, so it needs the
+  same.
+- **Learn of an expiry early**, with effect-auth's `refresh` options. A pull sent
+  after the session expired and before the store knows is answered as signed
+  out, which empties the replica down to its public rows. Unsent writes are
+  kept.
 
 Each adoption runs `Client.reset` with the session's fingerprint, whose rule
 decides what survives: the same user is `Unchanged`; signed out → signed in
@@ -277,7 +303,7 @@ subscription are dropped. The rule compares with the replica's own stamp, not
 with the previous session, so a missed notification cannot skip a reset.
 `SignOut.onSessionChange(client)` is the listener itself, `(previous, next)`
 with each an `Option` of a session with `user.id`, for a source other than
-effect-auth's store.
+effect-auth's store. To it `None` says that a person signed out.
 
 Over several accounts (`Client.make({ accounts })`), a sign-out locks the account.
 A change straight from one user to another needs `{ last: "keep" }` or
@@ -293,8 +319,11 @@ the same way, and input a `Paced` mutation was still holding is journaled first.
 
 `SignOut.fingerprintOfSession(session)` is the boot stamp for
 `Client.make({ identity })`: `Identity.anonymous` for `None`, else the user's
-fingerprint. Boot under a session you know: a still-pending store's empty
-session would reset a signed-in user's warm replica.
+fingerprint. Boot only under a session that is there: `None` resets a signed-in
+user's warm replica, and the session may only be pending, or have expired.
+`Accounts.open` needs an identity: without a session, open it with
+`Identity.anonymous` and, if it fails with `AccountUndecided`, with that error's
+`last`.
 `SignOut.fingerprintOf(userId)` is the default fingerprint:
 `legation-auth:sha256:` and the SHA-256 of the user id under a domain
 separator — never the id itself. These need effect's `Digest` service

@@ -222,26 +222,37 @@ For apps without a service worker. `ElectedHost.run` elects exactly one tab per 
 
 ```ts
 // elected.ts
-import { ClientStore, Identity, type StoreError, Transport } from "@thomasfosterau/legation";
+import {
+  ClientStore,
+  Identity,
+  type StoreError,
+  Transport,
+  TransportError,
+} from "@thomasfosterau/legation";
 import { RpcTransport } from "@thomasfosterau/legation/internal";
 import {
   BrowserConnectivity,
   ElectedHost,
   IndexedDbClientStore,
 } from "@thomasfosterau/legation-browser";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Latch, Layer, Stream } from "effect";
 import { mutations, nodes, openTodos } from "./domain.js";
 
 const clientGroupId = "todo-group";
 
-// Who is signed in now, read afresh each time. `/api/whoami` is the app's own
-// route: it answers with a hash of the signed-in user's id. Offline, the last answer stands.
-let lastKnown: Identity.Fingerprint = Identity.anonymous;
+// Who the device is signed in as, read afresh each time, and whether their session is still good.
+// `/api/whoami` is the app's own route: a hash of the signed-in user's id, or a 401 without a
+// session. A session that expired is not a sign-out, so the last user stands, as when offline.
+// The app's sign-out button calls `localStorage.removeItem("user")`, which every tab reads.
+const session = Latch.makeUnsafe(true);
+const lastUser = (): Identity.Fingerprint => localStorage.getItem("user") ?? Identity.anonymous;
 const identity = Effect.tryPromise(async () => {
   const response = await fetch("/api/whoami", { cache: "no-store" });
-  if (response.ok) lastKnown = await response.text();
-  return lastKnown;
-}).pipe(Effect.orElseSucceed(() => lastKnown));
+  if (response.ok) localStorage.setItem("user", await response.text());
+  if (response.ok || lastUser() === Identity.anonymous) session.openUnsafe();
+  else if (response.status === 401) session.closeUnsafe(); // and prompt for a sign-in
+  return lastUser();
+}).pipe(Effect.orElseSucceed(lastUser));
 
 // Only built once this tab wins the election: nothing connects, and nothing
 // opens IndexedDB, in a tab that is still mirroring.
@@ -266,6 +277,11 @@ const program = Effect.gen(function* () {
     nodes,
     mutations,
     dependencies,
+    // Without a session, pushes and pulls wait and queries answer from the replica.
+    guardRequests: (request) =>
+      request === "read" && !session.isOpen()
+        ? Effect.fail(new TransportError({ message: "The session has ended" }))
+        : session.await,
   });
   // `role` is for devtools and debug UI only. Never branch app logic on it.
   yield* Effect.forkScoped(
@@ -284,6 +300,8 @@ Effect.runFork(Effect.scoped(program));
 `ElectedHost.run` returns one `Client` for the tab's lifetime: reads and writes go through the mirror until this tab is elected, and through the engine from then on. Live `observe` streams re-subscribe on the switch, and `subscribe` pins are replayed. The lock name is `clientGroupId`, and the host's sync-protocol identity defaults to `host-${clientGroupId}`, so whichever tab wins resumes the same journal. Without `navigator.locks` (some embedded webviews), `ElectedHost.run` logs a warning and becomes the host at once. That is correct only when a single tab is ever open. There, a `dependencies` layer that fails (a store that cannot open) fails `ElectedHost.run` with its `StoreError`; an elected tab logs the failure and keeps mirroring.
 
 **`identity` is required.** It is an Effect that reads who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in. A tab hosts and mirrors only for the user it started for, so tabs of two users on one browser never share a replica. A tab reads `identity` again before it hosts, and whenever another tab opens. If someone else has signed in, it gives up hosting, reports an `ElectedHost.IdentityChanged` problem and syncs nothing until it is reloaded, so prompt for a reload there. Return the current session, not the value the page loaded with. A page that talks to the elected tab without `ElectedHost.run` opens the channel `ElectedHost.channelNameFor(channelName, identity)`.
+
+**A session that expires is not a sign-out.** While nobody has signed out, `identity` goes on answering the user it was, or their replica is reset. Hold requests with `guardRequests` until they sign in again: it runs before each push, pull and server read, with that kind as its argument. Make it wait for pushes and pulls, which then go out once the session is back, and fail for reads, so that a query answers from the replica. A pull sent without a session is answered as signed out, which empties the replica down to its public rows. `ServiceWorkerHost.run` takes `guardRequests` too.
 
 The elected tab's host serves the same request kinds as `ServiceWorkerHost`: the introspection and `hydrate` kinds over the engine's store from `dependencies`, plus any `requests` you pass. `hydrationWindow` holds a newly elected host's first pull over an empty store for another tab's snapshot. The elected tab's own Client does not offer a snapshot: it is the host, so seed its hooks from the snapshot (`initial`) and let its first pull fill the store.
 
@@ -333,7 +351,7 @@ Then, from any tab:
 yield * accounts.switchTo({ last: "keep" }); // or "lock"
 ```
 
-- **Change the session, then call `switchTo`.** Tabs share one session, so a tab does not name an account. After a sign-out `identity` answers `Identity.anonymous`. In a worker, `identity` must give the same answer as the tab's, so update what it reads first.
+- **Change the session, then call `switchTo`.** Tabs share one session, so a tab does not name an account. After a sign-out `identity` answers `Identity.anonymous`. After an expiry it goes on answering the last user ([above](#electedhost)). In a worker, `identity` must give the same answer as the tab's, so update what it reads first.
 - **The `Client` stays, and live reads go on** with the new account's rows.
 - **Other tabs of the last account are cut off.** They keep showing what they had, get an `IdentityChanged` problem, and their writes fail with a `TransportError`. Call `switchTo` there too, or reload them.
 - **A tab may start for another account than the last one, which never signed out.** Pass `last` if the answer is always the same. Otherwise the tab waits and `accounts.undecided` gives the account in question, so ask, and call `switchTo`.

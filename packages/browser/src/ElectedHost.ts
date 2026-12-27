@@ -190,6 +190,8 @@ export interface HostingOptions<Graph extends Node.NodeRegistry = Node.NodeRegis
    * {@link EngineHost.run}. Unset, nothing is held.
    */
   readonly hydrationWindow?: Duration.Input | undefined;
+  /** {@inheritDoc ServiceWorkerHost.ServiceWorkerHostOptions.guardRequests} */
+  readonly guardRequests?: ClientEngine.RequestCheck;
 }
 
 /** What {@link run} returns: one stable Client for the tab, and a stream of its host/mirror role. */
@@ -265,6 +267,7 @@ const host = Effect.fnUntraced(function* (
       }),
     }).pipe(Effect.provideContext(wiring.dependencies))
   );
+  if (options.guardRequests !== undefined) yield* engine.guardRequests(options.guardRequests);
   yield* EngineHost.run({
     channel: yield* BroadcastMirrorChannel.make(wiring.channelName),
     engine,

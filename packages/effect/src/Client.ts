@@ -581,9 +581,7 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    * (`ClientEngine.guardRequests`): the request waits for it, and fails with its error. Does
    * nothing over {@link connect}, whose host makes the requests.
    */
-  readonly guardRequests: (
-    check: Effect.Effect<void, TransportError>
-  ) => Effect.Effect<void, never, Scope.Scope>;
+  readonly guardRequests: ClientEngine.ClientEngine["guardRequests"];
   /** The fingerprint this Client's replica is stamped with, if any. */
   readonly identity: Effect.Effect<Identity.Fingerprint | undefined, ClientView.ClientViewError>;
   /**

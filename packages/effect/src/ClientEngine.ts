@@ -1151,11 +1151,10 @@ export interface ClientEngine {
   /**
    * For the scope's life, run `check` before each push, pull and read: the request waits for it,
    * and fails with its error. A host that can tell the signed-in user is not the one the replica
-   * belongs to stops its requests with it.
+   * belongs to stops its requests with it. A check that waits, as while a session is over, should
+   * fail a `"read"` instead: a query then answers from the replica, as it does offline.
    */
-  readonly guardRequests: (
-    check: Effect.Effect<void, TransportError>
-  ) => Effect.Effect<void, never, Scope.Scope>;
+  readonly guardRequests: (check: RequestCheck) => Effect.Effect<void, never, Scope.Scope>;
   /**
    * For the scope's life, acquire `hold` before each `Reset`, while the engine still belongs to
    * the last user, and release it once the reset is done or has failed. What holds a user's input
@@ -1390,20 +1389,29 @@ const besideOf = ({ identityScoped = [] }: ClientEngineOptions): IdentityScoped 
 /** `transport`, running `check` before each request. */
 const checkedBefore = (
   transport: ClientTransport,
-  check: Effect.Effect<void, TransportError>
+  check: (request: RequestKind) => Effect.Effect<void, TransportError>
 ): ClientTransport => {
   const { push, pull, read, sharedPull } = transport;
   return {
     ...transport,
-    push: (request) => Effect.andThen(check, push(request)),
-    pull: (request) => Effect.andThen(check, pull(request)),
+    push: (request) => Effect.andThen(check("push"), push(request)),
+    pull: (request) => Effect.andThen(check("pull"), pull(request)),
     ...Defined.fields({
-      read: read && ((request: ReadRequest) => Effect.andThen(check, read(request))),
+      read: read && ((request: ReadRequest) => Effect.andThen(check("read"), read(request))),
       sharedPull:
-        sharedPull && ((request: SharedPullRequest) => Effect.andThen(check, sharedPull(request))),
+        sharedPull &&
+        ((request: SharedPullRequest) => Effect.andThen(check("pull"), sharedPull(request))),
     }),
   };
 };
+
+/** What a {@link RequestCheck} is asked about: a shared pull is a `"pull"`, a server read a `"read"`. */
+export type RequestKind = "push" | "pull" | "read";
+
+/** What {@link ClientEngine.guardRequests} runs before a request, given its kind if it is a function. */
+export type RequestCheck =
+  | Effect.Effect<void, TransportError>
+  | ((request: RequestKind) => Effect.Effect<void, TransportError>);
 
 /** The refusal of a write an identity reset overtook. */
 const overtaken = () =>
@@ -1440,7 +1448,7 @@ export const make: (
   const localCollections = LocalRows.collections(options.localCollections);
   const store = LocalRows.routed(yield* ClientStore, localCollections);
   const mutators = LocalRows.guarded(options.mutators, localCollections);
-  const checks = yield* Ref.make<ReadonlyArray<Effect.Effect<void, TransportError>>>([]);
+  const checks = yield* Ref.make<ReadonlyArray<RequestCheck>>([]);
   const guardRequests: ClientEngine["guardRequests"] = (check) =>
     Effect.acquireRelease(
       Ref.update(checks, (all) => [...all, check]),
@@ -1452,9 +1460,14 @@ export const make: (
       Ref.update(holds, (all) => [...all, hold]),
       () => Ref.update(holds, (all) => all.filter((held) => held !== hold))
     );
-  const transport = checkedBefore(
-    yield* ClientTransport,
-    Effect.flatMap(Ref.get(checks), (all) => Effect.all(all, { concurrency: 1, discard: true }))
+  const transport = checkedBefore(yield* ClientTransport, (request) =>
+    Effect.flatMap(
+      Ref.get(checks),
+      Effect.forEach((check) => (P.isFunction(check) ? check(request) : check), {
+        concurrency: 1,
+        discard: true,
+      })
+    )
   );
   // What a request brings back stays with the identity it was sent under.
   const gate = yield* IdentityGate.make;

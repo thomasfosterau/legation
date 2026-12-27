@@ -29,6 +29,7 @@ import {
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -159,6 +160,11 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
   const locks = makeFakeLockManager();
   const problems: Array<ProblemsModule.Any> = [];
   const identity = Ref.get(session);
+  const hasSession = yield* Latch.make(true);
+  const guardRequests: ClientEngine.RequestCheck = (request) =>
+    request === "read" && !hasSession.isOpen()
+      ? Effect.fail(new TransportError({ message: "no session" }))
+      : hasSession.await;
   const reporting = Effect.provideService(Problems.Problems, (problem) => {
     problems.push(problem);
   });
@@ -177,9 +183,13 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
       syncLoop,
       accounts: accounts.replicas,
     }).pipe(Layer.provideMerge(Accounts.layer(accounts)));
-    return yield* ServiceWorkerHost.start({ identity, channelName, nodes, accounts }).pipe(
-      Effect.provideContext(yield* Layer.build(engine))
-    );
+    return yield* ServiceWorkerHost.start({
+      identity,
+      channelName,
+      nodes,
+      accounts,
+      guardRequests,
+    }).pipe(Effect.provideContext(yield* Layer.build(engine)));
   }).pipe(Effect.provideContext(yield* Layer.build(storage)));
 
   const open = Effect.fnUntraced(function* (last?: Accounts.Last) {
@@ -194,6 +204,7 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
             clientGroupId,
             locks,
             syncLoop,
+            guardRequests,
             accounts: { storage, transport: server.transport, ...choice },
           });
     const { client, accounts } = yield* tab.pipe(reporting, Scope.provide(scope));
@@ -205,6 +216,7 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
     worker,
     server,
     problems,
+    hasSession,
     signIn: (user: Identity.Fingerprint) => Ref.set(session, user),
   };
 });
@@ -265,6 +277,34 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
       expect(pushed.filter(({ by, id }) => !id.startsWith(by.charAt(0)))).toEqual([]);
       yield* first.close;
     }).pipe(Effect.scoped)
+  );
+
+  it.live(
+    "a session that ends leaves its rows and takes writes, and sends them once it is back",
+    () =>
+      Effect.gen(function* () {
+        const browser = yield* makeBrowser(host);
+        const first = yield* browser.open();
+        const tab = yield* browser.open();
+        const { shown } = yield* watch(tab);
+        yield* write(tab, "a1", ALICE);
+        yield* eventually(browser.server.pushed, Arr.isReadonlyArrayNonEmpty);
+        yield* eventually(shown, has("a1"));
+
+        yield* browser.hasSession.close;
+        yield* write(tab, "a2", ALICE);
+        expect(yield* eventually(shown, has("a2"))).toEqual(["a1", "a2"]);
+        // One that opens meanwhile is served the same.
+        const { shown: shownLater } = yield* watch(yield* browser.open());
+        expect(yield* eventually(shownLater, has("a2"))).toEqual(["a1", "a2"]);
+        yield* sleepReal(60);
+        expect((yield* browser.server.pushed).map(({ id }) => id)).toEqual(["a1"]);
+        expect(browser.problems).toEqual([]);
+
+        yield* browser.hasSession.open;
+        yield* eventually(browser.server.pushed, (all) => all.some(({ id }) => id === "a2"));
+        yield* first.close;
+      }).pipe(Effect.scoped)
   );
 
   it.live("a tab left on the last account sees and writes nothing of the next one's", () =>

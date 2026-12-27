@@ -151,6 +151,13 @@ export interface ServiceWorkerHostOptions {
    * joins with {@link connect}, never on `channelName` itself.
    */
   readonly accounts?: Accounts.Accounts;
+  /**
+   * Run before each push, pull and server read (`ClientEngine.guardRequests`): the request waits
+   * for it, and fails with its error. While a session is over and nobody signed out, hold pushes and
+   * pulls with it, fail reads, and let `identity` go on naming the user it was. The replica then
+   * answers reads and takes writes, and sync goes on once the same user has signed in again.
+   */
+  readonly guardRequests?: ClientEngine.RequestCheck;
 }
 
 /** The default channel name; Mirror setups should use the same one. */
@@ -340,6 +347,7 @@ export const start: (
           channelName,
           serve,
         });
+  if (options.guardRequests !== undefined) yield* engine.guardRequests(options.guardRequests);
   yield* IdentityCheck.guard(engine, options.identity);
   yield* engine.runSync;
   if (backgroundSync !== undefined) {
