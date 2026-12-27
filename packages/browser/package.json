@@ -58,6 +58,10 @@
       "types": "./dist/ElectedHost.d.ts",
       "import": "./dist/ElectedHost.js"
     },
+    "./TabAccounts": {
+      "types": "./dist/TabAccounts.d.ts",
+      "import": "./dist/TabAccounts.js"
+    },
     "./CacheApiHttpCache": {
       "types": "./dist/CacheApiHttpCache.d.ts",
       "import": "./dist/CacheApiHttpCache.js"

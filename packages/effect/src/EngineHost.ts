@@ -169,6 +169,11 @@ export interface Host {
    * a coverage check scans: `Coverage.coverageOf(nodes, view.query, host.registrations)`.
    */
   readonly registrations: Effect.Effect<ReadonlyArray<Coverage.Entry>>;
+  /**
+   * Let go of everything the host holds for its mirrors. Closing the host's scope stops the serving
+   * but leaves the engine subscribed, which matters only where the engine outlives the host.
+   */
+  readonly releaseAll: Effect.Effect<void>;
 }
 
 /** What a read's registration covers, and the URL identity a `SubscribeUrl` gave it. */
@@ -260,6 +265,82 @@ const requestRegistryOf = Effect.fnUntraced(function* (
   );
   return HostRequest.registry(handlers);
 });
+
+type HostRequestMessage = MirrorProtocol.MirrorMessage & { readonly _tag: "HostRequest" };
+
+/** The host requests in flight, and how to answer and cancel them. */
+interface Answering {
+  readonly answer: (message: HostRequestMessage) => Effect.Effect<void>;
+  /** Interrupt the ones whose key ({@link hostRequestKey}) `select` picks. */
+  readonly cancel: (select: (key: string) => boolean) => Effect.Effect<void>;
+}
+
+/**
+ * Answers host requests (ADR-0021 amendment), keyed by mirror and requestId, each on a fiber of its
+ * own so a long or streaming handler never holds up the message loop.
+ */
+const answering = Effect.fnUntraced(function* (
+  channel: MirrorChannel,
+  requests: HostRequest.Registry
+): Effect.fn.Return<Answering, never, Scope.Scope> {
+  const running = yield* FiberMap.make<string, void>();
+  return {
+    // Decoded against its kind's handler, or refused as an unknown kind, with every outcome posted
+    // to the asking mirror. A second request under a key still in flight replaces the first.
+    answer: ({ mirrorId, requestId, kind, payload }) => {
+      const outcomes = Option.match(HashMap.get(requests, kind), {
+        onNone: () => Stream.make(HostRequest.unknownKind(kind)),
+        onSome: (served) => served.serve(payload),
+      });
+      return FiberMap.run(
+        running,
+        hostRequestKey(mirrorId, requestId),
+        Stream.runForEach(outcomes, (outcome) =>
+          channel.post({ _tag: "HostResponse", mirrorId, requestId, outcome }).pipe(Effect.ignore)
+        )
+      ).pipe(Effect.asVoid);
+    },
+    cancel: (select) =>
+      Effect.forEach(
+        Arr.filter(
+          Arr.map(Arr.fromIterable(running), ([key]) => key),
+          select
+        ),
+        (key) => FiberMap.remove(running, key),
+        { concurrency: "unbounded", discard: true }
+      ),
+  };
+});
+
+/**
+ * Serve host-request kinds alone on a channel, with no engine behind it: what a mirror asks there
+ * (`Mirror.request`) is answered, and everything else is ignored. For what a tab must be able to
+ * ask whichever engine is being served, or none.
+ */
+export const serveRequests: (options: {
+  readonly channel: MirrorChannel;
+  readonly requests: ReadonlyArray<HostRequest.Handler>;
+}) => Effect.Effect<void, never, Scope.Scope> = Effect.fn("legation/EngineHost.serveRequests")(
+  function* ({ channel, requests }) {
+    const inbox = yield* channel.subscribe;
+    const { answer, cancel } = yield* answering(channel, HostRequest.registry(requests));
+    const handle = Match.type<MirrorProtocol.MirrorMessage>().pipe(
+      Match.tag("HostRequest", (message) => answer(message)),
+      Match.tag("HostRequestCancel", (message) => {
+        const key = hostRequestKey(message.mirrorId, message.requestId);
+        return cancel((held) => held === key);
+      }),
+      Match.orElse(() => Effect.void)
+    );
+    yield* Effect.forkScoped(
+      Stream.runForEach(inbox, (raw) =>
+        Effect.flatMap(MirrorProtocol.decodeMirrorMessage(raw), (message) =>
+          message === undefined ? Effect.void : handle(message)
+        )
+      )
+    );
+  }
+);
 
 /** A `Mutate` or `Read`: what its replies are addressed by. */
 interface Request {
@@ -793,41 +874,8 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
         })
       );
 
-    // Host requests in flight (ADR-0021 amendment), keyed by mirror and
-    // requestId, each on a fiber of its own so a long or streaming handler never
-    // holds up the message loop. A cancel interrupts one; a mirror that leaves
-    // (or is swept) has every request it holds interrupted.
-    const requestRegistry = yield* requestRegistryOf(options);
-    const hostRequests = yield* FiberMap.make<string, void>();
-    const takeHostRequests = (select: (key: string) => boolean) =>
-      Effect.forEach(
-        Arr.filter(
-          Arr.map(Arr.fromIterable(hostRequests), ([key]) => key),
-          select
-        ),
-        (key) => FiberMap.remove(hostRequests, key),
-        { concurrency: "unbounded", discard: true }
-      );
-
-    // Answer a host request: decode it against its kind's handler (or refuse
-    // an unknown kind) and post every outcome to the asking mirror. A second
-    // request under a key still in flight replaces (interrupts) the first.
-    const handleHostRequest = (
-      message: MirrorProtocol.MirrorMessage & { readonly _tag: "HostRequest" }
-    ) => {
-      const { mirrorId, requestId } = message;
-      const outcomes = Option.match(HashMap.get(requestRegistry, message.kind), {
-        onNone: () => Stream.make(HostRequest.unknownKind(message.kind)),
-        onSome: (served) => served.serve(message.payload),
-      });
-      return FiberMap.run(
-        hostRequests,
-        hostRequestKey(mirrorId, requestId),
-        Stream.runForEach(outcomes, (outcome) =>
-          channel.post({ _tag: "HostResponse", mirrorId, requestId, outcome }).pipe(Effect.ignore)
-        )
-      ).pipe(Effect.asVoid);
-    };
+    // Host requests in flight; a mirror that leaves (or is swept) has every one it holds cancelled.
+    const hostRequests = yield* answering(channel, yield* requestRegistryOf(options));
 
     const abandonForms = (mirrorId: string) =>
       Ref.modify(forms, (map) => {
@@ -856,7 +904,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
         discard: true,
       });
       yield* abandonForms(mirrorId);
-      yield* takeHostRequests((key) => key.startsWith(`${mirrorId}:`));
+      yield* hostRequests.cancel((key) => key.startsWith(`${mirrorId}:`));
       yield* forget(mirrorId);
     });
 
@@ -979,11 +1027,11 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
       Match.tag("Disconnect", (message) => handleDisconnect(message.mirrorId)),
       Match.tag("Heartbeat", (message) => touch(message.mirrorId)),
       Match.tag("HostRequest", (message) =>
-        touch(message.mirrorId).pipe(Effect.andThen(handleHostRequest(message)))
+        touch(message.mirrorId).pipe(Effect.andThen(hostRequests.answer(message)))
       ),
       Match.tag("HostRequestCancel", (message) => {
         const key = hostRequestKey(message.mirrorId, message.requestId);
-        return takeHostRequests((held) => held === key);
+        return hostRequests.cancel((held) => held === key);
       }),
       Match.exhaustive
     );
@@ -1040,7 +1088,13 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
     yield* announce;
     yield* channel.post({ _tag: "HostReady" }).pipe(Effect.ignore);
 
+    // A mirror is dropped from `lastSeen` only once it holds nothing.
+    const releaseAll = Effect.flatMap(Ref.get(lastSeen), (seen) =>
+      Effect.forEach(HashMap.keys(seen), handleDisconnect, { concurrency: 1, discard: true })
+    ).pipe(Effect.provideService(Scope.Scope, hostScope));
+
     return {
+      releaseAll,
       registrations: Effect.all(
         { entries: Ref.get(active), pulled: marks.registrations },
         { concurrency: 1 }

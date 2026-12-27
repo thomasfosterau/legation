@@ -40,21 +40,43 @@
  */
 
 import { Defined } from "@thomasfosterau/legation/internal";
-import { type Client, ClientStore, type Collection, type Node } from "@thomasfosterau/legation";
+import {
+  Accounts,
+  Client,
+  ClientStore,
+  type Collection,
+  Identity,
+  Mutation,
+  type Node,
+  Problems,
+  type StoreError,
+} from "@thomasfosterau/legation";
 import {
   ClientEngine,
+  type ClientView,
   type Coverage,
   EngineHost,
-  type HostRequest,
+  HostRequest,
+  Mirror,
 } from "@thomasfosterau/legation/internal";
+import * as Arr from "effect/Array";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as P from "effect/Predicate";
+import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+import type { KeyValueStore } from "effect/persistence";
 import type * as BackgroundSync from "./BackgroundSync.js";
 import * as IdentityCheck from "./internal/IdentityCheck.js";
+import * as TabSession from "./internal/TabSession.js";
+import * as Tenancy from "./internal/Tenancy.js";
 import type * as PushPoke from "./PushPoke.js";
 import * as BroadcastMirrorChannel from "./BroadcastMirrorChannel.js";
+import * as TabAccounts from "./TabAccounts.js";
 
 /** Options for {@link start} and {@link run}. */
 export interface ServiceWorkerHostOptions {
@@ -122,6 +144,13 @@ export interface ServiceWorkerHostOptions {
    * engine's `ClientStore` in context; unset, nothing is held.
    */
   readonly hydrationWindow?: Duration.Input | undefined;
+  /**
+   * Several accounts on the device, from {@link openAccounts}: the engine in context must be built
+   * over them (`accounts.replicas`, `Accounts.layer(accounts)`). The host then serves the active
+   * account alone, on a channel of its own, and moves the engine to another when a tab asks: a tab
+   * joins with {@link connect}, never on `channelName` itself.
+   */
+  readonly accounts?: Accounts.Accounts;
 }
 
 /** The default channel name; Mirror setups should use the same one. */
@@ -138,6 +167,131 @@ export interface Host {
    */
   readonly registrations: Effect.Effect<ReadonlyArray<Coverage.Entry>>;
 }
+
+/** The active account's host, while it is served. */
+interface Serving {
+  readonly identity: Identity.Fingerprint;
+  readonly host: EngineHost.Host;
+  readonly scope: Scope.Closeable;
+}
+
+/**
+ * Serve the active account on its own channel, and move the engine when a tab of another asks. The
+ * old channel closes before the engine moves and the new one opens after, so nothing a tab sends
+ * reaches an account it was not started for, and no tab hears another account's rows.
+ */
+const serveAccounts = Effect.fnUntraced(function* (options: {
+  readonly accounts: Accounts.Accounts;
+  readonly engine: ClientEngine.ClientEngine;
+  readonly identity: BackgroundSync.IdentitySource;
+  readonly channelName: string;
+  readonly serve: (name: string) => Effect.Effect<EngineHost.Host, never, Scope.Scope>;
+}): Effect.fn.Return<Pick<Host, "registrations">, never, Scope.Scope> {
+  const { accounts, engine, identity, channelName } = options;
+  const scope = yield* Effect.scope;
+  const serving = yield* Ref.make(Option.none<Serving>());
+  const opening = yield* Semaphore.make(1);
+  const joining = yield* Semaphore.make(1);
+
+  const active = Effect.map(accounts.list, (all) =>
+    Arr.findFirst(all, ({ state }) => state === "active").pipe(
+      Option.match({ onNone: () => Identity.anonymous, onSome: (account) => account.identity })
+    )
+  );
+  const stop = Effect.flatMap(
+    Ref.getAndSet(serving, Option.none()),
+    Option.match({
+      onNone: () => Effect.void,
+      onSome: ({ host, scope: held }) =>
+        Effect.andThen(host.releaseAll, Scope.close(held, Exit.void)),
+    })
+  );
+  const serveActive = Effect.gen(function* () {
+    const now = yield* active;
+    if (Option.exists(yield* Ref.get(serving), (held) => held.identity === now)) return;
+    yield* stop;
+    const own = yield* Scope.fork(scope);
+    const host = yield* options
+      .serve(Tenancy.channelNameFor(channelName, now))
+      .pipe(Scope.provide(own));
+    yield* Ref.set(serving, Option.some({ identity: now, host, scope: own }));
+  }).pipe(Semaphore.withPermit(opening), Effect.uninterruptible);
+
+  // However the engine is moved, the worker's own code included.
+  yield* engine.beforeReset(Effect.acquireRelease(stop, () => Effect.forkIn(serveActive, scope)));
+  yield* serveActive;
+
+  const join = Effect.fnUntraced(
+    function* (asked: {
+      readonly identity: Identity.Fingerprint;
+      readonly last?: Accounts.Last;
+    }): Effect.fn.Return<TabAccounts.Joined, ClientView.ClientViewError> {
+      const signedIn = P.isSymbol(identity) ? asked.identity : yield* identity;
+      if (signedIn !== asked.identity) return { _tag: "IdentityChanged" };
+      const now = yield* active;
+      const isMoving = now !== signedIn;
+      if (isMoving && now !== Identity.anonymous && asked.last === undefined) {
+        return { _tag: "Undecided", last: now };
+      }
+      if (isMoving) {
+        yield* stop;
+        // `last` is not consulted when leaving the signed-out replica, so neither answer matters.
+        yield* accounts
+          .switchTo(signedIn, { last: asked.last ?? "lock" })
+          .pipe(Effect.ensuring(serveActive));
+      }
+      yield* serveActive;
+      return { _tag: "Joined" };
+    },
+    // A tab that closes or gives up waiting does not cut a move short.
+    Effect.uninterruptible,
+    Semaphore.withPermit(joining)
+  );
+  yield* EngineHost.serveRequests({
+    channel: yield* BroadcastMirrorChannel.make(controlChannelName(channelName)),
+    requests: [
+      ...TabAccounts.handlers(accounts),
+      HostRequest.handler(TabAccounts.requests.join, join),
+    ],
+  });
+
+  return {
+    registrations: Effect.flatMap(
+      Ref.get(serving),
+      Option.match({
+        onNone: () => Effect.succeed([]),
+        onSome: ({ host }) => host.registrations,
+      })
+    ),
+  };
+});
+
+/** The channel a worker answers account requests on, whichever account it serves. */
+const controlChannelName = (channelName: string): string => `${channelName}/accounts`;
+
+/** Options for {@link openAccounts}: `Accounts.open`'s, for a worker. */
+export interface OpenAccountsOptions extends Omit<Accounts.Options, "identity" | "last"> {
+  /** {@inheritDoc ServiceWorkerHostOptions.identity} */
+  readonly identity: Effect.Effect<Identity.Fingerprint | undefined>;
+}
+
+/**
+ * Open the device's accounts in a worker, which has no user to ask what becomes of one that never
+ * signed out: where whoever is signed in now is someone else, the last account stays the active one,
+ * sending nothing, until a tab says.
+ */
+export const openAccounts: (
+  options: OpenAccountsOptions
+) => Effect.Effect<Accounts.Accounts, StoreError, KeyValueStore.KeyValueStore | Scope.Scope> =
+  Effect.fn("legation-browser/ServiceWorkerHost.openAccounts")(function* (options) {
+    const open = (identity: Identity.Fingerprint) => Accounts.open({ ...options, identity });
+    return yield* open((yield* options.identity) ?? Identity.anonymous).pipe(
+      // Its own account is never undecided.
+      Effect.catchTag("AccountUndecided", ({ last }) =>
+        open(last).pipe(Effect.catchTag("AccountUndecided", Effect.die))
+      )
+    );
+  });
 
 /**
  * Start the host: serve mirrors over the broadcast channel and start the
@@ -165,22 +319,34 @@ export const start: (
   // `ClientEngine.layer`): given it, the host serves the introspection kinds,
   // so a tab's `Introspection.fromMirror` (and devtools) can read this engine.
   const store = yield* Effect.serviceOption(ClientStore.ClientStore);
-  const channel = yield* BroadcastMirrorChannel.make(channelName);
-  const host = yield* EngineHost.run({
-    channel,
-    engine,
-    ...Option.match(store, { onNone: () => ({}), onSome: (value) => ({ store: value }) }),
-    requests: options.requests ?? [],
-    hydrationWindow: options.hydrationWindow,
-    ...Defined.fields({ registry, nodes, urls }),
-  });
+  const serve = (name: string) =>
+    Effect.flatMap(BroadcastMirrorChannel.make(name), (channel) =>
+      EngineHost.run({
+        channel,
+        engine,
+        ...Option.match(store, { onNone: () => ({}), onSome: (value) => ({ store: value }) }),
+        requests: options.requests ?? [],
+        hydrationWindow: options.hydrationWindow,
+        ...Defined.fields({ registry, nodes, urls }),
+      })
+    );
+  const { registrations } =
+    options.accounts === undefined
+      ? yield* serve(channelName)
+      : yield* serveAccounts({
+          accounts: options.accounts,
+          engine,
+          identity: options.identity,
+          channelName,
+          serve,
+        });
   yield* IdentityCheck.guard(engine, options.identity);
   yield* engine.runSync;
   if (backgroundSync !== undefined) {
     yield* backgroundSync.serve(engine, Defined.fields({ attachments: options.attachments }));
   }
   if (pushPoke !== undefined) yield* pushPoke.serve(engine);
-  return { engine, registrations: host.registrations };
+  return { engine, registrations };
 });
 
 /**
@@ -193,3 +359,91 @@ export const run = (
   options: ServiceWorkerHostOptions
 ): Effect.Effect<never, never, ClientEngine.ClientEngine | Scope.Scope> =>
   start(options).pipe(Effect.andThen(Effect.never));
+
+/** Options for {@link connect}. */
+export interface ConnectOptions<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
+  readonly nodes: Graph;
+  readonly mutations: Mutation.MutatorRegistry;
+  /**
+   * Who is signed in **now**, read each time: the same answer the worker's own `identity` gives.
+   * Read as the tab starts, at each {@link TabAccounts.TabAccounts.switchTo}, and when another tab opens.
+   */
+  readonly identity: Effect.Effect<Identity.Fingerprint>;
+  /**
+   * What becomes of an account that was active and never signed out, if this tab starts for
+   * another. Without it the tab waits, and says so on {@link TabAccounts.TabAccounts.undecided}.
+   */
+  readonly last?: Accounts.Last;
+  /** The worker's `channelName`. Defaults to {@link defaultChannelName}. */
+  readonly channelName?: string;
+  /** URL-keyed reads, as for `Client.make`. */
+  readonly urls?: Client.UrlReads;
+}
+
+/** A tab's Client over a worker's engine, and the accounts it can move between. */
+export interface Connected<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
+  /** One Client for the tab's life, reading whichever account the tab is on. */
+  readonly client: Client.Client<Graph>;
+  readonly accounts: TabAccounts.TabAccounts;
+}
+
+/**
+ * Connect a tab to a service worker that holds several accounts
+ * ({@link ServiceWorkerHostOptions.accounts}). The tab asks to be served whoever is signed in, and is
+ * served nothing while another account is active.
+ */
+export const connect: <Graph extends Node.NodeRegistry>(
+  options: ConnectOptions<Graph>
+) => Effect.Effect<Connected<Graph>, never, Scope.Scope> = Effect.fn(
+  "legation-browser/ServiceWorkerHost.connect"
+)(function* <Graph extends Node.NodeRegistry>(options: ConnectOptions<Graph>) {
+  const channelName = options.channelName ?? defaultChannelName;
+  const control = yield* Mirror.make({
+    channel: yield* BroadcastMirrorChannel.make(controlChannelName(channelName)),
+    mutators: Mutation.registry([]),
+  });
+
+  const begin = Effect.fnUntraced(function* (session: TabSession.Session) {
+    const ask = Effect.flatMap(session.last, (last) =>
+      control.request(TabAccounts.requests.join, { identity: session.identity, ...last })
+    ).pipe(
+      // A worker that is still starting, or was killed, hears nothing: ask until one answers.
+      Effect.retry({ while: ({ reason }) => reason === "Unanswered" }),
+      Effect.flatMap(
+        Match.valueTags({
+          Joined: () => session.served,
+          Undecided: ({ last }) => session.undecided(last),
+          IdentityChanged: () => session.over,
+        })
+      ),
+      Effect.catch((error) => session.failed(TabAccounts.errorOf(error)))
+    );
+    yield* Effect.forkScoped(ask);
+    yield* Effect.forkScoped(Effect.andThen(session.ended, session.over));
+  });
+
+  const { view, switchTo, undecided } = yield* TabSession.make({
+    channelName,
+    identity: options.identity,
+    mutations: options.mutations,
+    last: Option.fromUndefinedOr(options.last),
+    changed: Problems.report(new TabAccounts.IdentityChanged()),
+    begin,
+  });
+  return {
+    client: Client.fromView(
+      options.nodes,
+      view,
+      options.urls === undefined ? {} : { urls: options.urls }
+    ),
+    accounts: {
+      list: Effect.mapError(control.request(TabAccounts.requests.list, {}), TabAccounts.errorOf),
+      remove: (identity) =>
+        control
+          .request(TabAccounts.requests.remove, { identity })
+          .pipe(Effect.mapError(TabAccounts.errorOf), Effect.asVoid),
+      switchTo,
+      undecided,
+    },
+  };
+});

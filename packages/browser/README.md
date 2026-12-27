@@ -143,6 +143,7 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ServiceWorkerHost`      | `run` and `start`: the recommended host. It serves the engine to the tabs from a service worker, and `start` also returns what a JSON:API façade needs.                                                                                                                  |
 | `ElectedHost`            | `run`: elects one tab per client group, with `navigator.locks`, to host the engine on its main thread. The other tabs mirror it.                                                                                                                                         |
+| `TabAccounts`            | Several accounts on one device, from a tab: the interface `ElectedHost.runAccounts` and `ServiceWorkerHost.connect` return, its error and its host-request kinds.                                                                                                        |
 | `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`), `layerNamespaced` (one replica per identity) and `layerKeyValue` / `layerKeyValueWindow` (the storage alone, for `Accounts.open`).             |
 | `BroadcastMirrorChannel` | `make(name)`: the mirror seam over a named `BroadcastChannel`. The mirror types (`EngineHost`, `MirrorChannel`, `MirrorProtocol`, `Mirror`) are also re-exported from here.                                                                                              |
 | `CacheApiHttpCache`      | `open`, `fetchHandler`, `isPublic` and `identityScoped`: a `ResponseCacheStore` over the Cache API, with stale-while-revalidate. Also on `./http-cache`.                                                                                                                 |
@@ -285,6 +286,59 @@ Effect.runFork(Effect.scoped(program));
 **`identity` is required.** It is an Effect that reads who is signed in now, or `BackgroundSync.identityUnchecked` for an app with no sign-in. A tab hosts and mirrors only for the user it started for, so tabs of two users on one browser never share a replica. A tab reads `identity` again before it hosts, and whenever another tab opens. If someone else has signed in, it gives up hosting, reports an `ElectedHost.IdentityChanged` problem and syncs nothing until it is reloaded, so prompt for a reload there. Return the current session, not the value the page loaded with. A page that talks to the elected tab without `ElectedHost.run` opens the channel `ElectedHost.channelNameFor(channelName, identity)`.
 
 The elected tab's host serves the same request kinds as `ServiceWorkerHost`: the introspection and `hydrate` kinds over the engine's store from `dependencies`, plus any `requests` you pass. `hydrationWindow` holds a newly elected host's first pull over an empty store for another tab's snapshot. The elected tab's own Client does not offer a snapshot: it is the host, so seed its hooks from the snapshot (`initial`) and let its first pull fill the store.
+
+### Several accounts across tabs
+
+A device can hold several accounts, each with its own replica ([Several accounts](../effect/README.md#several-accounts-on-one-device)). Where tabs share an engine, a tab gets a `TabAccounts` beside its `Client`. Without a service worker, elect a tab with `runAccounts` in place of `run`:
+
+```ts
+const { client, accounts, role } =
+  yield *
+  ElectedHost.runAccounts({
+    clientGroupId,
+    identity,
+    nodes,
+    mutations,
+    accounts: {
+      storage: IndexedDbClientStore.layerKeyValueWindow({ database: "todo-app" }),
+      transport: ({ clientGroupId }) =>
+        RpcTransport.fromOrigin({ clientGroupId, origin: "https://sync.example.com" }).pipe(
+          Effect.flatMap(BrowserConnectivity.withBrowserConnectivity)
+        ),
+    },
+  });
+```
+
+With one, open the accounts in the worker, build its engine over them, and connect each tab:
+
+```ts
+// service-worker.ts, given the KeyValueStore of `IndexedDbClientStore.layerKeyValue`
+const accounts = yield * ServiceWorkerHost.openAccounts({ identity, transport, clientGroupId });
+const engine = ClientEngine.layer({
+  clientId: `sw-${clientGroupId}`,
+  clientGroupId,
+  mutators: mutations,
+  accounts: accounts.replicas,
+}).pipe(Layer.provideMerge(Accounts.layer(accounts)));
+yield * ServiceWorkerHost.run({ identity, accounts, backgroundSync }).pipe(Effect.provide(engine));
+
+// page.ts
+const { client, accounts } = yield * ServiceWorkerHost.connect({ identity, nodes, mutations });
+```
+
+Then, from any tab:
+
+```ts
+// Sign the other user in first: the tab moves to whoever `identity` says is signed in now.
+yield * accounts.switchTo({ last: "keep" }); // or "lock"
+```
+
+- **Change the session, then call `switchTo`.** Tabs share one session, so a tab does not name an account. After a sign-out `identity` answers `Identity.anonymous`. In a worker, `identity` must give the same answer as the tab's, so update what it reads first.
+- **The `Client` stays, and live reads go on** with the new account's rows.
+- **Other tabs of the last account are cut off.** They keep showing what they had, get an `IdentityChanged` problem, and their writes fail with a `TransportError`. Call `switchTo` there too, or reload them.
+- **A tab may start for another account than the last one, which never signed out.** Pass `last` if the answer is always the same. Otherwise the tab waits and `accounts.undecided` gives the account in question, so ask, and call `switchTo`.
+- **`accounts.list` and `accounts.remove`** are those of `Accounts`.
+- **A tab connects with these, never with `Client.connect` on the shared channel name**, which nothing serves.
 
 ### IndexedDbClientStore
 

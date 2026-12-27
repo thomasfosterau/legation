@@ -12,6 +12,7 @@ export default packageConfig({
     BroadcastMirrorChannel: "src/BroadcastMirrorChannel.ts",
     ServiceWorkerHost: "src/ServiceWorkerHost.ts",
     ElectedHost: "src/ElectedHost.ts",
+    TabAccounts: "src/TabAccounts.ts",
     CacheApiHttpCache: "src/CacheApiHttpCache.ts",
     HttpCacheInvalidation: "src/HttpCacheInvalidation.ts",
     BrowserConnectivity: "src/BrowserConnectivity.ts",

@@ -131,13 +131,17 @@ A Node may declare that its rows are shared. They live in one public replica on 
 
 ## Amendment (2026-12-27): what is built, and one engine for every account
 
-Decisions 1 and 3 are built for a `Client` that owns its engine (`Accounts.open`, then `Client.make({ accounts })`), without sealing: a lock sets unsent work aside in plain text, as a reset does. Tabs and service workers still run on one replica.
+Decisions 1 and 3 are built for a `Client` that owns its engine (`Accounts.open`, then `Client.make({ accounts })`), without sealing: a lock sets unsent work aside in plain text, as a reset does. Tabs that share an engine have them too, from an elected tab or a service worker (`TabAccounts`).
 
 - **The engine stays, and its replica changes.** This replaces the swap of engines first decided here. A switch is a `reset`, so all that ADR-0047 does at one still happens, and what holds the engine (`Paced`, `Undo`, the devtools, a mirror's host) needs no part in it. The store the engine is given reads whichever account's is active, and the transport is renewed for the new account after the move.
 - **Not breaking.** A `Client` over one replica behaves as before. `Accounts.switchTo` requires `last`; `Client.reset` takes it as an option, and over several accounts fails, having changed nothing, where it is needed and missing. `Accounts.open` does the same with `AccountUndecided`.
 - **The account list is written last.** A switch that fails or is cut short leaves the engine shut, and is made again from the start for any account. Until the list is written, the replica left behind is still the active one.
 - **Signed-out writes follow the person who made them.** A first sign-in takes the signed-out replica over in place. Where the account already has a replica, the unsent writes move to it, and the signed-out replica goes on under another client id, so that no sequence of ids is pushed from two places. Its local rows stay with it.
 - **A replica from before the list is found**, under the shared prefix or under the one `layerNamespaced` derives.
+- **A tab follows the session; it does not choose an account.** Tabs share one session, so `TabAccounts.switchTo` takes only `last` and moves to whoever the app says is signed in. An app that moves without a session change, offline say, has its `identity` answer with the account it chose.
+- **One channel per account, and only the active one's is served.** A worker closes it before its engine moves and opens the next one after. An elected tab closes its engine, and the election is held again, so that a tab never hosts for an account it is not on. The other tabs of the last account go on showing what they held, are told (`IdentityChanged`), and have their writes refused until they move.
+- **A worker cannot ask.** Where it starts with someone else signed in than the active account, that account stays active and sends nothing until a tab says what becomes of it. A tab that would wait says so in `TabAccounts.undecided`.
+- **Background Sync flushes the active account**, and only while it is the signed-in user's.
 - **Attachments are not kept per account.** The queue changes hands at a switch, as at a reset: files not sent are set aside, and the others are fetched again.
 
 ## Open questions

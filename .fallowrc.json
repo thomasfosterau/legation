@@ -38,6 +38,7 @@
     "packages/browser/src/BroadcastMirrorChannel.ts",
     "packages/browser/src/ServiceWorkerHost.ts",
     "packages/browser/src/ElectedHost.ts",
+    "packages/browser/src/TabAccounts.ts",
     "packages/browser/src/CacheApiHttpCache.ts",
     "packages/browser/src/HttpCacheInvalidation.ts",
     "packages/browser/src/BrowserConnectivity.ts",

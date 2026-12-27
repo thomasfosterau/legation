@@ -297,6 +297,7 @@ yield * accounts.signOut; // lock, and go on signed out
 - **A kept account needs no pull to come back**, and its unsent work is pending again. It isn't synced meanwhile: only the active account is.
 - **A switch ends live reads and subscriptions**, as `client.reset` does. Open them again after it.
 - **Each account has its own connection, client id and client group.** `transport` can be a function of the account, to connect with its credentials. The server must resolve that account's identity from them: with one session cookie, change the session before you switch.
+- **Tabs that share an engine** use `ElectedHost.runAccounts` or `ServiceWorkerHost.connect` ([Several accounts across tabs](../browser/README.md#several-accounts-across-tabs)).
 - **A lock is not encryption.** The unsent work of a locked account is plain text on the device, as a quarantine is.
 - **Only `accounts.remove(identity)` deletes unsent work.** Kept accounts add up on disk, and `accounts.list` shows them.
 - **It needs a `Client` that owns its engine.** The browser package's `ElectedHost` and `ServiceWorkerHost` run on one replica.
