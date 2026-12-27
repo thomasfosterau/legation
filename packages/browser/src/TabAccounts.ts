@@ -78,6 +78,8 @@ export interface TabAccounts {
   }) => Effect.Effect<void, TabAccountsError>;
   /** Delete everything the device holds for an account that is not active, its unsent work included. */
   readonly remove: (identity: Identity.Fingerprint) => Effect.Effect<void, TabAccountsError>;
+  /** Sync an open account again once it has new credentials, as `Accounts.Accounts.resume`. */
+  readonly resume: (identity: Identity.Fingerprint) => Effect.Effect<void, TabAccountsError>;
   /** The names of the unlock methods this tab's account has. */
   readonly methods: Effect.Effect<ReadonlyArray<string>, TabAccountsError>;
   /**
@@ -106,6 +108,7 @@ export interface TabAccounts {
 const Account = Schema.Struct({
   identity: Schema.String,
   state: Schema.Literals(["active", "open", "locked"]),
+  sync: Schema.optionalKey(Schema.Literals(["syncing", "refused"])),
   sealed: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -149,6 +152,11 @@ export const requests = {
   }),
   /** {@link TabAccounts.remove}. */
   remove: HostRequest.single("accounts/remove", {
+    request: Schema.Struct({ identity: Schema.String }),
+    response: HostRequest.Done,
+  }),
+  /** {@link TabAccounts.resume}. */
+  resume: HostRequest.single("accounts/resume", {
     request: Schema.Struct({ identity: Schema.String }),
     response: HostRequest.Done,
   }),
@@ -217,7 +225,7 @@ const OTHER_ACCOUNT = {
 export const handlers = (
   accounts: Pick<
     Accounts.Accounts,
-    "list" | "remove" | "methods" | "addMethod" | "removeMethod" | "unlock"
+    "list" | "remove" | "resume" | "methods" | "addMethod" | "removeMethod" | "unlock"
   >
 ): ReadonlyArray<HostRequest.Handler> => {
   /** A tab asks about its own account, which may no longer be the active one. */
@@ -234,6 +242,9 @@ export const handlers = (
     HostRequest.handler(requests.list, () => accounts.list),
     HostRequest.handler(requests.remove, ({ identity }) =>
       Effect.as(accounts.remove(identity), {})
+    ),
+    HostRequest.handler(requests.resume, ({ identity }) =>
+      Effect.as(accounts.resume(identity), {})
     ),
     HostRequest.handler(requests.methods, () => accounts.methods),
     HostRequest.handler(requests.addMethod, ({ identity, name, params, key, again }) =>

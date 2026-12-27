@@ -248,3 +248,24 @@ export class UnlockMethodAlone extends Schema.TaggedClass<
     );
   }
 }
+
+/**
+ * The server did not accept the credentials of an account that is open and not
+ * active, so it stopped syncing; the others go on. Once it has new ones, call
+ * `accounts.resume`.
+ */
+export class AccountRefused extends Schema.TaggedClass<
+  AccountRefused,
+  { readonly brand: unique symbol }
+>()("AccountRefused", {
+  /** The account's fingerprint. */
+  identity: Schema.String,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return (
+      `Accounts: the server refused the credentials of the open account "${this.identity}", so it ` +
+      "stopped syncing; call `accounts.resume` once it has new ones"
+    );
+  }
+}

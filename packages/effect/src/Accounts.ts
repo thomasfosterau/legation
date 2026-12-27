@@ -34,6 +34,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue } from "./AtomicKeyValue.js";
 import type { AttachedEngine, Last, Replicas, ResetOptions, ResetOutcome } from "./ClientEngine.js";
@@ -58,6 +59,7 @@ import {
   written,
 } from "./internal/AccountBook.js";
 import * as AccountLock from "./internal/AccountLock.js";
+import * as OpenAccounts from "./internal/OpenAccounts.js";
 import * as Problems from "./Problems.js";
 import * as Quarantine from "./internal/Quarantine.js";
 import * as ReplicaSeal from "./internal/ReplicaSeal.js";
@@ -99,6 +101,12 @@ export interface Account {
   readonly identity: Identity.Fingerprint;
   /** The Client reads the active one; an open one keeps its replica, a locked one its unsent work. */
   readonly state: "active" | "open" | "locked";
+  /**
+   * Whether an open account syncs ({@link Options.syncOpen}). `"refused"` once the server did not
+   * accept its credentials: nothing is sent for it until {@link Accounts.resume}. Absent where it is
+   * not synced, as it is the active account, or was never pulled with that option set.
+   */
+  readonly sync?: "syncing" | "refused";
   /**
    * What locks sealed for it and nobody has unlocked since. An account that signs in again is active
    * without it, until {@link Accounts.unlock}.
@@ -166,6 +174,20 @@ export interface Options {
   readonly transport?:
     | { readonly url: string }
     | ((account: Connecting) => Effect.Effect<Transport.ClientTransport, never, Scope.Scope>);
+  /**
+   * Sync the accounts that are open and not active too, each over the connection this gives for it.
+   * Unset, they are not synced until they are active again.
+   *
+   * The connection must carry **that account's own credentials**, whoever the browser's session is
+   * for: a bearer token per account, or a cookie per account limited by `Path` to a URL of its own.
+   * Where they are missing or out of date the server must refuse them (`Unauthorized`), and never
+   * answer as for someone signed out, which would empty the account's replica.
+   *
+   * An account is pulled for the reads it was last pulled for while it was active.
+   */
+  readonly syncOpen?: (
+    account: Connecting
+  ) => Effect.Effect<Transport.ClientTransport, never, Scope.Scope>;
   /**
    * The ids an app used before it held several accounts, for the replica it already has: with them
    * nothing is pulled again. Every other replica gets random ones, kept beside it.
@@ -248,6 +270,8 @@ export interface Accounts {
   readonly remove: (
     identity: Identity.Fingerprint
   ) => Effect.Effect<void, StoreError | AccountActive>;
+  /** Sync an open account again, after its credentials were refused and it has new ones. */
+  readonly resume: (identity: Identity.Fingerprint) => Effect.Effect<void>;
   /** The active account's store, whichever that is. */
   readonly store: ClientStore.ClientStore;
   /** The active account's connection. */
@@ -436,6 +460,8 @@ export const open: (
   );
 
   const setAside = Effect.fnUntraced(function* (kept: Kept) {
+    // What it was pulled for may name what its user looked at.
+    yield* Effect.mapError(device.remove(OpenAccounts.readsKey(kept)), isStoreFailure);
     yield* storeOf(kept.prefix, Identity.locked);
     return yield* inShared(Quarantine.count(kept.prefix, kept.identity));
   });
@@ -664,6 +690,62 @@ export const open: (
   const isReopening = yield* Ref.make(false);
   const activeNow = Effect.map(Ref.get(books), ({ active }) => active);
 
+  const { syncOpen } = options;
+  const openAccounts =
+    syncOpen === undefined
+      ? undefined
+      : yield* OpenAccounts.make({
+          connect: syncOpen,
+          storeOf,
+          readsOf: (kept) =>
+            device.get(OpenAccounts.readsKey(kept)).pipe(
+              Effect.flatMap((text) =>
+                text === undefined
+                  ? Effect.succeedNone
+                  : Effect.asSome(OpenAccounts.readReads(text))
+              ),
+              Effect.mapError(isStoreFailure)
+            ),
+          book: Ref.get(books),
+        });
+  // The last ones kept, so that a pull for the same reads writes nothing.
+  const keptReads = yield* Ref.make("");
+  const pulledFor: Replicas["pulledFor"] = Effect.fnUntraced(
+    function* (reads) {
+      // An engine nothing is subscribed to does not say what the account is for.
+      const isIdle = Arr.isReadonlyArrayEmpty([...reads.subsets, ...reads.named]);
+      if (openAccounts === undefined || isIdle) return;
+      const text = yield* OpenAccounts.writtenReads(reads);
+      const key = OpenAccounts.readsKey(yield* activeNow);
+      if ((yield* Ref.getAndSet(keptReads, `${key} ${text}`)) === `${key} ${text}`) return;
+      yield* device.set(key, text);
+    },
+    Effect.catch((error) =>
+      Effect.andThen(
+        Ref.set(keptReads, ""),
+        Effect.logWarning("Accounts: what an account syncs for could not be kept", error)
+      )
+    )
+  );
+  /** Sync whichever accounts are open now. */
+  const followOpen = openAccounts === undefined ? Effect.void : openAccounts.follow;
+  const syncOf = (identity: Identity.Fingerprint): Effect.Effect<Pick<Account, "sync">> =>
+    openAccounts === undefined
+      ? Effect.succeed({})
+      : Effect.map(
+          openAccounts.status(identity),
+          Option.match({
+            onNone: () => ({}),
+            onSome: Match.valueTags({
+              Syncing: () => ({ sync: "syncing" }) as const,
+              Refused: () => ({ sync: "refused" }) as const,
+            }),
+          })
+        );
+  /** Have nothing but the caller use an account's replica. */
+  const stopOpen = (identity: Identity.Fingerprint) =>
+    openAccounts === undefined ? Effect.void : openAccounts.stop(identity);
+
   // A torn move is not over even for the account it left, whose replica may be half locked.
   const plan: Replicas["plan"] = Effect.fnUntraced(function* (next, { last }: ResetOptions) {
     const book = yield* listing(yield* Ref.get(books), next);
@@ -689,11 +771,14 @@ export const open: (
           Effect.mapError((error) => new StoreError({ message: error.message, cause: error }))
         );
         yield* Ref.set(isTorn, true);
+        yield* stopOpen(next);
         const entered = yield* enter(book, next, step, { isStart: false });
         MutableRef.set(current, entered.store);
         yield* Ref.set(books, entered.book);
         yield* Ref.set(isTorn, false);
         yield* Ref.set(isReopening, false);
+        yield* Ref.set(keptReads, "");
+        yield* followOpen;
         return { quarantined: entered.quarantined, released: entered.released };
       }).pipe(Effect.mapError(asStoreError))
     );
@@ -932,6 +1017,7 @@ export const open: (
             message: "Accounts: the active account cannot be removed; sign out or switch first",
           });
         }
+        yield* stopOpen(identity);
         // Set aside in the first replica, by one from before the account had its own.
         yield* inShared(Quarantine.discard(base, identity));
         const [kept, others] = Arr.partition(book.others, (other) =>
@@ -949,14 +1035,21 @@ export const open: (
   });
 
   return {
-    list: Effect.map(Ref.get(books), ({ active, others }) => [
-      { identity: active.identity, state: "active", ...sealedOf(active) },
-      ...Arr.map(others, (kept): Account => ({
-        identity: kept.identity,
-        state: kept.isLocked ? "locked" : "open",
-        ...sealedOf(kept),
-      })),
-    ]),
+    list: Effect.gen(function* () {
+      const { active, others } = yield* Ref.get(books);
+      const kepts = yield* Effect.forEach(
+        others,
+        (kept) =>
+          Effect.map(syncOf(kept.identity), (sync): Account => ({
+            identity: kept.identity,
+            state: kept.isLocked ? "locked" : "open",
+            ...sync,
+            ...sealedOf(kept),
+          })),
+        { concurrency: 1 }
+      );
+      return [{ identity: active.identity, state: "active", ...sealedOf(active) }, ...kepts];
+    }),
     switchTo,
     signOut: switchTo(Identity.anonymous, { last: "lock" }),
     methods: Effect.map(activeNow, ({ methods = [] }) => Arr.map(methods, ({ name }) => name)),
@@ -964,6 +1057,8 @@ export const open: (
     removeMethod,
     unlock,
     remove,
+    resume: (identity) =>
+      openAccounts === undefined ? Effect.void : openAccounts.resume(identity),
     store: SwitchedStore.make(() => MutableRef.get(current), first.store),
     transport: transport === undefined ? Transport.offline : yield* Transport.renewable(connect),
     keepAnonymous,
@@ -974,14 +1069,28 @@ export const open: (
       sendFirst,
       prepare,
       attach,
+      pulledFor,
+      runSync: Effect.flatMap(
+        Ref.get(attached),
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (engine) =>
+            openAccounts === undefined ? Effect.void : openAccounts.run(engine.open),
+        })
+      ),
+      open: {
+        engines: openAccounts === undefined ? Effect.succeed([]) : openAccounts.engines,
+        failures: openAccounts === undefined ? Stream.empty : openAccounts.failures,
+      },
       resetWith: (reset) =>
         Ref.update(
           attached,
-          Option.map(({ discardQuarantine, push, beside }) => ({
+          Option.map(({ discardQuarantine, push, beside, open: openAnother }) => ({
             reset,
             discardQuarantine,
             push,
             beside,
+            open: openAnother,
           }))
         ),
     },

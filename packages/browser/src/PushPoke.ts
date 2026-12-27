@@ -40,6 +40,7 @@ import type { ClientEngine } from "@thomasfosterau/legation/internal";
 import { PushPoke as Marker } from "@thomasfosterau/legation/internal";
 import type * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
@@ -109,7 +110,16 @@ export interface Listener {
    * does when given the listener as `pushPoke`. A push that arrived before
    * then waits for it, up to the ready timeout.
    */
-  readonly serve: (engine: ClientEngine.ClientEngine) => Effect.Effect<void, never, Scope.Scope>;
+  readonly serve: (
+    engine: ClientEngine.ClientEngine,
+    options?: ServeOptions
+  ) => Effect.Effect<void, never, Scope.Scope>;
+}
+
+/** Options for {@link Listener.serve}. */
+export interface ServeOptions {
+  /** The accounts that sync while another is active, as `BackgroundSync.FlushOptions.open` has them. */
+  readonly open?: ClientEngine.OpenEngines;
 }
 
 /** Whether a push is the library's poke; a push whose data cannot be read as text is not. */
@@ -123,9 +133,21 @@ const isLibraryPoke = (event: PushEvent): boolean => {
   );
 };
 
+const pullQuietly = (engine: ClientEngine.ClientEngine) =>
+  engine.pull.pipe(
+    Effect.as("Pulled" as const),
+    Effect.catch((error) =>
+      Effect.logDebug("Push-poke pull failed; the next connectivity signal pulls", error).pipe(
+        Effect.as("PullFailed" as const)
+      )
+    )
+  );
+
 /** An attached host: its engine, and its services, so a push logs and traces as the host does. */
 interface Attached {
   readonly engine: ClientEngine.ClientEngine;
+  /** The engines of the open accounts, which a push is for as well. */
+  readonly others: Effect.Effect<ReadonlyArray<ClientEngine.ClientEngine>>;
   readonly services: Context.Context<never>;
 }
 
@@ -148,27 +170,28 @@ export const listen = (options: ListenOptions): Listener => {
   const attached = HostSlot.make<Attached>();
 
   const act = Effect.fn("legation-browser/PushPoke.act")(function* (
-    engine: ClientEngine.ClientEngine
+    engine: ClientEngine.ClientEngine,
+    others: ReadonlyArray<ClientEngine.ClientEngine>
   ): Effect.fn.Return<PokeOutcome> {
+    if (options.action === "pull") {
+      // Theirs come first, as the outcome is the active account's.
+      yield* Effect.forEach(others, pullQuietly, { concurrency: 4, discard: true });
+    }
     // A stamp that cannot be read matches nobody.
     const same = IdentityCheck.matches(engine, options.identity).pipe(
       Effect.orElseSucceed(() => false)
     );
-    if (!(yield* same)) {
+    const isOwn = yield* same;
+    // The sync flushes the other accounts, whoever is signed in.
+    const isForOthers = options.action !== "pull" && Arr.isReadonlyArrayNonEmpty(others);
+    if (!isOwn && !isForOthers) {
       yield* Effect.logDebug(
         "Push-poke skipped: the replica is not stamped for the current identity"
       );
       return "IdentityChanged" as const;
     }
     if (options.action === "pull") {
-      return yield* engine.pull.pipe(
-        Effect.as("Pulled" as const),
-        Effect.catch((error) =>
-          Effect.logDebug("Push-poke pull failed; the next connectivity signal pulls", error).pipe(
-            Effect.as("PullFailed" as const)
-          )
-        )
-      );
+      return yield* pullQuietly(engine);
     }
     return yield* BackgroundSync.register({
       tag,
@@ -183,7 +206,10 @@ export const listen = (options: ListenOptions): Listener => {
         Effect.flatMap(
           Option.match({
             onNone: () => Effect.succeed("HostNotReady" as const),
-            onSome: (host) => act(host.engine).pipe(Effect.provideContext(host.services)),
+            onSome: ({ engine, others, services }) =>
+              Effect.flatMap(others, (open) => act(engine, open)).pipe(
+                Effect.provideContext(services)
+              ),
           })
         )
       )
@@ -196,8 +222,10 @@ export const listen = (options: ListenOptions): Listener => {
   };
   scope.addEventListener?.("push", listener);
 
-  const serve: Listener["serve"] = (engine) =>
-    Effect.flatMap(Effect.context(), (services) => attached.attach({ engine, services }));
+  const serve: Listener["serve"] = (engine, { open }: ServeOptions = {}) =>
+    Effect.flatMap(Effect.context(), (services) =>
+      attached.attach({ engine, others: open?.engines ?? Effect.succeed([]), services })
+    );
 
   return { serve };
 };

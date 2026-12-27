@@ -585,6 +585,12 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
           (asked) =>
             Effect.asVoid(asked.request(TabAccounts.requests.remove, { identity: removed }))
         ),
+      resume: (resumed) =>
+        ask(
+          (accounts) => accounts.resume(resumed),
+          (asked) =>
+            Effect.asVoid(asked.request(TabAccounts.requests.resume, { identity: resumed }))
+        ),
       methods: ask(
         (accounts) => accounts.methods,
         (asked) => TabAccounts.unlockingOver(asked, identity).methods

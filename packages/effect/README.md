@@ -300,11 +300,56 @@ yield * accounts.signOut; // lock, and go on signed out
 ```
 
 - **You say what becomes of the last account.** `last` has no default. If the app starts as another user than the one it stopped with, `Accounts.open` fails with `AccountUndecided` until it is given `last`. Going from signed out to signed in needs no choice: `keepAnonymous` decides it, as for one replica.
-- **A kept account needs no pull to come back**, and its unsent work is pending again. It isn't synced meanwhile: only the active account is.
+- **A kept account needs no pull to come back**, and its unsent work is pending again. It isn't synced meanwhile, unless you ask for it ([below](#syncing-every-open-account)).
 - **A switch ends live reads and subscriptions**, as `client.reset` does. Open them again after it.
 - **Each account has its own connection, client id and client group.** `transport` can be a function of the account, to connect with its credentials. The server must resolve that account's identity from them: with one session cookie, change the session before you switch.
 - **Tabs that share an engine** use `ElectedHost.runAccounts` or `ServiceWorkerHost.connect` ([Several accounts across tabs](../browser/README.md#several-accounts-across-tabs)).
 - **Only `accounts.remove(identity)` deletes unsent work.** Kept accounts add up on disk, and `accounts.list` shows them.
+
+#### Syncing every open account
+
+By default only the active account syncs. With `syncOpen`, the open ones do too, each on a connection you give for it:
+
+```ts
+const accounts =
+  yield *
+  Accounts.open({
+    identity,
+    unlockWith: "none",
+    transport: connect, // or { url }
+    syncOpen: connect, // ({ identity, clientGroupId }) => a transport with that account's credentials
+  });
+```
+
+One session cookie names one user, so each account needs credentials that can sit beside the others'. `RpcTransport` (on `./internal`) covers both kinds:
+
+```ts
+// A cookie for each account, `HttpOnly` and limited by `Path` to a URL of its own.
+const connect = ({ identity, clientGroupId }) =>
+  RpcTransport.fromOrigin({
+    clientGroupId,
+    origin: "https://app.example.com",
+    httpPath: `/accounts/${slug(identity)}/sync`,
+    wsPath: `/accounts/${slug(identity)}/sync-ws`,
+  });
+
+// Or a token for each account.
+const connect = ({ identity, clientGroupId }) =>
+  RpcTransport.fromOrigin({ clientGroupId, origin: "https://sync.example.com" }).pipe(
+    Effect.map(
+      RpcTransport.withHeaders(
+        Effect.map(tokenOf(identity), (token) => ({ authorization: `Bearer ${token}` }))
+      )
+    )
+  );
+```
+
+- **Scripts can read a token, but not an `HttpOnly` cookie.** A script injected into the page can take a token away and use it elsewhere, for every account that has one there. With a cookie it can only send requests from that page. Prefer the cookies where the server can give each account its own URL.
+- **The server must refuse missing or expired credentials** (`Unauthorized`). If it answers as for someone signed out, the account's rows are emptied. A URL of its own must also refuse another account's cookie.
+- **An account that is refused stops by itself.** `accounts.list` gives it as `sync: "refused"`, an `AccountRefused` problem is reported, and the others go on. Once it has new credentials, call `accounts.resume(identity)`.
+- **An account is pulled for what was subscribed while it was last active**, so it starts to sync once it has been active with `syncOpen` set.
+- **Changes that name an attachment wait**, with those made after them, until the account is active again: only the active account uploads files.
+- **Locked accounts and the signed-out replica never sync** beside another. Each account that does costs an engine, a connection and its state on the server.
 
 #### Locking and unlocking
 
