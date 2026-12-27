@@ -113,6 +113,10 @@
       "types": "./dist/ClientStore.d.ts",
       "import": "./dist/ClientStore.js"
     },
+    "./Accounts": {
+      "types": "./dist/Accounts.d.ts",
+      "import": "./dist/Accounts.js"
+    },
     "./Identity": {
       "types": "./dist/Identity.d.ts",
       "import": "./dist/Identity.js"

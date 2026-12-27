@@ -58,6 +58,7 @@ export * as Client from "./Client.js";
 export type { Register } from "./Client.js";
 export * as ClientStore from "./ClientStore.js";
 export * as Identity from "./Identity.js";
+export * as Accounts from "./Accounts.js";
 export * as Transport from "./Transport.js";
 export * as Presence from "./Presence.js";
 export * as Hydration from "./Hydration.js";

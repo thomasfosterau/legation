@@ -60,6 +60,12 @@ export const anonymous: Fingerprint = "@legation/anonymous";
 export const unstamped: Fingerprint = "@legation/unstamped";
 
 /**
+ * What the replica of a locked account is stamped with (`Accounts`): no one. Its unsent work
+ * is quarantined under its own fingerprint, and nothing else of it is left.
+ */
+export const locked: Fingerprint = "@legation/locked";
+
+/**
  * What adopting a new fingerprint over the stamped one does to the replica.
  *
  * - `Unchanged` — same principal; nothing happens.
@@ -98,7 +104,10 @@ export const transitionOf = (
   options?: TransitionOptions
 ): Transition => {
   if (current === next) return "Unchanged";
-  return current === anonymous && next !== unstamped && options?.keepAnonymous !== false
+  return current === anonymous &&
+    next !== unstamped &&
+    next !== locked &&
+    options?.keepAnonymous !== false
     ? "Upgrade"
     : "Reset";
 };

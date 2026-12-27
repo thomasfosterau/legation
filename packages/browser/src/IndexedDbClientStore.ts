@@ -34,10 +34,11 @@
  * where accumulating a replica per visitor is the worse trade.
  */
 
-import { Defined } from "@thomasfosterau/legation/internal";
+import { type AtomicKeyValue, Defined } from "@thomasfosterau/legation/internal";
 import { IndexedDb } from "@effect/platform-browser";
 import { ClientStore, Identity, type StoreError } from "@thomasfosterau/legation";
 import * as Layer from "effect/Layer";
+import type { KeyValueStore } from "effect/persistence";
 import { atomicKeyValueLayer, keyValueLayer } from "./internal/IndexedDbKeyValue.js";
 
 /** Options for the IndexedDB-backed `ClientStore` layers. */
@@ -58,6 +59,33 @@ export interface IndexedDbClientStoreOptions {
   /** `Identity.TransitionOptions.keepAnonymous`: `false` where strangers share the browser. */
   readonly keepAnonymous?: boolean;
 }
+
+/**
+ * The key-value store the layers here keep a replica in, for `Accounts.open`, which keeps several.
+ * It finds a replica kept by {@link layerWindow} or {@link layerNamespaced} in the same database.
+ *
+ * ```ts
+ * const accounts = yield* Accounts.open({ identity, transport: { url } }).pipe(
+ *   Effect.provide(IndexedDbClientStore.layerKeyValueWindow())
+ * );
+ * ```
+ *
+ * One thread at a time: it is for a Client that owns its engine, not for tabs that each open one.
+ * Fails with a `StoreError` when the database cannot be opened, as {@link layer} does.
+ */
+export const layerKeyValue = (
+  options?: Pick<IndexedDbClientStoreOptions, "database">
+): Layer.Layer<
+  KeyValueStore.KeyValueStore | AtomicKeyValue.AtomicKeyValue,
+  StoreError,
+  IndexedDb.IndexedDb
+> => Layer.merge(keyValueLayer(options?.database), atomicKeyValueLayer(options?.database));
+
+/** {@link layerKeyValue} using the browser's global `indexedDB`. */
+export const layerKeyValueWindow = (
+  options?: Pick<IndexedDbClientStoreOptions, "database">
+): Layer.Layer<KeyValueStore.KeyValueStore | AtomicKeyValue.AtomicKeyValue, StoreError> =>
+  layerKeyValue(options).pipe(Layer.provide(IndexedDb.layerWindow));
 
 /** The store options that reach core, absent keys left absent. */
 const keyValueOptions = (options?: IndexedDbClientStoreOptions): ClientStore.KeyValueOptions => ({

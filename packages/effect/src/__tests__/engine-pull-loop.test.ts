@@ -54,7 +54,7 @@ const makePullLoop = Effect.fn("makePullLoop")(function* () {
     gate: yield* IdentityGate.make,
     store,
     transport,
-    clientGroupId: ClientGroupId.make("g1"),
+    clientGroupId: Effect.succeed(ClientGroupId.make("g1")),
     namedSubs: Effect.succeed([]),
     subsetsToPull: () => Effect.succeed([]),
     applyPull: (pulled, windows) =>

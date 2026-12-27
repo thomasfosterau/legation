@@ -279,6 +279,10 @@ with the previous session, so a missed notification cannot skip a reset.
 with each an `Option` of a session with `user.id`, for a source other than
 effect-auth's store.
 
+Over several accounts (`Client.make({ accounts })`), a sign-out locks the account.
+A change straight from one user to another needs `{ last: "keep" }` or
+`{ last: "lock" }`: without it the adoption fails and nothing is sent.
+
 **Pending writes are quarantined.** On a reset, unpushed writes are not flushed
 (they would be pushed under whatever credentials the transport now carries)
 and not discarded (they are the user's data): they are held under the

@@ -143,7 +143,7 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ServiceWorkerHost`      | `run` and `start`: the recommended host. It serves the engine to the tabs from a service worker, and `start` also returns what a JSON:API façade needs.                                                                                                                  |
 | `ElectedHost`            | `run`: elects one tab per client group, with `navigator.locks`, to host the engine on its main thread. The other tabs mirror it.                                                                                                                                         |
-| `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`) and `layerNamespaced` (one replica per identity).                                                                                               |
+| `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`), `layerNamespaced` (one replica per identity) and `layerKeyValue` / `layerKeyValueWindow` (the storage alone, for `Accounts.open`).             |
 | `BroadcastMirrorChannel` | `make(name)`: the mirror seam over a named `BroadcastChannel`. The mirror types (`EngineHost`, `MirrorChannel`, `MirrorProtocol`, `Mirror`) are also re-exported from here.                                                                                              |
 | `CacheApiHttpCache`      | `open`, `fetchHandler`, `isPublic` and `identityScoped`: a `ResponseCacheStore` over the Cache API, with stale-while-revalidate. Also on `./http-cache`.                                                                                                                 |
 | `HttpCacheInvalidation`  | `collectionChanges` and `invalidateOnChanges`: evict cached responses as collections change, by the `collection:{name}` tag.                                                                                                                                             |
@@ -304,6 +304,22 @@ export const sharedReplica = (fingerprint: Identity.Fingerprint) =>
 export const perUserReplica = (fingerprint: Identity.Fingerprint) =>
   IndexedDbClientStore.layerNamespaced(fingerprint, { database: "todo-app" });
 ```
+
+For one `Client` that moves between accounts, open them over the same database. A replica either layer above kept there is found:
+
+```ts
+// accounts.ts
+import { Accounts, type Identity } from "@thomasfosterau/legation";
+import { IndexedDbClientStore } from "@thomasfosterau/legation-browser";
+import * as Effect from "effect/Effect";
+
+export const openAccounts = (identity: Identity.Fingerprint) =>
+  Accounts.open({ identity, transport: { url: "/sync" } }).pipe(
+    Effect.provide(IndexedDbClientStore.layerKeyValueWindow({ database: "todo-app" }))
+  );
+```
+
+That is for a page that owns its engine. `ElectedHost` and `ServiceWorkerHost` run on one replica.
 
 Choose by how sign-ins behave on the device. Namespace when a few regular users switch back and forth, since each keeps a warm replica on disk. Reset when sign-ins are one-off or unbounded, such as a kiosk or a shared library machine, where a replica per visitor is the worse trade. There, also set `keepAnonymous: false` on the store and the `Client` (or the engine): by default a sign-in keeps what was written on the device while signed out, and pushes it as whoever signed in. With `false` those writes are quarantined under `Identity.anonymous` instead. Layers that take an `identity` (`layer`, `layerWindow`) turn the identity boundary on. `layerWindow` expects the page's own `indexedDB`. In a worker, provide `IndexedDb` yourself, as the service worker example does.
 

@@ -67,6 +67,8 @@ const setup = Effect.fn("setup")(function* (options: {
       fails ? Effect.fail(new StoreError({ message: "disk full" })) : note("clearRows")
     ),
     forgetSession: note("forgetSession"),
+    check: () => Effect.void,
+    adoptReplica: note("adoptReplica"),
     switchClient: (next) => note(`switchClient:${next}`),
     reseedStates: (pending) => note(`reseed:${pending.length}`),
     sampleJournalDepth: Effect.void,

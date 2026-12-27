@@ -24,6 +24,7 @@ export default packageConfig({
     MutationCommand: "src/MutationCommand.ts",
     Client: "src/Client.ts",
     ClientStore: "src/ClientStore.ts",
+    Accounts: "src/Accounts.ts",
     Identity: "src/Identity.ts",
     Transport: "src/Transport.ts",
     Presence: "src/Presence.ts",

@@ -34,7 +34,8 @@ export interface PushLoopDeps {
   readonly gate: IdentityGate.IdentityGate;
   readonly overlay: Overlay;
   readonly events: Events;
-  readonly clientGroupId: ClientGroupId;
+  /** The group to push under, read for each push: an engine over several accounts moves between groups. */
+  readonly clientGroupId: Effect.Effect<ClientGroupId>;
   readonly schemaVersion?: string;
   /** The unpulled tail's bound, and the length at which a push pulls ahead of it. */
   readonly unpulledLimit: number;
@@ -161,10 +162,11 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
           size < 1
             ? Effect.succeed(0)
             : Effect.gen(function* () {
+                const clientGroupId = yield* deps.clientGroupId;
                 const response = yield* deps.gate.during(
                   session,
                   deps.transport.push({
-                    clientGroupId: deps.clientGroupId,
+                    clientGroupId,
                     mutations: pending.slice(sent, sent + size),
                     ...Defined.fields({ schemaVersion: deps.schemaVersion }),
                   })

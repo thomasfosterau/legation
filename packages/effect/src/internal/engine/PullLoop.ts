@@ -88,7 +88,8 @@ export interface PullLoopDeps {
   readonly transport: ClientTransport;
   /** Keeps a pull's answer with the identity it was asked under. */
   readonly gate: IdentityGate.IdentityGate;
-  readonly clientGroupId: ClientGroupId;
+  /** The group to pull under, read for each pull: an engine over several accounts moves between groups. */
+  readonly clientGroupId: Effect.Effect<ClientGroupId>;
   readonly schemaVersion?: string;
   /** The named subscriptions the next pull sends. */
   readonly namedSubs: Effect.Effect<ReadonlyArray<NamedEntry>>;
@@ -131,6 +132,8 @@ export interface PullLoop {
   /** How many pulls have started, and the number of the last one applied. */
   readonly started: Effect.Effect<number>;
   readonly applied: Effect.Effect<number>;
+  /** Forget which rows the shared conversations hold, when the replica they were in is replaced. */
+  readonly forgetShared: Effect.Effect<void>;
 }
 
 // What a pull asked for, as a key: a streamed patch is the server's replay of
@@ -353,7 +356,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       const response = yield* gate.during(
         session,
         transport.pull({
-          clientGroupId,
+          clientGroupId: yield* clientGroupId,
           cookie,
           subscriptions: subsets,
           ...Defined.fields({
@@ -500,6 +503,10 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     withLock: (effect) => Semaphore.withPermit(pullLock, effect),
     started: Ref.get(pullsStarted),
     applied: Ref.get(pullsApplied),
+    forgetShared: Ref.set(membership, SharedMembership.empty).pipe(
+      Effect.andThen(Ref.set(sharingStarted, false)),
+      Effect.andThen(Ref.set(lastPulledWith, Option.none()))
+    ),
   };
   return loop;
 });

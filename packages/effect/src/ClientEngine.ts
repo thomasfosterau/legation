@@ -67,6 +67,7 @@ import * as ReadBatch from "./internal/ReadBatch.js";
 import * as Coverage from "./Coverage.js";
 import type { RowId, RowVersion } from "./Collection.js";
 import { ClientStore, NO_COMPACTION, freezePending, type CompactionResult } from "./ClientStore.js";
+import type { ClientViewError } from "./ClientView.js";
 import * as Identity from "./Identity.js";
 import * as IdentityGate from "./internal/IdentityGate.js";
 import {
@@ -542,6 +543,54 @@ export interface SyncFailure {
   readonly error: TransportError | SyncRejectedError | StoreError | MutatorError;
 }
 
+/** What becomes of an account that never signed out when another takes over: `Accounts.switchTo`. */
+export type Last = "lock" | "keep";
+
+/** Options for {@link ClientEngine.reset}. */
+export interface ResetOptions {
+  /**
+   * With {@link ClientEngineOptions.accounts}, what becomes of the last account. An engine over one
+   * replica has nowhere to keep it, so `"keep"` fails.
+   */
+  readonly last?: Last;
+}
+
+/**
+ * The replicas of a device that holds several accounts (`Accounts.open`). An engine built over
+ * them runs on the active account's, and a {@link ClientEngine.reset} moves it to another.
+ */
+export interface Replicas {
+  /** The ids the active account's mutations and requests go under. */
+  readonly current: Effect.Effect<{
+    readonly clientId: string;
+    readonly clientGroupId: ClientGroupId;
+  }>;
+  /** What moving to `next` would be: `Upgrade` where the signed-out replica becomes its own. */
+  readonly plan: (
+    next: Identity.Fingerprint,
+    options: ResetOptions
+  ) => Effect.Effect<
+    { readonly current: Identity.Fingerprint; readonly transition: Identity.Transition },
+    StoreError
+  >;
+  /**
+   * Lock or keep the active account's replica and open `next`'s in its place. Called with no
+   * request or write under way. After a failure the replica in place may be either one's.
+   */
+  readonly move: (
+    next: Identity.Fingerprint,
+    options: ResetOptions
+  ) => Effect.Effect<Pick<ResetOutcome, "quarantined" | "released">, StoreError>;
+  /** The engine that runs on them: what `Accounts.switchTo` moves. The last one built counts. */
+  readonly attach: (engine: {
+    readonly reset: (
+      identity: Identity.Fingerprint,
+      options?: ResetOptions
+    ) => Effect.Effect<ResetOutcome, ClientViewError>;
+    readonly discardQuarantine: ClientEngine["discardQuarantine"];
+  }) => Effect.Effect<void>;
+}
+
 /**
  * Options for {@link make}: the client and group ids, the mutator registry, and sync-loop tuning.
  */
@@ -656,6 +705,12 @@ export interface ClientEngineOptions {
    * store and `Attachment.identityScoped` the same value.
    */
   readonly keepAnonymous?: boolean;
+  /**
+   * Several accounts on the device (`Accounts.open`), whose store and transport the engine must be
+   * given (`Accounts.layer`). `clientId`, `clientGroupId` and `keepAnonymous` are then theirs, and
+   * the ones here are not used.
+   */
+  readonly accounts?: Replicas;
 }
 
 /** A count of the replica's changes of identity ({@link ClientEngine.identityEpoch}). */
@@ -1076,7 +1131,10 @@ export interface ClientEngine {
    * known: views read as empty, mutations fail with a `StoreError`, and pushes and pulls wait.
    * Call it again until it succeeds. A mutation made while a reset runs fails the same way.
    */
-  readonly reset: (identity: Identity.Fingerprint) => Effect.Effect<ResetOutcome, StoreError>;
+  readonly reset: (
+    identity: Identity.Fingerprint,
+    options?: ResetOptions
+  ) => Effect.Effect<ResetOutcome, StoreError>;
   /** The fingerprint this replica is stamped with, if any (see {@link reset}). */
   readonly identity: Effect.Effect<Identity.Fingerprint | undefined, StoreError>;
   /** What {@link reset} would do to the replica to adopt `identity`. */
@@ -1309,6 +1367,16 @@ const isVersionNotSupported = (error: {
   readonly _tag: string;
 }): error is VersionNotSupportedError => P.isTagged(error, "VersionNotSupportedError");
 
+/** The ids to sync under: the active account's, where there are several. */
+const idsOf = (options: ClientEngineOptions): Replicas["current"] =>
+  options.accounts?.current ?? Effect.succeed(options);
+
+/** Have the accounts, if there are several, move this engine. */
+const attachTo = (
+  { accounts }: ClientEngineOptions,
+  engine: Pick<ClientEngine, "reset" | "discardQuarantine">
+) => (accounts === undefined ? Effect.void : accounts.attach(engine));
+
 /** Everything the app keeps beside the replica, as one. */
 const besideOf = ({ identityScoped = [] }: ClientEngineOptions): IdentityScoped => {
   const each = (act: (kept: IdentityScoped) => Effect.Effect<void, StoreError>) =>
@@ -1448,16 +1516,20 @@ export const make: (
   // Derived, not stored, so it survives a reload with no extra durable
   // state; and left exactly as configured when no identity is stamped, so
   // an app that does not use the boundary sees no change at all.
-  const clientIdFor = (identity: Option.Option<Identity.Fingerprint>): string =>
-    Option.match(identity, {
-      onNone: () => options.clientId,
-      onSome: (stamped) => `${options.clientId}#${Identity.keySegment(stamped)}`,
-    });
+  const ids = idsOf(options);
+  const clientGroupId = Effect.map(ids, (current) => current.clientGroupId);
+  const clientIdFor = (identity: Option.Option<Identity.Fingerprint>): Effect.Effect<string> =>
+    Effect.map(ids, ({ clientId }) =>
+      Option.match(identity, {
+        onNone: () => clientId,
+        onSome: (stamped) => `${clientId}#${Identity.keySegment(stamped)}`,
+      })
+    );
   const stamped = yield* store.getIdentity.pipe(
     Effect.map(Option.fromUndefinedOr),
     Effect.catchTag("StoreError", () => Effect.succeed(Option.none<Identity.Fingerprint>()))
   );
-  const clientIdRef = yield* Ref.make(clientIdFor(stamped));
+  const clientIdRef = yield* Effect.flatMap(clientIdFor(stamped), Ref.make);
   // The store may have changed hands as it opened, before this engine could say so.
   const beside = besideOf(options);
   yield* Effect.forEach(Option.toArray(stamped), beside.adopt, { concurrency: 1 }).pipe(
@@ -1470,17 +1542,14 @@ export const make: (
   );
   const currentClientId: Effect.Effect<string> = Ref.get(clientIdRef);
   // The session's first entry: a devtools server keys the session by its client group.
-  yield* Effect.flatMap(currentClientId, (clientId) =>
-    ActivityLog.recordTo(activity, () => ({
-      _tag: "EngineStarted",
-      clientGroupId: options.clientGroupId,
-      clientId,
-    }))
-  );
+  const startedAs = { clientGroupId: yield* clientGroupId, clientId: yield* currentClientId };
+  yield* ActivityLog.recordTo(activity, () => ({ _tag: "EngineStarted", ...startedAs }));
   const subscriptions = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
   // The windows the stored cookie's pull sent (`PullCounts.restored`). Read on start and whenever the
   // store is hydrated; a failed read leaves nothing restored, which only costs forwarding.
   const restoredWindows = yield* Ref.make<ReadonlySet<string>>(NOTHING_RESTORED);
+  // How many pulls had started when they were read: the next one supersedes them.
+  const restoredAt = yield* Ref.make(0);
   const getPulledWindows = store.getPulledWindows;
   const adoptPulledWindows: Effect.Effect<void> =
     getPulledWindows === undefined
@@ -1842,18 +1911,21 @@ export const make: (
     );
   });
 
-  const boundaryTo = (next: Identity.Fingerprint) =>
-    Effect.map(store.getIdentity, (held) => {
-      const current = held ?? Identity.unstamped;
-      return {
+  const boundaryTo = Effect.fnUntraced(function* (
+    next: Identity.Fingerprint,
+    resetOptions: ResetOptions = {}
+  ) {
+    if (options.accounts !== undefined) return yield* options.accounts.plan(next, resetOptions);
+    const current = (yield* store.getIdentity) ?? Identity.unstamped;
+    return {
+      current,
+      transition: Identity.transitionOf(
         current,
-        transition: Identity.transitionOf(
-          current,
-          next,
-          Defined.fields({ keepAnonymous: options.keepAnonymous })
-        ),
-      };
-    });
+        next,
+        Defined.fields({ keepAnonymous: options.keepAnonymous })
+      ),
+    };
+  });
   // The identity boundary at runtime: `internal/engine/Reset`.
   const reset: ClientEngine["reset"] = EngineReset.make({
     store,
@@ -1863,6 +1935,25 @@ export const make: (
       Effect.all(all, { concurrency: 1, discard: true })
     ),
     transitionTo: boundaryTo,
+    check: (next, resetOptions) => {
+      if (options.accounts !== undefined) return options.accounts.plan(next, resetOptions);
+      return resetOptions.last === "keep"
+        ? Effect.fail(
+            new StoreError({
+              message:
+                "ClientEngine: one replica cannot keep the last account; open several with Accounts",
+            })
+          )
+        : Effect.void;
+    },
+    ...Defined.fields({ accounts: options.accounts }),
+    adoptReplica: Effect.gen(function* () {
+      yield* indexes.invalidateAll;
+      yield* overlay.reloadTail;
+      yield* pullLoop.forgetShared;
+      yield* adoptPulledWindows;
+      yield* Effect.flatMap(pullLoop.started, (started) => Ref.set(restoredAt, started));
+    }),
     countChange: (transition) =>
       Ref.update(identityEpoch, (epoch) => ({
         changes: epoch.changes + 1,
@@ -1884,7 +1975,8 @@ export const make: (
       const pending = yield* Ref.getAndSet(acks, new Map());
       yield* Effect.forEach([...pending.values()], Deferred.interrupt, { concurrency: 1 });
     }),
-    switchClient: (next) => Ref.set(clientIdRef, clientIdFor(Option.fromUndefinedOr(next))),
+    switchClient: (next) =>
+      Effect.flatMap(clientIdFor(Option.some(next)), (id) => Ref.set(clientIdRef, id)),
     reseedStates: (pending) => SubscriptionRef.set(mutationStates, MutationState.seed(pending)),
     sampleJournalDepth,
     publishChange,
@@ -1928,7 +2020,7 @@ export const make: (
     gate,
     overlay,
     events,
-    clientGroupId: options.clientGroupId,
+    clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
     unpulledLimit,
     pullAheadAt,
@@ -2148,7 +2240,7 @@ export const make: (
     store,
     transport,
     gate,
-    clientGroupId: options.clientGroupId,
+    clientGroupId,
     ...Defined.fields({ schemaVersion: options.schemaVersion }),
     namedSubs: named.entries,
     subsetsToPull,
@@ -2182,13 +2274,14 @@ export const make: (
       started: pullLoop.started,
       applied: pullLoop.applied,
       stored: Ref.get(restoredWindows),
+      storedAt: Ref.get(restoredAt),
     },
     { concurrency: 1 }
   ).pipe(
-    Effect.map(({ started, applied, stored }) => ({
+    Effect.map(({ started, applied, stored, storedAt }) => ({
       started,
       applied,
-      restored: started === 0 ? stored : NOTHING_RESTORED,
+      restored: started === storedAt ? stored : NOTHING_RESTORED,
     }))
   );
 
@@ -3086,17 +3179,22 @@ export const make: (
       : ReadBatch.make((subsets: ReadonlyArray<Subset.Subset>) =>
           IdentityGate.restarting(
             Effect.flatMap(gate.enter, (session) =>
-              gate.during(
-                session,
-                transportRead({
-                  clientGroupId: options.clientGroupId,
-                  subsets,
-                  ...Defined.fields({ schemaVersion: options.schemaVersion }),
-                })
+              Effect.flatMap(clientGroupId, (group) =>
+                gate.during(
+                  session,
+                  transportRead({
+                    clientGroupId: group,
+                    subsets,
+                    ...Defined.fields({ schemaVersion: options.schemaVersion }),
+                  })
+                )
               )
             )
           ).pipe(Effect.map((response) => response.rows))
         );
+  const discardQuarantine: ClientEngine["discardQuarantine"] = (identity) =>
+    Effect.andThen(beside.discard(identity), store.discardQuarantine(identity));
+  yield* attachTo(options, { reset, discardQuarantine });
   return ClientEngine.of({
     mutate: (mutator, args) =>
       encodeFor(mutator, args).pipe(
@@ -3173,8 +3271,7 @@ export const make: (
     beforeReset,
     quarantines: store.quarantines,
     quarantinedMutations: store.quarantinedMutations,
-    discardQuarantine: (identity) =>
-      Effect.andThen(beside.discard(identity), store.discardQuarantine(identity)),
+    discardQuarantine,
     ...Defined.fields({ readThrough }),
     runSync: runSync(),
     syncFailures: events.syncFailures,

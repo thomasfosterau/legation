@@ -207,7 +207,8 @@ export interface ClientView {
    */
   readonly identityBoundary?: {
     readonly reset: (
-      identity: Identity.Fingerprint
+      identity: Identity.Fingerprint,
+      options?: ClientEngineModule.ResetOptions
     ) => Effect.Effect<ClientEngineModule.ResetOutcome, StoreError>;
     readonly beforeReset: ClientEngineModule.ClientEngine["beforeReset"];
     readonly epoch: ClientEngineModule.ClientEngine["identityEpoch"];
@@ -343,7 +344,7 @@ export const fromEngine = (raw: ClientEngine): ClientView => {
               ),
     }),
     identityBoundary: {
-      reset: (identity) => engine.reset(identity),
+      reset: (identity, options) => engine.reset(identity, options),
       beforeReset: (hold) => engine.beforeReset(hold),
       epoch: engine.identityEpoch,
       guardRequests: (check) => engine.guardRequests(check),

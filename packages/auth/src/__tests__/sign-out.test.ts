@@ -18,6 +18,7 @@ import { KeyValueStore } from "effect/persistence";
 import * as TestClock from "effect/testing/TestClock";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
+  Accounts,
   Authorization,
   Backend,
   Client,
@@ -233,6 +234,36 @@ describe("SignOut.onSessionChange", () => {
           });
           expect((yield* onChange(Option.none(), Option.some(alice))).transition).toBe("Upgrade");
           expect(yield* client.identity).toBe("app:10");
+        })
+      )
+    );
+  });
+});
+
+describe("a Client over several accounts", () => {
+  layer(testLayer)((scoped) => {
+    scoped.effect("is locked by a sign-out, and needs a choice at an account switch", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const aliceFp = yield* SignOut.fingerprintOf(alice.user.id);
+          const bobFp = yield* SignOut.fingerprintOf(bob.user.id);
+          const accounts = yield* Accounts.open({ identity: aliceFp });
+          const { client } = yield* Client.make({ nodes, mutations, accounts });
+          const stateOf = (identity: Identity.Fingerprint) =>
+            Effect.map(
+              accounts.list,
+              (all) => all.find((account) => account.identity === identity)?.state
+            );
+
+          const undecided = SignOut.onSessionChange(client)(Option.some(alice), Option.some(bob));
+          expect(yield* Effect.flip(undecided)).toMatchObject({ _tag: "StoreError" });
+          expect(yield* stateOf(aliceFp)).toBe("active");
+
+          const onChange = SignOut.onSessionChange(client, { last: "keep" });
+          yield* onChange(Option.some(alice), Option.some(bob));
+          expect(yield* stateOf(aliceFp)).toBe("open");
+          yield* onChange(Option.some(bob), Option.none());
+          expect(yield* stateOf(bobFp)).toBe("locked");
         })
       )
     );

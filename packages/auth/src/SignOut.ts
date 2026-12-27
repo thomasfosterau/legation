@@ -47,7 +47,7 @@ import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Digest from "effect/crypto/Digest";
 import type { SessionState } from "@thomasfosterau/effect-auth/client/atoms";
-import { type Client, Identity } from "@thomasfosterau/legation";
+import { type Accounts, type Client, Identity } from "@thomasfosterau/legation";
 import type { ClientEngine, ClientView } from "@thomasfosterau/legation/internal";
 
 /**
@@ -114,7 +114,15 @@ export const fingerprintOfSession = (
   });
 
 /** Options for {@link onSessionChange} and {@link follow}. */
-export interface SessionChangeOptions extends FingerprintOptions {}
+export interface SessionChangeOptions extends FingerprintOptions {
+  /**
+   * For a Client over several accounts (`Client.make({ accounts })`), what becomes of the last one
+   * when another signs in without a sign-out between: `"keep"` its replica open, or `"lock"` it.
+   * There is no default: without it such a change fails, and the Client sends nothing until it is
+   * made with a choice. A sign-out always locks, and a Client over one replica resets either way.
+   */
+  readonly last?: Accounts.Last;
+}
 
 /** What one session change did to the replica: the transition `Client.reset` ran, and what it moved. */
 export type SessionChange = ClientEngine.ResetOutcome;
@@ -135,7 +143,10 @@ export const onSessionChange =
     _previous: Option.Option<SessionSubject>,
     next: Option.Option<SessionSubject>
   ): Effect.Effect<SessionChange, ClientView.ClientViewError, Digest.Digest> =>
-    fingerprintOfSession(next, options).pipe(Effect.flatMap(client.reset));
+    Effect.flatMap(fingerprintOfSession(next, options), (identity) => {
+      const last = Option.isNone(next) ? "lock" : options?.last;
+      return client.reset(identity, last === undefined ? {} : { last });
+    });
 
 /**
  * The session store {@link follow} subscribes to, by shape: {@link sessionStoreOf}

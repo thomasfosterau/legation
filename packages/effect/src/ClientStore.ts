@@ -32,36 +32,21 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue, type KeyValueEntry, type KeyValueOp } from "./AtomicKeyValue.js";
-import type { RowId } from "./Collection.js";
 import * as Defined from "./Defined.js";
 import { StoreError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as Json from "./internal/Json.js";
 import * as Ids from "./internal/Ids.js";
+import * as Quarantine from "./internal/Quarantine.js";
 import * as RowIndex from "./internal/RowIndex.js";
-import {
-  LastMutationIds,
-  Mutation,
-  MutationId,
-  PatchOp,
-  RowId as RowIdSchema,
-} from "./Protocol.js";
+import { LastMutationIds, Mutation, MutationId, PatchOp, RowId } from "./Protocol.js";
 
 /** Narrows a patch op to `Clear`, the one variant that names no row. */
 const isClear = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Clear" }> =>
   P.isTagged(op, "Clear");
 
-/**
- * A confirmed row as persisted: encoded value + authoritative version. The
- * schema validates the row *envelope* on read; `value` stays `Unknown` and
- * is carried through untouched, so additive schema changes round-trip
- * (ADR-0014: the engine never decodes row values on the read path).
- */
-export const StoredRow = Schema.Struct({
-  id: RowIdSchema,
-  version: Schema.Union([Schema.String, Schema.Finite]),
-  value: Schema.Unknown,
-});
+/** A confirmed row as persisted: its encoded value, carried through untouched, and its version. */
+export const StoredRow = Quarantine.StoredRow;
 
 /** The type {@link StoredRow} decodes to. */
 export type StoredRow = typeof StoredRow.Type;
@@ -617,10 +602,9 @@ const raisedCounterMap = (
 };
 
 /** A local row with its collection, as a quarantine holds it. */
-const LocalRow = Schema.Struct({ collection: Schema.String, row: StoredRow });
-type LocalRow = typeof LocalRow.Type;
+type LocalRow = Quarantine.LocalRow;
 
-const localRowKey = ({ collection, row }: LocalRow): string => `${collection}\u0000${row.id}`;
+const { localRowKey } = Quarantine;
 
 /** `held` with `incoming` added, each replacing the row held under its collection and id. */
 const withHeld = (
@@ -1277,10 +1261,6 @@ const CURRENT_LAYOUT = "3";
 const LAYOUT_KEY = "__layout";
 /** Where the app-supplied {@link KeyValueOptions.storeVersion} is persisted. */
 const STORE_VERSION_KEY = "__storeVersion";
-/** Where the replica's {@link Identity.Fingerprint} stamp is persisted. */
-const IDENTITY_KEY = "__identity";
-/** The index of fingerprints currently holding a quarantine. */
-const QUARANTINE_INDEX_KEY = "quarantineIndex";
 /** The in-progress compaction's write-ahead intent; present only mid-compaction. */
 const COMPACTION_KEY = "compactionIntent";
 /** Per-client highest mutation id a push attempt may have sent. */
@@ -1301,18 +1281,6 @@ const journalBodyKey = (clientId: string, mutationId: number) =>
   `journal/${clientId}/${mutationId}`;
 const unpulledBodyKey = (clientId: string, mutationId: number) =>
   `unpulled/${clientId}/${mutationId}`;
-/**
- * A quarantine's whole body, keyed by the fingerprint it is held under
- * (percent-encoded, since a fingerprint is opaque app-supplied text). Unlike
- * the journal this is a single blob: a quarantine is written once on reset
- * and read once on release, so the per-entry write amplification layout 2
- * exists to avoid never arises.
- */
-const quarantineKey = (fingerprint: Identity.Fingerprint) =>
-  `quarantine/${Identity.keySegment(fingerprint)}`;
-/** The local rows set aside with a quarantine, as one body too. An older engine never reads it. */
-const heldRowsKey = (fingerprint: Identity.Fingerprint) =>
-  `localQuarantine/${Identity.keySegment(fingerprint)}`;
 /** Legacy (layout 1) whole-collection / whole-journal blob keys. */
 const legacyRowsKey = (collection: string) => `rows/${collection}`;
 const LEGACY_JOURNAL_KEY = "journal";
@@ -1363,27 +1331,9 @@ const CompactionIntentFromJson = Schema.fromJsonString(
   })
 );
 /** A quarantine body, and the index of fingerprints holding one. */
-const MutationsFromJson = Schema.fromJsonString(Schema.Array(Mutation));
-const HeldRowsFromJson = Schema.fromJsonString(Schema.Array(LocalRow));
-const FingerprintsFromJson = Schema.fromJsonString(Schema.Array(Schema.String));
 /** Legacy whole-blob codecs, read only on the migration / fallback path. */
 const RowMapFromJson = Schema.fromJsonString(Schema.Record(Schema.String, StoredRow));
-const JournalFromJson = MutationsFromJson;
-
-/**
- * Append `incoming` to `held`, skipping entries already there by
- * (clientId, mutationId). Quarantining is not one atomic KVS write, so a
- * crash between writing the quarantine and emptying the journal leaves the
- * open path to re-quarantine the same entries on the next boot; deduping
- * makes that retry idempotent instead of doubling the batch.
- */
-const appendDistinct = (
-  held: ReadonlyArray<Mutation>,
-  incoming: ReadonlyArray<Mutation>
-): ReadonlyArray<Mutation> => {
-  const seen = HashSet.fromIterable(held.map((m) => `${m.clientId}/${m.mutationId}`));
-  return [...held, ...incoming.filter((m) => !HashSet.has(seen, `${m.clientId}/${m.mutationId}`))];
-};
+const JournalFromJson = Quarantine.MutationsFromJson;
 
 /** The highest mutation id per client among `ids` (empty when none is positive). */
 const highestIds = (ids: ReadonlyArray<JournalIndexEntry>) => {
@@ -1700,7 +1650,7 @@ const migrateCollectionWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo, c
   yield* RowIndex.update(
     io,
     collection,
-    Arr.map(ids, (id) => [RowIdSchema.make(id), true] as const)
+    Arr.map(ids, (id) => [RowId.make(id), true] as const)
   );
   yield* io.drop(legacyRowsKey(collection));
 });
@@ -2055,14 +2005,14 @@ export const makeKeyValue: (
   const quarantineIndexOf: Effect.Effect<
     ReadonlyArray<Identity.Fingerprint>,
     StoreError
-  > = readDecoded(QUARANTINE_INDEX_KEY, FingerprintsFromJson).pipe(
+  > = readDecoded(Quarantine.INDEX_KEY, Quarantine.IndexFromJson).pipe(
     Effect.map((list) => list ?? [])
   );
 
   const quarantinedOf = (
     fingerprint: Identity.Fingerprint
   ): Effect.Effect<ReadonlyArray<Mutation>, StoreError> =>
-    readDecoded(quarantineKey(fingerprint), MutationsFromJson).pipe(
+    readDecoded(Quarantine.mutationsKey(fingerprint), Quarantine.MutationsFromJson).pipe(
       Effect.map((entries) => entries ?? [])
     );
 
@@ -2106,16 +2056,21 @@ export const makeKeyValue: (
   const listQuarantine = Effect.fnUntraced(function* (fingerprint: Identity.Fingerprint) {
     const index = yield* quarantineIndexOf;
     if (!index.includes(fingerprint)) {
-      yield* writeJson(QUARANTINE_INDEX_KEY, [...index, fingerprint]);
+      yield* writeJson(Quarantine.INDEX_KEY, [...index, fingerprint]);
     }
   });
   const heldRowsOf = (fingerprint: Identity.Fingerprint) =>
-    readDecoded(heldRowsKey(fingerprint), HeldRowsFromJson).pipe(Effect.map((rows) => rows ?? []));
+    readDecoded(Quarantine.rowsKey(fingerprint), Quarantine.RowsFromJson).pipe(
+      Effect.map((rows) => rows ?? [])
+    );
   const holdRows = Effect.fnUntraced(function* (
     fingerprint: Identity.Fingerprint,
     rows: ReadonlyArray<LocalRow>
   ) {
-    yield* writeJson(heldRowsKey(fingerprint), withHeld(yield* heldRowsOf(fingerprint), rows));
+    yield* writeJson(
+      Quarantine.rowsKey(fingerprint),
+      withHeld(yield* heldRowsOf(fingerprint), rows)
+    );
     yield* listQuarantine(fingerprint);
   });
   // The local rows, in the same order: held first, cleared second.
@@ -2167,7 +2122,10 @@ export const makeKeyValue: (
     const pending = yield* pendingMutationsOf;
     if (Arr.isReadonlyArrayEmpty(pending)) return 0;
     const held = yield* quarantinedOf(fingerprint);
-    yield* writeJson(quarantineKey(fingerprint), appendDistinct(held, pending));
+    yield* writeJson(
+      Quarantine.mutationsKey(fingerprint),
+      Quarantine.appendDistinct(held, pending)
+    );
     yield* listQuarantine(fingerprint);
     // Ids leaving the journal stay reserved (see `raiseCounters`).
     yield* raiseCounters(pending);
@@ -2178,12 +2136,12 @@ export const makeKeyValue: (
   const discardQuarantineInner = Effect.fnUntraced(function* (
     fingerprint: Identity.Fingerprint
   ): Effect.fn.Return<void, StoreError> {
-    yield* remove(quarantineKey(fingerprint));
-    yield* remove(heldRowsKey(fingerprint));
+    yield* remove(Quarantine.mutationsKey(fingerprint));
+    yield* remove(Quarantine.rowsKey(fingerprint));
     const index = yield* quarantineIndexOf;
     if (index.includes(fingerprint)) {
       yield* writeJson(
-        QUARANTINE_INDEX_KEY,
+        Quarantine.INDEX_KEY,
         index.filter((held) => held !== fingerprint)
       );
     }
@@ -2474,8 +2432,8 @@ export const makeKeyValue: (
     const next = options?.identity;
     if (next === undefined) return;
     const stamped = yield* store
-      .get(IDENTITY_KEY)
-      .pipe(Effect.mapError(storeError(`Failed to read "${IDENTITY_KEY}"`)));
+      .get(Quarantine.IDENTITY_KEY)
+      .pipe(Effect.mapError(storeError(`Failed to read "${Quarantine.IDENTITY_KEY}"`)));
     const current = stamped ?? Identity.unstamped;
     const transition = Identity.transitionOf(
       current,
@@ -2483,8 +2441,8 @@ export const makeKeyValue: (
       Defined.fields({ keepAnonymous: options?.keepAnonymous })
     );
     const stamp = store
-      .set(IDENTITY_KEY, next)
-      .pipe(Effect.mapError(storeError(`Failed to write "${IDENTITY_KEY}"`)));
+      .set(Quarantine.IDENTITY_KEY, next)
+      .pipe(Effect.mapError(storeError(`Failed to write "${Quarantine.IDENTITY_KEY}"`)));
     yield* locked(
       Effect.gen(function* () {
         // A compaction a crash interrupted holds writes the journal does not list yet:
@@ -2906,13 +2864,15 @@ export const makeKeyValue: (
     clearCookie: locked(remove("cookie").pipe(Effect.andThen(remove(PULLED_WINDOWS_KEY)))),
 
     getIdentity: unsealed(
-      store.get(IDENTITY_KEY).pipe(Effect.mapError(storeError(`Failed to read "${IDENTITY_KEY}"`)))
+      store
+        .get(Quarantine.IDENTITY_KEY)
+        .pipe(Effect.mapError(storeError(`Failed to read "${Quarantine.IDENTITY_KEY}"`)))
     ),
     setIdentity: (fingerprint) =>
       locked(
         store
-          .set(IDENTITY_KEY, fingerprint)
-          .pipe(Effect.mapError(storeError(`Failed to write "${IDENTITY_KEY}"`)))
+          .set(Quarantine.IDENTITY_KEY, fingerprint)
+          .pipe(Effect.mapError(storeError(`Failed to write "${Quarantine.IDENTITY_KEY}"`)))
       ),
 
     quarantinePending: (fingerprint) =>

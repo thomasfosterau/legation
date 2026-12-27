@@ -1,7 +1,7 @@
 # ADR-0047: Nothing carries over when the identity changes
 
 Date: 2026-12-24
-Status: Accepted. Extends the identity boundary (CONTEXT.md, "Identity boundary") and [ADR-0010](0010-service-worker-hosted-client-engine.md) and [ADR-0039](0039-offline-attachments.md).
+Status: Accepted. Amended by [ADR-0050](0050-several-accounts-on-one-device.md): a device may hold a replica for each account. Extends the identity boundary (CONTEXT.md, "Identity boundary") and [ADR-0010](0010-service-worker-hosted-client-engine.md) and [ADR-0039](0039-offline-attachments.md).
 
 ## Context
 
@@ -44,6 +44,10 @@ A reset cleared the replica and stamped it for the new identity, but four things
 - Each instance stays shut until the reset is over. A call that waited through it fails, as a mutation a reset overtakes does.
 - A held write the engine refuses is reported as `Problems.BufferedWriteLost`, naming the mutator and the key but never the args.
 - A sign-in that keeps the replica (`Upgrade`) holds nothing up: the input stays where it is and is sent as whoever signed in, like the journal.
+
+## Amendment (2026-12-27): several accounts
+
+With `Accounts` (ADR-0050) a reset moves the engine to another account's replica instead of emptying the one it has. Everything above still holds at each move: requests stop, the connection is renewed, input is journaled for whoever typed it, and what is kept beside the replica changes hands. The last account's replica is locked, which empties it as a reset would, or kept, which leaves it unread and unsent until a switch back.
 
 ## Alternatives
 

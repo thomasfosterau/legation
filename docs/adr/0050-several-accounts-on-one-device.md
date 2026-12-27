@@ -1,7 +1,7 @@
 # ADR-0050: Several accounts on one device, and a lock for the ones signed out
 
 Date: 2026-12-26
-Status: Proposed. Would amend [ADR-0047](0047-one-identity-per-session.md) (every change of identity is a reset), [ADR-0038](0038-local-only-collections.md) (local rows are dropped on one) and [ADR-0032](0032-shared-anonymous-cvrs.md) (a signed-in client leaves shared pulls).
+Status: Accepted, and built in part (see the amendment). Amends [ADR-0047](0047-one-identity-per-session.md) (every change of identity is a reset), [ADR-0038](0038-local-only-collections.md) (local rows are dropped on one) and [ADR-0032](0032-shared-anonymous-cvrs.md) (a signed-in client leaves shared pulls).
 
 ## Context
 
@@ -47,7 +47,7 @@ Sealing protects a signed-out account from **someone who uses the same browser l
 | **Locked** | sealed data, and no key to it | sign out, or be replaced                    |
 | **Gone**   | nothing                       | an explicit removal, and only that          |
 
-Each account has its own replica, under the prefix `layerNamespaced` derives. An existing replica stays where it is and is listed as its stamped identity's. One `Client` moves between accounts, swapping the engine underneath it as `ElectedHost` swaps a mirror for a host.
+Each account has its own replica, under the prefix `layerNamespaced` derives. An existing replica stays where it is and is listed as its stamped identity's. One `Client` moves between accounts.
 
 **Open accounts can sync too, if the app allows it.** The app then gives a transport per account, with that account's credentials, instead of one for the `Client`. Each syncing account runs its own engine in the same host, under a client group of its own, so a poke or a streamed patch for one never reaches another. An account whose credentials are refused stops syncing alone.
 
@@ -120,7 +120,7 @@ A Node may declare that its rows are shared. They live in one public replica on 
 
 ## Consequences
 
-- Breaking: a change of identity takes a required argument, and `SignOut.follow` needs to be told of a sign-out.
+- Breaking, once decision 2 is built: `SignOut.follow` needs to be told of a sign-out.
 - A session that ends while nobody signs out leaves its data readable on that device. That includes "sign out everywhere", which the device sees as a revoked session. An app that wants otherwise locks the account itself when it is told the session has ended.
 - Unsent changes in a locked account are not sent until its user unlocks it on that device and signs in.
 - A sign-out can fail, when there is unsent work and nothing to seal it with. An app has to handle that.
@@ -128,6 +128,17 @@ A Node may declare that its rows are shared. They live in one public replica on 
 - The account list shows how many accounts have used the device, by fingerprint.
 - Open accounts add up on disk, and a browser may evict the origin's storage, unsent work included, unless it grants persistence.
 - The storage layout gains the account list, wrapping keys, sealed records and the public replica, which needs a migration.
+
+## Amendment (2026-12-27): what is built, and one engine for every account
+
+Decisions 1 and 3 are built for a `Client` that owns its engine (`Accounts.open`, then `Client.make({ accounts })`), without sealing: a lock sets unsent work aside in plain text, as a reset does. Tabs and service workers still run on one replica.
+
+- **The engine stays, and its replica changes.** This replaces the swap of engines first decided here. A switch is a `reset`, so all that ADR-0047 does at one still happens, and what holds the engine (`Paced`, `Undo`, the devtools, a mirror's host) needs no part in it. The store the engine is given reads whichever account's is active, and the transport is renewed for the new account after the move.
+- **Not breaking.** A `Client` over one replica behaves as before. `Accounts.switchTo` requires `last`; `Client.reset` takes it as an option, and over several accounts fails, having changed nothing, where it is needed and missing. `Accounts.open` does the same with `AccountUndecided`.
+- **The account list is written last.** A switch that fails or is cut short leaves the engine shut, and is made again from the start for any account. Until the list is written, the replica left behind is still the active one.
+- **Signed-out writes follow the person who made them.** A first sign-in takes the signed-out replica over in place. Where the account already has a replica, the unsent writes move to it, and the signed-out replica goes on under another client id, so that no sequence of ids is pushed from two places. Its local rows stay with it.
+- **A replica from before the list is found**, under the shared prefix or under the one `layerNamespaced` derives.
+- **Attachments are not kept per account.** The queue changes hands at a switch, as at a reset: files not sent are set aside, and the others are fetched again.
 
 ## Open questions
 
