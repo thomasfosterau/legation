@@ -29,11 +29,12 @@ import * as ClientStoreModule from "../ClientStore.js";
 import { ClientStore } from "../ClientStore.js";
 import * as Cvr from "../Cvr.js";
 import * as Hydration from "../Hydration.js";
-import { TransportError } from "../Errors.js";
+import { StoreError, TransportError } from "../Errors.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
 import * as Paced from "../Paced.js";
+import * as Problems from "../Problems.js";
 import type { Mutation } from "../Protocol.js";
 import * as Subset from "../Subset.js";
 import { KeyValueStore } from "effect/persistence";
@@ -991,6 +992,78 @@ describe("entries from before this session are never renumbered", () => {
         dropped: [],
         renumbered: [],
       });
+    })
+  );
+});
+
+describe("closing a paced instance's scope", () => {
+  const strategies = [
+    ["debounce", Paced.debounce],
+    ["throttle", Paced.throttle],
+  ] as const;
+
+  it.effect.each(strategies)("%s journals what it holds, once", ([, make]) =>
+    Effect.gen(function* () {
+      const { engine, store, counter } = yield* setup();
+      const scope = yield* Scope.make();
+      const paced = yield* make(engine, "todo/set", "1 second").pipe(Scope.provide(scope));
+      yield* paced.call("t1", todo("t1", "a"));
+      yield* paced.call("t1", todo("t1", "ab"));
+      yield* paced.call("t1", todo("t1", "abc"));
+      // Nothing is held for this key: its one call is journaled.
+      yield* paced.call("t2", todo("t2", "x"));
+      expect(counter.appends).toBe(2);
+
+      yield* Scope.close(scope, Exit.void);
+      expect(titlesOf(yield* store.pendingMutations).toSorted()).toEqual(["abc", "x"]);
+      expect(counter.appends).toBe(3);
+      yield* TestClock.adjust("5 seconds");
+      expect(counter.appends).toBe(3);
+
+      // No timer is left to flush a later call, so each is journaled.
+      yield* paced.call("t1", todo("t1", "abcd"));
+      yield* paced.call("t1", todo("t1", "abcde"));
+      expect(titlesOf(yield* store.pendingMutations).toSorted()).toEqual(["abcde", "x"]);
+    })
+  );
+
+  it.effect("the held edit is in the store when the engine closes with it", () =>
+    Effect.gen(function* () {
+      const store = yield* ClientStoreModule.makeMemory;
+      yield* Effect.gen(function* () {
+        const handler = yield* makeServer();
+        const transport = yield* makeInMemory(handler, ClientGroupId.make("group-a"));
+        const engine = yield* makeEngine(transport, store);
+        const paced = yield* Paced.debounce(engine, "todo/set", "1 second");
+        yield* paced.call("t1", todo("t1", "a"));
+        yield* paced.call("t1", todo("t1", "ab"));
+      }).pipe(Effect.scoped);
+      expect(titlesOf(yield* store.pendingMutations)).toEqual(["ab"]);
+    })
+  );
+
+  it.effect("an edit the engine refuses as the scope closes is reported", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* setup();
+      const problems: Array<Problems.Any> = [];
+      const refusing: ClientEngineModule.ClientEngine = {
+        ...engine,
+        mutateWithAck: (mutator, args) =>
+          titleOf(args) === "ab"
+            ? Effect.fail(new StoreError({ message: "disk full" }))
+            : engine.mutateWithAck(mutator, args),
+      };
+      yield* Effect.gen(function* () {
+        const paced = yield* Paced.debounce(refusing, "todo/set", "1 second");
+        yield* paced.call("t1", todo("t1", "a"));
+        yield* paced.call("t1", todo("t1", "ab"));
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(Problems.Problems, (problem) => void problems.push(problem))
+      );
+      expect(problems).toEqual([
+        new Problems.BufferedWriteLost({ mutator: "todo/set", key: "t1", reason: "disk full" }),
+      ]);
     })
   );
 });
