@@ -33,6 +33,10 @@ LEGATION_DB=a.db dotnet run --project examples/Legation.Todo.Cli -- toggle <id p
 
 On Windows, open `Legation.Windows.slnx` in Visual Studio 2026 (with the WinUI workload) and run `Legation.Todo.WinUI`, or `dotnet run --project examples/Legation.Todo.WinUI -p:Platform=x64`. `LEGATION_ORIGIN` points either app at another server; the WinUI replica lives in `%LOCALAPPDATA%\Legation\Todo\replica.db`.
 
+## Signing in and out
+
+Set `SyncEngineOptions.Identity` to a hash of the signed-in user's id when opening the replica, and call `SyncEngine.Reset(identity, transport)` on every sign-in and sign-out. The last user's rows and cookie are deleted, and their unsent mutations are held back until they return. The next user starts under a new client id, so nothing is pushed under the wrong sign-in. Signing in deletes the signed-out replica too, where the TypeScript client can keep it. Without an `Identity`, the engine can't tell one user from the next. The todo example has no sign-in and sets none.
+
 ## How it maps to the TypeScript engine
 
 | Here                                | packages/effect                                 |

@@ -34,6 +34,13 @@ public sealed class SyncEngineOptions
     /// <summary>The mutators this client may journal.</summary>
     public required MutatorRegistry Mutators { get; init; }
 
+    /// <summary>
+    /// Whose replica this is to be: a hash of the signed-in user's id, never the id itself, and a
+    /// constant of the app's while no one is signed in. A replica that is someone else's is
+    /// <see cref="SyncEngine.Reset"/> first. Null leaves the replica as it was found.
+    /// </summary>
+    public string? Identity { get; init; }
+
     /// <summary>The client build's schema version, sent with every call when set.</summary>
     public string? SchemaVersion { get; init; }
 
@@ -53,10 +60,10 @@ public sealed class SyncEngine : IAsyncDisposable
 {
     private readonly SyncEngineOptions _options;
     private readonly object _gate = new();
-    private readonly ReplicaState _state;
     private readonly List<Subset> _subscriptions = [];
-    private readonly SemaphoreSlim _syncing = new(1, 1);
-    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+    private readonly List<Session> _sessions = [];
+    private ReplicaState _state;
+    private Session _session;
     private Dictionary<RowKey, JsonNode> _view = [];
     private long _pushedUpTo;
     private CancellationTokenSource? _running;
@@ -67,12 +74,22 @@ public sealed class SyncEngine : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
-        _state = options.Store.Load();
+        _state = options.Identity is { } identity ? options.Store.Adopt(identity) : options.Store.Load();
+        _session = NewSession(options.Transport);
         Rebuild();
     }
 
-    /// <summary>This install's client id (the journal's owner).</summary>
-    public string ClientId => _state.ClientId;
+    /// <summary>The client id mutations are journaled under: another one after a <see cref="Reset"/>.</summary>
+    public string ClientId
+    {
+        get { lock (_gate) return _state.ClientId; }
+    }
+
+    /// <summary>The fingerprint the replica is stamped with, if any.</summary>
+    public string? Identity
+    {
+        get { lock (_gate) return _state.Identity; }
+    }
 
     /// <summary>The connection state; see <see cref="StatusChanged"/>.</summary>
     public SyncStatus Status { get; private set; } = SyncStatus.Idle;
@@ -124,6 +141,69 @@ public sealed class SyncEngine : IAsyncDisposable
     public LiveQuery<T> Query<T>(string collection, Func<T, string> key, Func<T, bool>? where = null, Comparison<T>? orderBy = null) =>
         new(this, collection, key, where, orderBy);
 
+    // ─── Identity ──────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Hands the replica to <paramref name="identity"/>, on every sign-in and sign-out. The last
+    /// user's rows and cookie are deleted, and their unsent mutations are held back until they
+    /// return; <paramref name="identity"/> starts under a client id of its own. Pass the
+    /// <paramref name="transport"/> that carries the new user's credentials, unless the one in use
+    /// reads them for each request. What is subscribed stays so, and is pulled again. Does nothing
+    /// to a replica that is <paramref name="identity"/>'s already.
+    /// </summary>
+    /// <remarks>A round under way is given up: its <see cref="SyncAsync"/> throws an
+    /// <see cref="OperationCanceledException"/>. When the store throws, the replica is still the last user's.</remarks>
+    public void Reset(string identity, ISyncTransport? transport = null)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        Session last;
+        bool wasIdle;
+        lock (_gate)
+        {
+            if (_state.Identity == identity && transport is null) return;
+            _state = _options.Store.Adopt(identity);
+            _pushedUpTo = 0;
+            Rebuild();
+            last = _session;
+            _session = NewSession(transport ?? last.Transport);
+            wasIdle = Status == SyncStatus.Idle;
+            Status = SyncStatus.Idle;
+            LastError = null;
+            if (_running is not null) RunLoops(_running.Token);
+        }
+        last.Ended.Cancel();
+        if (!wasIdle) StatusChanged?.Invoke(this, EventArgs.Empty);
+        Changed?.Invoke(this, EventArgs.Empty);
+        RequestSync();
+    }
+
+    /// <summary>What one user's requests share. A reset starts another, and nothing of this one is applied after.</summary>
+    private sealed class Session(ISyncTransport transport)
+    {
+        public ISyncTransport Transport { get; } = transport;
+        public CancellationTokenSource Ended { get; } = new();
+        public SemaphoreSlim Rounds { get; } = new(1, 1);
+        public Channel<bool> Wake { get; } = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+    }
+
+    private Session NewSession(ISyncTransport transport)
+    {
+        var session = new Session(transport);
+        _sessions.Add(session);
+        return session;
+    }
+
+    private Session Current
+    {
+        get { lock (_gate) return _session; }
+    }
+
+    /// <summary>Throws when a reset has ended <paramref name="session"/>. Call it holding the gate.</summary>
+    private void CheckCurrent(Session session)
+    {
+        if (!ReferenceEquals(session, _session)) throw new OperationCanceledException("the replica changed hands", session.Ended.Token);
+    }
+
     // ─── Writes ────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -157,57 +237,86 @@ public sealed class SyncEngine : IAsyncDisposable
     /// <summary>Starts the sync loop and the poke listener. Idempotent.</summary>
     public void Start()
     {
-        if (_running is not null) return;
-        _running = new CancellationTokenSource();
-        var token = _running.Token;
-        _loops = Task.WhenAll(Task.Run(() => SyncLoopAsync(token), token), Task.Run(() => PokeLoopAsync(token), token));
+        lock (_gate)
+        {
+            if (_running is not null) return;
+            _running = new CancellationTokenSource();
+            RunLoops(_running.Token);
+        }
         RequestSync();
     }
 
+    /// <summary>Runs the current session's loops, until it ends or <paramref name="stopped"/>. Call it holding the gate.</summary>
+    private void RunLoops(CancellationToken stopped)
+    {
+        var session = _session;
+        _loops = Task.WhenAll(_loops, Task.Run(async () =>
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopped, session.Ended.Token);
+            await Task.WhenAll(SyncLoopAsync(session, linked.Token), PokeLoopAsync(session, linked.Token)).ConfigureAwait(false);
+        }, CancellationToken.None));
+    }
+
     /// <summary>Asks the loop to push and pull soon (coalesced).</summary>
-    public void RequestSync() => _wake.Writer.TryWrite(true);
+    public void RequestSync() => Current.Wake.Writer.TryWrite(true);
 
     /// <summary>
     /// One round: push the journal entries not yet pushed, then pull and rebase. Rounds never
     /// overlap. Throws the transport's exception on failure; the replica is left as it was.
     /// </summary>
-    public async Task SyncAsync(CancellationToken cancellationToken = default)
+    public Task SyncAsync(CancellationToken cancellationToken = default) => SyncAsync(Current, cancellationToken);
+
+    private async Task SyncAsync(Session session, CancellationToken cancellationToken)
     {
-        await _syncing.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Ended.Token);
+        await session.Rounds.WaitAsync(linked.Token).ConfigureAwait(false);
         try
         {
-            await PushAsync(cancellationToken).ConfigureAwait(false);
-            await PullAsync(cancellationToken).ConfigureAwait(false);
+            await PushAsync(session, linked.Token).ConfigureAwait(false);
+            await PullAsync(session, linked.Token).ConfigureAwait(false);
         }
         finally
         {
-            _syncing.Release();
+            session.Rounds.Release();
         }
     }
 
-    private async Task PushAsync(CancellationToken cancellationToken)
+    private async Task PushAsync(Session session, CancellationToken cancellationToken)
     {
         List<Mutation> pending;
-        lock (_gate) pending = _state.Journal.Where(m => m.ClientId == _state.ClientId && m.MutationId > _pushedUpTo).ToList();
+        lock (_gate)
+        {
+            CheckCurrent(session);
+            pending = _state.Journal.Where(m => m.ClientId == _state.ClientId && m.MutationId > _pushedUpTo).ToList();
+        }
         if (pending.Count == 0) return;
         // The server skips ids it has already applied, so re-pushing after a lost answer is safe.
-        var response = await _options.Transport.PushAsync(
+        var response = await session.Transport.PushAsync(
             new PushRequest(_options.ClientGroupId, pending, _options.SchemaVersion), cancellationToken).ConfigureAwait(false);
-        if (response.LastMutationIds.TryGetValue(_state.ClientId, out var acked))
-            _pushedUpTo = Math.Max(_pushedUpTo, acked);
+        lock (_gate)
+        {
+            CheckCurrent(session);
+            if (response.LastMutationIds.TryGetValue(_state.ClientId, out var acked))
+                _pushedUpTo = Math.Max(_pushedUpTo, acked);
+        }
         // Rejections are reported from the pull that follows, which repeats them, so a push
         // whose answer was lost still has its rejections reported once.
     }
 
-    private async Task PullAsync(CancellationToken cancellationToken)
+    private async Task PullAsync(Session session, CancellationToken cancellationToken)
     {
         PullRequest request;
-        lock (_gate) request = new PullRequest(_options.ClientGroupId, _state.Cookie, _subscriptions.Distinct().ToList(), _options.SchemaVersion);
-        var response = await _options.Transport.PullAsync(request, cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            CheckCurrent(session);
+            request = new PullRequest(_options.ClientGroupId, _state.Cookie, _subscriptions.Distinct().ToList(), _options.SchemaVersion);
+        }
+        var response = await session.Transport.PullAsync(request, cancellationToken).ConfigureAwait(false);
 
         List<RejectedMutation> rejected;
         lock (_gate)
         {
+            CheckCurrent(session);
             var acked = response.LastMutationIds.TryGetValue(_state.ClientId, out var id) ? id : 0;
             rejected = (response.Rejected ?? [])
                 .Where(r => _state.Journal.Exists(m => m.ClientId == r.ClientId && m.MutationId == r.MutationId))
@@ -223,7 +332,7 @@ public sealed class SyncEngine : IAsyncDisposable
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private async Task SyncLoopAsync(CancellationToken cancellationToken)
+    private async Task SyncLoopAsync(Session session, CancellationToken cancellationToken)
     {
         var backoff = TimeSpan.FromSeconds(1);
         while (!cancellationToken.IsCancellationRequested)
@@ -233,7 +342,7 @@ public sealed class SyncEngine : IAsyncDisposable
                 timeout.CancelAfter(Status == SyncStatus.Offline ? backoff : _options.PullInterval);
                 try
                 {
-                    await _wake.Reader.ReadAsync(timeout.Token).ConfigureAwait(false);
+                    await session.Wake.Reader.ReadAsync(timeout.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -242,10 +351,9 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             try
             {
-                await SyncAsync(cancellationToken).ConfigureAwait(false);
-                LastError = null;
+                await SyncAsync(session, cancellationToken).ConfigureAwait(false);
                 backoff = TimeSpan.FromSeconds(1);
-                SetStatus(SyncStatus.Online);
+                Report(session, SyncStatus.Online, null);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -253,45 +361,38 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             catch (VersionNotSupportedException error)
             {
-                LastError = error;
-                SetStatus(SyncStatus.UpdateNeeded);
+                Report(session, SyncStatus.UpdateNeeded, error);
                 return;
             }
             catch (SyncTransportException error)
             {
-                LastError = error;
-                if (!error.IsRetryable)
-                {
-                    // A permanent refusal (Unauthorized, Forbidden, Invalid, Internal):
-                    // surface it as a typed failure and stop retrying.
-                    SetStatus(SyncStatus.Offline);
-                    return;
-                }
+                Report(session, SyncStatus.Offline, error);
+                // A permanent refusal (Unauthorized, Forbidden, Invalid, Internal) is a typed
+                // failure and stops the loop. A reset starts another.
+                if (!error.IsRetryable) return;
                 backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, _options.MaxBackoff.Ticks));
-                SetStatus(SyncStatus.Offline);
             }
 #pragma warning disable CA1031 // Whatever a transport, a store or a handler threw, a loop that ended would stop sync for good.
             catch (Exception error)
 #pragma warning restore CA1031
             {
-                LastError = error;
                 backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, _options.MaxBackoff.Ticks));
-                SetStatus(SyncStatus.Offline);
+                Report(session, SyncStatus.Offline, error);
             }
         }
     }
 
-    private async Task PokeLoopAsync(CancellationToken cancellationToken)
+    private async Task PokeLoopAsync(Session session, CancellationToken cancellationToken)
     {
         var backoff = TimeSpan.FromSeconds(1);
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
-                await foreach (var _ in _options.Transport.PokesAsync(_options.ClientGroupId, cancellationToken).ConfigureAwait(false))
+                await foreach (var _ in session.Transport.PokesAsync(_options.ClientGroupId, cancellationToken).ConfigureAwait(false))
                 {
                     backoff = TimeSpan.FromSeconds(1);
-                    RequestSync();
+                    session.Wake.Writer.TryWrite(true);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -314,14 +415,20 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, _options.MaxBackoff.Ticks));
             // A reconnect may have missed pokes: pull to catch up.
-            RequestSync();
+            session.Wake.Writer.TryWrite(true);
         }
     }
 
-    private void SetStatus(SyncStatus status)
+    /// <summary>Records how <paramref name="session"/>'s last round went, unless a reset has ended it.</summary>
+    private void Report(Session session, SyncStatus status, Exception? error)
     {
-        if (Status == status) return;
-        Status = status;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(session, _session)) return;
+            LastError = error;
+            if (Status == status) return;
+            Status = status;
+        }
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -389,9 +496,13 @@ public sealed class SyncEngine : IAsyncDisposable
             _running.Dispose();
             _running = null;
         }
-        SetStatus(SyncStatus.Idle);
-        _syncing.Dispose();
-        (_options.Transport as IDisposable)?.Dispose();
+        Report(_session, SyncStatus.Idle, LastError);
+        foreach (var session in _sessions)
+        {
+            session.Ended.Dispose();
+            session.Rounds.Dispose();
+            (session.Transport as IDisposable)?.Dispose();
+        }
         (_options.Store as IDisposable)?.Dispose();
     }
 }
