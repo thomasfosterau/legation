@@ -45,6 +45,11 @@ export interface Enrolled {
 export interface Method<in Secret> {
   /** Names the method in storage: changing it leaves what it sealed with no way in. */
   readonly name: string;
+  /**
+   * Whether it can be lost through nothing its user did, as a passkey is with its authenticator. An
+   * app that offers one alone gets an `UnlockMethodAlone` problem.
+   */
+  readonly needsAnother?: boolean;
   /** Set the method up with a new secret. */
   readonly enrol: (secret: Secret) => Effect.Effect<Enrolled, SealError>;
   /**
@@ -82,15 +87,17 @@ const unreadable = (cause: unknown) =>
 /** A method whose key is derived from its secret and a random salt. */
 const derived = <Secret>(method: {
   readonly name: string;
+  readonly needsAnother?: boolean;
   readonly iterations?: number;
   readonly derive: (
     secret: Secret,
     params: Salted
   ) => Effect.Effect<Uint8Array, SealError, Kdf.Kdf>;
 }): Method<Secret> => {
-  const { name, derive, iterations } = method;
+  const { name, derive, iterations, needsAnother } = method;
   return {
     name,
+    ...Defined.fields({ needsAnother }),
     enrol: Effect.fn("legation/Unlock.enrol")(function* (secret: Secret) {
       const random = yield* SecureRandom.SecureRandom;
       const salt = yield* random.randomBytes(SALT_BYTES);
@@ -108,16 +115,37 @@ const derived = <Secret>(method: {
 
 const deriveWith = Effect.fnUntraced(function* (
   algorithm: Kdf.Algorithm,
-  secret: string,
+  secret: Uint8Array,
   options: { readonly salt: Uint8Array; readonly info?: Uint8Array }
 ) {
   yield* Seal.checkSupport;
   const kdf = yield* Kdf.Kdf;
   return yield* Effect.mapError(
-    kdf.derive(algorithm, Seal.bytesOf(secret), { ...options, length: KEY_BYTES }),
+    kdf.derive(algorithm, secret, { ...options, length: KEY_BYTES }),
     Seal.unsupported
   );
 });
+
+/**
+ * A method whose secret is already a strong key, such as one an authenticator or an app's own server
+ * gives: at least 32 bytes that nobody can guess. The wrapping key is derived from it with
+ * HKDF-SHA256 and a salt, so the secret itself is neither used as a key nor kept.
+ */
+export const fromKey = (
+  options: Pick<Method<never>, "name" | "needsAnother">
+): Method<Redacted.Redacted<Uint8Array>> => {
+  const info = Seal.bytesOf(`legation/unlock/${options.name}/1`);
+  return derived({
+    ...options,
+    derive: Effect.fnUntraced(function* (secret: Redacted.Redacted<Uint8Array>, { salt }: Salted) {
+      const bytes = Redacted.value(secret);
+      if (bytes.length < KEY_BYTES) {
+        return yield* refused(`An unlock key needs at least ${KEY_BYTES} bytes`);
+      }
+      return yield* deriveWith(Kdf.hkdfSha256, bytes, { salt, info });
+    }),
+  });
+};
 
 /** Crockford's base 32: no `I`, `L`, `O` or `U`, so a code survives being read aloud or copied. */
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -157,7 +185,7 @@ export const recoveryCode: Method<Redacted.Redacted> = derived({
     if (typed.length !== CODE_LENGTH) {
       return yield* refused(`A recovery code has ${CODE_LENGTH} letters and digits`);
     }
-    return yield* deriveWith(Kdf.hkdfSha256, typed, { salt, info: INFO });
+    return yield* deriveWith(Kdf.hkdfSha256, Seal.bytesOf(typed), { salt, info: INFO });
   }),
 });
 
@@ -179,6 +207,8 @@ export const passphrase: Method<Redacted.Redacted> = derived({
     // Typed on another keyboard, the same characters can come as other code points.
     const typed = Redacted.value(secret).normalize("NFKC");
     if (Str.isEmpty(typed)) return yield* refused("A passphrase cannot be empty");
-    return yield* deriveWith(Kdf.pbkdf2({ hash: Digest.sha256, iterations }), typed, { salt });
+    return yield* deriveWith(Kdf.pbkdf2({ hash: Digest.sha256, iterations }), Seal.bytesOf(typed), {
+      salt,
+    });
   }),
 });

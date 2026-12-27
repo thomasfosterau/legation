@@ -326,7 +326,8 @@ yield * accounts.unlock(Unlock.recoveryCode, code); // the unsent work is pendin
 - **`sendBeforeSignOut`** has a sign-out try to send first, for the time you give. It sends with the session there is, so call `accounts.signOut` before you end the session.
 - **Only a locked account is encrypted.** An active or kept one is readable, and so are the keys it will be locked with. What is set aside of the signed-out replica is always plain text, as there is nobody to hold a key for it.
 - **A weak passphrase can be guessed** by someone who copies the device's storage. Set your own minimum.
-- **`Unlock.Method` is an interface**, so an app can add its own, such as one that fetches the key from a server.
+- **A passkey can be a method too**, from a page: `Passkey` in the [browser package](../browser/README.md#unlocking-with-a-passkey).
+- **`Unlock.Method` is an interface**, so an app can add its own, such as one that fetches a key from a server (`Unlock.fromKey`).
 
 ### Request limits
 

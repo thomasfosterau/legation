@@ -227,3 +227,24 @@ export class UncoveredWrite extends Schema.TaggedClass<
     );
   }
 }
+
+/**
+ * `Accounts` was opened with one unlock method alone, and one its user can lose
+ * through nothing they did, such as a passkey. A locked account's unsent work
+ * is lost with it, so offer another: a recovery code, say.
+ */
+export class UnlockMethodAlone extends Schema.TaggedClass<
+  UnlockMethodAlone,
+  { readonly brand: unique symbol }
+>()("UnlockMethodAlone", {
+  /** The method's name. */
+  method: Schema.String,
+}) {
+  /** The problem's text. */
+  get message(): string {
+    return (
+      `Accounts: "${this.method}" is the only unlock method, and whoever loses it loses the unsent ` +
+      "work of a locked account; offer another in `unlockWith`, such as `Unlock.recoveryCode`"
+    );
+  }
+}

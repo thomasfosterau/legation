@@ -143,6 +143,7 @@ The tab's `BroadcastMirrorChannel` name and the host's default channel name are 
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ServiceWorkerHost`      | `run` and `start`: the recommended host. It serves the engine to the tabs from a service worker, and `start` also returns what a JSON:API façade needs.                                                                                                                  |
 | `ElectedHost`            | `run`: elects one tab per client group, with `navigator.locks`, to host the engine on its main thread. The other tabs mirror it.                                                                                                                                         |
+| `Passkey`                | A passkey as an unlock method for `Accounts`: `passkey`, `ask` to prompt for one, and `extensions` with `fromCredential` for an app that signs in with one.                                                                                                              |
 | `TabAccounts`            | Several accounts on one device, from a tab: the interface `ElectedHost.runAccounts` and `ServiceWorkerHost.connect` return, its error and its host-request kinds.                                                                                                        |
 | `IndexedDbClientStore`   | The durable `ClientStore` over IndexedDB: `layer` (needs an `IndexedDb` service), `layerWindow` (the page's `indexedDB`), `layerNamespaced` (one replica per identity) and `layerKeyValue` / `layerKeyValueWindow` (the storage alone, for `Accounts.open`).             |
 | `BroadcastMirrorChannel` | `make(name)`: the mirror seam over a named `BroadcastChannel`. The mirror types (`EngineHost`, `MirrorChannel`, `MirrorProtocol`, `Mirror`) are also re-exported from here.                                                                                              |
@@ -366,6 +367,47 @@ yield * accounts.switchTo({ last: "keep" }); // or "lock"
 - **`list`, `remove`, `methods`, `addMethod`, `removeMethod` and `unlock`** are those of `Accounts` ([Locking and unlocking](../effect/README.md#locking-and-unlocking)). A method asks for its key in the tab that calls, so it may show a prompt; only the key crosses to the host. Offer the same methods in `unlockWith` as the tabs use.
 - **`switchTo({ last: "lock" })` can fail** with a `TabAccountsError` whose `reason` is `NoMethod` or `Unsupported`. The tab stays where it was, so add a method or call it again with `"keep"`.
 - **A tab connects with these, never with `Client.connect` on the shared channel name**, which nothing serves.
+
+### Unlocking with a passkey
+
+`Passkey` is an unlock method ([Locking and unlocking](../effect/README.md#locking-and-unlocking)) that uses WebAuthn's PRF extension: a passkey gives the same secret bytes each time it is used, and Legation derives the key from them. It works offline.
+
+```ts
+// unlockWith: [Passkey.passkey, Unlock.recoveryCode]
+const code = yield * Unlock.generateRecoveryCode; // show it once
+yield * accounts.addMethod(Unlock.recoveryCode, code);
+yield * accounts.addMethod(Passkey.passkey, yield * Passkey.ask()); // from a click
+
+// after a lock, signed in again
+yield * accounts.unlock(Passkey.passkey, yield * Passkey.ask());
+```
+
+The user must already have a passkey for the site. Register it with `extensions: Passkey.extensions`, as some security keys can only unlock if that was asked for when the passkey was made.
+
+An app that signs in with a passkey needs no second prompt. Add `Passkey.extensions` to that request and require user verification:
+
+```ts
+const credential = await navigator.credentials.get({
+  publicKey: { ...fromServer, userVerification: "required", extensions: Passkey.extensions },
+});
+const output = yield * Passkey.fromCredential(credential); // for addMethod or unlock
+```
+
+- **Always offer another method.** A passkey can be deleted, or lost with its device, and what it locked is then lost too. An app that offers it alone gets an `UnlockMethodAlone` problem.
+- **It may not be supported**, and then `ask` and `fromCredential` fail with a `SealError` whose `reason` is `Unsupported`, before the method is added. Registering a passkey shows nothing either way.
+- **On a shared computer login, the next person may know the PIN** that the passkey asks for. Prefer a recovery code or a passphrase there.
+- **A worker cannot prompt.** Call it from a page. It is still named in the worker's `unlockWith`.
+- **An account has one passkey at a time.** Another passkey gives another key, so it opens nothing the first one locked.
+
+As of December 2026 ([source](https://www.corbado.com/blog/passkeys-prf-webauthn)):
+
+| Where                                    | Support                                                                 |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| macOS 15 and iOS 18, iCloud Keychain     | Yes: Safari 18, Chrome 132, Firefox 139. Avoid iOS 18.0 to 18.3 (bugs). |
+| Android, Google Password Manager         | Yes: Chrome, Edge and Samsung Internet, and Firefox 149.                |
+| Windows 11 with the February 2026 update | Yes: Windows Hello in Chrome and Edge 147 and Firefox 148.              |
+| Windows 11 before it, Windows 10         | No with Windows Hello, and on Windows 10 no with security keys either.  |
+| Other password managers                  | Varies. 1Password works, and Dashlane returns nothing.                  |
 
 ### IndexedDbClientStore
 

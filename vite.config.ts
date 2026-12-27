@@ -86,6 +86,7 @@ const alias = {
     "packages/browser/src/ServiceWorkerHost.ts"
   ),
   "@thomasfosterau/legation-browser/ElectedHost": source("packages/browser/src/ElectedHost.ts"),
+  "@thomasfosterau/legation-browser/Passkey": source("packages/browser/src/Passkey.ts"),
   "@thomasfosterau/legation-browser/TabAccounts": source("packages/browser/src/TabAccounts.ts"),
   "@thomasfosterau/legation-browser/CacheApiHttpCache": source(
     "packages/browser/src/CacheApiHttpCache.ts"
