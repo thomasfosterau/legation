@@ -102,6 +102,23 @@ describe("Indexes", () => {
     })
   );
 
+  it.effect("reads the journal only for a collection with an indexed field", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const { indexes } = yield* makeIndexes({
+        indexes: { todos: ["done"] },
+        journal: Effect.sync(() => {
+          reads += 1;
+          return [];
+        }),
+      });
+      yield* indexes.indexForCollection("other");
+      expect(reads).toBe(0);
+      yield* indexes.indexForCollection("todos");
+      expect(reads).toBe(1);
+    })
+  );
+
   it.effect("autoIndex discovers fields from subset predicates", () =>
     Effect.gen(function* () {
       const { indexes } = yield* makeIndexes({

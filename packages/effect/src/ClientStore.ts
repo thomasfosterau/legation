@@ -1777,9 +1777,42 @@ export const makeKeyValue: (
   // The store's own keys, one write at a time.
   const direct: RowIndex.KeyIo = { read: readDecoded, put: writeJson, drop: remove };
   const collections = collectionsWith(readDecoded);
-  const journalIndex = readDecoded("journalIndex", JournalIndexFromJson).pipe(
-    Effect.map((entries) => entries ?? [])
+  // The last journal index read or written, with its text. Every append and every depth sample reads
+  // the index, and decoding a long one costs more than the read, so a read that returns the same text
+  // reuses the decoded value. The text is still read each time: another store may have written it.
+  let lastIndex: Option.Option<{
+    readonly raw: string;
+    readonly entries: ReadonlyArray<JournalIndexEntry>;
+  }> = Option.none();
+  /** The journal index, or `undefined` where the store has none (an un-migrated legacy blob). */
+  const storedJournalIndex = store.get("journalIndex").pipe(
+    Effect.mapError(storeError(`Failed to read "journalIndex"`)),
+    Effect.flatMap((raw) => {
+      if (raw === undefined) return Effect.undefined;
+      if (Option.isSome(lastIndex) && lastIndex.value.raw === raw) {
+        return Effect.succeed(lastIndex.value.entries);
+      }
+      return Schema.decodeEffect(JournalIndexFromJson)(raw).pipe(
+        Effect.mapError(storeError(`Corrupt persisted state at "journalIndex"`)),
+        Effect.tap((entries) =>
+          Effect.sync(() => {
+            lastIndex = Option.some({ raw, entries });
+          })
+        )
+      );
+    })
   );
+  const journalIndex = storedJournalIndex.pipe(Effect.map((entries) => entries ?? []));
+  const writeJournalIndex = (
+    entries: ReadonlyArray<JournalIndexEntry>
+  ): Effect.Effect<void, StoreError> =>
+    Effect.suspend(() => {
+      const raw = Json.stringify(entries);
+      lastIndex = Option.some({ raw, entries });
+      return store
+        .set("journalIndex", raw)
+        .pipe(Effect.mapError(storeError(`Failed to write "journalIndex"`)));
+    });
   // Raise each client's persisted counter to the highest id among `ids`
   // (never lowering it). Run before journal entries are deleted, so the
   // counter is the high-water mark of everything that has ever left the
@@ -1823,7 +1856,7 @@ export const makeKeyValue: (
       (m) => writeJson(journalBodyKey(m.clientId, m.mutationId), m),
       { concurrency: 1, discard: true }
     );
-    yield* writeJson("journalIndex", intent.index);
+    yield* writeJournalIndex(intent.index);
     const counters = (yield* readDecoded("counters", CountersFromJson)) ?? {};
     yield* writeJson("counters", { ...counters, [intent.clientId]: intent.counter });
     yield* remove(COMPACTION_KEY);
@@ -1855,7 +1888,7 @@ export const makeKeyValue: (
   // `pendingMutationsOf`'s count from the index alone: one read, no bodies.
   //A store not yet migrated holds the legacy blob instead.
   const pendingCountOf = Effect.fnUntraced(function* (): Effect.fn.Return<number, StoreError> {
-    const index = yield* readDecoded("journalIndex", JournalIndexFromJson);
+    const index = yield* storedJournalIndex;
     if (index !== undefined) return index.length;
     const legacy = yield* readDecoded(LEGACY_JOURNAL_KEY, JournalFromJson);
     return legacy?.length ?? 0;
@@ -1968,7 +2001,7 @@ export const makeKeyValue: (
       (entry) => remove(journalBodyKey(entry.clientId, entry.mutationId)),
       { concurrency: 1, discard: true }
     );
-    yield* writeJson("journalIndex", []);
+    yield* writeJournalIndex([]);
     yield* remove(LEGACY_JOURNAL_KEY);
   });
 
@@ -1978,7 +2011,7 @@ export const makeKeyValue: (
   const trimJournal = Effect.fnUntraced(function* (
     drop: (entry: JournalIndexEntry) => boolean
   ): Effect.fn.Return<void, StoreError> {
-    const index = yield* readDecoded("journalIndex", JournalIndexFromJson);
+    const index = yield* storedJournalIndex;
     if (index === undefined) return;
     const dropped = index.filter(drop);
     if (Arr.isReadonlyArrayEmpty(dropped)) return;
@@ -1988,10 +2021,7 @@ export const makeKeyValue: (
       (entry) => remove(journalBodyKey(entry.clientId, entry.mutationId)),
       { concurrency: 1, discard: true }
     );
-    yield* writeJson(
-      "journalIndex",
-      index.filter((entry) => !drop(entry))
-    );
+    yield* writeJournalIndex(index.filter((entry) => !drop(entry)));
   });
 
   // Quarantine first, empty the journal second: a crash between the two
@@ -2044,7 +2074,7 @@ export const makeKeyValue: (
       clientId: entry.clientId,
       mutationId: entry.mutationId,
     }));
-    yield* writeJson("journalIndex", [...index, ...restored]);
+    yield* writeJournalIndex([...index, ...restored]);
     yield* discardQuarantineInner(fingerprint);
     return entries.length;
   });
@@ -2183,7 +2213,7 @@ export const makeKeyValue: (
   // after the compaction roll-forward, whose index supersedes this one, and
   // writes nothing when every body is present.
   const repairJournalIndex = Effect.fnUntraced(function* () {
-    const index = yield* readDecoded("journalIndex", JournalIndexFromJson);
+    const index = yield* storedJournalIndex;
     if (index === undefined) return;
     const present = yield* Effect.forEach(
       index,
@@ -2197,7 +2227,7 @@ export const makeKeyValue: (
     const orphaned = Arr.filter(index, (_, i) => present[i] !== true);
     if (Arr.isReadonlyArrayEmpty(orphaned)) return;
     yield* raiseCounters(orphaned);
-    yield* writeJson("journalIndex", kept);
+    yield* writeJournalIndex(kept);
   });
   // Infallible at construction like the opens around it: a failed repair
   // leaves the index as it was (reads still skip the missing bodies), and
@@ -2508,7 +2538,7 @@ export const makeKeyValue: (
             });
           }
           yield* writeJson(journalBodyKey(mutation.clientId, mutation.mutationId), mutation);
-          return yield* writeJson("journalIndex", [
+          return yield* writeJournalIndex([
             ...index,
             { clientId: mutation.clientId, mutationId: mutation.mutationId },
           ]);
@@ -2540,7 +2570,7 @@ export const makeKeyValue: (
             const last = highestFor(index, draft.clientId, counters[draft.clientId] ?? 0);
             const mutation: Mutation = { ...draft, mutationId: Ids.mutationId(last + 1) };
             yield* writeJson(journalBodyKey(mutation.clientId, mutation.mutationId), mutation);
-            yield* writeJson("journalIndex", [
+            yield* writeJournalIndex([
               ...index,
               { clientId: mutation.clientId, mutationId: mutation.mutationId },
             ]);
@@ -2590,7 +2620,7 @@ export const makeKeyValue: (
             (entry) => remove(journalBodyKey(entry.clientId, entry.mutationId)),
             { concurrency: 1, discard: true }
           );
-          yield* writeJson("journalIndex", kept);
+          yield* writeJournalIndex(kept);
         })
       ),
     // The commit point is the durable intent. Everything from there is
@@ -2606,7 +2636,7 @@ export const makeKeyValue: (
           Effect.gen(function* () {
             yield* settleCompaction;
             // An un-migrated legacy blob has no index to rewrite; leave it be.
-            const index = yield* readDecoded("journalIndex", JournalIndexFromJson);
+            const index = yield* storedJournalIndex;
             if (index === undefined) return NO_COMPACTION;
             const watermark = (yield* sentMarks)[clientId] ?? 0;
             // Plan over the index alone; read only the bodies that move.

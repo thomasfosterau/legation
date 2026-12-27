@@ -345,11 +345,23 @@ export const typeName = (value: unknown): string =>
  * Compare two strings by Unicode code point (ADR-0028 rule (c)): the order
  * of Postgres `COLLATE "C"` (UTF-8 bytes) and SQLite `BINARY`. JS `<`
  * compares UTF-16 code units, which diverges only where an astral character
- * (a surrogate pair, U+10000 and above) meets U+E000–U+FFFF. Walks the two
- * strings code point by code point without allocating; a lone surrogate
- * compares as its own code unit, exactly like iterating `Array.from(s)`.
+ * (a surrogate pair, U+10000 and above) meets U+E000–U+FFFF. A lone
+ * surrogate compares as its own code unit, exactly like iterating
+ * `Array.from(s)`.
  */
 export const compareText = (a: string, b: string): number => {
+  if (a === b) return 0;
+  // The engine's own comparison is several times faster than a walk in JS. It can only be wrong
+  // where the string it puts first has a surrogate at the first difference.
+  const before = a < b;
+  if (SURROGATE.test(before ? a : b)) return compareCodePoints(a, b);
+  return before ? -1 : 1;
+};
+
+const SURROGATE = /[\ud800-\udfff]/;
+
+/** {@link compareText}, one code point at a time, without allocating. */
+const compareCodePoints = (a: string, b: string): number => {
   let i = 0;
   while (i < a.length && i < b.length) {
     const x = a.codePointAt(i) ?? 0;
@@ -357,7 +369,7 @@ export const compareText = (a: string, b: string): number => {
     if (x !== y) return x < y ? -1 : 1;
     i += x > 0xffff ? 2 : 1;
   }
-  return i < a.length ? 1 : i < b.length ? -1 : 0;
+  return numericOrder(a.length, b.length);
 };
 
 /**
