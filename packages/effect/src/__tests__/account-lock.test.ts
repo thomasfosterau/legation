@@ -24,6 +24,7 @@ import {
   Identity,
   Mutation,
   Node,
+  Problems,
   SealError,
   Transport,
   Unlock,
@@ -253,6 +254,22 @@ describe("a lock", () => {
       expect(yield* everything).toContain(SECRET);
       yield* app.accounts.switchTo(ALICE, { last: "lock" });
       yield* expectAllBack(app, app.file);
+    }).pipe(Effect.scoped, onDevice)
+  );
+
+  it.effect("is warned of where the only method is one its user can lose", () =>
+    Effect.gen(function* () {
+      const fragile = Unlock.fromKey({ name: "fragile", needsAnother: true });
+      const problems: Array<string> = [];
+      const open = (methods: Accounts.Options["unlockWith"]) =>
+        Accounts.open({ identity: ALICE, unlockWith: methods }).pipe(
+          Effect.provideService(Problems.Problems, ({ _tag }) => void problems.push(_tag))
+        );
+      yield* open([fragile, Unlock.recoveryCode]);
+      yield* open([Unlock.recoveryCode]);
+      expect(problems).toEqual([]);
+      yield* open([fragile]);
+      expect(problems).toEqual(["UnlockMethodAlone"]);
     }).pipe(Effect.scoped, onDevice)
   );
 

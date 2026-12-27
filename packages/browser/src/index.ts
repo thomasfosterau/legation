@@ -15,6 +15,7 @@
  * - `ElectedHost`: `navigator.locks`-based multi-tab leader election for the
  *   no-service-worker degraded topology — the shipped fallback for
  *   `ServiceWorkerHost`'s main-thread path
+ * - `Passkey`: a passkey as an unlock method for `Accounts`
  * - `TabAccounts`: several accounts on one device, from a tab of either host
  * - `CacheApiHttpCache`: ResponseCacheStore over the Cache API plus the
  *   stale-while-revalidate fetch handler
@@ -33,6 +34,7 @@ export * as IndexedDbClientStore from "./IndexedDbClientStore.js";
 export * as BroadcastMirrorChannel from "./BroadcastMirrorChannel.js";
 export * as ServiceWorkerHost from "./ServiceWorkerHost.js";
 export * as ElectedHost from "./ElectedHost.js";
+export * as Passkey from "./Passkey.js";
 export * as TabAccounts from "./TabAccounts.js";
 // The runtime-agnostic mirror seam lives in core (ADR-0006's dependency
 // rule); re-exported here so host compositions need only this package.

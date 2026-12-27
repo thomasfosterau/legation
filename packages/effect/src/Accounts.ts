@@ -57,6 +57,7 @@ import {
   written,
 } from "./internal/AccountBook.js";
 import * as AccountLock from "./internal/AccountLock.js";
+import * as Problems from "./Problems.js";
 import * as Quarantine from "./internal/Quarantine.js";
 import * as Seal from "./internal/Seal.js";
 import * as SwitchedStore from "./internal/SwitchedStore.js";
@@ -333,6 +334,10 @@ export const open: (
   const atomic = yield* Effect.serviceOption(AtomicKeyValue);
   const shared = KeyValueStore.prefix(device, base);
   const turn = yield* Semaphore.make(1);
+  if (options.unlockWith !== "none" && options.unlockWith.length === 1) {
+    const [{ name: method, needsAnother = false }] = options.unlockWith;
+    if (needsAnother) yield* Problems.report(new Problems.UnlockMethodAlone({ method }));
+  }
 
   const save = (book: Book) =>
     shared.set(BOOK_KEY, written(book)).pipe(Effect.mapError(isStoreFailure));
