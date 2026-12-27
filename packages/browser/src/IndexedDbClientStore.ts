@@ -65,7 +65,7 @@ export interface IndexedDbClientStoreOptions {
  * It finds a replica kept by {@link layerWindow} or {@link layerNamespaced} in the same database.
  *
  * ```ts
- * const accounts = yield* Accounts.open({ identity, transport: { url } }).pipe(
+ * const accounts = yield* Accounts.open({ identity, transport: { url }, unlockWith: "none" }).pipe(
  *   Effect.provide(IndexedDbClientStore.layerKeyValueWindow())
  * );
  * ```

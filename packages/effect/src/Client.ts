@@ -1915,13 +1915,8 @@ const activeGroup = (clientGroupId: ClientGroupId, accounts?: Accounts.Accounts)
     : Effect.map(accounts.replicas.current, (ids) => ids.clientGroupId);
 
 /** Have the accounts move this Client: the engine's own reset leaves its subscriptions. */
-const attach = (client: Client, engine: ClientEngine.ClientEngine, accounts?: Accounts.Accounts) =>
-  accounts === undefined
-    ? Effect.void
-    : accounts.replicas.attach({
-        reset: client.reset,
-        discardQuarantine: engine.discardQuarantine,
-      });
+const attach = (client: Client, accounts?: Accounts.Accounts) =>
+  accounts === undefined ? Effect.void : accounts.replicas.resetWith(client.reset);
 
 /** What changes hands with the replica: what the app names, and the attachment queue. */
 const keptBeside = (
@@ -2022,7 +2017,7 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     ...viewOptions(options),
     presence: { transport, clientGroupId: activeGroup(clientGroupId, options.accounts) },
   });
-  yield* attach(client, engine, options.accounts);
+  yield* attach(client, options.accounts);
   return { client, engine, store };
 });
 

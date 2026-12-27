@@ -18,6 +18,7 @@ import {
   Problems,
   Transport,
   TransportError,
+  Unlock,
 } from "@thomasfosterau/legation";
 import {
   ClientEngine,
@@ -151,7 +152,10 @@ interface Tab {
 const syncLoop = { pushDebounce: "5 millis", pullInterval: "20 millis" } as const;
 
 /** A browser with a session every tab shares, whose tabs are served by `host`. */
-const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
+const makeBrowser = Effect.fnUntraced(function* (
+  host: "tab" | "worker",
+  unlockWith: Accounts.Options["unlockWith"] = "none"
+) {
   const server = yield* makeServer();
   const session = yield* Ref.make(ALICE);
   const storage = Layer.succeedContext(yield* Layer.build(KeyValueStore.layerMemory));
@@ -175,6 +179,7 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
       identity,
       transport: server.transport,
       clientGroupId,
+      unlockWith,
     });
     const engine = ClientEngine.layer({
       clientId: "worker",
@@ -205,7 +210,7 @@ const makeBrowser = Effect.fnUntraced(function* (host: "tab" | "worker") {
             locks,
             syncLoop,
             guardRequests,
-            accounts: { storage, transport: server.transport, ...choice },
+            accounts: { storage, transport: server.transport, unlockWith, ...choice },
           });
     const { client, accounts } = yield* tab.pipe(reporting, Scope.provide(scope));
     return { client, accounts, close: Scope.close(scope, Exit.void) } satisfies Tab;
@@ -411,6 +416,72 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
     }).pipe(Effect.scoped)
   );
 });
+
+const METHODS = [Unlock.recoveryCode] as const;
+
+describe.each(["tab", "worker"] as const)(
+  "a sealed account across tabs, hosted by a %s",
+  (host) => {
+    it.live("a tab that is not the host sets a method up, and opens the account with it", () =>
+      Effect.gen(function* () {
+        const browser = yield* makeBrowser(host, METHODS);
+        const first = yield* browser.open();
+        const tab = yield* browser.open();
+        const { shown } = yield* watch(tab);
+        yield* browser.server.setOffline(true);
+        yield* write(tab, "a1", ALICE);
+        yield* eventually(shown, has("a1"));
+        const code = yield* Unlock.generateRecoveryCode;
+        yield* tab.accounts.addMethod(Unlock.recoveryCode, code);
+        expect(yield* first.accounts.methods).toEqual(["recovery-code"]);
+
+        yield* browser.signIn(Identity.anonymous);
+        yield* tab.accounts.switchTo({ last: "lock" });
+        yield* browser.signIn(ALICE);
+        yield* first.accounts.switchTo({ last: "lock" });
+        yield* tab.accounts.switchTo({ last: "lock" });
+        yield* sleepReal(60);
+        expect(yield* shown).toEqual([]);
+
+        const wrong = yield* Unlock.generateRecoveryCode;
+        expect(yield* Effect.flip(tab.accounts.unlock(Unlock.recoveryCode, wrong))).toMatchObject({
+          _tag: "TabAccountsError",
+          reason: "Refused",
+        });
+        expect(yield* tab.accounts.unlock(Unlock.recoveryCode, code)).toEqual({
+          released: 1,
+          isPartly: false,
+        });
+        yield* eventually(shown, has("a1"));
+        yield* tab.accounts.removeMethod("recovery-code");
+        expect(yield* tab.accounts.methods).toEqual([]);
+      }).pipe(Effect.scoped)
+    );
+
+    it.live("an account that cannot be locked is left as it was, until it is kept", () =>
+      Effect.gen(function* () {
+        const browser = yield* makeBrowser(host, METHODS);
+        const tab = yield* browser.open();
+        const { shown } = yield* watch(tab);
+        yield* browser.server.setOffline(true);
+        yield* write(tab, "a1", ALICE);
+        yield* eventually(shown, has("a1"));
+
+        yield* browser.signIn(BOB);
+        expect(yield* Effect.flip(tab.accounts.switchTo({ last: "lock" }))).toMatchObject({
+          reason: "NoMethod",
+        });
+        expect(yield* undecided(tab)).toEqual(Option.some(ALICE));
+        yield* tab.accounts.switchTo({ last: "keep" });
+        expect(yield* undecided(tab)).toEqual(Option.none());
+
+        yield* browser.signIn(ALICE);
+        yield* tab.accounts.switchTo({ last: "keep" });
+        yield* eventually(shown, has("a1"));
+      }).pipe(Effect.scoped)
+    );
+  }
+);
 
 describe("a worker that starts after someone else signed in", () => {
   it.live("sends nothing of the last account's until a tab says what becomes of it", () =>

@@ -338,8 +338,8 @@ describe("Accounts over IndexedDB", () => {
       local: (args, writer) => writer.put("notes", Protocol.RowId.make(args.id), args),
     },
   ]);
-  const start = Effect.fnUntraced(function* (options: Accounts.Options) {
-    const accounts = yield* Accounts.open(options);
+  const start = Effect.fnUntraced(function* (options: Omit<Accounts.Options, "unlockWith">) {
+    const accounts = yield* Accounts.open({ ...options, unlockWith: "none" });
     const { store, client } = yield* Client.make({ nodes, mutations, accounts });
     const pending = Effect.map(store.pendingMutations, (all) =>
       all.map(({ args }) => decodeIdentified(args).id)

@@ -58,6 +58,10 @@
       "types": "./dist/ElectedHost.d.ts",
       "import": "./dist/ElectedHost.js"
     },
+    "./Passkey": {
+      "types": "./dist/Passkey.d.ts",
+      "import": "./dist/Passkey.js"
+    },
     "./TabAccounts": {
       "types": "./dist/TabAccounts.d.ts",
       "import": "./dist/TabAccounts.js"

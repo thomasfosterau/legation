@@ -117,6 +117,10 @@
       "types": "./dist/Accounts.d.ts",
       "import": "./dist/Accounts.js"
     },
+    "./Unlock": {
+      "types": "./dist/Unlock.d.ts",
+      "import": "./dist/Unlock.js"
+    },
     "./Identity": {
       "types": "./dist/Identity.d.ts",
       "import": "./dist/Identity.js"
