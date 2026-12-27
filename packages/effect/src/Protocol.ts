@@ -256,6 +256,13 @@ export const PullResponse = Schema.Struct({
    * client ignores it.
    */
   totals: Schema.optional(Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
+  /**
+   * Of `PullRequest.sharedCollections`, those this user must pull for themselves: the auth filter
+   * lets them read other rows than the public, or the collection is not shared at all. Sent, empty
+   * or not, whenever the request names a shared collection, so its absence means a server that
+   * cannot tell. Additive and optional: an older client ignores it.
+   */
+  notShared: Schema.optional(Schema.Array(Schema.String)),
 });
 
 /** The type {@link PullResponse} decodes to. */

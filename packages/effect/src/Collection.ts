@@ -252,6 +252,11 @@ export interface Collection<A, I = unknown> {
    * reach a pull, a push or the server. Absent means synced.
    */
   readonly local?: boolean;
+  /**
+   * Whether its public rows may be kept once for every account on a device ({@link isShared}).
+   * Absent means that each account keeps its own.
+   */
+  readonly shared?: boolean;
 }
 
 /** A collection definition with the row type erased. */
@@ -291,10 +296,15 @@ export const make = <A, I>(options: {
   readonly filterable?: Readonly<Record<string, FilterPolicy.FilterableField>>;
   readonly sortable?: ReadonlyArray<string>;
   readonly local?: boolean;
+  readonly shared?: boolean;
 }): Collection<A, I> => options;
 
 /** Whether a collection is local-only (ADR-0038). */
 export const isLocal = (collection: AnyCollection): boolean => collection.local === true;
+
+/** Whether a collection's public rows may be kept once for every account on a device (ADR-0050). */
+export const isShared = (collection: AnyCollection): boolean =>
+  collection.shared === true && !isLocal(collection);
 
 /**
  * The filter declaration `authorize` enforces for a collection: the

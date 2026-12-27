@@ -307,6 +307,32 @@ yield * accounts.signOut; // lock, and go on signed out
 - **Tabs that share an engine** use `ElectedHost.runAccounts` or `ServiceWorkerHost.connect` ([Several accounts across tabs](../browser/README.md#several-accounts-across-tabs)).
 - **Only `accounts.remove(identity)` deletes unsent work.** Kept accounts add up on disk, and `accounts.list` shows them.
 
+#### Keeping public rows once
+
+Each account keeps its own copy of the rows everyone may read. Declare such a node `shared`, and the device keeps one copy for all its accounts, which the signed-out replica and the next user read too, offline included:
+
+```ts
+const Article = Node.make("article", { fields: { title: Schema.String }, shared: true });
+
+const accounts =
+  yield *
+  Accounts.open({
+    identity,
+    transport: { url: "/sync" },
+    unlockWith: "none",
+    shared: { nodes, pull: { url: "/sync-shared" } }, // the server's shared pull route
+  });
+```
+
+- **`shared` grants nobody anything.** The one copy is filled by shared pulls, sent without credentials, so the server must answer them (`SharedPullHttp.serve`, or `sharedCache` on Cloudflare). A collection is shared only where its auth filter is the same for every signed-out reader.
+- **A user who may see other rows than the public keeps their own copy** of that collection: an author with drafts, say. The server says so on each pull. A server from before this feature doesn't, and then nothing is shared.
+- **So does a user who writes to it**, from the write until the public copy has caught up.
+- **A shared pull can be as old as the cache allows** (`maxAge`), so other people's changes arrive that much later than they would for one account.
+- **What only a server handler writes arrives late in the same way.** Where the local handler and the server's write different collections, the user may not see the server's part at once.
+- **Named queries and reads with `exists` over a shared collection** keep that collection in the account's own copy.
+- **The rows stay after a lock**, and show whoever uses the browser next which public rows were looked at. Set `clearedByLock: true` to have a lock delete them.
+- **The devtools and `Hydration.dehydrate`** list the account's own rows only.
+
 #### Syncing every open account
 
 By default only the active account syncs. With `syncOpen`, the open ones do too, each on a connection you give for it:

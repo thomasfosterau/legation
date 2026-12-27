@@ -208,6 +208,8 @@ export interface Node<
    * write it. A synced node may not point an edge at one.
    */
   readonly local: boolean;
+  /** Whether its public rows may be kept once for every account on a device (ADR-0050). */
+  readonly shared: boolean;
   /** The branded id schema for this node type. */
   readonly Id: Id<Type>;
   /**
@@ -290,6 +292,13 @@ export const make = <
      * synced node may point at it.
      */
     readonly local?: boolean;
+    /**
+     * Declare that most of this node's readers see the same, public rows (ADR-0050): a device that
+     * holds several accounts (`Accounts.open({ shared })`) then keeps those once, for all of them,
+     * and for whoever uses it next. It grants nobody anything. The server's auth filter still
+     * decides, and an account that may see other rows than the public pulls its own.
+     */
+    readonly shared?: boolean;
   }
 ): Node<Type, Fields, Edges, IdField> => {
   // SAFETY: `Edges` is inferred from `options.edges`; omitted, it is its
@@ -332,6 +341,7 @@ export const make = <
     filterable: declaration.filterable,
     sortable: declaration.sortable,
     local: options.local === true,
+    shared: options.shared === true,
     Id: id,
     row,
   };
@@ -627,7 +637,10 @@ const toCollection = (
     // it from the collection alone.
     filterable: node.filterable,
     sortable: node.sortable,
-    ...Defined.fields({ local: node.local ? true : undefined }),
+    ...Defined.fields({
+      local: node.local ? true : undefined,
+      shared: node.shared ? true : undefined,
+    }),
   });
 };
 

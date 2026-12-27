@@ -1,7 +1,7 @@
 # ADR-0050: Several accounts on one device, and a lock for the ones signed out
 
 Date: 2026-12-26
-Status: Accepted, and built in part (see the amendment). Amends [ADR-0047](0047-one-identity-per-session.md) (every change of identity is a reset), [ADR-0038](0038-local-only-collections.md) (local rows are dropped on one) and [ADR-0032](0032-shared-anonymous-cvrs.md) (a signed-in client leaves shared pulls).
+Status: Accepted, and built (see the amendments). Amends [ADR-0047](0047-one-identity-per-session.md) (every change of identity is a reset), [ADR-0038](0038-local-only-collections.md) (local rows are dropped on one) and [ADR-0032](0032-shared-anonymous-cvrs.md) (a signed-in client leaves shared pulls).
 
 ## Context
 
@@ -206,11 +206,25 @@ This closes the gap between a session's expiry and the moment the app learns of 
 
 A response that says who it is for was turned down again (ADR-0047): the server would have to learn the client's fingerprint.
 
+## Amendment (2026-12-27): public rows are kept once
+
+Decision 7 is built: `Node.make(type, { shared: true })` and `Accounts.open({ shared: { nodes, pull } })`. The public replica is stored under `public/`, beside the accounts' own.
+
+- **Each shared collection is read from one replica at a time**, never merged from two. It is the account's **own** where the account may see other rows than the public, or has written to it, and public otherwise. The store the engine is given picks the replica for each collection, so a view that joins a shared and an account collection is maintained as any other is. A collection that moves between the two reaches the views as a patch.
+- **The server says which collections differ for a user.** A policy can let anyone read the published rows of a collection and its author read the drafts too, so being shareable is not enough: read from the public replica, the drafts would be missing with nothing to show for it. A pull names the shared collections it reads (`sharedCollections`), and the answer's `notShared`, an optional field, lists those whose filter gives this user another scope than the public one. Without it, from an older server, every one is the account's own.
+- **Such an answer is asked for again, not applied**, when it shows that more collections must be the account's own than the request supposed. The same happens when it confirms a write to a collection the request left out, whose rows would otherwise go back to the public ones for a moment.
+- **An account goes back to the public replica once both hold the same rows.** Nothing waits for a time: an edge cache may be older than the write by any amount. A row changed and changed back is the one case this misses, and it then shows the public copy of between the two until the next shared pull.
+- **Which collections are own is stored with the pull that settled it**, among its windows, so it agrees with the rows after a restart. An engine from before this passes over the marks.
+- **Only the active account's engine pulls the public replica.** An open account that syncs reads its shared collections from there, and pulls only its own.
+- **A shared pull that fails costs only the sharing**: the account pulls that collection for itself. So does a named query over one, or an `exists` in its filter, as the server evaluates both for the user.
+- **A streamed patch is not applied by a client that reads anything shared.** It pulls instead, as with shared conversations (ADR-0032).
+- **`clearedByLock`** has a lock delete the public rows. Unset, they stay and show the next person what was looked at.
+
+ADR-0032's own shared pulls (`sharedPulls`) are a signed-out reader's, into that reader's replica, and are unchanged.
+
 ## Open questions
 
-- How a view that joins shared and account rows is maintained across two replicas.
-- When an account that wrote to a shared collection may go back to the public replica: an edge-cached shared pull can be older than its write.
-- What the devtools show of open and locked accounts.
+- What the devtools show of shared rows, and of open and locked accounts.
 
 ## Alternatives
 
@@ -219,6 +233,8 @@ A response that says who it is for was turned down again (ADR-0047): the server 
 - **A wrapping key the server releases at sign-in.** Any sign-in would recover the work, but the server's secret would open every locked account and losing it would lose them all, and unlocking would need a connection.
 - **Seal to a public key**, so that no secret is stored while signed in. Anyone could then seal a forged change for the account's user to send.
 - **Lock when the server says a session has ended.** It covers an expired session on a shared computer, but locks people who did not ask for it.
+- **Share only collections whose filter reads nothing of the user**, so that the server need not say. A collection with drafts could then never be shared, though most of its readers see only the public rows.
+- **Merge the public and the account's rows of one collection.** A row the public may read and this user may not would have to be hidden, and only the server knows which.
 - **Several accounts in one client group.** Pokes and streamed patches are routed by group, so one account's could reach another.
 
 ## Later: peer to peer

@@ -247,6 +247,36 @@ describe("shared pulls", () => {
     );
   });
 
+  layer(KeyValueStore.layerMemory)((scoped) => {
+    scoped.effect("a pull says which shared collections its user must pull for themselves", () =>
+      Effect.gen(function* () {
+        const { server, signedIn } = yield* sharedServer();
+        const notShared = (sharedCollections: ReadonlyArray<string>) =>
+          Effect.map(
+            server.handlePull({
+              clientGroupId: ClientGroupId.make("g"),
+              subscriptions: [],
+              ...Defined.fields({
+                sharedCollections: Arr.isReadonlyArrayEmpty(sharedCollections)
+                  ? undefined
+                  : sharedCollections,
+              }),
+            }),
+            (response) => response.notShared
+          );
+        const named = ["posts", "drafts", "secrets"];
+        // Signed out, a user reads what the public does; an unknown collection is never shared.
+        expect(yield* notShared(named)).toEqual(["secrets"]);
+        // Signed in, `posts` has more rows, and `drafts` is the same for everyone.
+        yield* Ref.set(signedIn, true);
+        expect(yield* notShared(named)).toEqual(["posts", "secrets"]);
+        // Empty and absent say different things.
+        expect(yield* notShared(["drafts"])).toEqual([]);
+        expect(yield* notShared([])).toBeUndefined();
+      })
+    );
+  });
+
   it.effect("keeps one answer for every made-up cookie", () =>
     Effect.gen(function* () {
       const backend = yield* MemoryBackend.make({});

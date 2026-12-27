@@ -342,6 +342,15 @@ export const shareableCollections = (
   authPolicy: AuthPolicy,
   anonymous: { readonly identity: SyncContext["identity"] }
 ): Effect.Effect<HashSet.HashSet<string>> =>
+  Effect.map(publicScopes(authPolicy, anonymous), (scopes) =>
+    HashSet.fromIterable(HashMap.keys(scopes))
+  );
+
+/** What {@link differsFromPublic} compares with: each shareable collection's scope, as a key. */
+export const publicScopes = (
+  authPolicy: AuthPolicy,
+  anonymous: { readonly identity: SyncContext["identity"] }
+): Effect.Effect<HashMap.HashMap<string, string>> =>
   Effect.forEach(
     authPolicy.filters,
     ([collection, authFilter]) =>
@@ -351,11 +360,44 @@ export const shareableCollections = (
         ),
         { concurrency: 1 }
       ).pipe(
-        Effect.map((scopes) => (constantScope(scopes) ? [collection] : [])),
-        Effect.orElseSucceed(() => [])
+        Effect.map((scopes) =>
+          Option.map(constantScope(scopes), (scope) => [collection, scope] as const)
+        ),
+        Effect.orElseSucceed(() => Option.none<readonly [string, string]>())
       ),
     { concurrency: 1 }
-  ).pipe(Effect.map((shareable) => HashSet.fromIterable(Arr.flatten(shareable))));
+  ).pipe(Effect.map((shareable) => HashMap.fromIterable(Arr.getSomes(shareable))));
+
+/**
+ * Those of `collections` whose public rows are not what `context`'s user may read: the auth filter
+ * gives them another scope than the public one, fails, or the collection is not shareable at all.
+ */
+export const differsFromPublic = (
+  authPolicy: AuthPolicy,
+  context: SyncContext,
+  collections: ReadonlyArray<string>,
+  shareable: HashMap.HashMap<string, string>
+): Effect.Effect<ReadonlyArray<string>> =>
+  Effect.filter(
+    collections,
+    (collection) =>
+      Effect.fromNullishOr(authPolicy.filters.get(collection)).pipe(
+        Effect.flatMap((authFilter) => authFilter(context)),
+        Effect.map(
+          (output) =>
+            !Option.exists(
+              Option.zipWith(
+                scopeKey(scopeOf(output)),
+                HashMap.get(shareable, collection),
+                (own, everyone) => own === everyone
+              ),
+              (same) => same
+            )
+        ),
+        Effect.orElseSucceed(() => true)
+      ),
+    { concurrency: 1 }
+  );
 
 /** Two client groups no real client uses, to see whether a filter reads the group. */
 const SHAREABILITY_PROBES = [
@@ -363,25 +405,22 @@ const SHAREABILITY_PROBES = [
   ClientGroupId.make("legation/shareability-probe-b"),
 ];
 
-/** Whether every probe's scope is the same constant: `AllowAll`, or one set-free `Filter`. */
-const constantScope = (scopes: ReadonlyArray<ReadScope>): boolean => {
-  const keys = Arr.map(scopes, (scope) =>
-    Match.valueTags(scope, {
-      AllowAll: () => Option.some("AllowAll"),
-      Deny: () => Option.none<string>(),
-      Filter: (narrowed) =>
-        Arr.isReadonlyArrayEmpty(Predicates.setNames(narrowed.predicate))
-          ? Option.some(Hash.canonicalJson(narrowed.predicate))
-          : Option.none(),
-    })
+/** A scope as a key equal scopes share: `AllowAll`, or a `Filter` that names no set. */
+const scopeKey = (scope: ReadScope): Option.Option<string> =>
+  Match.valueTags(scope, {
+    AllowAll: () => Option.some("AllowAll"),
+    Deny: () => Option.none<string>(),
+    Filter: (narrowed) =>
+      Arr.isReadonlyArrayEmpty(Predicates.setNames(narrowed.predicate))
+        ? Option.some(Hash.canonicalJson(narrowed.predicate))
+        : Option.none(),
+  });
+
+/** The key of the one constant every probe's scope is, if it is one. */
+const constantScope = (scopes: ReadonlyArray<ReadScope>): Option.Option<string> =>
+  Option.flatMap(Option.all(Arr.map(scopes, scopeKey)), (keys) =>
+    Option.filter(Arr.head(keys), (first) => Arr.every(keys, (key) => key === first))
   );
-  const [first] = keys;
-  return (
-    first !== undefined &&
-    Option.isSome(first) &&
-    Arr.every(keys, (key) => Option.isSome(key) && key.value === first.value)
-  );
-};
 
 /**
  * Who authored a subset. A `"client"` subset came off the wire and is

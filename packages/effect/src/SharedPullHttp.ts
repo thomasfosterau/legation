@@ -183,6 +183,13 @@ export const serve = (
 export interface SharedPullOptions {
   /** The shared pull route's URL, e.g. `https://sync.example.com/sync-shared`. */
   readonly url: string;
+  /**
+   * Whether to send the browser's cookies for that origin. `"omit"` sends none, whoever is signed
+   * in, and is what the replica of public rows is filled with (`Accounts.open({ shared })`). Unset,
+   * they are sent to the app's own origin, as `fetch` does by itself, and the server then refuses
+   * a signed-in reader.
+   */
+  readonly credentials?: "omit";
   /** How long one pull may take, from sending it to decoding its answer. Default 30 seconds. */
   readonly timeout?: Duration.Input;
 }
@@ -196,6 +203,10 @@ const failed = (cause: unknown) =>
 const fetchClient = Effect.map(Layer.build(FetchHttpClient.layer), (built) =>
   Context.get(built, HttpClient.HttpClient)
 );
+
+const withoutCredentials = Effect.provideService(FetchHttpClient.RequestInit, {
+  credentials: "omit",
+});
 
 /**
  * A `ClientTransport.sharedPull` over the `GET` {@link serve} answers, sent
@@ -212,9 +223,10 @@ export const sharedPull = (
   return (request) =>
     Effect.gen(function* () {
       const client = yield* fetchClient;
-      const answer = yield* client
+      const sent = client
         .execute(HttpClientRequest.get(url(options.url, request)))
         .pipe(Effect.mapError(failed));
+      const answer = yield* options.credentials === "omit" ? withoutCredentials(sent) : sent;
       if (answer.status < 200 || answer.status >= 300) {
         return yield* HttpWire.failWithResponse(
           answer,

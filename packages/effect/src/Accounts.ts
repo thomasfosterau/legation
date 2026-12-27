@@ -40,6 +40,7 @@ import { AtomicKeyValue } from "./AtomicKeyValue.js";
 import type { AttachedEngine, Last, Replicas, ResetOptions, ResetOutcome } from "./ClientEngine.js";
 import * as ClientStore from "./ClientStore.js";
 import type { ClientViewError } from "./ClientView.js";
+import * as Collection from "./Collection.js";
 import * as Defined from "./Defined.js";
 import { SealError, StoreError } from "./Errors.js";
 import * as Identity from "./Identity.js";
@@ -64,10 +65,13 @@ import * as Problems from "./Problems.js";
 import * as Quarantine from "./internal/Quarantine.js";
 import * as ReplicaSeal from "./internal/ReplicaSeal.js";
 import * as Seal from "./internal/Seal.js";
+import * as SharedRows from "./internal/SharedRows.js";
 import * as SwitchedStore from "./internal/SwitchedStore.js";
-import { ClientGroupId } from "./Protocol.js";
+import type { NodeRegistry } from "./Node.js";
+import { ClientGroupId, type SharedPullRequest, type SharedPullResponse } from "./Protocol.js";
 import * as RpcTransport from "./RpcTransport.js";
 import * as Transport from "./Transport.js";
+import * as SharedPullHttp from "./SharedPullHttp.js";
 import type * as Unlock from "./Unlock.js";
 
 export type {
@@ -131,6 +135,24 @@ export interface Connecting {
   readonly clientGroupId: ClientGroupId;
 }
 
+/** How a device keeps public rows once for every account ({@link Options.shared}). */
+export interface Shared {
+  /** The app's nodes: those declared `shared` are kept so. */
+  readonly nodes: Pick<NodeRegistry, "collections">;
+  /**
+   * The server's shared pull route, or a carrier of shared pulls. A request to the route carries no
+   * credentials, and nor may a carrier's: the answer is stored for everyone who uses the device.
+   */
+  readonly pull:
+    | { readonly url: string }
+    | ((request: SharedPullRequest) => Effect.Effect<SharedPullResponse, Transport.CallError>);
+  /**
+   * Whether a lock deletes the public rows too. By default they stay, for the next account to read
+   * offline, and **show whoever uses the browser next which public rows were looked at here**.
+   */
+  readonly clearedByLock?: boolean;
+}
+
 /** Options for {@link open}. */
 export interface Options {
   /** Who is signed in as the app starts: a fingerprint, or `Identity.anonymous`. */
@@ -189,6 +211,17 @@ export interface Options {
   readonly syncOpen?: (
     account: Connecting
   ) => Effect.Effect<Transport.ClientTransport, never, Scope.Scope>;
+  /**
+   * Keep the public rows of the nodes declared `shared` once on the device, for every account, in a
+   * replica of their own that only shared pulls fill (ADR-0032). Unset, each account keeps its own
+   * copy. The server must answer shared pulls.
+   *
+   * An account pulls such a collection for itself where the server says that it may see other rows
+   * than the public, or will not share it, and once it has written to it, until both copies agree
+   * again. What only a server handler writes, and the local one does not, arrives as other people's
+   * changes do.
+   */
+  readonly shared?: Shared;
   /**
    * The ids an app used before it held several accounts, for the replica it already has: with them
    * nothing is pulled again. Every other replica gets random ones, kept beside it.
@@ -442,6 +475,29 @@ export const open: (
   });
   const hasRows = options.lockedKeeps === "everything";
 
+  const publicReplica = yield* Effect.transposeOption(
+    Option.map(Option.fromUndefinedOr(options.shared), ({ nodes, pull }) =>
+      Effect.map(
+        storeOf(`${base}public/`, Identity.anonymous),
+        (store): SharedRows.PublicReplica => ({
+          collections: Arr.map(
+            Arr.filter([...nodes.collections.values()], Collection.isShared),
+            ({ name }) => name
+          ),
+          store,
+          pull:
+            "url" in pull
+              ? SharedPullHttp.sharedPull({ url: pull.url, credentials: "omit" })
+              : pull,
+        })
+      )
+    )
+  );
+  const clearPublic =
+    options.shared?.clearedByLock === true && Option.isSome(publicReplica)
+      ? SharedRows.clear(publicReplica.value)
+      : Effect.void;
+
   /** Finish an unlock: put its rows in place, if none were pulled since, and delete what was sealed. */
   const restoreRows = Effect.fnUntraced(function* (kept: Kept) {
     const { restoring = [], ...done } = kept;
@@ -589,6 +645,7 @@ export const open: (
   });
 
   const lock = Effect.fnUntraced(function* (book: Book) {
+    yield* clearPublic;
     const from = yield* restoreRows(book.active);
     if (from.locking !== undefined) return yield* finishLock(from, from.locking);
     if (!isSealing(from) || Arr.isReadonlyArrayEmpty(from.methods ?? [])) {
@@ -626,6 +683,7 @@ export const open: (
   const stay = Effect.fnUntraced(function* (book: Book, isStart: boolean) {
     const { active } = book;
     if (active.locking === undefined) return { book, quarantined: 0 };
+    if (isStart) yield* clearPublic;
     const { kept, quarantined } = yield* finishLock(active, active.locking);
     if (isStart) return { book: { ...book, active: kept }, quarantined };
     const undone = yield* locks.reopen(kept, active.locking, {
@@ -683,6 +741,16 @@ export const open: (
   const first = yield* enter(loaded, options.identity, firstStep, { isStart: true });
   const books = yield* Ref.make(first.book);
   const current = MutableRef.make(first.store);
+  const switched = SwitchedStore.make(() => MutableRef.get(current), first.store);
+  const sharedRows = Option.map(publicReplica, (replica) =>
+    SharedRows.beside(replica, switched, true)
+  );
+  // With the store that was put in place, as each account has rows of its own.
+  const adoptShared = Option.match(sharedRows, {
+    onNone: () => Effect.void,
+    onSome: ({ adopt }) => adopt,
+  });
+  yield* adoptShared;
   // Set while a move has begun and not succeeded: the store in place may be neither account's.
   const isTorn = yield* Ref.make(false);
   // Set while what was unlocked waits for the store to be opened again.
@@ -697,6 +765,13 @@ export const open: (
           connect: syncOpen,
           storeOf,
           book: Ref.get(books),
+          sharedBeside: (store) =>
+            Effect.transposeOption(
+              Option.map(publicReplica, (replica) => {
+                const rows = SharedRows.beside(replica, store, false);
+                return Effect.as(rows.adopt, rows);
+              })
+            ),
         });
   /** Sync whichever accounts are open now. */
   const followOpen = openAccounts === undefined ? Effect.void : openAccounts.follow;
@@ -745,6 +820,7 @@ export const open: (
         yield* stopOpen(next);
         const entered = yield* enter(book, next, step, { isStart: false });
         MutableRef.set(current, entered.store);
+        yield* adoptShared;
         yield* Ref.set(books, entered.book);
         yield* Ref.set(isTorn, false);
         yield* Ref.set(isReopening, false);
@@ -1029,7 +1105,7 @@ export const open: (
     remove,
     resume: (identity) =>
       openAccounts === undefined ? Effect.void : openAccounts.resume(identity),
-    store: SwitchedStore.make(() => MutableRef.get(current), first.store),
+    store: Option.match(sharedRows, { onNone: () => switched, onSome: ({ routed }) => routed }),
     transport: transport === undefined ? Transport.offline : yield* Transport.renewable(connect),
     keepAnonymous,
     replicas: {
@@ -1051,6 +1127,7 @@ export const open: (
         engines: openAccounts === undefined ? Effect.succeed([]) : openAccounts.engines,
         failures: openAccounts === undefined ? Stream.empty : openAccounts.failures,
       },
+      ...Defined.fields({ shared: Option.getOrUndefined(sharedRows) }),
       resetWith: (reset) =>
         Ref.update(
           attached,

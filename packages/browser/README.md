@@ -369,6 +369,7 @@ yield * accounts.switchTo({ last: "keep" }); // or "lock"
 - **`list`, `remove`, `methods`, `addMethod`, `removeMethod` and `unlock`** are those of `Accounts` ([Locking and unlocking](../effect/README.md#locking-and-unlocking)). A method asks for its key in the tab that calls, so it may show a prompt; only the key crosses to the host. Offer the same methods in `unlockWith` as the tabs use.
 - **`switchTo({ last: "lock" })` can fail** with a `TabAccountsError` whose `reason` is `NoMethod` or `Unsupported`. The tab stays where it was, so add a method or call it again with `"keep"`.
 - **Every open account can sync, not only the active one**, with `syncOpen` ([Syncing every open account](../effect/README.md#syncing-every-open-account)): beside `transport` in both forms above. Wrap its connections with `BrowserConnectivity` too. A `sync` event then flushes each of them, and a push pulls each with `action: "pull"`, whoever is signed in. Send the push for every account that syncs on the device, not only for the one that subscribed. In a tab, `accounts.list` gives what each does and `accounts.resume` starts one that was refused.
+- **Public rows can be kept once for all accounts**, with `shared` ([Keeping public rows once](../effect/README.md#keeping-public-rows-once)): beside `syncOpen`, where the accounts are opened.
 - **A tab connects with these, never with `Client.connect` on the shared channel name**, which nothing serves.
 
 ### Unlocking with a passkey

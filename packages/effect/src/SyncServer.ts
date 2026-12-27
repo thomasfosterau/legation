@@ -62,7 +62,8 @@ import {
   checkFilterable,
   passthroughMiddleware,
   resolveContext,
-  shareableCollections,
+  differsFromPublic,
+  publicScopes,
 } from "./Authorization.js";
 import * as Cvr from "./Cvr.js";
 import * as Hash from "./Hash.js";
@@ -1284,9 +1285,7 @@ export const makeWithIntrospectionWith: (
   const anonymousKey = Hash.canonicalJson(anonymousIdentity ?? null);
   // Probed once, on the first shared pull, so a server that serves none never
   // runs its filters outside a request.
-  const shareable = yield* Effect.cached(
-    shareableCollections(authPolicy, { identity: anonymousIdentity })
-  );
+  const shareable = yield* Effect.cached(publicScopes(authPolicy, { identity: anonymousIdentity }));
   // Whether the resolver named nobody. An identity object with no `principal` to ask is somebody.
   const isNobody = ({ identity, principal }: SyncContext, resolver: IdentityResolver): boolean =>
     P.isNullish(identity) ||
@@ -1475,10 +1474,17 @@ export const makeWithIntrospectionWith: (
     const named = Arr.dedupe(request.sharedCollections ?? []);
     return Arr.isReadonlyArrayNonEmpty(named)
       ? Effect.map(shareable, (collections) =>
-          Arr.filter(named, (collection) => HashSet.has(collections, collection))
+          Arr.filter(named, (collection) => HashMap.has(collections, collection))
         )
       : Effect.succeed(Arr.empty<string>());
   };
+  // Which of the shared collections a pull names its user may not read the public rows of.
+  const notSharedWith = (context: SyncContext, { sharedCollections = [] }: PullRequest) =>
+    Arr.isReadonlyArrayEmpty(sharedCollections)
+      ? Effect.undefined
+      : Effect.flatMap(shareable, (scopes) =>
+          differsFromPublic(authPolicy, context, Arr.dedupe(sharedCollections), scopes)
+        );
   // Record what a pull reads, for fan-out. The shareable collections the group
   // reads through shared pulls (ADR-0032) are leased like a window, so a room's
   // fan-out registration leases their topics, and any write to one pokes the group.
@@ -2033,6 +2039,7 @@ export const makeWithIntrospectionWith: (
             lastMutationIds,
             ...Defined.fields({
               rejected: Arr.isReadonlyArrayNonEmpty(rejected) ? rejected : undefined,
+              notShared: yield* notSharedWith(context, request),
             }),
           };
           return {
@@ -2485,7 +2492,7 @@ export const makeWithIntrospectionWith: (
             subscription === undefined ||
             checked.subscriptions.length !== 1 ||
             Arr.isReadonlyArrayNonEmpty(checked.namedSubscriptions ?? []) ||
-            !HashSet.has(yield* shareable, subscription.collection)
+            !HashMap.has(yield* shareable, subscription.collection)
           ) {
             return yield* new SyncRejectedError({
               reason: "Forbidden",
