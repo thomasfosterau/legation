@@ -63,6 +63,13 @@ const settled = Effect.repeat(Effect.andThen(TestClock.adjust("50 millis"), Effe
   times: 50,
 });
 
+/** What the device holds once `text` is in it: a pull ends in real time, not after a count of turns. */
+const arrived = (text: string) =>
+  Effect.repeat(Effect.andThen(settled, everything), {
+    until: (held) => held.includes(text),
+    times: 100,
+  });
+
 /** Write one note of `identity`'s on another device, where Carol is signed in. */
 const writeElsewhere = (server: Server, identity: Identity.Fingerprint, id: string) =>
   Effect.gen(function* () {
@@ -110,7 +117,7 @@ describe("open accounts that sync", () => {
       yield* writeElsewhere(server, BOB, "b2");
       yield* settled;
 
-      expect(yield* everything).toContain("from-afar");
+      expect(yield* arrived("from-afar")).toContain("from-afar");
       expect(yield* app.held).toEqual(["b1", "b2"]);
       const seen = yield* server.seen;
       expect(Arr.intersection(groupsOf(seen, ALICE), groupsOf(seen, BOB))).toEqual([]);
@@ -162,7 +169,7 @@ describe("open accounts that sync", () => {
       expect(yield* everything).not.toContain("from-afar");
       const app = yield* start(server, { identity: BOB });
       yield* settled;
-      expect(yield* everything).toContain("from-afar");
+      expect(yield* arrived("from-afar")).toContain("from-afar");
       expect(yield* app.held).toEqual(["b1"]);
     }).pipe(Effect.scoped, onDevice)
   );
@@ -189,7 +196,7 @@ describe("open accounts that sync", () => {
         yield* app.accounts.resume(ALICE);
         yield* settled;
         expect(yield* syncOf(app.accounts, ALICE)).toEqual(["syncing"]);
-        expect(yield* everything).toContain("from-afar");
+        expect(yield* arrived("from-afar")).toContain("from-afar");
       }).pipe(
         Effect.provideService(Problems.Problems, (problem) => {
           problems.push(problem._tag);
