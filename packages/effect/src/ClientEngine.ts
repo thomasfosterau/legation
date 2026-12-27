@@ -1208,6 +1208,9 @@ export interface ClientEngine {
    * released, never applied twice. The transport's connection is renewed
    * (`ClientTransport.renew`), as it may carry the old session.
    *
+   * Call it for the same user too once they are signed in again: if the server had refused a push
+   * or a pull (`Unauthorized`), the sync loop renews the connection and makes both again.
+   *
    * A reset that fails leaves the engine shut, since whose data the store then holds is not
    * known: views read as empty, mutations fail with a `StoreError`, and pushes and pulls wait.
    * Call it again until it succeeds. A mutation made while a reset runs fails the same way.
@@ -1446,6 +1449,12 @@ const invalidArgs = (mutator: string) => (cause: unknown) =>
 const isVersionNotSupported = (error: {
   readonly _tag: string;
 }): error is VersionNotSupportedError => P.isTagged(error, "VersionNotSupportedError");
+
+const isRejection = Schema.is(SyncRejectedError);
+
+/** Whether the server did not accept the request's credentials. */
+const isUnauthorized = (error: unknown): boolean =>
+  isRejection(error) && error.reason === "Unauthorized";
 
 /**
  * An engine for an account that is open and not active. What the app keeps beside the replica is the
@@ -2070,7 +2079,7 @@ export const make: (
     };
   });
   // The identity boundary at runtime: `internal/engine/Reset`.
-  const reset: ClientEngine["reset"] = EngineReset.make({
+  const resetTo: ClientEngine["reset"] = EngineReset.make({
     store,
     gate,
     turn: yield* Semaphore.make(1),
@@ -2125,6 +2134,21 @@ export const make: (
     publishChange,
   });
 
+  // A push or pull refused for its credentials is not retried, so a reset that finds the same user
+  // still here, whose session may be new, has the sync loop make both again.
+  const wasRefused = yield* Ref.make(false);
+  const resumed = yield* PubSub.sliding<void>(1);
+  const noteRefusal = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+    Effect.tapError(request, (error) =>
+      isUnauthorized(error) ? Ref.set(wasRefused, true) : Effect.void
+    );
+  const reset: ClientEngine["reset"] = (identity, resetOptions) =>
+    Effect.tap(resetTo(identity, resetOptions), ({ transition }) =>
+      Effect.flatMap(Ref.getAndSet(wasRefused, false), (refused) =>
+        refused && transition === "Unchanged" ? PubSub.publish(resumed, undefined) : Effect.void
+      )
+    );
+
   // Latch so an ongoing schema-version rejection fires `onUpdateNeeded`
   // and the `UpdateNeeded` event exactly once — a retry storm or repeated
   // pulls against the same rejection do not refire it. The latch resets on the
@@ -2176,7 +2200,7 @@ export const make: (
     pullAhead: Effect.suspend(() => pullAhead),
     pushGate: options.pushGate ?? Effect.succeed,
   });
-  const push: ClientEngine["push"] = withVersionLatch(pushLoop.push).pipe(
+  const push: ClientEngine["push"] = noteRefusal(withVersionLatch(pushLoop.push)).pipe(
     Telemetry.withTriggerSpan(Telemetry.span.clientPush)
   );
 
@@ -2432,7 +2456,7 @@ export const make: (
     withVersionLatch,
     ...Defined.fields({ shared: Option.getOrUndefined(sharedPullDeps) }),
   });
-  const pull: ClientEngine["pull"] = pullLoop.pull.pipe(
+  const pull: ClientEngine["pull"] = noteRefusal(pullLoop.pull).pipe(
     Telemetry.withTriggerSpan(Telemetry.span.clientPull)
   );
   const applyStreamed = pullLoop.applyStreamed;
@@ -2772,6 +2796,16 @@ export const make: (
           ? attemptPush.pipe(Effect.andThen(attemptPull), Telemetry.withTrigger("reconnect"))
           : Effect.void
       ).pipe(Background.reported("ClientEngine: the sync loop's reconnect leg"))
+    );
+    // Push + pull once the user whose requests were refused is signed in again, over a new
+    // connection, as the last one may carry the session that ended.
+    const resumes = yield* PubSub.subscribe(resumed);
+    yield* Effect.forkScoped(
+      Stream.runForEach(Stream.fromSubscription(resumes), () =>
+        Effect.andThen(renewalOf(transport), Effect.andThen(attemptPush, attemptPull)).pipe(
+          Telemetry.withTrigger("reconnect")
+        )
+      ).pipe(Background.reported("ClientEngine: the sync loop's resume leg"))
     );
     // Auto-push after mutations. By default per tick: wait for a trigger, yield
     // so every fibre the current tick started can journal its own, drop the
