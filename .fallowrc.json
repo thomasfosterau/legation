@@ -17,6 +17,7 @@
     "packages/effect/src/Client.ts",
     "packages/effect/src/ClientStore.ts",
     "packages/effect/src/Accounts.ts",
+    "packages/effect/src/Unlock.ts",
     "packages/effect/src/Identity.ts",
     "packages/effect/src/Transport.ts",
     "packages/effect/src/Presence.ts",

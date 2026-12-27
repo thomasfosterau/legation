@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as P from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -77,7 +78,9 @@ import {
   SyncRejectedError,
   TransportError,
   VersionNotSupportedError,
+  type SealError,
 } from "./Errors.js";
+import type { Sealer } from "./internal/Seal.js";
 import * as LiveView from "./LiveView.js";
 import { isLocalMutation, type MutatorRegistry } from "./Mutator.js";
 import * as MutationState from "./MutationState.js";
@@ -581,14 +584,35 @@ export interface Replicas {
     next: Identity.Fingerprint,
     options: ResetOptions
   ) => Effect.Effect<Pick<ResetOutcome, "quarantined" | "released">, StoreError>;
-  /** The engine that runs on them: what `Accounts.switchTo` moves. The last one built counts. */
-  readonly attach: (engine: {
-    readonly reset: (
-      identity: Identity.Fingerprint,
-      options?: ResetOptions
-    ) => Effect.Effect<ResetOutcome, ClientViewError>;
-    readonly discardQuarantine: ClientEngine["discardQuarantine"];
-  }) => Effect.Effect<void>;
+  /**
+   * Before a sign-out: try to send what is unsent, for the time the app sets. It cannot fail, as the
+   * lock seals what is left.
+   */
+  readonly sendFirst: (next: Identity.Fingerprint, options: ResetOptions) => Effect.Effect<void>;
+  /**
+   * Fails where the move would have to lock the active account and cannot, with a `SealError` as the
+   * cause, having changed nothing. Called with no write under way.
+   */
+  readonly prepare: (
+    next: Identity.Fingerprint,
+    options: ResetOptions
+  ) => Effect.Effect<void, StoreError>;
+  /** The engine that runs on them. The last one built counts. */
+  readonly attach: (engine: AttachedEngine) => Effect.Effect<void>;
+  /** What `Accounts.switchTo` moves with, where it is more than the engine's own reset. */
+  readonly resetWith: (reset: AttachedEngine["reset"]) => Effect.Effect<void>;
+}
+
+/** What {@link Replicas} needs of the engine that runs on them. */
+export interface AttachedEngine {
+  readonly reset: (
+    identity: Identity.Fingerprint,
+    options?: ResetOptions
+  ) => Effect.Effect<ResetOutcome, ClientViewError>;
+  readonly discardQuarantine: ClientEngine["discardQuarantine"];
+  readonly push: ClientEngine["push"];
+  /** Everything the app keeps beside the replica. */
+  readonly beside: Required<IdentityScoped>;
 }
 
 /**
@@ -731,6 +755,40 @@ export interface IdentityScoped {
   readonly adopt: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
   /** Destroy what was set aside for `identity`, with its quarantined mutations. */
   readonly discard: (identity: Identity.Fingerprint) => Effect.Effect<void, StoreError>;
+  /**
+   * The user's work kept here that the server has not had, if any, so that locking an account
+   * (`Accounts`) seals it with the rest. Without it, what `adopt` sets aside stays readable.
+   */
+  readonly unsent?: UnsentBeside;
+}
+
+export type {
+  /** Seals and opens one account's records with one key. */
+  Sealer,
+} from "./internal/Seal.js";
+
+/** Work kept beside the replica that the server has not had: a queue of attachments to upload, say. */
+export interface UnsentBeside {
+  /** Try to send it, before the mutations that may need it. */
+  readonly send: Effect.Effect<void, StoreError>;
+  /** Whether there is any of `identity`'s, set aside or not. */
+  readonly exists: (identity: Identity.Fingerprint) => Effect.Effect<boolean, StoreError>;
+  /**
+   * Replace all of `identity`'s with sealed copies. It runs again if it is cut short, so it must
+   * carry on from what is already sealed under the same {@link Sealer.id}.
+   */
+  readonly seal: (
+    identity: Identity.Fingerprint,
+    sealer: Sealer
+  ) => Effect.Effect<void, StoreError | SealError>;
+  /**
+   * Replace what was sealed under {@link Sealer.id} with what it was, set aside for `identity`:
+   * `adopt` for it follows.
+   */
+  readonly unseal: (
+    identity: Identity.Fingerprint,
+    sealer: Sealer
+  ) => Effect.Effect<void, StoreError | SealError>;
 }
 
 /**
@@ -1371,18 +1429,31 @@ const idsOf = (options: ClientEngineOptions): Replicas["current"] =>
   options.accounts?.current ?? Effect.succeed(options);
 
 /** Have the accounts, if there are several, move this engine. */
-const attachTo = (
-  { accounts }: ClientEngineOptions,
-  engine: Pick<ClientEngine, "reset" | "discardQuarantine">
-) => (accounts === undefined ? Effect.void : accounts.attach(engine));
+const attachTo = ({ accounts }: ClientEngineOptions, engine: AttachedEngine) =>
+  accounts === undefined ? Effect.void : accounts.attach(engine);
 
 /** Everything the app keeps beside the replica, as one. */
-const besideOf = ({ identityScoped = [] }: ClientEngineOptions): IdentityScoped => {
+const besideOf = ({ identityScoped = [] }: ClientEngineOptions): Required<IdentityScoped> => {
   const each = (act: (kept: IdentityScoped) => Effect.Effect<void, StoreError>) =>
     Effect.forEach(Arr.ensure(identityScoped), act, { concurrency: 1, discard: true });
+  const unsents = Arr.filterMap(Arr.ensure(identityScoped), ({ unsent }) =>
+    unsent === undefined ? Result.failVoid : Result.succeed(unsent)
+  );
+  const eachUnsent = <E>(act: (unsent: UnsentBeside) => Effect.Effect<void, E>) =>
+    Effect.forEach(unsents, act, { concurrency: 1, discard: true });
   return {
     adopt: (identity) => each((kept) => kept.adopt(identity)),
     discard: (identity) => each((kept) => kept.discard(identity)),
+    unsent: {
+      send: eachUnsent((unsent) => unsent.send),
+      exists: (identity) =>
+        Effect.map(
+          Effect.forEach(unsents, (unsent) => unsent.exists(identity), { concurrency: 1 }),
+          Arr.some((exists) => exists)
+        ),
+      seal: (identity, sealer) => eachUnsent((unsent) => unsent.seal(identity, sealer)),
+      unseal: (identity, sealer) => eachUnsent((unsent) => unsent.unseal(identity, sealer)),
+    },
   };
 };
 
@@ -3207,7 +3278,7 @@ export const make: (
         );
   const discardQuarantine: ClientEngine["discardQuarantine"] = (identity) =>
     Effect.andThen(beside.discard(identity), store.discardQuarantine(identity));
-  yield* attachTo(options, { reset, discardQuarantine });
+  yield* attachTo(options, { reset, discardQuarantine, push, beside });
   return ClientEngine.of({
     mutate: (mutator, args) =>
       encodeFor(mutator, args).pipe(

@@ -318,6 +318,7 @@ const { client, accounts, role } =
     nodes,
     mutations,
     accounts: {
+      unlockWith: [Unlock.recoveryCode], // or "none"
       storage: IndexedDbClientStore.layerKeyValueWindow({ database: "todo-app" }),
       transport: ({ clientGroupId }) =>
         RpcTransport.fromOrigin({ clientGroupId, origin: "https://sync.example.com" }).pipe(
@@ -331,7 +332,14 @@ With one, open the accounts in the worker, build its engine over them, and conne
 
 ```ts
 // service-worker.ts, given the KeyValueStore of `IndexedDbClientStore.layerKeyValue`
-const accounts = yield * ServiceWorkerHost.openAccounts({ identity, transport, clientGroupId });
+const accounts =
+  yield *
+  ServiceWorkerHost.openAccounts({
+    identity,
+    transport,
+    clientGroupId,
+    unlockWith: [Unlock.recoveryCode],
+  });
 const engine = ClientEngine.layer({
   clientId: `sw-${clientGroupId}`,
   clientGroupId,
@@ -355,7 +363,8 @@ yield * accounts.switchTo({ last: "keep" }); // or "lock"
 - **The `Client` stays, and live reads go on** with the new account's rows.
 - **Other tabs of the last account are cut off.** They keep showing what they had, get an `IdentityChanged` problem, and their writes fail with a `TransportError`. Call `switchTo` there too, or reload them.
 - **A tab may start for another account than the last one, which never signed out.** Pass `last` if the answer is always the same. Otherwise the tab waits and `accounts.undecided` gives the account in question, so ask, and call `switchTo`.
-- **`accounts.list` and `accounts.remove`** are those of `Accounts`.
+- **`list`, `remove`, `methods`, `addMethod`, `removeMethod` and `unlock`** are those of `Accounts` ([Locking and unlocking](../effect/README.md#locking-and-unlocking)). A method asks for its key in the tab that calls, so it may show a prompt; only the key crosses to the host. Offer the same methods in `unlockWith` as the tabs use.
+- **`switchTo({ last: "lock" })` can fail** with a `TabAccountsError` whose `reason` is `NoMethod` or `Unsupported`. The tab stays where it was, so add a method or call it again with `"keep"`.
 - **A tab connects with these, never with `Client.connect` on the shared channel name**, which nothing serves.
 
 ### IndexedDbClientStore
@@ -386,7 +395,7 @@ import { IndexedDbClientStore } from "@thomasfosterau/legation-browser";
 import * as Effect from "effect/Effect";
 
 export const openAccounts = (identity: Identity.Fingerprint) =>
-  Accounts.open({ identity, transport: { url: "/sync" } }).pipe(
+  Accounts.open({ identity, transport: { url: "/sync" }, unlockWith: "none" }).pipe(
     Effect.provide(IndexedDbClientStore.layerKeyValueWindow({ database: "todo-app" }))
   );
 ```

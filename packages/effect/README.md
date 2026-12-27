@@ -282,10 +282,16 @@ const server = yield * Server.make({ backend, auth: { policy, identity } });
 `client.reset` empties the replica when the user changes. Where one person has several accounts, `Accounts` keeps a replica for each, and one `Client` moves between them:
 
 ```ts
-import { Accounts, Client } from "@thomasfosterau/legation";
+import { Accounts, Client, Unlock } from "@thomasfosterau/legation";
 
 // Needs a KeyValueStore: in a browser, IndexedDbClientStore.layerKeyValueWindow().
-const accounts = yield * Accounts.open({ identity, transport: { url: "/sync" } });
+const accounts =
+  yield *
+  Accounts.open({
+    identity,
+    transport: { url: "/sync" },
+    unlockWith: [Unlock.recoveryCode, Unlock.passphrase], // or "none"
+  });
 const { client } = yield * Client.make({ nodes, mutations, accounts });
 
 yield * accounts.switchTo(work, { last: "keep" }); // the last account stays on the device, unread
@@ -298,9 +304,29 @@ yield * accounts.signOut; // lock, and go on signed out
 - **A switch ends live reads and subscriptions**, as `client.reset` does. Open them again after it.
 - **Each account has its own connection, client id and client group.** `transport` can be a function of the account, to connect with its credentials. The server must resolve that account's identity from them: with one session cookie, change the session before you switch.
 - **Tabs that share an engine** use `ElectedHost.runAccounts` or `ServiceWorkerHost.connect` ([Several accounts across tabs](../browser/README.md#several-accounts-across-tabs)).
-- **A lock is not encryption.** The unsent work of a locked account is plain text on the device, as a quarantine is.
 - **Only `accounts.remove(identity)` deletes unsent work.** Kept accounts add up on disk, and `accounts.list` shows them.
-- **It needs a `Client` that owns its engine.** The browser package's `ElectedHost` and `ServiceWorkerHost` run on one replica.
+
+#### Locking and unlocking
+
+A lock encrypts the unsent work it leaves behind: changes, local rows and attachments not uploaded. An account opens with any one of its **unlock methods**, set up while it is active:
+
+```ts
+const code = yield * Unlock.generateRecoveryCode; // show it once
+yield * accounts.addMethod(Unlock.recoveryCode, code);
+
+yield * accounts.signOut; // seals, without a prompt or a connection
+
+yield * accounts.switchTo(identity, { last: "lock" }); // signed in again
+yield * accounts.unlock(Unlock.recoveryCode, code); // the unsent work is pending again
+```
+
+- **Losing every method loses the unsent work of a locked account.** Nothing in Legation, and nobody on the server, can recover it. Ask for a recovery code to be kept, and offer more than one method.
+- **`unlockWith` has no default.** With `"none"`, a lock sets unsent work aside in plain text, which anyone using the browser can read.
+- **A lock can fail.** Where there is unsent work and no method, or no `crypto.subtle` (it needs HTTPS or `localhost`), it fails with a `SealError` and nothing has changed. Offer a method, send the work first, or keep the account. Through `client.reset`, the `SealError` is the `StoreError`'s `cause`.
+- **`sendBeforeSignOut`** has a sign-out try to send first, for the time you give. It sends with the session there is, so call `accounts.signOut` before you end the session.
+- **Only a locked account is encrypted.** An active or kept one is readable, and so are the keys it will be locked with. What is set aside of the signed-out replica is always plain text, as there is nobody to hold a key for it.
+- **A weak passphrase can be guessed** by someone who copies the device's storage. Set your own minimum.
+- **`Unlock.Method` is an interface**, so an app can add its own, such as one that fetches the key from a server.
 
 ### Request limits
 
@@ -401,7 +427,8 @@ Everything below is on the root entry, `@thomasfosterau/legation`.
 | `ClientStore`     | Durable replica and journal storage. `makeMemory` is the default; `makeKeyValue` and `layerKeyValue` wrap any key-value store. The browser package supplies IndexedDB.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `Transport`       | The carrier seam: the `ClientTransport` and `ServerHandler` services, plus `makeInMemory` (loopback; `setOnline(false)` fails its calls until it is back), `simulateOffline` and `withFallback`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `Identity`        | The identity boundary. A durable replica belongs to one resolved identity; `Client.make({ identity })` and `client.reset(fingerprint)` enforce it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `Accounts`        | Several accounts on one device, each with its own replica: `Accounts.open`, `switchTo`, `signOut`, `list` and `remove`, for `Client.make({ accounts })`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `Accounts`        | Several accounts on one device, each with its own replica: `Accounts.open`, `switchTo`, `signOut`, `addMethod`, `unlock`, `list` and `remove`, for `Client.make({ accounts })`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `Unlock`          | What opens a locked account: `recoveryCode` and `passphrase`, `generateRecoveryCode`, and `Method` for an app's own.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `Hydration`       | Serialisable snapshots of a client's durable state (`dehydrate`, `hydrate`, `snapshot`), for server rendering and hydration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `Server`          | One per backend. `Server.make({ backend, auth })` gives the protocol `handler` to mount on a carrier, `broadcast` announces out-of-band changes, and `mutate` runs a named Mutation as one of a client group's mutations (a form action's entry point, ADR-0030) and answers its receipt.                                                                                                                                                                                                                                                                                                                                                                                        |
 | `Backend`         | The storage contract you implement: apply mutations transactionally, evaluate a subset, and list permanent rejections (`rejections`, which a pull reports so a lost push response still settles the mutation as rejected). An optional `evaluateCounted` also reports each subset's total, the rows its filter matches whatever its window, which each pull then carries (`PullResponse.totals`); the memory, SQL and JSON:API backends provide it at no extra cost. The `Backend` service is what `Server.make` consumes.                                                                                                                                                       |

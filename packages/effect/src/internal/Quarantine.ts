@@ -170,3 +170,18 @@ export const discard = Effect.fnUntraced(function* (
 ) {
   yield* under(yield* KeyValueStore.KeyValueStore, prefix).hold(identity, [], []);
 });
+
+/** Set `held` aside for `identity` again, beside what already is: a row held there now stands. */
+export const restore = Effect.fnUntraced(function* (
+  prefix: string,
+  identity: Identity.Fingerprint,
+  held: { readonly mutations: ReadonlyArray<Mutation>; readonly rows: ReadonlyArray<LocalRow> }
+) {
+  const target = under(yield* KeyValueStore.KeyValueStore, prefix);
+  const already = yield* target.rows(identity);
+  const taken = HashSet.fromIterable(Arr.map(already, localRowKey));
+  yield* target.hold(identity, appendDistinct(yield* target.mutations(identity), held.mutations), [
+    ...already,
+    ...Arr.filter(held.rows, (row) => !HashSet.has(taken, localRowKey(row))),
+  ]);
+});

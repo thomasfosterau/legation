@@ -54,6 +54,8 @@ export interface Session {
   readonly served: Effect.Effect<void>;
   /** The active account's fate has to be decided first. */
   readonly undecided: (last: Identity.Fingerprint) => Effect.Effect<void>;
+  /** The active account could not be locked, so its fate is to be decided again. */
+  readonly notLocked: (last: Identity.Fingerprint, error: TabAccountsError) => Effect.Effect<void>;
   readonly failed: (error: TabAccountsError) => Effect.Effect<void>;
   /** Someone else is signed in: report it. The tab stays on the account, unserved. */
   readonly over: Effect.Effect<void>;
@@ -78,6 +80,8 @@ export interface Options {
 /** The tab's one view, and its moves between accounts. */
 export interface TabSession extends Pick<TabAccounts, "switchTo" | "undecided"> {
   readonly view: ClientView.ClientView;
+  /** The account the tab is on. */
+  readonly identity: Effect.Effect<Identity.Fingerprint>;
   /** The current session's mirror, once its account is served or a while has passed. */
   readonly mirror: Effect.Effect<Mirror.Mirror>;
 }
@@ -133,6 +137,12 @@ export const make = Effect.fnUntraced(function* (
         yield* SubscriptionRef.set(service, "served");
         yield* Deferred.succeed(settled, undefined);
       });
+      const standsInTheWay = (active: Identity.Fingerprint) =>
+        Effect.andThen(
+          SubscriptionRef.set(undecided, Option.some(active)),
+          SubscriptionRef.set(service, "refused")
+        );
+      const failed = (error: TabAccountsError) => Effect.asVoid(Deferred.fail(settled, error));
       // One start stands for any number: whoever waits only looks again.
       const starts = yield* Queue.sliding<void>(1);
       const inbox = yield* (yield* BroadcastMirrorChannel.make(tenancy.channelName)).subscribe;
@@ -167,13 +177,13 @@ export const make = Effect.fnUntraced(function* (
         service,
         settled: Deferred.await(settled),
         undecided: Effect.fnUntraced(function* (active) {
-          yield* SubscriptionRef.set(undecided, Option.some(active));
-          yield* SubscriptionRef.set(service, "refused");
+          yield* standsInTheWay(active);
           yield* Problems.report(
             new Accounts.AccountUndecided({ last: active, message: UNDECIDED })
           );
         }),
-        failed: (error) => Effect.asVoid(Deferred.fail(settled, error)),
+        notLocked: (active, error) => Effect.andThen(standsInTheWay(active), failed(error)),
+        failed,
         over: Effect.gen(function* () {
           yield* SubscriptionRef.set(service, "refused");
           yield* SubscriptionRef.set(undecided, Option.none());
@@ -254,6 +264,7 @@ export const make = Effect.fnUntraced(function* (
 
   return {
     view,
+    identity: Effect.map(Ref.get(running), (session) => session.identity),
     mirror,
     switchTo,
     undecided: SubscriptionRef.changes(undecided),

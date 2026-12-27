@@ -153,6 +153,19 @@ Decision 2 is built.
 - **The hosts leave it to the app.** `ElectedHost` and `ServiceWorkerHost` take `guardRequests`, and `identity` goes on answering the last user until someone signs out.
 - **One gap is left.** Between the moment a session expires and the moment the app learns of it, a pull is answered as signed out, and the replica is emptied down to its public rows. Unsent writes stay. The client cannot tell such an answer from a right one, since a response does not say who it is for (ADR-0047, "Alternatives").
 
+## Amendment (2026-12-27): a lock seals
+
+Decisions 4 and 6 are built, with two methods: a recovery code and a passphrase (`Unlock`). The passkey is not yet, nor sealing the whole replica (decision 5).
+
+- **The app names its methods or `"none"`.** `Accounts.open({ unlockWith })` has no default.
+- **The data key is held while a lock is under way, not a mark alone.** One write to the account list stores the sealed wrapping keys and the wrapped data key, deletes the plain wrapping keys, and keeps the data key itself. The replica is then set aside and its sealed copies replace the plain ones, then the attachments, and the last write to the list deletes the data key. A lock that is cut short therefore finishes at the next start whoever signs in, and one that fails while the app runs can still be given up. Until that last write the account is not locked, and is readable.
+- **Each lock has an id and its own records**, under `sealed/{account}/{lock}/`, so an account locked twice before it is opened keeps both. Opening tries the secret on each. What it does not open stays sealed, and the caller is told (`isPartly`).
+- **Unlocking is of the active account.** The app switches to it first, and it can be used and synced before it is opened. A local row written since stands over the sealed one.
+- **A locked account gets a new client id**, as its sealed changes keep theirs.
+- **The signed-out replica is never sealed.** It has no user to hold a key, so what is set aside of it stays plain text.
+- **Sending first is for a sign-out only**, and only before the app ends its session. After a switch of user the session may be the next user's.
+- **A tab asks the method, and the host does the rest**, so a prompt appears in the tab that asked for it. The key crosses between them on the account's channel.
+
 ## Open questions
 
 - How a view that joins shared and account rows is maintained across two replicas.

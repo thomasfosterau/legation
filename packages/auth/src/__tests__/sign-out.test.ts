@@ -252,7 +252,7 @@ describe("a Client over several accounts", () => {
         Effect.gen(function* () {
           const aliceFp = yield* SignOut.fingerprintOf(alice.user.id);
           const bobFp = yield* SignOut.fingerprintOf(bob.user.id);
-          const accounts = yield* Accounts.open({ identity: aliceFp });
+          const accounts = yield* Accounts.open({ identity: aliceFp, unlockWith: "none" });
           const { client } = yield* Client.make({ nodes, mutations, accounts });
           const stateOf = (identity: Identity.Fingerprint) =>
             Effect.map(
@@ -584,6 +584,7 @@ layer(testLayer)("SignOut.follow", (it) => {
         const tab = Effect.fnUntraced(function* (user: SignOut.SessionSubject) {
           const accounts = yield* Accounts.open({
             identity: yield* SignOut.fingerprintOf(user.user.id),
+            unlockWith: "none",
           }).pipe(
             Effect.provideContext(yield* Layer.build(Layer.fresh(KeyValueStore.layerMemory)))
           );

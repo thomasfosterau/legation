@@ -29,11 +29,12 @@ import type * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { KeyValueStore } from "effect/persistence";
 import type { ClientStore, CompactionResult } from "./ClientStore.js";
-import type { IdentityScoped } from "./ClientEngine.js";
+import type { IdentityScoped, UnsentBeside } from "./ClientEngine.js";
 import * as Defined from "./Defined.js";
 import { StoreError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as IdentityGate from "./internal/IdentityGate.js";
+import * as Seal from "./internal/Seal.js";
 import type { Mutation } from "./Protocol.js";
 
 /**
@@ -214,6 +215,17 @@ const mediaKey = (id: string) => `media/${id}`;
 /** Whose files the queue holds: the replica's stamp, kept beside them. */
 const IDENTITY_KEY = "identity";
 
+/** Where what a lock sealed for `identity` goes, and that of one lock. */
+const sealedFor = (identity: Identity.Fingerprint) => `sealed/${Identity.keySegment(identity)}/`;
+const sealedUnder = (identity: Identity.Fingerprint, lock: string) =>
+  `${sealedFor(identity)}${lock}/`;
+
+const RecordFromJson = Schema.fromJsonString(AttachmentRecord);
+
+/** A queued file's own media type, which its record need not repeat. */
+const mediaTypeOf = (record: AttachmentRecord, blob: Option.Option<Blob>) =>
+  Option.match(blob, { onNone: () => record.mediaType, onSome: ({ mediaType }) => mediaType });
+
 const storage = (message: string) => (cause: unknown) =>
   new AttachmentError({ reason: "Storage", message, cause });
 
@@ -294,6 +306,11 @@ export interface Queue {
   ) => Effect.Effect<void, AttachmentError>;
   /** Delete the files set aside for `identity`: their unsent uploads are lost. */
   readonly discard: (identity: Identity.Fingerprint) => Effect.Effect<void, AttachmentError>;
+  /**
+   * The files a user has not sent, and the deletes, as a lock of their account treats them: sent
+   * first if there is time, then sealed (`Accounts`).
+   */
+  readonly unsent: UnsentBeside;
 }
 
 /** Whether the server has yet to hear of what the record holds. */
@@ -315,6 +332,7 @@ export const identityScoped = (
   return {
     adopt: (identity) => Effect.mapError(queue.adopt(identity, options), asStoreError),
     discard: (identity) => Effect.mapError(queue.discard(identity), asStoreError),
+    unsent: queue.unsent,
   };
 };
 
@@ -827,6 +845,18 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       yield* SyncRef.set(records, yield* load());
     }).pipe(Semaphore.withPermit(lock), boundary.supersede);
 
+  const listed = (prefix: string) =>
+    kv.keys.pipe(
+      Effect.mapError(storage("Failed to list attachments")),
+      Effect.map(Arr.filter(Str.startsWith(prefix)))
+    );
+  const drop = (keys: ReadonlyArray<string>) =>
+    Effect.forEach(
+      keys,
+      (key) => kv.remove(key).pipe(Effect.mapError(storage("Failed to remove an attachment"))),
+      { concurrency: 1, discard: true }
+    );
+
   const discard: Queue["discard"] = (identity) =>
     Effect.gen(function* () {
       yield* Effect.forEach(
@@ -834,7 +864,108 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
         (record) => forget(record.id),
         { concurrency: 1, discard: true }
       );
+      yield* drop(yield* listed(sealedFor(identity)));
     }).pipe(Semaphore.withPermit(lock));
+
+  // A file is sealed in two parts, its bytes and then its record: with the record there, both are.
+  const sealOne = Effect.fnUntraced(function* (
+    prefix: string,
+    record: AttachmentRecord,
+    by: Seal.Sealer
+  ) {
+    const recordAt = `${prefix}record/${record.id}`;
+    const failed = storage(`Failed to seal attachment ${record.id}`);
+    if (!(yield* kv.has(recordAt).pipe(Effect.mapError(failed)))) {
+      const blob = yield* readBlob(record.id);
+      if (Option.isSome(blob)) {
+        const blobAt = `${prefix}blob/${record.id}`;
+        const bytes = yield* by.seal(blobAt, blob.value.bytes);
+        yield* kv.set(blobAt, bytes).pipe(Effect.mapError(failed));
+      }
+      const { heldFor: _heldFor, ...own } = record;
+      const kept = { ...own, ...Defined.fields({ mediaType: mediaTypeOf(record, blob) }) };
+      const text = yield* Effect.orDie(Schema.encodeEffect(RecordFromJson)(kept));
+      const sealed = yield* Seal.sealText(by, recordAt, text);
+      yield* kv.set(recordAt, sealed).pipe(Effect.mapError(failed));
+    }
+    // The record last: while it is there, a lock that was cut short finds the rest.
+    yield* dropBlob(record.id);
+    yield* forget(record.id);
+  });
+  const openOne = Effect.fnUntraced(function* (
+    prefix: string,
+    id: string,
+    by: Seal.Sealer,
+    heldFor: Identity.Fingerprint
+  ) {
+    const recordAt = `${prefix}record/${id}`;
+    const blobAt = `${prefix}blob/${id}`;
+    const failed = storage(`Failed to unseal attachment ${id}`);
+    const sealed = yield* kv.get(recordAt).pipe(Effect.mapError(failed));
+    if (sealed === undefined) return;
+    const text = yield* Seal.openText(by, recordAt, sealed);
+    const record = yield* Schema.decodeEffect(RecordFromJson)(text).pipe(Effect.mapError(failed));
+    const bytes = yield* kv.getUint8Array(blobAt).pipe(Effect.mapError(failed));
+    if (bytes !== undefined) {
+      yield* writeBlob(record.id, {
+        bytes: yield* by.open(blobAt, bytes),
+        mediaType: record.mediaType ?? "application/octet-stream",
+      });
+    }
+    yield* save({ ...record, heldFor });
+    yield* drop([recordAt, blobAt]);
+  });
+
+  const ownUnsent = Effect.fnUntraced(function* (identity: Identity.Fingerprint) {
+    const stamp = yield* kv
+      .get(IDENTITY_KEY)
+      .pipe(Effect.mapError(storage("Failed to read the attachments' identity")));
+    return Arr.filter(
+      yield* loadAll(),
+      (record) => isUnsent(record) && (record.heldFor ?? stamp) === identity
+    );
+  });
+
+  const unsent: Queue["unsent"] = {
+    send: Effect.flatMap(boundary.enter, (session) =>
+      Effect.andThen(runUploads(session), runDeletes(session)).pipe(Semaphore.withPermit(lock))
+    ).pipe(
+      Effect.catchTag("Superseded", () => Effect.void),
+      Effect.mapError(asStoreError)
+    ),
+    exists: (identity) =>
+      ownUnsent(identity).pipe(
+        Effect.map(Arr.isReadonlyArrayNonEmpty),
+        Semaphore.withPermit(lock),
+        Effect.mapError(asStoreError)
+      ),
+    seal: (identity, by) =>
+      Effect.flatMap(ownUnsent(identity), (mine) =>
+        Effect.forEach(mine, (record) => sealOne(sealedUnder(identity, by.id), record, by), {
+          concurrency: 1,
+          discard: true,
+        })
+      ).pipe(
+        Semaphore.withPermit(lock),
+        boundary.supersede,
+        Effect.catchTag("AttachmentError", (error) => Effect.fail(asStoreError(error)))
+      ),
+    unseal: (identity, by) =>
+      Effect.gen(function* () {
+        const prefix = sealedUnder(identity, by.id);
+        const sealed = `${prefix}record/`;
+        yield* Effect.forEach(
+          yield* listed(sealed),
+          (key) => openOne(prefix, key.slice(sealed.length), by, identity),
+          { concurrency: 1, discard: true }
+        );
+        yield* SyncRef.set(records, yield* load());
+      }).pipe(
+        Semaphore.withPermit(lock),
+        boundary.supersede,
+        Effect.catchTag("AttachmentError", (error) => Effect.fail(asStoreError(error)))
+      ),
+  };
 
   const reconcile: Queue["reconcile"] = (referenced) =>
     Effect.gen(function* () {
@@ -933,6 +1064,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     clearFailed,
     adopt,
     discard,
+    unsent,
   } satisfies Queue;
 });
 

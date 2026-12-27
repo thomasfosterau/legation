@@ -468,7 +468,13 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
     if (!(yield* session.current)) return true;
     const isHosting = yield* serve(session, viewRef).pipe(
       Effect.as(true),
-      Effect.catchTag("AccountUndecided", ({ last }) => Effect.as(session.undecided(last), false))
+      Effect.catchTags({
+        AccountUndecided: ({ last }) => Effect.as(session.undecided(last), false),
+        SealError: (error) =>
+          error.identity === undefined
+            ? Effect.as(session.failed(TabAccounts.failureOf(error)), false)
+            : Effect.as(session.notLocked(error.identity, TabAccounts.failureOf(error)), false),
+      })
     );
     return isHosting ? yield* Effect.never : false;
   });
@@ -526,7 +532,7 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
     yield* session.over;
   });
 
-  const { view, mirror, switchTo, undecided } = yield* TabSession.make({
+  const { view, identity, mirror, switchTo, undecided } = yield* TabSession.make({
     channelName: options.channelName ?? ServiceWorkerHost.defaultChannelName,
     identity: options.identity,
     mutations: options.mutations,
@@ -538,7 +544,9 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
   /** Ask this tab's accounts, or the hosting tab's. */
   const ask = Effect.fnUntraced(function* <A, E extends { readonly message: string }>(
     here: (accounts: Accounts.Accounts) => Effect.Effect<A, E>,
-    there: (mirror: Mirror.Mirror) => Effect.Effect<A, HostRequest.HostRequestError>
+    there: (
+      mirror: Mirror.Mirror
+    ) => Effect.Effect<A, HostRequest.HostRequestError | TabAccounts.TabAccountsError>
   ) {
     // Waits for a host, which may turn out to be this tab.
     const asked = yield* mirror;
@@ -547,16 +555,12 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
         Ref.get(own),
         Option.match({
           onNone: () => otherwise,
-          onSome: (accounts) =>
-            Effect.mapError(
-              here(accounts),
-              ({ message }) => new TabAccounts.TabAccountsError({ reason: "Failed", message })
-            ),
+          onSome: (accounts) => Effect.mapError(here(accounts), TabAccounts.failureOf),
         })
       );
     return yield* orOwn(
       there(asked).pipe(
-        Effect.mapError(TabAccounts.errorOf),
+        Effect.catchTag("HostRequestError", (error) => Effect.fail(TabAccounts.errorOf(error))),
         // It took over from the host it had asked, or while that was closing.
         Effect.catch((error) => orOwn(Effect.fail(error)))
       )
@@ -575,10 +579,30 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
         (accounts) => accounts.list,
         (asked) => asked.request(TabAccounts.requests.list, {})
       ),
-      remove: (identity) =>
+      remove: (removed) =>
         ask(
-          (accounts) => accounts.remove(identity),
-          (asked) => Effect.asVoid(asked.request(TabAccounts.requests.remove, { identity }))
+          (accounts) => accounts.remove(removed),
+          (asked) =>
+            Effect.asVoid(asked.request(TabAccounts.requests.remove, { identity: removed }))
+        ),
+      methods: ask(
+        (accounts) => accounts.methods,
+        (asked) => TabAccounts.unlockingOver(asked, identity).methods
+      ),
+      addMethod: (method, secret) =>
+        ask(
+          (accounts) => accounts.addMethod(method, secret),
+          (asked) => TabAccounts.unlockingOver(asked, identity).addMethod(method, secret)
+        ),
+      removeMethod: (name) =>
+        ask(
+          (accounts) => accounts.removeMethod(name),
+          (asked) => TabAccounts.unlockingOver(asked, identity).removeMethod(name)
+        ),
+      unlock: (method, secret) =>
+        ask(
+          (accounts) => accounts.unlock(method, secret),
+          (asked) => TabAccounts.unlockingOver(asked, identity).unlock(method, secret)
         ),
       switchTo,
       undecided,
