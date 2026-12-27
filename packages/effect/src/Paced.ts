@@ -44,9 +44,10 @@
  * DB's `createPacedMutations` debounce/throttle strategies exactly. `coalesce`
  * has no such window — every call journals immediately — so its tradeoff is
  * the opposite one: momentarily more journal entries (until the next call's
- * compaction catches up), never a lost edit. A change of user is not such a
- * loss: what is held is journaled before the reset, and quarantined with the
- * rest of that user's unsent writes. A held write the engine refuses is reported as a
+ * compaction catches up), never a lost edit. Closing the scope is not such a
+ * loss: what is held is journaled as it closes, and a later call journals at
+ * once. Nor is a change of user: what is held is journaled before the reset, and
+ * quarantined with the rest of that user's unsent writes. A held write the engine refuses is reported as a
  * `Problems.BufferedWriteLost`.
  *
  * ## Compaction renumbers
@@ -86,8 +87,9 @@ import { type MutatorError, StoreError } from "./Errors.js";
 import * as Problems from "./Problems.js";
 
 /** A paced mutation bound to one mutator: `call(key, args)` supersedes any of
- * this key's own prior calls per the strategy's rule. What it is holding when the
- * replica is reset for another user is journaled first, for the user who typed it. */
+ * this key's own prior calls per the strategy's rule. What it is holding when its
+ * scope closes is journaled then, and when the replica is reset for another user it is
+ * journaled first, for the user who typed it. */
 export interface PacedMutation {
   /**
    * Journal `args` for `key`. `key` scopes compaction — calls with different
@@ -262,33 +264,43 @@ const flushBackground = (
   });
 
 /**
- * Before each reset, journal what `entries` holds for the user who typed it, then keep the
- * instance's lock until the reset is done, so nothing more is buffered for them.
+ * Journals what `entries` holds when the instance's scope closes, and before each reset, for the
+ * user who typed it. A reset then keeps the instance's lock until it is done, so nothing more is
+ * buffered for them. Answers whether the scope has closed: no timer runs after that, so a
+ * call must not buffer. Register it after the timers, whose own finalizer interrupts them.
  */
-const settleBeforeReset = (
+const settleHeld = Effect.fnUntraced(function* (
   engine: ClientEngine,
   mutator: string,
   lastIdByKey: Tracker,
   entries: MutableHashMap.MutableHashMap<string, Entry>,
-  lock: Semaphore.Semaphore
-): Effect.Effect<void, never, Scope.Scope> =>
-  engine.beforeReset(
+  { lock, tick }: Effect.Success<ReturnType<typeof stepsOf>>
+): Effect.fn.Return<Ref.Ref<boolean>, never, Scope.Scope> {
+  const closed = yield* Ref.make(false);
+  const settle = Effect.suspend(() => {
+    const held = Arr.fromIterable(entries);
+    MutableHashMap.clear(entries);
+    return Effect.forEach(
+      held,
+      ([key, { dirty, latestArgs }]) =>
+        dirty ? flushBackground(engine, mutator, lastIdByKey, key, latestArgs) : Effect.void,
+      { concurrency: 1, discard: true }
+    );
+  });
+  yield* engine.beforeReset(
     Effect.acquireRelease(Semaphore.take(lock, 1), () => Semaphore.release(lock, 1)).pipe(
-      Effect.andThen(
-        Effect.suspend(() => {
-          const held = Arr.fromIterable(entries);
-          MutableHashMap.clear(entries);
-          return Effect.forEach(
-            held,
-            ([key, { dirty, latestArgs }]) =>
-              dirty ? flushBackground(engine, mutator, lastIdByKey, key, latestArgs) : Effect.void,
-            { concurrency: 1, discard: true }
-          );
-        })
-      ),
+      Effect.andThen(settle),
       Effect.uninterruptible
     )
   );
+  yield* Effect.addFinalizer(() =>
+    tick(Effect.andThen(Ref.set(closed, true), settle), undefined).pipe(
+      // Also when a reset overtook the step: it took what was held.
+      Effect.andThen(Ref.set(closed, true))
+    )
+  );
+  return closed;
+});
 
 /**
  * Coalesce: consecutive unpushed invocations of `mutator` for the same `key`
@@ -328,11 +340,12 @@ export const debounce: (
   function* (engine, mutator, duration) {
     const lastIdByKey = MutableHashMap.empty<string, number>();
     const entries = MutableHashMap.empty<string, Entry>();
-    const { lock, step, tick } = yield* stepsOf(engine, lastIdByKey);
+    const steps = yield* stepsOf(engine, lastIdByKey);
+    const { step, tick } = steps;
     // Each key's trailing timer; running a new one for a key interrupts the old.
     const timers = yield* FiberMap.make<string, void>();
 
-    yield* settleBeforeReset(engine, mutator, lastIdByKey, entries, lock);
+    const closed = yield* settleHeld(engine, mutator, lastIdByKey, entries, steps);
 
     const trailing = (key: string): Effect.Effect<void> =>
       Effect.sleep(duration).pipe(
@@ -360,6 +373,7 @@ export const debounce: (
           if (Option.isNone(found)) {
             // Leading edge: journal now so the overlay reflects it immediately.
             yield* flush(engine, mutator, lastIdByKey, key, args);
+            if (yield* Ref.get(closed)) return;
             MutableHashMap.set(entries, key, { latestArgs: args, dirty: false });
           } else {
             // Stop the running timer first: only the restarted one may flush.
@@ -390,11 +404,12 @@ export const throttle: (
   function* (engine, mutator, duration) {
     const lastIdByKey = MutableHashMap.empty<string, number>();
     const entries = MutableHashMap.empty<string, Entry>();
-    const { lock, step, tick } = yield* stepsOf(engine, lastIdByKey);
+    const steps = yield* stepsOf(engine, lastIdByKey);
+    const { step, tick } = steps;
     // Each key's window loop, from its leading edge until a window passes idle.
     const windows = yield* FiberMap.make<string, void>();
 
-    yield* settleBeforeReset(engine, mutator, lastIdByKey, entries, lock);
+    const closed = yield* settleHeld(engine, mutator, lastIdByKey, entries, steps);
 
     // One window: wait it out, then flush what it buffered. `true` while the key
     // is still busy, so the loop runs another window.
@@ -428,6 +443,7 @@ export const throttle: (
           if (Option.isNone(found)) {
             // Leading edge: journal now and start this key's window.
             yield* flush(engine, mutator, lastIdByKey, key, args);
+            if (yield* Ref.get(closed)) return;
             MutableHashMap.set(entries, key, { latestArgs: args, dirty: false });
             yield* FiberMap.run(windows, key, windowsOf(key));
             return;
