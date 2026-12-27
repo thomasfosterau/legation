@@ -9,7 +9,7 @@ import { AtomicKeyValue } from "../internal.js";
 
 /** One device: a store that outlives the app. */
 export const onDevice = <A, E, R>(self: Effect.Effect<A, E, R>) =>
-  Effect.flatMap(Layer.build(KeyValueStore.layerMemory), (context) =>
+  Effect.flatMap(Layer.build(Layer.fresh(KeyValueStore.layerMemory)), (context) =>
     Effect.provideContext(self, context)
   ).pipe(Effect.scoped);
 

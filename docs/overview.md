@@ -143,7 +143,7 @@ const AppProblems = Problems.layer((problem) => {
 ```
 
 Core reports `DuplicateName`, `RelatedWithoutRegistry`, `RejectionContradicted`,
-`PullViewUnsettled`, `HandlerNotReplayable` and `UncoveredWrite` (on `Problems`) and
+`PullViewUnsettled`, `HandlerNotReplayable`, `UncoveredWrite` and `AccountRefused` (on `Problems`) and
 `SqlBackend.InexactJsonNumber`;
 `legation-browser` reports `ElectedHost.LocksUnavailable`, `ElectedHost.IdentityChanged` and
 `HttpCacheInvalidation.CacheTagBudgetExceeded`; `legation-svelte` reports

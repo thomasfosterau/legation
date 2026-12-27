@@ -360,10 +360,11 @@ export const start: (
   if (options.guardRequests !== undefined) yield* engine.guardRequests(options.guardRequests);
   yield* IdentityCheck.guard(engine, options.identity);
   yield* engine.runSync;
+  const open = options.accounts?.replicas.open;
   if (backgroundSync !== undefined) {
-    yield* backgroundSync.serve(engine, Defined.fields({ attachments: options.attachments }));
+    yield* backgroundSync.serve(engine, Defined.fields({ attachments: options.attachments, open }));
   }
-  if (pushPoke !== undefined) yield* pushPoke.serve(engine);
+  if (pushPoke !== undefined) yield* pushPoke.serve(engine, Defined.fields({ open }));
   return { engine, registrations };
 });
 
@@ -466,6 +467,10 @@ export const connect: <Graph extends Node.NodeRegistry>(
       remove: (identity) =>
         control
           .request(TabAccounts.requests.remove, { identity })
+          .pipe(Effect.mapError(TabAccounts.errorOf), Effect.asVoid),
+      resume: (identity) =>
+        control
+          .request(TabAccounts.requests.resume, { identity })
           .pipe(Effect.mapError(TabAccounts.errorOf), Effect.asVoid),
       ...TabAccounts.unlockingOver(control, account),
       switchTo,

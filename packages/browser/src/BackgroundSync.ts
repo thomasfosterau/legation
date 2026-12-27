@@ -289,7 +289,11 @@ export interface RegisterOnJournalOptions extends RegisterOptions {
    * `navigator.onLine === false` in the worker (`WorkerNavigator.onLine`).
    */
   readonly offline?: Effect.Effect<boolean>;
+  /** Register for a failed push of these too: see {@link FlushOptions.open}. */
+  readonly open?: ClientEngine.OpenEngines;
 }
+
+const isPush = ({ operation }: ClientEngine.SyncFailure) => operation === "push";
 
 /**
  * Register the tag for the scope's lifetime whenever `engine`'s journal
@@ -330,9 +334,8 @@ export const registerOnJournal: (
       Stream.filterEffect(() => offline)
     )
   );
-  yield* registerOn(
-    engine.syncFailures.pipe(Stream.filter((failure) => failure.operation === "push"))
-  );
+  yield* registerOn(Stream.filter(engine.syncFailures, isPush));
+  if (options.open !== undefined) yield* registerOn(Stream.filter(options.open.failures, isPush));
 });
 
 /**
@@ -427,6 +430,11 @@ export interface FlushOptions {
   readonly identity: IdentitySource;
   /** Upload queued attachments too, and push the mutations they held. */
   readonly attachments?: AttachmentWork;
+  /**
+   * The engines of the accounts that sync while another is active (`accounts.replicas.open`), which
+   * are flushed whoever is signed in: each sends its own account's credentials.
+   */
+  readonly open?: ClientEngine.OpenEngines;
 }
 
 /**
@@ -476,22 +484,52 @@ export const flush: (
   options: FlushOptions
 ) => Effect.Effect<FlushOutcome, FlushError> = Effect.fn("legation-browser/BackgroundSync.flush")(
   function* (engine, options) {
-    if (!(yield* IdentityCheck.matches(engine, options.identity))) {
-      yield* Effect.logDebug(
-        "Background Sync flush skipped: the replica is not stamped for the current identity"
-      );
-      return "IdentityChanged" as const;
-    }
-    const { attachments } = options;
-    return yield* engine.push.pipe(
-      Effect.andThen(
-        attachments === undefined ? Effect.void : flushAttachments(engine, attachments)
-      ),
-      Effect.as("Flushed" as const),
-      Effect.catchTag("VersionNotSupportedError", () => Effect.succeed("UpdateNeeded" as const))
+    // No account's failure keeps another's writes from going out.
+    const [own, others] = yield* Effect.all(
+      [Effect.result(flushActive(engine, options)), Effect.result(flushOpen(options.open))],
+      { concurrency: "unbounded" }
     );
+    yield* Effect.fromResult(others);
+    return yield* Effect.fromResult(own);
   }
 );
+
+/** Push every open account's journal. One the server will not have back is not worth a retry. */
+const flushOpen = Effect.fnUntraced(function* (open?: ClientEngine.OpenEngines) {
+  if (open === undefined) return;
+  const results = yield* Effect.forEach(
+    yield* open.engines,
+    ({ push }) =>
+      push.pipe(
+        Effect.catchTag("VersionNotSupportedError", () => Effect.void),
+        Effect.catchIf(
+          (error) => P.isTagged(error, "SyncRejectedError") && error.reason === "Unauthorized",
+          () => Effect.void
+        ),
+        Effect.result
+      ),
+    { concurrency: 4 }
+  );
+  yield* Effect.forEach(results, Effect.fromResult, { concurrency: 1, discard: true });
+});
+
+const flushActive = Effect.fnUntraced(function* (
+  engine: ClientEngine.ClientEngine,
+  options: FlushOptions
+) {
+  if (!(yield* IdentityCheck.matches(engine, options.identity))) {
+    yield* Effect.logDebug(
+      "Background Sync flush skipped: the replica is not stamped for the current identity"
+    );
+    return "IdentityChanged" as const;
+  }
+  const { attachments } = options;
+  return yield* engine.push.pipe(
+    Effect.andThen(attachments === undefined ? Effect.void : flushAttachments(engine, attachments)),
+    Effect.as("Flushed" as const),
+    Effect.catchTag("VersionNotSupportedError", () => Effect.succeed("UpdateNeeded" as const))
+  );
+});
 
 // ─── The listener ────────────────────────────────────────────────────────────
 
@@ -570,6 +608,8 @@ export interface Listener {
 export interface ServeOptions {
   /** See {@link FlushOptions.attachments}. */
   readonly attachments?: AttachmentWork;
+  /** See {@link FlushOptions.open}. */
+  readonly open?: ClientEngine.OpenEngines;
 }
 
 interface Attached {
@@ -657,7 +697,7 @@ export const listen = (options: ListenOptions): Listener => {
     const entry: Attached = {
       flush: flush(engine, {
         identity: options.identity,
-        ...Defined.fields({ attachments: serveOptions.attachments }),
+        ...Defined.fields({ attachments: serveOptions.attachments, open: serveOptions.open }),
       }),
       services: yield* Effect.context(),
     };
@@ -666,7 +706,7 @@ export const listen = (options: ListenOptions): Listener => {
       yield* registerOnJournal(engine, {
         tag,
         registration,
-        ...Defined.fields({ offline: options.offline }),
+        ...Defined.fields({ offline: options.offline, open: serveOptions.open }),
       });
     }
   });

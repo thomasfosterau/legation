@@ -209,6 +209,49 @@ describe("RpcTransport", () => {
   });
 
   layer(serverLayer)((scoped) => {
+    scoped.effect("sends a transport's own headers with every call, read as each is made", () =>
+      Effect.gen(function* () {
+        const seen = yield* Ref.make<ReadonlyArray<string>>([]);
+        const resolver: Authorization.IdentityResolver = {
+          resolve: ({ credentials }) =>
+            Ref.update(seen, (all) => [
+              ...all,
+              Option.getOrElse(credentials.header("Authorization"), () => "none"),
+            ]),
+        };
+        const served = yield* Layer.build(
+          Layer.fresh(
+            serverLayer.pipe(Layer.provide(Layer.succeed(Authorization.IdentityResolver)(resolver)))
+          )
+        );
+        const token = yield* Ref.make("first");
+        const clientGroupId = ClientGroupId.make("group-a");
+        yield* Effect.gen(function* () {
+          const client = yield* RpcTest.makeClient(RpcTransport.SyncRpcs);
+          const inner = RpcTransport.fromRpcClient(client, { clientGroupId });
+          // The server asks who listens only where it streams patches, so look at what was sent.
+          const pokes = Stream.unwrap(
+            Effect.flatMap(RpcClient.CurrentHeaders, ({ authorization = "none" }) =>
+              Effect.as(
+                Ref.update(seen, (all) => [...all, authorization]),
+                Stream.empty
+              )
+            )
+          );
+          const transport = RpcTransport.withHeaders(
+            Effect.map(Ref.get(token), (authorization) => ({ authorization }))
+          )({ ...inner, pokes });
+          yield* transport.push({ clientGroupId, mutations: [] });
+          yield* Ref.set(token, "second");
+          yield* transport.pull({ clientGroupId, subscriptions: [allTodos] });
+          yield* Stream.runDrain(transport.pokes);
+        }).pipe(Effect.provideContext(served));
+        expect(yield* Ref.get(seen)).toEqual(["first", "second", "second"]);
+      })
+    );
+  });
+
+  layer(serverLayer)((scoped) => {
     scoped.effect("presents each call's headers to the IdentityResolver as its credentials", () =>
       Effect.gen(function* () {
         const seen = yield* Ref.make<ReadonlyArray<Option.Option<string>>>([]);
