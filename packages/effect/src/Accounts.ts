@@ -51,6 +51,7 @@ import {
   type Kept,
   read,
   replacing,
+  type SealedWork,
   type Sealing,
   withOther,
   without,
@@ -59,6 +60,7 @@ import {
 import * as AccountLock from "./internal/AccountLock.js";
 import * as Problems from "./Problems.js";
 import * as Quarantine from "./internal/Quarantine.js";
+import * as ReplicaSeal from "./internal/ReplicaSeal.js";
 import * as Seal from "./internal/Seal.js";
 import * as SwitchedStore from "./internal/SwitchedStore.js";
 import { ClientGroupId } from "./Protocol.js";
@@ -110,6 +112,8 @@ export interface SealedAccount {
   readonly methods: ReadonlyArray<{ readonly name: string; readonly params: string }>;
   /** `false` where there was no unsent work, and it only brings the unlock methods back. */
   readonly hasUnsent: boolean;
+  /** Whether the synced rows are there too, for as long as nothing was pulled since the lock. */
+  readonly hasRows: boolean;
 }
 
 /** The account a transport is opened for. */
@@ -137,6 +141,15 @@ export interface Options {
    * what is set aside of it is always plain text.
    */
   readonly unlockWith: Arr.NonEmptyReadonlyArray<Unlock.Method<never>> | "none";
+  /**
+   * What a lock keeps, sealed. `"unsent"`, the default, is the unsent work alone, and the account's
+   * synced rows are pulled again once it is back. `"everything"` keeps those too, so that an
+   * unlocked account can be read offline and its next pull is a patch, at the cost of encrypting
+   * them as someone signs out. An account with no unlock method keeps none of them.
+   *
+   * Rows pulled since the lock stand over the kept ones, so unlock before the account syncs.
+   */
+  readonly lockedKeeps?: "unsent" | "everything";
   /**
    * How long a sign-out may first try to send what is unsent, so that there is less to seal and to
    * lose with a key. Unset, it does not try. It gives up where a request fails.
@@ -296,9 +309,10 @@ const sealedOf = ({ sealed = [] }: Kept): Pick<Account, "sealed"> =>
   Arr.isReadonlyArrayEmpty(sealed)
     ? {}
     : {
-        sealed: Arr.map(sealed, ({ methods, hasUnsent }) => ({
+        sealed: Arr.map(sealed, ({ methods, hasUnsent, hasRows = false }) => ({
           methods: Arr.map(methods, ({ name, params }) => ({ name, params })),
           hasUnsent,
+          hasRows,
         })),
       };
 
@@ -394,6 +408,26 @@ export const open: (
     return store;
   });
   const inShared = Effect.provideContext(kv);
+  const replicaSeal = ReplicaSeal.make({
+    device,
+    base,
+    keyOf: AccountLock.recordKey,
+    storeOf,
+    ...Defined.fields({ storeVersion: options.limits?.storeVersion }),
+  });
+  const hasRows = options.lockedKeeps === "everything";
+
+  /** Finish an unlock: put its rows in place, if none were pulled since, and delete what was sealed. */
+  const restoreRows = Effect.fnUntraced(function* (kept: Kept) {
+    const { restoring = [], ...done } = kept;
+    // The last lock's rows are the newest: once they are in place, no others are.
+    yield* Effect.forEach(Arr.reverse(restoring), (sealing) => replicaSeal.open(kept, sealing), {
+      concurrency: 1,
+      discard: true,
+    });
+    yield* locks.erase(kept.identity, restoring);
+    return done;
+  });
 
   const attached = yield* Ref.make(Option.none<AttachedEngine>());
   const besideNow = Effect.map(
@@ -473,7 +507,7 @@ export const open: (
       );
       return;
     }
-    yield* locks.begin(kept, { hasUnsent: true, clientId: kept.clientId }).pipe(
+    yield* locks.begin(kept, { hasUnsent: true, hasRows, clientId: kept.clientId }).pipe(
       Effect.catchTag("SealError", (error) =>
         Effect.fail(
           new SealError({
@@ -487,8 +521,39 @@ export const open: (
     );
   });
 
+  /**
+   * Seal the synced rows where the lock is to keep them. They replace the ones of a lock before it,
+   * which nobody opened.
+   */
+  const sealRows = Effect.fnUntraced(function* (kept: Kept, sealing: Sealing) {
+    const { sealed = [], identity } = kept;
+    const isThis = ({ id }: SealedWork) => id === sealing.id;
+    if (!Arr.some(sealed, (work) => isThis(work) && work.hasRows === true)) return kept;
+    const isKept = yield* replicaSeal.seal(kept, sealing);
+    if (!isKept) {
+      const rowless = Arr.map(sealed, (work) =>
+        isThis(work) ? { ...work, hasRows: false } : work
+      );
+      return { ...kept, sealed: rowless };
+    }
+    const [older, rest] = Arr.partition(sealed, (work) =>
+      !isThis(work) && work.hasRows === true ? Result.succeed(work) : Result.fail(work)
+    );
+    yield* Effect.forEach(older, (work) => replicaSeal.erase(identity, work), {
+      concurrency: 1,
+      discard: true,
+    });
+    const [standing, empty] = Arr.partition(older, (work) =>
+      work.hasUnsent ? Result.succeed({ ...work, hasRows: false }) : Result.fail(work)
+    );
+    yield* locks.erase(identity, empty);
+    return { ...kept, sealed: [...standing, ...rest] };
+  });
+
   /** Do what a lock has left to do, and give the account without the data key. */
-  const finishLock = Effect.fnUntraced(function* (kept: Kept, sealing: Sealing) {
+  const finishLock = Effect.fnUntraced(function* (begun: Kept, sealing: Sealing) {
+    // Copied before the replica is emptied.
+    const kept = yield* sealRows(begun, sealing);
     const quarantined = yield* setAside(kept);
     yield* locks.sealReplica(kept, sealing);
     const beside = yield* besideNow;
@@ -499,7 +564,7 @@ export const open: (
   });
 
   const lock = Effect.fnUntraced(function* (book: Book) {
-    const from = book.active;
+    const from = yield* restoreRows(book.active);
     if (from.locking !== undefined) return yield* finishLock(from, from.locking);
     if (!isSealing(from) || Arr.isReadonlyArrayEmpty(from.methods ?? [])) {
       if (isSealing(from) && (yield* hasUnsent(from)))
@@ -511,6 +576,7 @@ export const open: (
     const begun = yield* locks.begin(from, {
       // What is beside the replica is not known before there is an engine.
       hasUnsent: Option.isNone(beside) || (yield* hasUnsent(from)),
+      hasRows,
       clientId: (yield* freshIds).clientId,
     });
     yield* locks.saveBegun({ ...book, active: begun.kept }, begun);
@@ -572,10 +638,11 @@ export const open: (
     step: Step,
     { isStart }: { readonly isStart: boolean }
   ) {
-    const { book, quarantined } = yield* run(from, next, step, isStart);
-    const { active } = book;
-    yield* bringOver(active);
-    const held = yield* inShared(Quarantine.count(active.prefix, next));
+    const { book: moved, quarantined } = yield* run(from, next, step, isStart);
+    yield* bringOver(moved.active);
+    const held = yield* inShared(Quarantine.count(moved.active.prefix, next));
+    const active = yield* restoreRows(moved.active);
+    const book = { ...moved, active };
     const store = yield* storeOf(active.prefix, next);
     yield* save(book);
     return { book, store, quarantined, released: held };
@@ -844,6 +911,11 @@ export const open: (
   const erase = Effect.fnUntraced(function* (kept: Kept) {
     yield* setAside(kept);
     yield* locks.erase(kept.identity, kept.sealed ?? []);
+    yield* Effect.forEach(
+      [...(kept.sealed ?? []), ...(kept.restoring ?? [])],
+      (work) => replicaSeal.erase(kept.identity, work),
+      { concurrency: 1, discard: true }
+    );
     const store = yield* storeOf(kept.prefix, Identity.locked);
     yield* store.discardQuarantine(kept.identity);
     yield* sweep(kept);

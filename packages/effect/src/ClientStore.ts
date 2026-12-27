@@ -1275,6 +1275,9 @@ const RELEASE_KEY = "releaseIntent";
 /** The windows the stored cookie's pull sent, beside that cookie (`ClientStore.getPulledWindows`). */
 const PULLED_WINDOWS_KEY = "pulledWindows";
 
+/** How many rows a clear removes in one batch, few enough not to hold the page up. */
+const REMOVED_AT_ONCE = 1000;
+
 /** Per-row / per-mutation key builders (layout 2 and 3; the row id index is `RowIndex`'s). */
 const rowKey = (collection: string, id: string) => `row/${collection}/${id}`;
 const journalBodyKey = (clientId: string, mutationId: number) =>
@@ -1578,15 +1581,20 @@ const localRowsOver = (
   clearLocalRows: guard.locked(clearRowsWith(local)),
 });
 
-const clearRowsWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
+const dropEach =
+  (io: RowIndex.KeyIo) =>
+  (keys: ReadonlyArray<string>): Effect.Effect<void, StoreError> =>
+    Effect.forEach(keys, io.drop, { concurrency: 1, discard: true });
+
+const clearRowsWith = Effect.fnUntraced(function* (
+  io: RowIndex.KeyIo,
+  dropAll: (keys: ReadonlyArray<string>) => Effect.Effect<void, StoreError> = dropEach(io)
+): Effect.fn.Return<void, StoreError> {
   yield* Effect.forEach(
     yield* collectionsWith(io.read),
     Effect.fnUntraced(function* (collection) {
-      yield* Effect.forEach(
-        (yield* RowIndex.readIds(io.read, collection)) ?? [],
-        (id) => io.drop(rowKey(collection, id)),
-        { concurrency: 1, discard: true }
-      );
+      const ids = (yield* RowIndex.readIds(io.read, collection)) ?? [];
+      yield* dropAll(Arr.map(ids, (id) => rowKey(collection, id)));
       yield* RowIndex.drop(io, collection);
       yield* io.drop(legacyRowsKey(collection));
     }),
@@ -2174,7 +2182,21 @@ export const makeKeyValue: (
 
   // Clear every tracked collection's rows and indexes (unlocked inner form,
   // reused by clearRows, the release roll-forward, and the migration reset).
-  const clearRowsInner = () => clearRowsWith(direct);
+  // With an AtomicKeyValue, the rows go many at a time: a transaction for each takes seconds on a large
+  // replica, which a sign-out waits for.
+  const clearRowsInner = () =>
+    clearRowsWith(
+      direct,
+      atomic === undefined
+        ? undefined
+        : (keys) =>
+            Effect.forEach(
+              Arr.chunksOf(keys, REMOVED_AT_ONCE),
+              (some) =>
+                atomic.apply(Arr.map(some, (key) => ({ _tag: "Remove", key: namespace + key }))),
+              { concurrency: 1, discard: true }
+            )
+    );
   const applyRowOpsInner = (ops: ReadonlyArray<PatchOp>) => applyRowOpsWith(direct, ops);
 
   // ─── Atomic batches (unlocked staged forms) ──────────────────────

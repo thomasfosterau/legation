@@ -28,6 +28,8 @@ const SealedWork = Schema.Struct({
   ),
   /** `false` where it holds the unlock methods and nothing else. */
   hasUnsent: Schema.Boolean,
+  /** Whether it holds the synced rows too (`ReplicaSeal`). */
+  hasRows: Schema.optionalKey(Schema.Boolean),
 });
 /** {@inheritDoc SealedWork} */
 export type SealedWork = typeof SealedWork.Type;
@@ -48,6 +50,8 @@ const Kept = Schema.Struct({
   sealed: Schema.optionalKey(Schema.Array(SealedWork)),
   /** A lock begun and not done with the replica: it is finished before anything else. */
   locking: Schema.optionalKey(Sealing),
+  /** Locks that were unlocked, whose synced rows are yet to be put back and sealed copies deleted. */
+  restoring: Schema.optionalKey(Schema.Array(Sealing)),
   /** Locks done with the replica, but not with what the app keeps beside it. */
   besideOwed: Schema.optionalKey(Schema.Array(Sealing)),
 });

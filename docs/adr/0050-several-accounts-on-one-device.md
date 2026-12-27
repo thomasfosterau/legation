@@ -155,7 +155,7 @@ Decision 2 is built.
 
 ## Amendment (2026-12-27): a lock seals
 
-Decisions 4 and 6 are built, with two methods: a recovery code and a passphrase (`Unlock`). Sealing the whole replica (decision 5) is not.
+Decisions 4 and 6 are built, with two methods: a recovery code and a passphrase (`Unlock`). Sealing the whole replica (decision 5) followed (see the last amendment).
 
 - **The app names its methods or `"none"`.** `Accounts.open({ unlockWith })` has no default.
 - **The data key is held while a lock is under way, not a mark alone.** One write to the account list stores the sealed wrapping keys and the wrapped data key, deletes the plain wrapping keys, and keeps the data key itself. The replica is then set aside and its sealed copies replace the plain ones, then the attachments, and the last write to the list deletes the data key. A lock that is cut short therefore finishes at the next start whoever signs in, and one that fails while the app runs can still be given up. Until that last write the account is not locked, and is readable.
@@ -174,6 +174,15 @@ Decisions 4 and 6 are built, with two methods: a recovery code and a passphrase 
 - **The PRF input is a constant**, so the prompt an app signs in with can give the output before it is known whose account it is. Each passkey answers with its own secret, and the wrapping key is derived with a salt of its own.
 - **The user must have been verified.** An authenticator answers with another secret when it did not verify them.
 - **The warning is for the methods an app offers**, when it opens the accounts, not for the ones an account has. A user who sets up only a passkey is the app's to remind (`accounts.methods`).
+
+## Amendment (2026-12-27): keeping everything
+
+Decision 5 is built: `Accounts.open({ lockedKeeps: "everything" })`.
+
+- **The rows are copied before the replica is emptied**, 250 to a sealed record, and then a manifest with the pull cookie, its windows and the unpulled tail. Batches without a manifest count for nothing, so a copy cut short is made again. The device holds the rows twice until the lock is done.
+- **The rows are only a copy of the server's, so they never stand in the way.** Where they cannot be written (a full disk) the lock goes on without them. Where they do not open, or were kept by another `storeVersion`, they are dropped and pulled again. The unsent work is opened or refused as before.
+- **Rows pulled since the lock stand**, as they are newer. Of several locks nobody opened, only the last one's rows are kept.
+- **An unlock leaves its data key in the account list until the rows are in place** (`restoring`), so one that is cut short finishes at the next start.
 
 ## Open questions
 

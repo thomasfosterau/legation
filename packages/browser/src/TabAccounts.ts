@@ -111,6 +111,7 @@ const Account = Schema.Struct({
       Schema.Struct({
         methods: Schema.Array(Schema.Struct({ name: Schema.String, params: Schema.String })),
         hasUnsent: Schema.Boolean,
+        hasRows: Schema.Boolean,
       })
     )
   ),
