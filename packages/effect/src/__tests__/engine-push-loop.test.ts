@@ -115,7 +115,7 @@ const makePushLoop = (options: Options) =>
       transport,
       overlay,
       events,
-      clientGroupId: ClientGroupId.make("g1"),
+      clientGroupId: Effect.succeed(ClientGroupId.make("g1")),
       unpulledLimit: options.unpulledLimit,
       pullAheadAt: Math.ceil(options.unpulledLimit / 2),
       inFlight,

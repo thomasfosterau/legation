@@ -92,7 +92,8 @@ export interface Handle<A> {
 /** What a client joins over: its carrier and client group. */
 export interface Connection {
   readonly transport: ClientTransport;
-  readonly clientGroupId: ClientGroupId;
+  /** The client group, or an effect that reads the one in use now. */
+  readonly clientGroupId: ClientGroupId | Effect.Effect<ClientGroupId>;
 }
 
 /** Options for {@link join}. */
@@ -141,7 +142,10 @@ export const join: <C extends AnyChannel>(
     options?: JoinOptions
   ) {
     type A = StateOf<C>;
-    const { transport, clientGroupId } = connection;
+    const { transport } = connection;
+    const clientGroupId = Effect.isEffect(connection.clientGroupId)
+      ? yield* connection.clientGroupId
+      : connection.clientGroupId;
     const send = transport.presence;
     const frames = transport.presenceFrames;
     if (send === undefined || frames === undefined) {

@@ -5,15 +5,19 @@
  */
 import { IndexedDb } from "@effect/platform-browser";
 import {
+  Accounts,
   Authorization,
   Backend,
+  Client,
   ClientStore,
   Identity,
   MemoryBackend,
   Mutation,
+  Node,
   Transport,
 } from "@thomasfosterau/legation";
 import {
+  AtomicKeyValue,
   ClientEngine,
   Cvr,
   InvalidationBus,
@@ -318,5 +322,66 @@ describe("IndexedDbClientStore: the unpulled tail", () => {
         expect(yield* counterValue(engine)).toBe(1);
       }).pipe(withLayer(storeLayer("unpulled-tail")), Effect.scoped);
     })
+  );
+});
+
+/** The storage `Accounts.open` keeps its replicas in, over the fake IndexedDB. */
+const device = (database: string) =>
+  IndexedDbClientStore.layerKeyValue({ database }).pipe(Layer.provide(fakeIndexedDb));
+
+describe("Accounts over IndexedDB", () => {
+  const Note = Node.make("notes", { attributes: { title: Schema.String } });
+  const nodes = Node.registry([Note]);
+  const mutations = Mutation.registry([
+    {
+      mutator: Mutation.make("note/set", Schema.Struct({ id: Schema.String })),
+      local: (args, writer) => writer.put("notes", Protocol.RowId.make(args.id), args),
+    },
+  ]);
+  const start = Effect.fnUntraced(function* (options: Accounts.Options) {
+    const accounts = yield* Accounts.open(options);
+    const { store, client } = yield* Client.make({ nodes, mutations, accounts });
+    const pending = Effect.map(store.pendingMutations, (all) =>
+      all.map(({ args }) => decodeIdentified(args).id)
+    );
+    return { accounts, client, pending };
+  });
+  it.live("finds each identity's replica from before there was a list", () =>
+    Effect.gen(function* () {
+      const write = Effect.fnUntraced(function* (identity: Identity.Fingerprint) {
+        const store = yield* ClientStore.ClientStore;
+        yield* store.appendNext({
+          clientId: "c1",
+          mutator: "note/set",
+          args: { id: `of ${identity}` },
+          createdAt: 0,
+        });
+      });
+      yield* write(ALICE).pipe(withLayer(namespacedLayer("accounts-namespaced", ALICE)));
+      yield* write(BOB).pipe(withLayer(namespacedLayer("accounts-namespaced", BOB)));
+      yield* Effect.gen(function* () {
+        const app = yield* start({ identity: ALICE });
+        expect(yield* app.pending).toEqual([`of ${ALICE}`]);
+        yield* app.accounts.switchTo(BOB, { last: "keep" });
+        expect(yield* app.pending).toEqual([`of ${BOB}`]);
+      }).pipe(Effect.scoped, withLayer(device("accounts-namespaced")));
+    })
+  );
+
+  it.live("a removed account leaves no key behind", () =>
+    Effect.gen(function* () {
+      const { readPrefix } = yield* AtomicKeyValue.AtomicKeyValue;
+      const app = yield* start({ identity: ALICE });
+      yield* app.accounts.switchTo(BOB, { last: "keep" });
+      yield* app.client.mutate("note/set", { id: "his" });
+      yield* app.accounts.switchTo(ALICE, { last: "keep" });
+      const keys = Effect.map(
+        readPrefix?.(IndexedDbClientStore.namespacedPrefix(BOB)) ?? Effect.succeed([]),
+        (entries) => entries.length
+      );
+      expect(yield* keys).toBeGreaterThan(0);
+      yield* app.accounts.remove(BOB);
+      expect(yield* keys).toBe(0);
+    }).pipe(Effect.scoped, withLayer(device("accounts-removed")))
   );
 });

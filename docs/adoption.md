@@ -168,6 +168,8 @@ sign-in and sign-out. `ServiceWorkerHost` and `BackgroundSync` require
 the current fingerprint. Pass `keepAnonymous: false` where strangers share
 a browser, and `CacheApiHttpCache.identityScoped(name)` as `identityScoped`
 where the worker caches pages rendered for one user.
+Where one person has several accounts, `Accounts` keeps a replica for each
+and moves one `Client` between them ([Several accounts](../packages/effect/README.md#several-accounts-on-one-device)).
 Do this phase last because it is the one where a mistake serves one user's
 rows to the next user on a shared device.
 

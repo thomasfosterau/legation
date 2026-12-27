@@ -24,7 +24,13 @@ import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
-import type { ClientEngine, ViewChange } from "../../ClientEngine.js";
+import type {
+  ClientEngine,
+  Replicas,
+  ResetOptions,
+  ResetOutcome,
+  ViewChange,
+} from "../../ClientEngine.js";
 import type { ClientStore } from "../../ClientStore.js";
 import * as Defined from "../../Defined.js";
 import type { StoreError } from "../../Errors.js";
@@ -46,11 +52,21 @@ interface ResetDeps {
   readonly holdInput: Effect.Effect<void, never, Scope.Scope>;
   /** {@link Identity.transitionOf}, under the app's options. */
   readonly transitionTo: (
-    identity: Identity.Fingerprint
+    identity: Identity.Fingerprint,
+    options?: ResetOptions
   ) => Effect.Effect<
     { readonly current: Identity.Fingerprint; readonly transition: Identity.Transition },
     StoreError
   >;
+  /** Fails for a reset that was asked for wrongly, which must leave the engine as it was. */
+  readonly check: (
+    identity: Identity.Fingerprint,
+    options: ResetOptions
+  ) => Effect.Effect<unknown, StoreError>;
+  /** The replicas of a device that holds several accounts: moving between them is then the reset. */
+  readonly accounts?: Pick<Replicas, "move">;
+  /** Reads into memory what the engine keeps of a replica it has not run on yet. */
+  readonly adoptReplica: Effect.Effect<void>;
   /** Counts the change of identity (`ClientEngine.identityEpoch`), before anything moves. */
   readonly countChange: (transition: "Upgrade" | "Reset") => Effect.Effect<void>;
   /** Drops the connections opened under the superseded session. */
@@ -88,8 +104,51 @@ interface ResetDeps {
 export const make = (deps: ResetDeps): ClientEngine["reset"] => {
   const { store } = deps;
   const { lock, unpulled, formsInFlight, sealed } = deps.overlay.state;
-  const resetTo = Effect.fnUntraced(function* (next: Identity.Fingerprint) {
-    const { current, transition } = yield* deps.transitionTo(next);
+  // The journal and the confirmed rows both moved: reseed the keyed
+  // state map from what is actually pending now, drop the materialized
+  // overlay, and reveal the whole thing with one unscoped rebuild.
+  const reveal = Effect.fnUntraced(function* () {
+    yield* deps.reseedStates(yield* store.pendingMutations);
+    yield* deps.overlay.invalidate;
+    yield* deps.sampleJournalDepth;
+    yield* deps.publishChange(REBUILD);
+  });
+  // Another account's replica takes the last one's place, which `move` has kept or locked.
+  const moveTo = Effect.fnUntraced(function* (
+    accounts: Pick<Replicas, "move">,
+    next: Identity.Fingerprint,
+    options: ResetOptions,
+    from: { readonly current: Identity.Fingerprint; readonly transition: "Upgrade" | "Reset" }
+  ): Effect.fn.Return<ResetOutcome, StoreError> {
+    yield* deps.countChange(from.transition);
+    // Under the overlay's lock, so no read takes half its rows from each replica.
+    const { quarantined, released } = yield* Semaphore.withPermit(
+      lock,
+      accounts.move(next, options).pipe(Effect.tap(() => Ref.set(formsInFlight, [])))
+    );
+    if (from.transition === "Reset") yield* deps.forgetSession;
+    yield* deps.overlay.invalidate;
+    yield* deps.adoptReplica;
+    // After the move, as the connection it opens is the new account's.
+    yield* deps.renewTransport;
+    yield* deps.adoptBeside(next);
+    yield* deps.switchClient(next);
+    yield* Ref.set(sealed, false);
+    yield* reveal();
+    return {
+      transition: from.transition,
+      ...Defined.fields({
+        quarantinedUnder: quarantined > 0 ? from.current : undefined,
+      }),
+      quarantined,
+      released,
+    };
+  });
+  const resetTo = Effect.fnUntraced(function* (next: Identity.Fingerprint, options: ResetOptions) {
+    const { current, transition } = yield* deps.transitionTo(next, options);
+    if (deps.accounts !== undefined && transition !== "Unchanged") {
+      return yield* moveTo(deps.accounts, next, options, { current, transition });
+    }
     if (transition !== "Unchanged") yield* deps.countChange(transition);
     // First, so no request made for the new identity goes out as the old one.
     if (transition !== "Unchanged") yield* deps.renewTransport;
@@ -136,13 +195,7 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
     if (transition === "Unchanged" && !held && !unfinished) {
       return { transition, quarantined: 0, released: 0 };
     }
-    // The journal and the confirmed rows both moved: reseed the keyed
-    // state map from what is actually pending now, drop the materialized
-    // overlay, and reveal the whole thing with one unscoped rebuild.
-    yield* deps.reseedStates(yield* store.pendingMutations);
-    yield* deps.overlay.invalidate;
-    yield* deps.sampleJournalDepth;
-    yield* deps.publishChange(REBUILD);
+    yield* reveal();
     return {
       transition,
       ...Defined.fields({ quarantinedUnder: transition === "Reset" ? current : undefined }),
@@ -157,15 +210,16 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
     Effect.andThen(deps.overlay.invalidate),
     Effect.andThen(deps.publishChange(REBUILD))
   );
-  return Effect.fn("legation/ClientEngine.reset")((next) =>
+  return Effect.fn("legation/ClientEngine.reset")((next, options = {}) =>
     Effect.gen(function* () {
+      yield* deps.check(next, options);
       // Before the gate ends the session, or the engine would refuse to journal it. A transition
       // that cannot be read fails the reset below, which is no reason to lose the input.
-      const { transition } = yield* Effect.orElseSucceed(deps.transitionTo(next), () => ({
+      const { transition } = yield* Effect.orElseSucceed(deps.transitionTo(next, options), () => ({
         transition: "Reset" as const,
       }));
       if (transition === "Reset") yield* deps.holdInput;
-      return yield* deps.gate.supersede(resetTo(next).pipe(Effect.onError(() => seal)));
+      return yield* deps.gate.supersede(resetTo(next, options).pipe(Effect.onError(() => seal)));
     }).pipe(Effect.scoped, Semaphore.withPermit(deps.turn))
   );
 };

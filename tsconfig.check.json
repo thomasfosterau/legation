@@ -23,6 +23,7 @@
       "@thomasfosterau/legation/MutationCommand": ["./packages/effect/src/MutationCommand.ts"],
       "@thomasfosterau/legation/Client": ["./packages/effect/src/Client.ts"],
       "@thomasfosterau/legation/ClientStore": ["./packages/effect/src/ClientStore.ts"],
+      "@thomasfosterau/legation/Accounts": ["./packages/effect/src/Accounts.ts"],
       "@thomasfosterau/legation/Identity": ["./packages/effect/src/Identity.ts"],
       "@thomasfosterau/legation/Transport": ["./packages/effect/src/Transport.ts"],
       "@thomasfosterau/legation/Presence": ["./packages/effect/src/Presence.ts"],

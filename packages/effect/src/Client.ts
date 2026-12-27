@@ -65,6 +65,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
+import type * as Accounts from "./Accounts.js";
 import * as Attachment from "./Attachment.js";
 import * as ClientEngine from "./ClientEngine.js";
 import * as ClientStore from "./ClientStore.js";
@@ -559,12 +560,16 @@ export interface Client<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
    *
    * Fails with a `StoreError` on a Client built with {@link connect}: the
    * durable replica belongs to the engine's host, so reset the host's Client.
+   * Over several accounts ({@link MakeOptions.accounts}) it moves to another replica instead, which
+   * `Accounts.switchTo` does with the choice it needs required.
+   *
    * On a store failure the Client shuts until a later call succeeds: reads are
    * empty, mutations fail and nothing syncs, as whose data the store holds is
    * not known.
    */
   readonly reset: (
-    identity: Identity.Fingerprint
+    identity: Identity.Fingerprint,
+    options?: ClientEngine.ResetOptions
   ) => Effect.Effect<ClientEngine.ResetOutcome, ClientView.ClientViewError>;
   /**
    * How often this Client's replica has changed hands (`ClientEngine.identityEpoch`), which
@@ -1201,12 +1206,12 @@ const build = <Graph extends Node.NodeRegistry>(
   // them. Releasing through the view keeps the counted
   // subscription facade's holds in step, where clearing the engine's
   // registrations underneath it would strand them.
-  const reset: Client["reset"] = (identity) =>
+  const reset: Client["reset"] = (identity, resetOptions) =>
     boundary === undefined
       ? noBoundary()
       : boundary
           .beforeReset(clearLedger)
-          .pipe(Effect.andThen(boundary.reset(identity)), Effect.scoped);
+          .pipe(Effect.andThen(boundary.reset(identity, resetOptions)), Effect.scoped);
 
   // ─── Reads by value or by URL ────────────────────────────────────────────
 
@@ -1814,6 +1819,12 @@ export interface MakeOptions<
    */
   readonly keepAnonymous?: boolean;
   /**
+   * Several accounts on the device, from `Accounts.open`, each with its own replica. `store`,
+   * `transport`, `clientId`, `clientGroupId`, `identity` and `keepAnonymous` are then theirs, and
+   * the ones here are not used.
+   */
+  readonly accounts?: Accounts.Accounts;
+  /**
    * What else the app keeps on the device for one user (`ClientEngine.EngineOptions`), such as
    * `CacheApiHttpCache.identityScoped(cache)`. `attachments` need not be listed.
    */
@@ -1881,6 +1892,39 @@ export interface Made<Graph extends Node.NodeRegistry = Node.NodeRegistry> {
   readonly store: ClientStore.ClientStore;
 }
 
+/** `options`, with what a Client over several accounts takes from them. */
+const overAccounts = Effect.fnUntraced(function* <
+  Graph extends Node.NodeRegistry,
+  M extends Mutations,
+>(options: MakeOptions<Graph, M>): Effect.fn.Return<MakeOptions<Graph, M>> {
+  const { accounts, identity: _identity, ...rest } = options;
+  if (accounts === undefined) return options;
+  return {
+    ...rest,
+    ...(yield* accounts.replicas.current),
+    accounts,
+    store: accounts.store,
+    transport: accounts.transport,
+    sync: options.sync ?? accounts.transport !== Transport.offline,
+    keepAnonymous: accounts.keepAnonymous,
+  };
+});
+
+/** The group of the active account, or the one a Client over one replica was given. */
+const activeGroup = (clientGroupId: ClientGroupId, accounts?: Accounts.Accounts) =>
+  accounts === undefined
+    ? clientGroupId
+    : Effect.map(accounts.replicas.current, (ids) => ids.clientGroupId);
+
+/** Have the accounts move this Client: the engine's own reset leaves its subscriptions. */
+const attach = (client: Client, engine: ClientEngine.ClientEngine, accounts?: Accounts.Accounts) =>
+  accounts === undefined
+    ? Effect.void
+    : accounts.replicas.attach({
+        reset: client.reset,
+        discardQuarantine: engine.discardQuarantine,
+      });
+
 /** What changes hands with the replica: what the app names, and the attachment queue. */
 const keptBeside = (
   options: Pick<
@@ -1915,8 +1959,9 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
 ) => Effect.Effect<Made<Graph>, never, Scope.Scope | MutationsContext<M>> = Effect.fn(
   "legation/Client.make"
 )(function* <Graph extends Node.NodeRegistry, const M extends Mutations>(
-  options: MakeOptions<Graph, M>
+  given: MakeOptions<Graph, M>
 ) {
+  const options = yield* overAccounts(given);
   const mutators = yield* registryOf(options.mutations);
   const store =
     options.store ??
@@ -1948,6 +1993,7 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
       keepAnonymous: options.keepAnonymous,
       pushGate: options.attachments?.queue.gate,
       identityScoped: keptBeside(options),
+      accounts: options.accounts?.replicas,
     }),
   }).pipe(
     Effect.provideService(ClientStore.ClientStore, store),
@@ -1974,14 +2020,12 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
       Effect.forkScoped
     );
   }
-  return {
-    client: yield* fromViewScoped(options.nodes, ClientView.fromEngine(engine), {
-      ...viewOptions(options),
-      presence: { transport, clientGroupId },
-    }),
-    engine,
-    store,
-  };
+  const client = yield* fromViewScoped(options.nodes, ClientView.fromEngine(engine), {
+    ...viewOptions(options),
+    presence: { transport, clientGroupId: activeGroup(clientGroupId, options.accounts) },
+  });
+  yield* attach(client, engine, options.accounts);
+  return { client, engine, store };
 });
 
 /** Options for a Client connected to an engine hosted elsewhere. */
