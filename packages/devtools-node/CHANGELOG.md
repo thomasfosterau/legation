@@ -1,5 +1,29 @@
 # @thomasfosterau/legation-devtools-node
 
+## 0.18.0
+
+### Patch Changes
+
+- Updated dependencies [f64cf67]
+- Updated dependencies [deab4e3]
+- Updated dependencies [f07e980]
+- Updated dependencies [da69161]
+- Updated dependencies [e683772]
+- Updated dependencies [19fdd84]
+- Updated dependencies [b72b3bf]
+- Updated dependencies [36ef452]
+- Updated dependencies [6bbf1d7]
+- Updated dependencies [ff97a2d]
+- Updated dependencies [4a27644]
+- Updated dependencies [f5a2a12]
+- Updated dependencies [b0c6c14]
+- Updated dependencies [694c9cf]
+- Updated dependencies [2c2bd41]
+- Updated dependencies [75ae208]
+- Updated dependencies [5fe5633]
+  - @thomasfosterau/legation@0.18.0
+  - @thomasfosterau/legation-devtools@0.18.0
+
 ## 0.17.0
 
 ### Patch Changes

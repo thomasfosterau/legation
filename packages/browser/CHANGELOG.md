@@ -1,5 +1,72 @@
 # @thomasfosterau/legation-browser
 
+## 0.18.0
+
+### Minor Changes
+
+- f64cf67: Hold several accounts on one device where tabs share an engine. `ElectedHost.runAccounts` elects a hosting tab over `Accounts`, and `ServiceWorkerHost.openAccounts` with `ServiceWorkerHost.start({ accounts })` does it in a worker, which a tab joins with `ServiceWorkerHost.connect`. Either gives the tab one `Client` and a `TabAccounts`: `switchTo({ last })` moves the tab and its host to whoever is signed in now, `list` and `remove` are those of `Accounts`, and `undecided` says when an account that never signed out has to be kept or locked first.
+
+  Each account has a channel of its own and only the active one is served, so a tab left on another account sees none of its rows, and a write from that tab fails rather than being taken as the next user's.
+
+  Nothing changes for `ElectedHost.run`, or for a worker without `accounts`. The channel protocol gains no message: the new requests are host-request kinds (`accounts/list`, `accounts/remove`, `accounts/join`). `EngineHost` gains `serveRequests`, and its `Host` a `releaseAll`.
+
+- 19fdd84: Let a locked account keep its synced rows, encrypted. With `Accounts.open({ lockedKeeps: "everything" })`, an unlocked account can be read offline and its next pull is a patch. The default, `"unsent"`, keeps the unsent work alone. `Account.sealed` entries say whether they hold rows (`hasRows`).
+
+  Emptying a replica over IndexedDB, at a sign-out or an identity change, removes its rows many at a time, and is about five times as fast on a large one.
+
+  Storage addition: an entry of the `accounts` list may hold `restoring`, and a `sealed` one `hasRows`. The rows are under `sealed/{account}/{lock}/replica/` in the shared key prefix. Nothing needs migrating.
+
+- 6bbf1d7: Tell a session that ended from a sign-out, so that an expired session no longer costs a user their offline rows.
+
+  `guardRequests` accepts a function of the request's kind (`"push"`, `"pull"` or `"read"`), so a check can hold pushes and pulls while a session is over and fail server reads, which a query then answers from the replica. `ElectedHost.run`, `ElectedHost.runAccounts` and `ServiceWorkerHost.run` take it as an option. Go on answering the last user from `identity` until someone signs out.
+
+  **Breaking in `@thomasfosterau/legation-auth`** (not published yet): `SignOut.follow` no longer takes a missing session for a sign-out. It keeps the replica, sends nothing until the same user signs in again, and says so in `sessionEnded`. Call the new `signOut` when a person signs out: it resets the replica or locks its account, in this tab and in the others.
+
+- b0c6c14: Encrypt the unsent work a locked account leaves on the device. A lock seals the unsent changes, the local rows and the attachments not yet uploaded with a fresh AES-256-GCM key, and keeps nothing that opens them. `accounts.unlock(method, secret)` brings them back without a connection.
+
+  The new `Unlock` module has the first two methods, `Unlock.recoveryCode` (with `generateRecoveryCode`) and `Unlock.passphrase`, and the `Unlock.Method` interface for an app's own. Set one up with `accounts.addMethod` while the account is active. Any one opens the account and restores the others. **Losing every method loses the unsent work of a locked account.**
+
+  `Accounts.open`, `ElectedHost.runAccounts` and `ServiceWorkerHost.openAccounts` require `unlockWith`: the methods the app offers, or `"none"` to set unsent work aside in plain text. A lock with unsent work and no method, or without `crypto.subtle`, fails with a `SealError` and changes nothing. `sendBeforeSignOut` has a sign-out try to send first. `TabAccounts` gains `methods`, `addMethod`, `removeMethod` and `unlock`.
+
+  Storage addition: an entry of the `accounts` list may hold `methods`, `sealed`, `locking` and `besideOwed`, and sealed records are kept under `sealed/`, in the shared key prefix and in the attachment queue's store. A list written without them is read as it is, so nothing needs migrating. The host-request kinds `accounts/methods`, `accounts/addMethod`, `accounts/removeMethod` and `accounts/unlock` are new.
+
+- 694c9cf: Hold several accounts on one device and move one `Client` between them. `Accounts.open` keeps a replica for each, with its own client id and client group, and `Client.make({ accounts })` runs on the active one. `accounts.switchTo(identity, { last })` says whether the account it leaves is kept, so that switching back needs no pull and its unsent work is pending again, or locked, which sets its unsent work aside and drops the rest. `accounts.signOut` locks, `accounts.list` lists them, and `accounts.remove` is the only thing that deletes an account's unsent work. `IndexedDbClientStore.layerKeyValue` and `layerKeyValueWindow` give `Accounts.open` its storage.
+
+  An app that does not use `Accounts` sees no change. One that does keeps the replica it already has, in place, whether it was kept by `ClientStore.makeKeyValue` or by `IndexedDbClientStore.layerNamespaced`.
+
+  Storage addition: `Accounts` writes its list under `accounts` in the shared key prefix, and each further account under `identity/{fingerprint}/`. The layout version is unchanged, nothing needs migrating, and a version without `Accounts` opens the first replica as before.
+
+  `Client.reset` and `ClientEngine.reset` take an optional `{ last }`, which matters only over several accounts.
+
+- 75ae208: Sync every open account, not only the active one. `Accounts.open({ syncOpen })` takes a connection for each account, with that account's own credentials, and runs an engine for each beside the active one's. An account the server refuses stops alone: `accounts.list` gives it as `sync: "refused"`, `Problems.AccountRefused` is reported, and `accounts.resume` starts it again. Background Sync flushes each of them, and `PushPoke` pulls each. Without `syncOpen` nothing changes.
+
+  `RpcTransport.withHeaders` sends headers, such as a bearer token, with every call of a transport.
+
+- 5fe5633: Unlock an account with a passkey. The browser package's new `Passkey` module has the unlock method `Passkey.passkey`, over WebAuthn's PRF extension. `Passkey.ask()` prompts for one, and an app that signs in with a passkey adds `Passkey.extensions` to that request and reads the answer with `Passkey.fromCredential`, for no second prompt. A passkey whose authenticator cannot do this fails as `Unsupported` when it is set up.
+
+  `Unlock.fromKey` makes a method from any secret that is already a strong key. A method can say it `needsAnother`, and `Accounts.open` reports the new `UnlockMethodAlone` problem when an app offers such a method, a passkey for one, by itself.
+
+### Patch Changes
+
+- Updated dependencies [f64cf67]
+- Updated dependencies [deab4e3]
+- Updated dependencies [f07e980]
+- Updated dependencies [da69161]
+- Updated dependencies [e683772]
+- Updated dependencies [19fdd84]
+- Updated dependencies [b72b3bf]
+- Updated dependencies [36ef452]
+- Updated dependencies [6bbf1d7]
+- Updated dependencies [ff97a2d]
+- Updated dependencies [4a27644]
+- Updated dependencies [f5a2a12]
+- Updated dependencies [b0c6c14]
+- Updated dependencies [694c9cf]
+- Updated dependencies [2c2bd41]
+- Updated dependencies [75ae208]
+- Updated dependencies [5fe5633]
+  - @thomasfosterau/legation@0.18.0
+
 ## 0.17.0
 
 ### Minor Changes

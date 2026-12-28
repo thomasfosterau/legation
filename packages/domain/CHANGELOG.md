@@ -1,5 +1,32 @@
 # @thomasfosterau/legation-domain
 
+## 0.18.0
+
+### Patch Changes
+
+- 36ef452: Sync a named query whose `Exists` nests in another, or crosses an `Edge.through`, on the client. Its pull was refused (`"Exists" is not allowed in a client predicate`), and every other subscription's pull with it.
+
+  The client asks for the rows the outer `Exists` tests without the inner one, and applies both itself, so it also syncs the outer rows that only the inner one rules out: for a join, every link row the user may read. Where those are too many, leave out the query's `local` half. `Predicate.widenExists` is the rewrite it uses.
+
+- Updated dependencies [f64cf67]
+- Updated dependencies [deab4e3]
+- Updated dependencies [f07e980]
+- Updated dependencies [da69161]
+- Updated dependencies [e683772]
+- Updated dependencies [19fdd84]
+- Updated dependencies [b72b3bf]
+- Updated dependencies [36ef452]
+- Updated dependencies [6bbf1d7]
+- Updated dependencies [ff97a2d]
+- Updated dependencies [4a27644]
+- Updated dependencies [f5a2a12]
+- Updated dependencies [b0c6c14]
+- Updated dependencies [694c9cf]
+- Updated dependencies [2c2bd41]
+- Updated dependencies [75ae208]
+- Updated dependencies [5fe5633]
+  - @thomasfosterau/legation@0.18.0
+
 ## 0.17.0
 
 ### Patch Changes
