@@ -399,7 +399,7 @@ const sectionB = async () => {
     storedRows.toSorted((a, b) => compareCodePoints(a.value.name, b.value.name))
   );
   table.push({ what: `in-memory sort by name, code-point order (${ROWS})`, ms: ms(sortMs) });
-  void shadow;
+  void Object(shadow);
   report("B. CollectionIndex over 50k rows (medians of 9)", table);
 };
 
@@ -545,7 +545,10 @@ const walk = (
     const r = source.openCursor(range);
     r.addEventListener("success", () => {
       const cursor = r.result;
-      if (cursor === null) return resolve();
+      if (cursor === null) {
+        resolve();
+        return;
+      }
       // `value` is `any` in the DOM typings; this file writes only `toRecord`s
       // to the store `walk` reads, and decoding here would skew the timings.
       visit(cursor.value);

@@ -6,7 +6,7 @@ Read [README.md](README.md) and [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) fir
 
 - Agents may open PRs in this repository. Out-of-scope work you spot becomes an issue; then move on.
 - Use the GitHub MCP tools or `gh` as available, and write only to `thomasfosterau/legation`.
-- The vendored skills in `.claude/skills/` read this repository's conventions from [docs/agents/](docs/agents/).
+- The vendored skills in `.claude/skills/` (mirrored under `.agents/skills/`) read this repository's conventions from [docs/agents/](docs/agents/).
 - Use Effect idioms and Effect's own modules; where existing code doesn't, file an issue unless the fix is trivial.
 - If a gate can't run here (Chromium, PostgreSQL, network), say which in the PR body; never imply it ran.
 
@@ -38,4 +38,4 @@ Follow the shared [testing policy](https://github.com/thomasfosterau/create/blob
 
 ## Fallow
 
-- `vp install` links the `fallow` skill into `.claude/skills/fallow` from the installed package (approved in `pnpm-workspace.yaml` `permissions`); the repository's own rules (the pre-commit `fallow:audit` gate, the boundaries in `.fallowrc.json`) are in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
+- `vp install` links the `fallow` skill into `.claude/skills/fallow` and `.agents/skills/fallow` from the installed package (approved in `pnpm-workspace.yaml` `permissions`); the repository's own rules (the pre-commit `fallow:audit` gate, the boundaries in `.fallowrc.json`) are in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).

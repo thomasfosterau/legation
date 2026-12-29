@@ -2,12 +2,7 @@
   import { Aggregate, type Query } from "@thomasfosterau/legation";
   import { AsyncResult } from "effect/reactivity";
   import { setClientRuntime, type ClientRuntime } from "../../index.svelte.js";
-  import {
-    useAggregate,
-    useAggregateGrouped,
-    useAnswer,
-    useQuery,
-  } from "../../index.svelte.js";
+  import { useAggregate, useAggregateGrouped, useAnswer, useQuery } from "../../index.svelte.js";
 
   const {
     runtime,

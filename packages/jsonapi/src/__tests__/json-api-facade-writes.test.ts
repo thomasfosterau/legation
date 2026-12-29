@@ -176,7 +176,9 @@ const makeFixture = (
       cookie: Effect.map(store.getCookie, Option.fromUndefinedOr),
       online: () => online.current,
       mutate: engine.mutateWithAck,
-      pull: Effect.sync(() => void pulls.count++),
+      pull: Effect.sync(() => {
+        pulls.count++;
+      }),
       ...options,
     });
     const states = Stream.runHead(engine.mutationStates).pipe(

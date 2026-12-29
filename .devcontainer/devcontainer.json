@@ -1,7 +1,7 @@
 {
   "name": "legation",
   // The tag follows the catalog's `vite-plus` pin (moved by hand).
-  "image": "ghcr.io/voidzero-dev/vite-plus:1.8.0",
+  "image": "ghcr.io/voidzero-dev/vite-plus:1.12.0@sha256:3f8cc3c3c4e1ae9f506a369ac9552774e8bb51c32546f35a5dd2d41f6a49be2a",
   "features": {
     "ghcr.io/devcontainers/features/github-cli:1": {},
     "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}

@@ -154,13 +154,17 @@ append order when it's not (a mirror-backed source):
           case "update":
             todos = todos
               .map((row) =>
-                row.id === change.row.id ? { ...change.row, position: change.position ?? row.position } : row
+                row.id === change.row.id
+                  ? { ...change.row, position: change.position ?? row.position }
+                  : row
               )
               .toSorted(bySortKey);
             break;
           case "move":
             todos = todos
-              .map((row) => (row.id === change.row.id ? { ...row, position: change.position } : row))
+              .map((row) =>
+                row.id === change.row.id ? { ...row, position: change.position } : row
+              )
               .toSorted(bySortKey);
             break;
           case "exit":

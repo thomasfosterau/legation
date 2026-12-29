@@ -18,10 +18,7 @@
   setClientRuntime(runtime);
 
   // svelte-ignore state_referenced_locally
-  const rows = useQuery(
-    () => read,
-    initial !== undefined ? { initial } : undefined
-  );
+  const rows = useQuery(() => read, initial !== undefined ? { initial } : undefined);
 </script>
 
 <svelte:boundary>

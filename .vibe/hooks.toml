@@ -1,0 +1,7 @@
+[[hooks]]
+name = "format-edited-files"
+type = "post_tool"
+match = "re:edit|write_file"
+timeout = 15
+description = "Format edited files with Vite+ (vp fmt) after each edit."
+command = '''sh -c 'payload=$(cat); [ "$(printf "%s" "$payload" | jq -r ".tool_status // empty")" = "success" ] || exit 0; cwd=$(printf "%s" "$payload" | jq -r ".cwd // empty"); path=$(printf "%s" "$payload" | jq -r ".tool_input.file_path // .tool_input.path // empty"); [ -n "$path" ] || exit 0; case "$path" in /*) ;; *) path="$cwd/$path" ;; esac; [ -z "$cwd" ] || case "$path" in "$cwd"/*) ;; *) exit 0 ;; esac; printf "%s\n" "$path" | grep -qE "\.(ts|tsx|js|jsx|mjs|cjs|css|json|md|yml|yaml)$" || exit 0; vp_bin="$cwd/node_modules/.bin/vp"; [ -x "$vp_bin" ] || vp_bin=vp; "$vp_bin" fmt "$path" --write --no-error-on-unmatched-pattern >/dev/null 2>&1 || true' '''

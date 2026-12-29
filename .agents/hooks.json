@@ -1,0 +1,16 @@
+{
+  "format-edited-files": {
+    "PostToolUse": [
+      {
+        "matcher": "write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'payload=$(cat); [ -z \"$(printf \"%s\" \"$payload\" | jq -r \".error // empty\")\" ] || { printf \"{}\"; exit 0; }; cwd=$(printf \"%s\" \"$payload\" | jq -r \".cwd // empty\"); path=$(printf \"%s\" \"$payload\" | jq -r \".toolCall.args.TargetFile // empty\"); [ -n \"$path\" ] || { printf \"{}\"; exit 0; }; case \"$path\" in /*) ;; *) path=\"$cwd/$path\" ;; esac; [ -z \"$cwd\" ] || case \"$path\" in \"$cwd\"/*) ;; *) { printf \"{}\"; exit 0; } ;; esac; printf \"%s\\n\" \"$path\" | grep -qE \"\\.(ts|tsx|js|jsx|mjs|cjs|css|json|md|yml|yaml)$\" || { printf \"{}\"; exit 0; }; vp_bin=\"$cwd/node_modules/.bin/vp\"; [ -x \"$vp_bin\" ] || vp_bin=vp; \"$vp_bin\" fmt \"$path\" --write --no-error-on-unmatched-pattern >/dev/null 2>&1 || true; printf \"{}\"'",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -26,7 +26,8 @@
   onclick={() =>
     void mutateWithAck("todo/set", { id: "3", title: "awaited" })
       .then(onOutcome)
-      .catch(() => undefined)}
+      .catch(() => undefined)
+  }
 >
   ack
 </button>
@@ -34,7 +35,8 @@
   onclick={() =>
     void mutateWithAck("todo/reject", { id: "9", title: "doomed" })
       .then(onOutcome)
-      .catch(() => undefined)}
+      .catch(() => undefined)
+  }
 >
   reject
 </button>

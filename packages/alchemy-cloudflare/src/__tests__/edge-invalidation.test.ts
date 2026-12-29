@@ -178,9 +178,12 @@ describe("EdgeInvalidation.forward / receive", () => {
       Effect.gen(function* () {
         const lines = yield* Warnings;
         let calls = 0;
-        yield* EdgeInvalidation.receive({ invalidate: () => Effect.sync(() => void calls++) })(
-          '{"collections":"posts"}'
-        );
+        yield* EdgeInvalidation.receive({
+          invalidate: () =>
+            Effect.sync(() => {
+              calls++;
+            }),
+        })('{"collections":"posts"}');
         expect(calls).toBe(0);
         expect(lines).toEqual(["EdgeInvalidation: dropped a payload that does not decode"]);
       })
