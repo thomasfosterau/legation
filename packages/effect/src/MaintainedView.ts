@@ -277,14 +277,14 @@ export const make = <A, I>(
     (window: Window<A>) =>
     (row: Row<A>): boolean =>
       window.isComplete ||
-      Option.match(Arr.last(window.rows), {
-        onNone: () => false,
-        onSome: (last) =>
+      Option.exists(
+        Arr.last(window.rows),
+        (last) =>
           compare(
             { id: Ids.rowId(row.id), value: row.value },
             { id: Ids.rowId(last.id), value: last.value }
-          ) <= 0,
-      });
+          ) <= 0
+      );
 
   /** Fold one group's removed ids and new rows into its stored window. */
   const update = (

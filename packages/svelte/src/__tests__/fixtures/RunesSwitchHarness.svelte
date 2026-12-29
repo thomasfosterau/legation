@@ -34,6 +34,8 @@
 <button onclick={() => (authorId = "u2")}>u2</button>
 <button onclick={() => (authorId = "u3")}>u3</button>
 <p>
-  titles:[{#each rows as row, index (row.id)}{index > 0 ? "," : ""}{(row.value as { title: string }).title}{/each}]
+  titles:[{#each rows as row, index (row.id)}
+    {index > 0 ? "," : ""}{(row.value as { title: string }).title}
+  {/each}]
 </p>
 <p>state:{queryState}</p>

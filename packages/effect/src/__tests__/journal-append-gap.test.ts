@@ -88,7 +88,9 @@ const flakyJournalWrites = () => {
     get: (key) => Effect.sync(() => Option.getOrUndefined(MutableHashMap.get(data, key))),
     set: (key, value) =>
       state.armed && key.includes("journal/")
-        ? Effect.sync(() => void state.failures++).pipe(
+        ? Effect.sync(() => {
+            state.failures++;
+          }).pipe(
             Effect.andThen(
               Effect.fail(
                 new KeyValueStore.KeyValueStoreError({ message: "injected", method: "set", key })

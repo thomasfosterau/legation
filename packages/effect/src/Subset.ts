@@ -268,13 +268,13 @@ export const sameAfter = (left: Option.Option<After>, right: Option.Option<After
   Option.match(left, {
     onNone: () => Option.isNone(right),
     onSome: (leftValue) =>
-      Option.match(right, {
-        onNone: () => false,
-        onSome: (rightValue) =>
+      Option.exists(
+        right,
+        (rightValue) =>
           leftValue.id === rightValue.id &&
           leftValue.values.length === rightValue.values.length &&
-          leftValue.values.every((value, index) => value === rightValue.values[index]),
-      }),
+          leftValue.values.every((value, index) => value === rightValue.values[index])
+      ),
   });
 
 export const comparatorAfter =

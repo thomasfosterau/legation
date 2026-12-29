@@ -117,14 +117,15 @@ describe("typed reads", () => {
   });
 
   it("satisfies Query.Read rejects a read of the wrong shape", () => {
+    const badInclude = { collection: "products", include: { seller: "yes" } } as const;
     // @ts-expect-error `include` values are `true` or include options
-    void ({ collection: "products", include: { seller: "yes" } } as const satisfies Query.Read);
+    void Object(badInclude satisfies Query.Read);
     // @ts-expect-error `first` is a number
-    void ({ collection: "products", first: "10" } as const satisfies Query.Read);
+    void Object({ collection: "products", first: "10" } as const satisfies Query.Read);
     // @ts-expect-error a read has no `select`
-    void ({ collection: "products", select: ["name"] } as const satisfies Query.Read);
+    void Object({ collection: "products", select: ["name"] } as const satisfies Query.Read);
     // @ts-expect-error a read names its collection
-    void ({ include: { seller: true } } as const satisfies Query.Read);
+    void Object({ include: { seller: true } } as const satisfies Query.Read);
   });
 
   it("types each row's value by the node and its included edges by kind", () =>
@@ -159,10 +160,10 @@ describe("typed reads", () => {
     compileOnly(() => {
       const row = rowOf(client.query(allProducts));
       // @ts-expect-error `reviews` is an edge of products, but this read does not include it
-      void row.related.reviews;
+      void Object(row.related.reviews);
       const plain = rowOf(client.query(allSellers));
       // @ts-expect-error a read with no `include` resolves no edges
-      void plain.related.anything;
+      void Object(plain.related.anything);
     }));
 
   it("observe types its emissions as query types its rows", () =>
@@ -208,7 +209,7 @@ describe("typed reads", () => {
       void client.answer({ collection: "prodcts" });
       const row = valueOf(client.answer(allProducts)).rows[0];
       // @ts-expect-error `reviews` is an edge of products, but this read does not include it
-      void row?.related.reviews;
+      void Object(row?.related.reviews);
     }));
 
   it("an inline literal read is typed with no `as const`", () =>
@@ -287,7 +288,7 @@ describe("typed reads", () => {
       void renamedClient.query(allProducts);
       const row = rowOf(renamedClient.query({ collection: "products" }));
       // @ts-expect-error `name` was renamed `title`
-      void row.value.name;
+      void Object(row.value.name);
     }));
 
   it("a generic helper forwards a checked read with its type argument", () =>
@@ -295,7 +296,7 @@ describe("typed reads", () => {
       void Effect.map(firstOf(allProducts), (row) => {
         const seller: SellerRow | null | undefined = row?.related.seller;
         // @ts-expect-error the wrapper's rows carry only the included edges
-        void row?.related.reviews;
+        void Object(row?.related.reviews);
         return seller;
       });
       // @ts-expect-error the helper's callers are checked like `query`'s

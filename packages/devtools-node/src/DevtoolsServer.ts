@@ -62,10 +62,10 @@ const loopbackHosts = HashSet.make("localhost", "127.0.0.1", "[::1]", "::1");
 /** Whether a WebSocket's `Origin` may connect: absent (not a browser), or a loopback page. */
 export const isLoopbackOrigin = (origin: string | undefined): boolean =>
   origin === undefined ||
-  Option.match(Option.liftThrowable((value: string) => new URL(value).hostname)(origin), {
-    onNone: () => false,
-    onSome: (hostname) => HashSet.has(loopbackHosts, hostname) || hostname.endsWith(".localhost"),
-  });
+  Option.exists(
+    Option.liftThrowable((value: string) => new URL(value).hostname)(origin),
+    (hostname) => HashSet.has(loopbackHosts, hostname) || hostname.endsWith(".localhost")
+  );
 
 /** A connected page: the sessions and clients it answers for, and how to ask it. */
 interface Page {

@@ -24,8 +24,7 @@
   const joined = $derived(
     AsyncResult.getOrElse(rows.current, () => []).map((row) => {
       const author = row.related["author"];
-      const name =
-        author === null || author === undefined ? "nobody" : decodeNamed(author).name;
+      const name = author === null || author === undefined ? "nobody" : decodeNamed(author).name;
       return `${decodeTitled(row.value).title}:${name}`;
     })
   );
