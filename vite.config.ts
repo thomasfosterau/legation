@@ -224,6 +224,7 @@ export default defineConfig({
       "coverage/**",
       "examples/**",
       ".claude/skills/**",
+      ".agents/skills/**",
       ".changeset/*.md",
       "**/CHANGELOG.md",
       "pnpm-lock.yaml",
@@ -317,6 +318,7 @@ export default defineConfig({
       "unicorn/consistent-function-scoping": "error",
       "eslint/no-await-in-loop": "error",
       "effecttsgo/schema-struct-with-tag": "error",
+      "typescript/no-unsafe-class-instance-assignment": "error",
     },
     overrides: [
       // ---- Genuine can't-applies ------------------------------------------
@@ -443,6 +445,16 @@ export default defineConfig({
         rules: {
           "effect/casting-awareness": "off",
           "typescript/no-unsafe-type-assertion": "off",
+        },
+      },
+      // Miniflare types `getD1Database` with `@cloudflare/workers-types/experimental`'s
+      // ambient `declare abstract class D1Database`, while Alchemy's `QueryDatabaseClient`
+      // expects `@cloudflare/workers-types`'s `D1Database`. Both declare the same workerd
+      // binding, with no JS constructor to call.
+      {
+        files: ["packages/alchemy-cloudflare/src/__tests__/d1-miniflare.test.ts"],
+        rules: {
+          "typescript/no-unsafe-class-instance-assignment": "off",
         },
       },
       // Per-row and per-op loops (IVM, indexes, the ordered tree, predicate
