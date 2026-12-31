@@ -149,8 +149,8 @@ export const AttachmentRecord = Schema.Struct({
   /** Clock milliseconds of the last write or read, for eviction order. */
   touchedAt: Schema.Finite,
   /**
-   * The identity an unsent upload or delete is set aside for, after another took the replica
-   * over. The queue leaves such a record alone until that identity is back.
+   * The identity an unsent upload or delete is set aside for, while the replica is another's.
+   * The queue leaves such a record alone until the replica is that identity's.
    */
   heldFor: Schema.optional(Schema.String),
 });
@@ -354,6 +354,13 @@ export interface QueueOptions {
   readonly maxAttempts?: number;
   /** Key prefix in the local store. Default `"legation-attachments/"`. */
   readonly prefix?: string;
+  /**
+   * Who {@link Queue.put} stores files for, read at each one: the fingerprint of the user this
+   * context works for, as the replica is stamped for them. Give it wherever a page puts files and
+   * users can change. A file put before the host has taken the replica over is then set aside for
+   * its owner. Without it, the file is taken for the replica's last user.
+   */
+  readonly identity?: Effect.Effect<Identity.Fingerprint>;
 }
 
 /**
@@ -557,9 +564,22 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
 
     return Array.getSomes(loaded);
   });
+  const owner =
+    options.identity === undefined ? Effect.succeedNone : Effect.asSome(options.identity);
+  // Whose the files are that no record says are another's.
+  const stamp = kv
+    .get(IDENTITY_KEY)
+    .pipe(Effect.mapError(storage("Failed to read the attachments' identity")));
+  /** The files of this queue's own user, those that wait for the replica to be theirs included. */
+  const isMine = Effect.map(
+    owner,
+    (own) =>
+      ({ heldFor }: AttachmentRecord) =>
+        heldFor === undefined || Option.contains(own, heldFor)
+  );
   // Every stored record but those set aside for another identity.
   const load = Effect.fnUntraced(function* () {
-    const mine = Array.filter(yield* loadAll(), (result) => result.heldFor === undefined);
+    const mine = Array.filter(yield* loadAll(), yield* isMine);
 
     return HashMap.fromIterable(Array.map(mine, (result) => [result.id, result] as const));
   });
@@ -608,8 +628,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const recordOf = (id: string) => SyncRef.get(records).pipe(Effect.map(HashMap.get(id)));
   // The record as stored now, so a change based on it does not undo another context's.
   const latest = (id: string) =>
-    readRecord(id).pipe(
-      Effect.map(Option.filter((record) => record.heldFor === undefined)),
+    Effect.zipWith(readRecord(id), isMine, (found, mine) => Option.filter(found, mine)).pipe(
       Effect.tap((found) =>
         SyncRef.update(
           records,
@@ -623,7 +642,10 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const withState = (state: State) =>
     SyncRef.get(records).pipe(
       Effect.map((hashMap) =>
-        Array.filter(HashMap.toValues(hashMap), (toValue) => toValue.state === state)
+        Array.filter(
+          HashMap.toValues(hashMap),
+          (record) => record.state === state && record.heldFor === undefined
+        )
       )
     );
 
@@ -648,6 +670,8 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
         });
       }
       const id = asId(`${ID_PREFIX}${type.name}:${crypto.randomUUID()}`);
+      const replicaIs = yield* stamp;
+      const heldFor = Option.filter(yield* owner, (own) => own !== replicaIs);
       yield* writeBlob(id, blob);
       yield* save({
         id,
@@ -657,6 +681,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
         size: blob.bytes.byteLength,
         attempts: 0,
         touchedAt: yield* Clock.currentTimeMillis,
+        ...Defined.fields({ heldFor: Option.getOrUndefined(heldFor) }),
       });
 
       return id;
@@ -841,19 +866,20 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     );
   });
 
+  // Bring back what was set aside for `identity`, whose replica it is.
+  const release = Effect.fnUntraced(function* (identity: Identity.Fingerprint) {
+    yield* Effect.forEach(
+      Array.filter(yield* loadAll(), (record) => record.heldFor === identity),
+      (record) => save({ ...record, heldFor: undefined }),
+      { concurrency: 1, discard: true }
+    );
+  });
   const adopt: Queue["adopt"] = (identity, rule) =>
     Effect.gen(function* () {
       // Unstamped files are from before the queue kept a stamp: they go to this identity.
-      const last =
-        (yield* kv
-          .get(IDENTITY_KEY)
-          .pipe(Effect.mapError(storage("Failed to read the attachments' identity")))) ?? identity;
+      const last = (yield* stamp) ?? identity;
       if (Identity.transitionOf(last, identity, rule) === "Reset") yield* setAside(last);
-      yield* Effect.forEach(
-        Array.filter(yield* loadAll(), (record) => record.heldFor === identity),
-        (record) => save({ ...record, heldFor: undefined }),
-        { concurrency: 1, discard: true }
-      );
+      yield* release(identity);
       yield* kv
         .set(IDENTITY_KEY, identity)
         .pipe(Effect.mapError(storage("Failed to write the attachments' identity")));
@@ -932,13 +958,11 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   });
 
   const ownUnsent = Effect.fnUntraced(function* (identity: Identity.Fingerprint) {
-    const stamp = yield* kv
-      .get(IDENTITY_KEY)
-      .pipe(Effect.mapError(storage("Failed to read the attachments' identity")));
+    const replicaIs = yield* stamp;
 
     return Array.filter(
       yield* loadAll(),
-      (record) => isUnsent(record) && (record.heldFor ?? stamp) === identity
+      (record) => isUnsent(record) && (record.heldFor ?? replicaIs) === identity
     );
   });
 
@@ -986,6 +1010,9 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const reconcile: Queue["reconcile"] = (referenced) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
+      // Another context's `put` may have read the stamp just before `adopt` changed it.
+      const replicaIs = yield* stamp;
+      if (replicaIs !== undefined) yield* release(replicaIs);
       const current = yield* SyncRef.get(records);
       const wanted = (id: Id) =>
         Effect.gen(function* () {

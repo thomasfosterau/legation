@@ -425,6 +425,63 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue across identities", (it) => {
     })
   );
 
+  it.effect("a file put before its owner's replica takes over is theirs, not the last user's", () =>
+    Effect.gen(function* () {
+      const prefix = fresh();
+      const { queue: host, remote } = yield* queueWith({ prefix });
+      yield* host.adopt("alice");
+      const tab = yield* Attachment.makeQueue({
+        types: [Image],
+        remote,
+        prefix,
+        identity: Effect.succeed("bob"),
+      });
+      const id = yield* tab.put(Image, png(4));
+      expect(yield* tab.get(id)).toEqual(Option.some(png(4)));
+
+      // Alice's host is still running: it neither sends the file nor lists it.
+      yield* host.reload;
+      yield* host.reconcile(HashSet.empty());
+      yield* host.sync;
+      expect(yield* host.records).toEqual([]);
+      expect(HashMap.size(yield* Ref.get(remote.objects))).toBe(0);
+
+      yield* host.adopt("bob");
+      yield* host.sync;
+      expect(yield* stateOf(host, id)).toEqual(Option.some("synced"));
+      expect(yield* host.gate([mutation(1, { cover: id })])).toHaveLength(1);
+    })
+  );
+
+  it.effect("a file put while the replica changes hands is sent at the next round", () =>
+    Effect.gen(function* () {
+      const prefix = fresh();
+      const { queue: host, remote } = yield* queueWith({ prefix });
+      yield* host.adopt("alice");
+      // The host takes over after this `put` has begun and before it reads the stamp's successor.
+      const store = yield* KeyValueStore.KeyValueStore;
+      const tab = yield* Attachment.makeQueue({
+        types: [Image],
+        remote,
+        prefix,
+        identity: Effect.succeed("bob"),
+      }).pipe(
+        Effect.provideService(KeyValueStore.KeyValueStore, {
+          ...store,
+          get: (key) =>
+            Effect.tap(store.get(key), () =>
+              key.endsWith("/identity") ? Effect.orDie(host.adopt("bob")) : Effect.void
+            ),
+        })
+      );
+      const id = yield* tab.put(Image, png(4));
+      yield* host.reload;
+      yield* host.reconcile(HashSet.make(id));
+      yield* host.sync;
+      expect(yield* stateOf(host, id)).toEqual(Option.some("synced"));
+    })
+  );
+
   it.effect("signing in keeps the files put before it, and unstamped files are adopted", () =>
     Effect.gen(function* () {
       const { queue } = yield* queueWith();
