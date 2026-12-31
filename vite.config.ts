@@ -564,6 +564,11 @@ export default defineConfig({
         rules: { "effect/no-unknown-parameters": "off" },
       },
       // Test fixtures build rows, mutations and responses from arbitrary values.
+      // A syntax tree spells absence `null`.
+      {
+        files: ["scripts/pure-calls.ts"],
+        rules: { "effect/prefer-option-over-null": "off" },
+      },
       {
         files: ["packages/*/src/**/__tests__/**/*.ts"],
         rules: { "effect/no-unknown-parameters": "off" },
@@ -1075,6 +1080,14 @@ export default defineConfig({
         dependsOn: ["build"],
         cache: false,
       },
+      // What each public entry costs an app, against bundle-budgets.json:
+      // fails when one outgrows its budget or stops tree-shaking. `-- --write`
+      // resets the budgets to today's sizes plus 10%.
+      "bundle:budgets": {
+        command: "node scripts/bundle-budgets.ts",
+        dependsOn: ["build"],
+        cache: false,
+      },
       test: {
         command: "vp test run",
         dependsOn: ["build"],
@@ -1133,6 +1146,7 @@ export default defineConfig({
           "node scripts/lint-baseline-check.mjs",
           "vp run build",
           "vp run pack:check",
+          "vp run bundle:budgets",
           "vp run check",
           "vp run check:svelte",
           "vp run check:examples",

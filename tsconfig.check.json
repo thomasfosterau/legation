@@ -7,6 +7,8 @@
     "declarationMap": false,
     "sourceMap": false,
     "noEmit": true,
+    // For vite.package.ts, which Node runs as it is.
+    "allowImportingTsExtensions": true,
     "paths": {
       "@thomasfosterau/legation": ["./packages/effect/src/index.ts"],
       "@thomasfosterau/legation/Node": ["./packages/effect/src/Node.ts"],
@@ -168,6 +170,7 @@
     "./packages/*/src/**/*",
     "./packages/*/examples/**/*",
     "./tests/**/*",
+    "./scripts/*.ts",
     "./stacks/**/*"
   ],
   "exclude": ["node_modules", "packages/*/dist"]

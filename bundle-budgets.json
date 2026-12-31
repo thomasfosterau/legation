@@ -1,0 +1,370 @@
+{
+  "@thomasfosterau/legation-alchemy-cloudflare": {
+    "gzip": 11400,
+    "unused": 400
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/BindingTransport": {
+    "gzip": 1200,
+    "unused": 400
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/D1Executor": {
+    "gzip": 400,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/DurableCvrStore": {
+    "gzip": 1200,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/DurableFanoutBroker": {
+    "gzip": 1200,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/EdgeInvalidation": {
+    "gzip": 1000,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/Attachments": {
+    "gzip": 1900,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/KvStore": {
+    "gzip": 800,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/FanoutShard": {
+    "gzip": 900,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/Room": {
+    "gzip": 5300,
+    "unused": 400
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/RoomProtocol": {
+    "gzip": 1000,
+    "unused": 400
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/RoomTransport": {
+    "gzip": 2400,
+    "unused": 400
+  },
+  "@thomasfosterau/legation-alchemy-cloudflare/Worker": {
+    "gzip": 1900,
+    "unused": 400
+  },
+  "@thomasfosterau/legation-browser": {
+    "gzip": 15100,
+    "unused": 900
+  },
+  "@thomasfosterau/legation-browser/http-cache": {
+    "gzip": 2200,
+    "unused": 100
+  },
+  "@thomasfosterau/legation-browser/IndexedDbClientStore": {
+    "gzip": 2100,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-browser/BroadcastMirrorChannel": {
+    "gzip": 400,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-browser/ServiceWorkerHost": {
+    "gzip": 5700,
+    "unused": 800
+  },
+  "@thomasfosterau/legation-browser/ElectedHost": {
+    "gzip": 6100,
+    "unused": 800
+  },
+  "@thomasfosterau/legation-browser/Passkey": {
+    "gzip": 1200,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-browser/TabAccounts": {
+    "gzip": 1900,
+    "unused": 800
+  },
+  "@thomasfosterau/legation-browser/CacheApiHttpCache": {
+    "gzip": 2100,
+    "unused": 100
+  },
+  "@thomasfosterau/legation-browser/HttpCacheInvalidation": {
+    "gzip": 1100,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-browser/BrowserConnectivity": {
+    "gzip": 1200,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-browser/BackgroundSync": {
+    "gzip": 2500,
+    "unused": 100
+  },
+  "@thomasfosterau/legation-browser/OpfsSqliteClientStore": {
+    "gzip": 1500,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-browser/OpfsSqliteWorker": {
+    "gzip": 3100,
+    "unused": 300
+  },
+  "@thomasfosterau/legation-browser/PushPoke": {
+    "gzip": 1600,
+    "unused": 100
+  },
+  "@thomasfosterau/legation-devtools": {
+    "gzip": 20800,
+    "unused": 7700
+  },
+  "@thomasfosterau/legation-devtools/Agent": {
+    "gzip": 8500,
+    "unused": 2100
+  },
+  "@thomasfosterau/legation-devtools/internal": {
+    "gzip": 6100,
+    "unused": 2100
+  },
+  "@thomasfosterau/legation-devtools/Overlay": {
+    "gzip": 11400,
+    "unused": 5700
+  },
+  "@thomasfosterau/legation-devtools/Sessions": {
+    "gzip": 1700,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-devtools-node": {
+    "gzip": 3100,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-devtools-node/DevtoolsServer": {
+    "gzip": 2500,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-devtools-node/DevtoolsVite": {
+    "gzip": 2900,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-domain": {
+    "gzip": 4300,
+    "unused": 100
+  },
+  "@thomasfosterau/legation-domain/Collections": {
+    "gzip": 1700,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-domain/Commands": {
+    "gzip": 2000,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-domain/Reads": {
+    "gzip": 1300,
+    "unused": 100
+  },
+  "@thomasfosterau/legation": {
+    "gzip": 119800,
+    "unused": 8700
+  },
+  "@thomasfosterau/legation/internal": {
+    "gzip": 110100,
+    "unused": 8800
+  },
+  "@thomasfosterau/legation/sql": {
+    "gzip": 17700,
+    "unused": 3000
+  },
+  "@thomasfosterau/legation/testing": {
+    "gzip": 57900,
+    "unused": 8200
+  },
+  "@thomasfosterau/legation/Node": {
+    "gzip": 4900,
+    "unused": 2300
+  },
+  "@thomasfosterau/legation/Edge": {
+    "gzip": 600,
+    "unused": 0
+  },
+  "@thomasfosterau/legation/Collection": {
+    "gzip": 1700,
+    "unused": 2300
+  },
+  "@thomasfosterau/legation/Query": {
+    "gzip": 9200,
+    "unused": 2300
+  },
+  "@thomasfosterau/legation/Reads": {
+    "gzip": 3000,
+    "unused": 2400
+  },
+  "@thomasfosterau/legation/Live": {
+    "gzip": 1000,
+    "unused": 0
+  },
+  "@thomasfosterau/legation/Aggregate": {
+    "gzip": 2800,
+    "unused": 1500
+  },
+  "@thomasfosterau/legation/Mutation": {
+    "gzip": 1300,
+    "unused": 400
+  },
+  "@thomasfosterau/legation/Attachment": {
+    "gzip": 6300,
+    "unused": 500
+  },
+  "@thomasfosterau/legation/CrudMutation": {
+    "gzip": 1300,
+    "unused": 2400
+  },
+  "@thomasfosterau/legation/StreamQuery": {
+    "gzip": 1100,
+    "unused": 8200
+  },
+  "@thomasfosterau/legation/MutationCommand": {
+    "gzip": 1000,
+    "unused": 8200
+  },
+  "@thomasfosterau/legation/Client": {
+    "gzip": 59000,
+    "unused": 8200
+  },
+  "@thomasfosterau/legation/ClientStore": {
+    "gzip": 12700,
+    "unused": 6100
+  },
+  "@thomasfosterau/legation/Accounts": {
+    "gzip": 25000,
+    "unused": 7100
+  },
+  "@thomasfosterau/legation/Unlock": {
+    "gzip": 1600,
+    "unused": 400
+  },
+  "@thomasfosterau/legation/Identity": {
+    "gzip": 300,
+    "unused": 0
+  },
+  "@thomasfosterau/legation/Transport": {
+    "gzip": 3000,
+    "unused": 500
+  },
+  "@thomasfosterau/legation/Presence": {
+    "gzip": 2300,
+    "unused": 2300
+  },
+  "@thomasfosterau/legation/Hydration": {
+    "gzip": 40200,
+    "unused": 7300
+  },
+  "@thomasfosterau/legation/ReplicaReactivity": {
+    "gzip": 700,
+    "unused": 7200
+  },
+  "@thomasfosterau/legation/Problems": {
+    "gzip": 2200,
+    "unused": 3000
+  },
+  "@thomasfosterau/legation/ActivityLog": {
+    "gzip": 5200,
+    "unused": 2900
+  },
+  "@thomasfosterau/legation/Server": {
+    "gzip": 21300,
+    "unused": 3200
+  },
+  "@thomasfosterau/legation/Backend": {
+    "gzip": 3200,
+    "unused": 2300
+  },
+  "@thomasfosterau/legation/MemoryBackend": {
+    "gzip": 6200,
+    "unused": 2300
+  },
+  "@thomasfosterau/legation/Authorization": {
+    "gzip": 4800,
+    "unused": 2300
+  },
+  "@thomasfosterau/legation/FilterPolicy": {
+    "gzip": 3000,
+    "unused": 1900
+  },
+  "@thomasfosterau/legation/Predicate": {
+    "gzip": 3100,
+    "unused": 1500
+  },
+  "@thomasfosterau/legation-jsonapi": {
+    "gzip": 30300,
+    "unused": 1100
+  },
+  "@thomasfosterau/legation-jsonapi/JsonApiSchema": {
+    "gzip": 700,
+    "unused": 600
+  },
+  "@thomasfosterau/legation-jsonapi/CollectionLoader": {
+    "gzip": 2800,
+    "unused": 600
+  },
+  "@thomasfosterau/legation-jsonapi/Convention": {
+    "gzip": 1000,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-jsonapi/Derive": {
+    "gzip": 800,
+    "unused": 300
+  },
+  "@thomasfosterau/legation-jsonapi/DocumentWriter": {
+    "gzip": 4800,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-jsonapi/JsonApiBackend": {
+    "gzip": 9600,
+    "unused": 1100
+  },
+  "@thomasfosterau/legation-jsonapi/JsonApiFacade": {
+    "gzip": 16300,
+    "unused": 300
+  },
+  "@thomasfosterau/legation-jsonapi/FacadeWrites": {
+    "gzip": 2800,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-jsonapi/JsonApiQuery": {
+    "gzip": 7100,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-jsonapi/JsonApiSync": {
+    "gzip": 11300,
+    "unused": 1100
+  },
+  "@thomasfosterau/legation-jsonapi/MutationStatus": {
+    "gzip": 1000,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-jsonapi/Ledger": {
+    "gzip": 600,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-jsonapi/NodeBridge": {
+    "gzip": 2400,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-jsonapi/Relationships": {
+    "gzip": 700,
+    "unused": 0
+  },
+  "@thomasfosterau/legation-jsonapi/ReplicaDocuments": {
+    "gzip": 9700,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-jsonapi/RestHandlers": {
+    "gzip": 10700,
+    "unused": 200
+  },
+  "@thomasfosterau/legation-svelte": {
+    "gzip": 3900,
+    "unused": 100
+  },
+  "@thomasfosterau/legation-svelte/kit": {
+    "gzip": 1600,
+    "unused": 0
+  }
+}
