@@ -14,7 +14,7 @@ npm install @thomasfosterau/legation @thomasfosterau/effect-ext effect
 
 Peers `effect ^4.2.0`, where `effect/ui` first ships (`StreamQuery` and `MutationCommand` use it). Tested against `4.2.0`, both the version CI pins and the floor. Install one copy of `effect` in your app: two copies break `Context` identity.
 
-Also peers `@thomasfosterau/effect-ext >=0.6.0 <0.15.0`, for `Reads` and `Live`.
+Also peers `@thomasfosterau/effect-ext >=0.6.0 <0.18.0`, for `Reads` and `Live`.
 
 ## Usage
 

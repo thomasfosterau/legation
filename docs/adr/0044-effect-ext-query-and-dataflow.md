@@ -24,7 +24,7 @@ Measured on one machine, one run, Node, median time for one changed row in 10,00
 
 ## Decision
 
-1. **`@thomasfosterau/effect-ext` is a required peer of the core**, `>=0.6.0 <0.15.0`, and of every package that depends on the core. The core imports its `Query` and `Dataflow` submodules only; they import nothing but `effect`, so the core still runs everywhere.
+1. **`@thomasfosterau/effect-ext` is a required peer of the core**, `>=0.6.0 <0.18.0`, and of every package that depends on the core. The core imports its `Query` and `Dataflow` submodules only; they import nothing but `effect`, so the core still runs everywhere.
 2. **`Dataflow` replaces `Derive` and `Incremental`**, which are removed. `Live` (root entry) feeds the pages of any `observe`d reads to a dataflow as signed changes.
 3. **`Query` is a second way to write a read, not a second wire language.** `Reads` (root entry) translates it to `Predicate` and `Subset`, so auth filters, the filter policy, coverage and fan-out see what they always have. The translation (`QueryFilter`, on `./internal`) is exact or refused, and legation-domain uses it.
 4. **The NULL guard sits only under `Not`.** Elsewhere it changes no answer, hides the plain comparison from indexes, coverage and topics, and asks for `isnull` on every filterable field.
@@ -36,4 +36,4 @@ Measured on one machine, one run, Node, median time for one changed row in 10,00
 - `Live` outputs records, where `Derive` output `{ id, value }` rows with ids of its own. It has no `observed` leaf: `Client.observe` already registers its read for as long as the stream runs.
 - `Live` compares each new page with the last, so a change costs time in the size of the page as well as the dataflow's step. The table excludes that. `Derive.observed` skipped the comparison by reading `observeChanges`, though it still rebuilt the page; `observeChanges` does not report a first empty result or resolve an `Exists`, so `Live` does not use it.
 - A client read cannot carry `Exists` or an offset. A named query can carry an `Exists`: the client asks for the rows it tests as reads of its own. The server refuses an `Exists` in those, so the read for an outer one leaves a nested one out, and syncs the rows that only the nested one rules out.
-- effect-ext is pre-1.0, so the range covers the minors whose two modules are the same, and is widened by hand.
+- effect-ext is pre-1.0, so the range covers the minors whose two modules are the same, or differ only in filters `QueryFilter` refuses, and is widened by hand.
