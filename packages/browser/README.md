@@ -306,6 +306,8 @@ Effect.runFork(Effect.scoped(program));
 
 Once the same user is signed in again, call the engine's `reset` with their fingerprint: it changes nothing in the replica, and sends what the server had refused before you held the requests.
 
+**Offline attachments** take one option, on `run` and `runAccounts`: `attachments: { queue, interval }`. The elected tab then holds each write until the files it names have uploaded, and uploads and downloads every `interval` (default 5 seconds). Build the queue in every tab, over one durable `KeyValueStore` they share, and call `queue.put` in whichever tab the user is in: the elected tab finds the file there at its next round. Uploads wait for `guardRequests` as pushes do, so a session that has expired does not fail them. With `runAccounts` only the active account's files move, as for [several accounts](../effect/README.md#several-accounts-on-one-device). Where strangers share the browser, give `run` the store's `keepAnonymous: false` too.
+
 The elected tab's host serves the same request kinds as `ServiceWorkerHost`: the introspection and `hydrate` kinds over the engine's store from `dependencies`, plus any `requests` you pass. `hydrationWindow` holds a newly elected host's first pull over an empty store for another tab's snapshot. The elected tab's own Client does not offer a snapshot: it is the host, so seed its hooks from the snapshot (`initial`) and let its first pull fill the store.
 
 ### Several accounts across tabs

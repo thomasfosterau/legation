@@ -10,6 +10,7 @@
 import * as Array from "effect/Array";
 import * as Brand from "effect/Brand";
 import * as Clock from "effect/Clock";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
@@ -18,7 +19,9 @@ import * as Order from "effect/Order";
 import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as SyncRef from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as String from "effect/String";
@@ -29,9 +32,9 @@ import type * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { KeyValueStore } from "effect/persistence";
 import type { ClientStore, CompactionResult } from "./ClientStore.js";
-import type { IdentityScoped, UnsentBeside } from "./ClientEngine.js";
+import type { IdentityScoped, Replicas, UnsentBeside } from "./ClientEngine.js";
 import * as Defined from "./Defined.js";
-import { StoreError } from "./Errors.js";
+import { StoreError, type TransportError } from "./Errors.js";
 import * as Identity from "./Identity.js";
 import * as IdentityGate from "./internal/IdentityGate.js";
 import * as Seal from "./internal/Seal.js";
@@ -1116,7 +1119,7 @@ const referencedIds = (store: RoundDeps["store"]) =>
  * One round of attachment work against an engine: reload the queue's records, reconcile the queue with the ids the replica
  * and journal reference, run the queued transfers, drop the pending mutations whose upload failed
  * for good (the journal's own compaction, so ids stay contiguous), and push when an upload let
- * held mutations through. `Client.make` runs it on its `attachments.interval`.
+ * held mutations through. {@link runRounds} repeats it.
  */
 export const round = (
   queue: Queue,
@@ -1135,3 +1138,53 @@ export const round = (
     }
     if (uploaded) yield* deps.push;
   });
+
+/** The queue an engine works through while it runs. */
+export interface Attached {
+  /** The queue ({@link makeQueue}) whose files the engine's rows and mutations name. */
+  readonly queue: Queue;
+  /** The time between one {@link round} and the next. Default 5 seconds. */
+  readonly interval?: Duration.Input;
+}
+
+/** What {@link runRounds} drives: {@link RoundDeps}, and what each round waits for. */
+export interface RoundsDeps extends RoundDeps {
+  /** Several accounts on the device (`Accounts.replicas`), whose public rows name files too. */
+  readonly accounts?: Replicas;
+  /** Run before each round, which waits for it and is skipped if it fails. */
+  readonly before?: Effect.Effect<void, TransportError>;
+}
+
+/**
+ * Run {@link round} on `attached`'s interval for the scope's life. A failed round is logged and
+ * tried again at the next. `Client.make` and the browser package's `ElectedHost` do this; do it
+ * yourself for an engine you build, beside the queue's `gate` and {@link identityScoped}.
+ */
+export const runRounds = (
+  attached: Attached,
+  deps: RoundsDeps
+): Effect.Effect<void, never, Scope.Scope> => {
+  const { accounts, before = Effect.void, store } = deps;
+  const shared = accounts?.shared;
+  const all: RoundDeps =
+    shared === undefined
+      ? deps
+      : {
+          ...deps,
+          store: {
+            ...store,
+            listCollections: Effect.map(store.listCollections, Array.union(shared.collections)),
+          },
+        };
+  const attempt = Effect.matchEffect(before, {
+    onFailure: () => Effect.void,
+    onSuccess: () => round(attached.queue, all),
+  });
+
+  return attempt.pipe(
+    Effect.catchCause((cause) => Effect.logWarning("legation: attachment round failed", cause)),
+    Effect.repeat(Schedule.spaced(attached.interval ?? "5 seconds")),
+    Effect.forkScoped,
+    Effect.asVoid
+  );
+};

@@ -8,6 +8,7 @@
  * rest of the mirror test suite.
  */
 import {
+  Attachment,
   Authorization,
   Backend,
   ClientStore as ClientStoreModule,
@@ -18,6 +19,7 @@ import {
   Node,
   Query,
   Transport,
+  TransportError,
 } from "@thomasfosterau/legation";
 import {
   Cvr,
@@ -32,12 +34,14 @@ import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { KeyValueStore } from "effect/persistence";
 import * as ElectedHost from "../ElectedHost.js";
 import type { Role } from "../ElectedHost.js";
 import { makeFakeLockManager } from "./fake-locks.js";
@@ -530,5 +534,89 @@ describe("ElectedHost", () => {
           expect(error).toBe(failure);
         })
       )
+  );
+
+  // Real clock: the rounds and the pushes run on background fibers.
+  it.live("uploads a file a mirroring tab put, before pushing the write that names it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const Image = Attachment.make("images");
+        const png = { bytes: new Uint8Array([1, 2, 3]), mediaType: "image/png" };
+        const clientGroupId = Protocol.ClientGroupId.make(`group-files-${crypto.randomUUID()}`);
+        const handler = yield* makeServer();
+        const store = yield* ClientStoreModule.makeMemory;
+        const files = yield* Layer.build(KeyValueStore.layerMemory);
+        const remote = yield* Attachment.memoryRemote;
+        const session = yield* Latch.make(false);
+        // What was stored remotely when each write went out.
+        const pushes = yield* Ref.make<ReadonlyArray<{ title: string; isStored: boolean }>>([]);
+        const isStored = (id: string) =>
+          Attachment.isId(id)
+            ? remote.download(id).pipe(Effect.option, Effect.map(Option.isSome))
+            : Effect.succeed(false);
+        const dependencies = Layer.mergeAll(
+          Layer.succeed(ClientStoreModule.ClientStore)(store),
+          Layer.effect(Transport.ClientTransport)(
+            Effect.map(
+              Transport.makeInMemory(handler, clientGroupId),
+              (transport): Transport.ClientTransport => ({
+                ...transport,
+                push: (request) =>
+                  Effect.forEach(
+                    request.mutations,
+                    ({ args }) => {
+                      const { title } = decodeTitled(args);
+                      return Effect.flatMap(isStored(title), (stored) =>
+                        Ref.update(pushes, Array.append({ title, isStored: stored }))
+                      );
+                    },
+                    { concurrency: 1 }
+                  ).pipe(Effect.andThen(transport.push(request))),
+              })
+            )
+          )
+        );
+        const locks = makeFakeLockManager();
+        const channelName = `legation-elected-files-${crypto.randomUUID()}`;
+        // Each tab has a queue of its own over the storage they share.
+        const open = Effect.fnUntraced(function* () {
+          const queue = yield* Attachment.makeQueue({ types: [Image], remote }).pipe(
+            Effect.provideContext(files)
+          );
+          const tab = yield* ElectedHost.run({
+            clientGroupId,
+            identity: signedIn,
+            nodes,
+            mutations,
+            channelName,
+            locks,
+            dependencies,
+            syncLoop: { pushDebounce: "5 millis", pullInterval: "20 millis" },
+            guardRequests: (request) =>
+              request === "read" && !session.isOpen()
+                ? Effect.fail(new TransportError({ message: "no session" }))
+                : session.await,
+            attachments: { queue, interval: "10 millis" },
+          });
+
+          return { ...tab, queue };
+        });
+        const host = yield* open();
+        yield* eventually(currentRole(host.role), (role) => role === "host");
+        const mirror = yield* open();
+        expect(yield* currentRole(mirror.role)).toBe("mirror");
+
+        const id = yield* mirror.queue.put(Image, png);
+        yield* mirror.client.mutate("todo/set", { id: "t1", title: id, isDone: false });
+        yield* sleepReal(60);
+        // Without a session an upload would be refused for good, and its write dropped.
+        expect(yield* isStored(id)).toBe(false);
+
+        yield* session.open;
+        expect(yield* eventually(Ref.get(pushes), Array.isReadonlyArrayNonEmpty)).toEqual([
+          { title: id, isStored: true },
+        ]);
+      })
+    )
   );
 });
