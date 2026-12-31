@@ -1,5 +1,19 @@
 # @thomasfosterau/legation-browser
 
+## 0.20.0
+
+### Minor Changes
+
+- 303ebb3: `ElectedHost.run` and `runAccounts` take `attachments: { queue, interval }`: the elected tab holds a write until the files it names have uploaded, and moves files put in any tab. `ElectedHost.run` also takes `keepAnonymous`, which its store and its files should share. `Attachment.runRounds` does the same work for an engine you build yourself.
+
+### Patch Changes
+
+- db19925: Bundlers now drop the parts of the library an app doesn't use: the calls each module makes while loading are marked pure.
+- Updated dependencies [3a2f81b]
+- Updated dependencies [303ebb3]
+- Updated dependencies [db19925]
+  - @thomasfosterau/legation@0.20.0
+
 ## 0.19.0
 
 ### Patch Changes
