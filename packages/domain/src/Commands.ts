@@ -14,12 +14,14 @@
 import * as Array from "effect/Array";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
+import type * as Unify from "effect/Unify";
 import {
   BackendError,
   type Backend,
@@ -53,8 +55,16 @@ export type Services<Name extends string> =
   | OutboxModule.Outbox
   | Transaction.Transaction;
 
-/** A rooted aggregate's commands as mutations, as {@link make} derives them. */
-export interface Commands<Name extends string, Id, Command extends Aggregate.Tagged> {
+/**
+ * A rooted aggregate's commands as mutations, as {@link make} derives them. `S` is what its
+ * server handlers need.
+ */
+export interface Commands<
+  Name extends string,
+  Id,
+  Command extends Aggregate.Tagged,
+  S = Services<Name>,
+> {
   /** The aggregate's name. */
   readonly name: Name;
   /** One mutation definition per command, named `<aggregate>/<command tag>`. */
@@ -68,7 +78,7 @@ export interface Commands<Name extends string, Id, Command extends Aggregate.Tag
    * with the services `services` gives for the push's sync context.
    */
   readonly handlers: (
-    services: (context: Backend.SyncContext) => Context.Context<Services<Name>>
+    services: (context: Backend.SyncContext) => Context.Context<S>
   ) => Readonly<Record<string, MemoryBackend.BackendHandler>>;
   /**
    * The server handlers, for `SqlBackend.make`, when the application's effect-domain services run
@@ -79,7 +89,7 @@ export interface Commands<Name extends string, Id, Command extends Aggregate.Tag
    * push is skipped by the backend's ledger: exactly once.
    */
   readonly sqlHandlers: (
-    services: (context: Backend.SyncContext) => Context.Context<Services<Name>>,
+    services: (context: Backend.SyncContext) => Context.Context<S>,
     options: SqlRowOptions
   ) => Readonly<Record<string, SqlBackend.SqlHandler>>;
 }
@@ -111,6 +121,35 @@ export interface Options {
   readonly commit?: Effect.Effect<Aggregate.Commit>;
 }
 
+/** The part of an Alchemy Domain aggregate's client the server handlers use. */
+export interface Client<Command, State, R> {
+  readonly send: (command: Command) => Effect.Effect<unknown, Aggregate.Tagged, R>;
+  readonly get: (id: string) => Effect.Effect<Option.Option<State>>;
+}
+
+/**
+ * An Alchemy `Domain.Aggregate`: its client, and the instance each command is for. It leaves out
+ * `Effect`'s `Unify` members, which an aggregate class does not match beside another property.
+ */
+export type Hosted<Command, State, HR, SR> = Omit<
+  Effect.Effect<Client<Command, State, SR>, never, HR>,
+  typeof Unify.unifySymbol | typeof Unify.typeSymbol | typeof Unify.ignoreSymbol
+> & {
+  /** `keyOf` is the function from a command to its instance's id; Alchemy types it as optional. */
+  readonly definition: { readonly keyOf: unknown };
+};
+
+/** The options of {@link make} for an aggregate that effect-domain's `DomainPlatform` hosts. */
+export interface HostedOptions<Command, State, HR, SR> extends Options {
+  /**
+   * The Alchemy `Domain.Aggregate` that the aggregate was made from. The server handlers send
+   * each command through its client, so the views and policies of its model run and commit with
+   * it. Leave it out and they are skipped. Only the command's own instance has its rows written:
+   * one that a policy changes instead reaches no client until a command on it runs.
+   */
+  readonly client: Hosted<Command, State, HR, SR>;
+}
+
 /** A command schema's tag, read from its encoded `_tag` literal. */
 const tagOf = (aggregate: string, schema: Schema.Top): string => {
   const encoded = SchemaAST.toEncoded(schema.ast);
@@ -131,6 +170,22 @@ const tagOf = (aggregate: string, schema: Schema.Top): string => {
 
 /** The mutation name of `tag` on `aggregate`. */
 const nameOf = (aggregate: string, tag: string): string => `${aggregate}/${tag}`;
+
+/**
+ * What the platform refuses a command with, and an Alchemy client leaves as a defect unless the
+ * command declares it. Any other defect is a bug, and stays one.
+ */
+const refusals: ReadonlyArray<string> = [
+  "VersionConflict",
+  "TransientFailure",
+  "CrossTenantAccess",
+  "InstanceArchived",
+];
+
+const isRefusal = (defect: unknown): defect is Aggregate.Tagged =>
+  Predicate.hasProperty(defect, "_tag") &&
+  Predicate.isString(defect._tag) &&
+  Array.contains(refusals, defect._tag);
 
 /** Failures a server handler retries: the push is aborted and the client pushes it again. */
 const transient = (error: unknown): boolean =>
@@ -197,9 +252,29 @@ const upsert = Effect.fnUntraced(function* (dialect: Sql.Dialect, table: string,
  * reads nothing through the writer, so a backend never re-runs it for a read
  * that changed.
  *
- * Throws when a command schema has no `_tag` literal.
+ * With `options.client`, the handler sends the command through an Alchemy
+ * aggregate's client instead and writes the rows of the state it leaves, in
+ * one `Transaction.atomically`. The client decides as before, since a rooted
+ * aggregate made from an Alchemy one decides with Alchemy's `predict`. A
+ * command for another instance than the mutation names is refused.
+ *
+ * Throws when a command schema has no `_tag` literal, or `options.client` no
+ * `keyOf`.
  */
-export const make = <
+export function make<
+  Root extends Type.Any,
+  Members extends Type.Any,
+  Id extends string,
+  Event extends Aggregate.Tagged,
+  Command extends Aggregate.Tagged,
+  Rejection,
+  HR,
+  SR,
+>(
+  aggregate: Aggregate.Rooted<Root, Members, Id, Event, Command, Rejection>,
+  options: HostedOptions<Command, NoInfer<Type.Instance<Members>>, HR, SR>
+): Commands<Root["name"], Id, Command, HR | SR | Transaction.Transaction>;
+export function make<
   Root extends Type.Any,
   Members extends Type.Any,
   Id,
@@ -209,7 +284,18 @@ export const make = <
 >(
   aggregate: Aggregate.Rooted<Root, Members, Id, Event, Command, Rejection>,
   options: Options
-): Commands<Root["name"], Id, Command> => {
+): Commands<Root["name"], Id, Command>;
+export function make<
+  Root extends Type.Any,
+  Members extends Type.Any,
+  Id,
+  Event extends Aggregate.Tagged,
+  Command extends Aggregate.Tagged,
+  Rejection,
+>(
+  aggregate: Aggregate.Rooted<Root, Members, Id, Event, Command, Rejection>,
+  options: Options | HostedOptions<Command, Type.Instance<Members>, never, never>
+): Commands<Root["name"], Id, Command, unknown> {
   const { collections } = options;
   const commit = options.commit ?? Aggregate.currentCommit;
   const id: Schema.Codec<Id, string> = aggregate.id;
@@ -277,9 +363,49 @@ export const make = <
       yield* writeRows(writer, args.id, decision.value.state);
     });
 
-  /** Execute `args`' command in `Transaction.atomically` on the push's services. */
+  /** Runs one command, and gives the instance it left, if any. */
+  const run: (
+    decodedId: Id,
+    encodedId: string,
+    command: Command
+  ) => Effect.Effect<
+    Option.Option<Type.Instance<Members>>,
+    Rejection | Aggregate.Tagged,
+    Services<Root["name"]> | Transaction.InTransaction
+  > = Option.match("client" in options ? Option.some(options.client) : Option.none(), {
+    onNone: () => (decodedId: Id, _encodedId: string, command: Command) =>
+      Effect.map(Aggregate.execute(aggregate, decodedId, command), ({ state }) =>
+        Option.some(state)
+      ),
+    onSome: (client) => {
+      const { keyOf } = client.definition;
+      if (!Predicate.isFunction(keyOf)) {
+        throw new globalThis.Error(`legation-domain: ${aggregate.name}'s client has no keyOf`);
+      }
+      // What the client needs is erased here: the overload asks the handlers' `services` for it.
+      const connected: Effect.Effect<Client<Command, Type.Instance<Members>, never>> = client;
+
+      return Effect.fnUntraced(
+        function* (decodedId: Id, encodedId: string, command: Command) {
+          // The mutation's rows are `encodedId`'s, so its command may change no other instance.
+          if (!Equal.equals(keyOf(command), decodedId)) {
+            return yield* new MutationRejected({ reason: "InvalidId" });
+          }
+          const { get, send } = yield* connected;
+          yield* send(command);
+
+          return yield* get(encodedId);
+        },
+        Effect.catchDefect((defect) =>
+          isRefusal(defect) ? Effect.fail(defect) : Effect.die(defect)
+        )
+      );
+    },
+  });
+
+  /** Runs `args`' command in `Transaction.atomically` on the push's services. */
   const execute = (
-    services: (context: Backend.SyncContext) => Context.Context<Services<Root["name"]>>,
+    services: (context: Backend.SyncContext) => Context.Context<unknown>,
     args: Args<Command>,
     context: Backend.SyncContext
   ) =>
@@ -288,7 +414,7 @@ export const make = <
       const decodedId = yield* decodeId(encodedId).pipe(
         Effect.mapError((cause) => new MutationRejected({ reason: "InvalidId", cause }))
       );
-      return yield* Transaction.atomically(Aggregate.execute(aggregate, decodedId, command)).pipe(
+      return yield* Transaction.atomically(run(decodedId, encodedId, command)).pipe(
         Effect.provideContext(services(context)),
         Effect.mapError((error) =>
           transient(error)
@@ -296,34 +422,43 @@ export const make = <
                 message: `${aggregate.name} could not execute ${command._tag}`,
                 cause: error,
               })
-            : new MutationRejected({
-                reason:
-                  Predicate.hasProperty(error, "_tag") && Predicate.isString(error._tag)
-                    ? error._tag
-                    : "Rejected",
-                cause: error,
-              })
+            : Schema.is(MutationRejected)(error)
+              ? error
+              : new MutationRejected({
+                  reason:
+                    Predicate.hasProperty(error, "_tag") && Predicate.isString(error._tag)
+                      ? error._tag
+                      : "Rejected",
+                  cause: error,
+                })
         )
       );
     });
 
   const handler =
-    (services: (context: Backend.SyncContext) => Context.Context<Services<Root["name"]>>) =>
+    (services: (context: Backend.SyncContext) => Context.Context<unknown>) =>
     (args: Args<Command>, writer: MemoryBackend.BackendWriter, context: Backend.SyncContext) =>
-      Effect.flatMap(execute(services, args, context), (executed) =>
-        writeRows(writer, args.id, executed.state)
+      Effect.flatMap(
+        execute(services, args, context),
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (state) => writeRows(writer, args.id, state),
+        })
       );
 
   const sqlHandler =
     (
-      services: (context: Backend.SyncContext) => Context.Context<Services<Root["name"]>>,
+      services: (context: Backend.SyncContext) => Context.Context<unknown>,
       rowOptions: SqlRowOptions
     ) =>
     (args: Args<Command>, tx: SqlBackend.SqlExecutor, context: Backend.SyncContext) =>
       Effect.gen(function* () {
         const { dialect } = rowOptions;
-        const executed = yield* execute(services, args, context);
-        const rows = yield* collections.rowsOf(args.id, executed.state);
+        const state = yield* execute(services, args, context);
+        const rows = yield* Option.match(state, {
+          onNone: () => Effect.succeed([]),
+          onSome: (instance) => collections.rowsOf(args.id, instance),
+        });
         yield* Effect.forEach(
           rows,
           (row) =>
@@ -382,4 +517,4 @@ export const make = <
         ])
       ),
   };
-};
+}

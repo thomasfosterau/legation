@@ -61,8 +61,27 @@ const backend = SqlBackend.make({
 });
 ```
 
+## Alchemy Domain aggregates
+
+An aggregate declared with [`@alchemy.run/domain`](https://www.npmjs.com/package/@alchemy.run/domain)
+and hosted by effect-domain's `DomainPlatform` (0.3 or later) takes its commands through its own
+client. Pass the aggregate as `client`:
+
+```ts
+const Works = DomainOntology.aggregate(WorkAggregate, { partition });
+const works = Commands.make(Works, { collections, client: WorkAggregate });
+```
+
+The server then sends each command through that client, so the views and policies of its model
+run and commit with it, and writes the rows of the state they leave. The services it is given are
+the model's layer and the platform's `Transaction`. Clients still decide offline, with Alchemy's
+own `predict`. A mutation whose command names another instance than its `id` is rejected with
+`InvalidId`.
+
 ## Limits
 
+- Only the command's own instance has its rows written. One that a policy changes instead
+  reaches no replica until a command on it runs.
 - With `handlers` and the memory backend, a push is not one transaction across
   effect-domain and legation: each mutation commits on its own, then its rows are
   written. `sqlHandlers` closes that on the SQL backend (below).
