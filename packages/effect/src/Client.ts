@@ -60,7 +60,6 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -1839,10 +1838,7 @@ export interface MakeOptions<
    * files its args name have uploaded, and the Client runs `Attachment.round` every `interval`
    * (default 5 seconds) while it is open.
    */
-  readonly attachments?: {
-    readonly queue: Attachment.Queue;
-    readonly interval?: Duration.Input;
-  };
+  readonly attachments?: Attachment.Attached;
 }
 
 /** The view options of a larger option set, absent keys left absent. */
@@ -1940,19 +1936,6 @@ const keptBeside = (
       ]),
 ];
 
-/** `store`, listing the shared collections too: files that public rows name are kept as others are. */
-const withPublicCollections = (
-  store: ClientStore.ClientStore,
-  shared: Accounts.Accounts["replicas"]["shared"]
-): ClientStore.ClientStore =>
-  Option.match(Option.fromUndefinedOr(shared), {
-    onNone: () => store,
-    onSome: ({ collections }) => ({
-      ...store,
-      listCollections: Effect.map(store.listCollections, Array.union(collections)),
-    }),
-  });
-
 /**
  * A Client that owns the engine in this thread. Zero wiring works:
  * `Client.make({ nodes, mutations })` is a purely local Client over an
@@ -2017,18 +2000,12 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
   if (options.identity !== undefined) yield* engine.reset(options.identity).pipe(Effect.orDie);
   if (sync) yield* engine.runSync;
   if (options.attachments !== undefined) {
-    const { queue } = options.attachments;
-    const deps: Attachment.RoundDeps = {
-      store: withPublicCollections(store, options.accounts?.replicas.shared),
+    yield* Attachment.runRounds(options.attachments, {
+      store,
       dropIfPending: engine.dropIfPending,
       push: sync ? Effect.ignore(engine.push) : Effect.void,
-    };
-    // A failed round is logged and retried on the next tick; the queue's records survive it.
-    yield* Attachment.round(queue, deps).pipe(
-      Effect.catchCause((cause) => Effect.logWarning("legation: attachment round failed", cause)),
-      Effect.repeat(Schedule.spaced(options.attachments.interval ?? "5 seconds")),
-      Effect.forkScoped
-    );
+      ...Defined.fields({ accounts: options.accounts?.replicas }),
+    });
   }
   const client = yield* fromViewScoped(options.nodes, ClientView.fromEngine(engine), {
     ...viewOptions(options),

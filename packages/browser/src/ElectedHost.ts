@@ -27,6 +27,7 @@
 import type { Collection, Mutation, Node, Query, StoreError } from "@thomasfosterau/legation";
 import {
   Accounts,
+  Attachment,
   Client,
   ClientStore,
   type Identity,
@@ -48,6 +49,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -140,6 +142,11 @@ export interface ElectedHostOptions<
     ClientStore.ClientStore | Transport.ClientTransport,
     StoreError
   >;
+  /**
+   * `false` where strangers share the browser ({@link Client.MakeOptions.keepAnonymous}): a sign-in
+   * then sets the signed-out user's unsent files aside. Give the store in `dependencies` the same value.
+   */
+  readonly keepAnonymous?: boolean;
 }
 
 /** What {@link run} and {@link runAccounts} both take. */
@@ -192,6 +199,13 @@ export interface HostingOptions<Graph extends Node.NodeRegistry = Node.NodeRegis
   readonly hydrationWindow?: Duration.Input | undefined;
   /** {@inheritDoc ServiceWorkerHost.ServiceWorkerHostOptions.guardRequests} */
   readonly guardRequests?: ClientEngine.RequestCheck;
+  /**
+   * Offline attachments (ADR-0039), as `Client.make` takes them: while this tab hosts, a mutation
+   * waits for the files its args name, and the queue uploads and downloads. Every tab builds its
+   * queue over the same durable `KeyValueStore` and calls `put` on it, hosting or not: the hosting
+   * tab's next round finds the file there. A round waits for {@link guardRequests} as a push does.
+   */
+  readonly attachments?: Attachment.Attached;
 }
 
 /** What {@link run} returns: one stable Client for the tab, and a stream of its host/mirror role. */
@@ -247,6 +261,7 @@ const host = Effect.fnUntraced(function* (
     readonly dependencies: Context.Context<ClientStore.ClientStore | Transport.ClientTransport>;
     readonly requests: ReadonlyArray<HostRequest.Handler>;
     readonly accounts?: Accounts.Accounts;
+    readonly keepAnonymous?: boolean | undefined;
   }
 ): Effect.fn.Return<ClientEngine.ClientEngine, never, Scope.Scope> {
   // One counted voice for both fronts over this engine — the host
@@ -255,6 +270,8 @@ const host = Effect.fnUntraced(function* (
   // The dependencies are built by the caller, not provided to the engine alone,
   // so the host is handed the same store the engine runs over: given it, the
   // host serves the introspection and `hydrate` request kinds.
+  const { attachments, guardRequests } = options;
+  const keepAnonymous = Defined.fields({ keepAnonymous: wiring.keepAnonymous });
   const engine = Subscriptions.counted(
     yield* ClientEngine.make({
       clientId: hostClientIdOf(options),
@@ -264,20 +281,35 @@ const host = Effect.fnUntraced(function* (
         queries: options.queries,
         syncLoop: options.syncLoop,
         accounts: wiring.accounts?.replicas,
+        pushGate: attachments?.queue.gate,
+        identityScoped: attachments && Attachment.identityScoped(attachments.queue, keepAnonymous),
       }),
+      ...keepAnonymous,
     }).pipe(Effect.provideContext(wiring.dependencies))
   );
-  if (options.guardRequests !== undefined) yield* engine.guardRequests(options.guardRequests);
+  if (guardRequests !== undefined) yield* engine.guardRequests(guardRequests);
+  const store = Context.get(wiring.dependencies, ClientStore.ClientStore);
   yield* EngineHost.run({
     channel: yield* BroadcastMirrorChannel.make(wiring.channelName),
     engine,
-    store: Context.get(wiring.dependencies, ClientStore.ClientStore),
+    store,
     requests: [...wiring.requests, ...(options.requests ?? [])],
     hydrationWindow: options.hydrationWindow,
     nodes: options.nodes,
     ...Defined.fields({ registry: options.registry, urls: options.urls }),
   });
   yield* Effect.forkScoped(engine.runSync);
+  if (attachments !== undefined) {
+    yield* Attachment.runRounds(attachments, {
+      store,
+      dropIfPending: engine.dropIfPending,
+      push: Effect.ignore(engine.push),
+      ...Defined.fields({ accounts: wiring.accounts?.replicas }),
+      before: Predicate.isFunction(guardRequests)
+        ? Effect.suspend(() => guardRequests("push"))
+        : (guardRequests ?? Effect.void),
+    });
+  }
 
   return engine;
 });
@@ -322,6 +354,7 @@ export const run: <Graph extends Node.NodeRegistry>(
       channelName,
       dependencies: yield* Layer.build(options.dependencies),
       requests: [],
+      keepAnonymous: options.keepAnonymous,
     });
     yield* SubscriptionRef.set(viewRef, ClientView.fromEngine(engine));
     yield* SubscriptionRef.set(roleRef, "host");
@@ -451,6 +484,7 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
       dependencies: yield* Layer.build(Accounts.layer(accounts)),
       requests: TabAccounts.handlers(accounts),
       accounts,
+      keepAnonymous: accounts.keepAnonymous,
     });
     yield* Effect.acquireRelease(Ref.set(own, Option.some(accounts)), () =>
       Ref.set(own, Option.none())

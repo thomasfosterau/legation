@@ -6,6 +6,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   Accounts,
+  Attachment,
   Authorization,
   Backend,
   type Client,
@@ -159,7 +160,13 @@ const makeBrowser = Effect.fnUntraced(function* (
   {
     unlockWith = "none",
     syncsOpen = false,
-  }: { readonly unlockWith?: Accounts.Options["unlockWith"]; readonly syncsOpen?: boolean } = {}
+    attachments,
+  }: {
+    readonly unlockWith?: Accounts.Options["unlockWith"];
+    readonly syncsOpen?: boolean;
+    /** For the tab that hosts. */
+    readonly attachments?: Attachment.Attached;
+  } = {}
 ) {
   const server = yield* makeServer();
   const session = yield* Ref.make(ALICE);
@@ -219,6 +226,7 @@ const makeBrowser = Effect.fnUntraced(function* (
             locks,
             syncLoop,
             guardRequests,
+            ...(attachments === undefined ? undefined : { attachments }),
             accounts: { storage, ...opening, ...choice },
           });
     const { client, accounts } = yield* tab.pipe(reporting, Scope.provide(scope));
@@ -537,6 +545,64 @@ describe("a worker that starts after someone else signed in", () => {
       expect(yield* engine.identity).toBe(ALICE);
       yield* sleepReal(60);
       expect(yield* browser.server.pushed).toEqual([]);
+    }).pipe(Effect.scoped)
+  );
+});
+
+describe("attachments in the tab that hosts", () => {
+  it.live("a file not sent waits for its owner's account, with the write that names it", () =>
+    Effect.gen(function* () {
+      const Image = Attachment.make("images");
+      const memory = yield* Attachment.memoryRemote;
+      const isReachable = yield* Ref.make(false);
+      const uploaded = yield* Ref.make<ReadonlyArray<string>>([]);
+      const queue = yield* Attachment.makeQueue({
+        types: [Image],
+        remote: {
+          ...memory,
+          upload: (id, blob) =>
+            Effect.filterOrFail(
+              Ref.get(isReachable),
+              (reachable) => reachable,
+              () =>
+                new Attachment.RemoteBlobError({
+                  transient: true,
+                  unreachable: true,
+                  message: "offline",
+                })
+            ).pipe(
+              Effect.andThen(memory.upload(id, blob)),
+              Effect.andThen(Ref.update(uploaded, Array.append<string>(id)))
+            ),
+        },
+      }).pipe(Effect.provideContext(yield* Layer.build(KeyValueStore.layerMemory)));
+      const browser = yield* makeBrowser("tab", {
+        attachments: { queue, interval: "10 millis" },
+      });
+      const tab = yield* browser.open();
+      yield* watch(tab);
+      const id = yield* queue.put(Image, {
+        bytes: new Uint8Array([1]),
+        mediaType: "image/png",
+      });
+      yield* write(tab, id, ALICE);
+
+      yield* browser.signIn(BOB);
+      yield* tab.accounts.switchTo({ last: "keep" });
+      yield* Ref.set(isReachable, true);
+      yield* write(tab, "b1", BOB);
+      yield* eventually(browser.server.pushed, Array.isReadonlyArrayNonEmpty);
+      yield* sleepReal(60);
+      expect(yield* Ref.get(uploaded)).toEqual([]);
+
+      yield* browser.signIn(ALICE);
+      yield* tab.accounts.switchTo({ last: "keep" });
+      yield* eventually(browser.server.pushed, (all) => all.length === 2);
+      expect(yield* Ref.get(uploaded)).toEqual([id]);
+      expect(yield* browser.server.pushed).toEqual([
+        { by: BOB, id: "b1" },
+        { by: ALICE, id },
+      ]);
     }).pipe(Effect.scoped)
   );
 });
