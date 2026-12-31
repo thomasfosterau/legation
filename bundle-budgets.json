@@ -152,7 +152,7 @@
     "unused": 0
   },
   "@thomasfosterau/legation-domain/Commands": {
-    "gzip": 2000,
+    "gzip": 2300,
     "unused": 0
   },
   "@thomasfosterau/legation-domain/Reads": {
