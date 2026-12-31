@@ -105,7 +105,7 @@ export const make = (options: MakeOptions): Transport.ClientTransport => {
   const base = new URL(options.path ?? "/sync", options.request.url);
   const target = {
     // Trailing slashes would double up against the protocol's leading-slash routes.
-    base: base.href.replace(/\/+$/, ""),
+    base: base.href.replace(/(?<!\/)\/+$/, ""),
     headers: { ...forwarded(options.request), ...options.headers },
     label: "binding",
     // Effect's Fetch client calls `fetch(url, init)`; a binding takes one `Request`.
