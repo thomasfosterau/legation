@@ -9,6 +9,7 @@
  */
 import { defineConfig } from "vite-plus";
 import type { PackUserConfig } from "vite-plus/pack";
+import { pureCalls } from "./scripts/pure-calls.ts";
 
 /** What differs per package. */
 export interface PackageConfigOptions {
@@ -63,6 +64,7 @@ export const packOptions = (entries: PackageConfigOptions["entries"]): PackUserC
   // graph, so the Cache API HTTP cache alone bundled PubSub, Metric and
   // HashMap.
   unbundle: true,
+  plugins: [pureCalls()],
 });
 
 /** A package's whole Vite+ configuration: its `build` task and {@link packOptions}. */
