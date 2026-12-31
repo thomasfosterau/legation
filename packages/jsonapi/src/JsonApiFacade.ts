@@ -503,10 +503,10 @@ interface Base {
 
 const baseOf = (baseUrl: string): Base => {
   if (baseUrl === "" || baseUrl.startsWith("/")) {
-    return { origin: Option.none(), path: baseUrl.replace(/\/+$/, "") };
+    return { origin: Option.none(), path: baseUrl.replace(/(?<!\/)\/+$/, "") };
   }
   const url = new URL(baseUrl);
-  return { origin: Option.some(url.origin), path: url.pathname.replace(/\/+$/, "") };
+  return { origin: Option.some(url.origin), path: url.pathname.replace(/(?<!\/)\/+$/, "") };
 };
 
 /**

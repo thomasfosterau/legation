@@ -293,7 +293,7 @@ const documentRequest = (request: HttpClientRequest.HttpClientRequest, body: unk
 /** An atomic operations request asks for the extension media type its body carries. */
 const atomicHeaders = { Accept: Atomic.MEDIA_TYPE } as const;
 
-const trimSlashes = (text: string): string => text.replace(/\/+$/, "");
+const trimSlashes = (text: string): string => text.replace(/(?<!\/)\/+$/, "");
 
 /** Whether a row id can name a resource in a URL path (see {@link pathSegment}). */
 const isPathSafe = (id: string): boolean => Option.isSome(pathSegment(id));
