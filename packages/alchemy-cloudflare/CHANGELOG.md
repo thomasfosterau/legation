@@ -1,5 +1,15 @@
 # @thomasfosterau/legation-alchemy-cloudflare
 
+## 0.19.0
+
+### Patch Changes
+
+- a416359: Trim the trailing slashes of a base URL in linear time, however many slashes it holds.
+- 62d9508: Spell out the one-letter parameter names in the declarations and doc comments, so an editor shows what each argument is. Behaviour is unchanged.
+- Updated dependencies [be9ed13]
+- Updated dependencies [62d9508]
+  - @thomasfosterau/legation@0.19.0
+
 ## 0.18.0
 
 ### Patch Changes

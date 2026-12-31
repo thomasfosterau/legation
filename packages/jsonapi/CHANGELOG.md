@@ -1,5 +1,19 @@
 # @thomasfosterau/legation-jsonapi
 
+## 0.19.0
+
+### Minor Changes
+
+- be9ed13: `legation-jsonapi` now peers `@thomasfosterau/effect-jsonapi` `^0.36.0` (was `^0.32.0`): upgrade the two together. Every package accepts `@thomasfosterau/effect-ext` 0.15 to 0.17 as a peer. A `Reads` filter with no exact predicate, such as effect-ext 0.15's `relates` and `asAt`, is refused as `Untranslatable`.
+
+### Patch Changes
+
+- a416359: Trim the trailing slashes of a base URL in linear time, however many slashes it holds.
+- 62d9508: Spell out the one-letter parameter names in the declarations and doc comments, so an editor shows what each argument is. Behaviour is unchanged.
+- Updated dependencies [be9ed13]
+- Updated dependencies [62d9508]
+  - @thomasfosterau/legation@0.19.0
+
 ## 0.18.0
 
 ### Patch Changes
