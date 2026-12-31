@@ -76,6 +76,9 @@ const filter = (depth: number): Effect.Effect<Query.Filter<TaskRow>> =>
       : ({ _tag: "Or", filters } as const);
   });
 
+/** A filter with a tag of a later effect-ext than the one installed. */
+const laterFilter: Query.Expr = Object.assign(task.contains("title", "a"), { _tag: "Relate" });
+
 const refused = (candidate: Query.Expr) =>
   Result.isFailure(Reads.readResult(Task, Query.where(tasks, candidate)));
 
@@ -106,6 +109,7 @@ describe("readResult", () => {
   it("refuses what has no exact predicate", () => {
     const candidates: ReadonlyArray<Query.Expr> = [
       task.contains("title", "a"),
+      laterFilter,
       { _tag: "Compare", field: "due.year", op: "eq", value: "x" },
       { _tag: "Compare", field: "nowhere", op: "eq", value: "x" },
       { _tag: "Compare", field: "tags", op: "eq", value: "x" },

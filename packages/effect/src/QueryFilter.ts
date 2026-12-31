@@ -156,29 +156,35 @@ const exists = (source: Source, node: Query.Exists, definite: boolean): Translat
 const go = (source: Source, expr: Query.Expr, definite: boolean): Translated => {
   const all = (filters: ReadonlyArray<Query.Expr>) =>
     Result.all(Arr.map(filters, (filter) => go(source, filter, definite)));
-  return Match.valueTags(expr, {
-    All: (): Translated => Result.succeed(Predicate.always),
-    Compare: (node) => compare(source, node, definite),
-    In: (node) => isIn(source, node, definite),
-    Present: (node) => present(source, node.field),
-    Text: (node): Translated =>
-      Result.fail(
-        untranslatable(source)(`the text test ${node.op} on ${node.field} has no predicate`)
-      ),
-    Exists: (node) => exists(source, node, definite),
-    And: (node) => Result.map(all(node.filters), (each) => Predicate.and(...each)),
-    // An empty `Or` matches nothing.
-    Or: (node) =>
-      Arr.isReadonlyArrayNonEmpty(node.filters)
-        ? Result.map(all(node.filters), (each) => Predicate.or(...each))
-        : Result.succeed(never),
-    Not: (node) => Result.map(go(source, node.filter, true), Predicate.not),
-  });
+  return Match.value(expr).pipe(
+    Match.tags({
+      All: (): Translated => Result.succeed(Predicate.always),
+      Compare: (node) => compare(source, node, definite),
+      In: (node) => isIn(source, node, definite),
+      Present: (node) => present(source, node.field),
+      Text: (node): Translated =>
+        Result.fail(
+          untranslatable(source)(`the text test ${node.op} on ${node.field} has no predicate`)
+        ),
+      Exists: (node) => exists(source, node, definite),
+      And: (node) => Result.map(all(node.filters), (each) => Predicate.and(...each)),
+      // An empty `Or` matches nothing.
+      Or: (node) =>
+        Arr.isReadonlyArrayNonEmpty(node.filters)
+          ? Result.map(all(node.filters), (each) => Predicate.or(...each))
+          : Result.succeed(never),
+      Not: (node) => Result.map(go(source, node.filter, true), Predicate.not),
+    }),
+    // Later minors of effect-ext have filters the installed one may not.
+    Match.orElse((other: { readonly _tag: string }): Translated =>
+      Result.fail(untranslatable(source)(`the filter ${other._tag} has no predicate`))
+    )
+  );
 };
 
 /**
  * The predicate that admits exactly the rows of `source` that `filter`
- * matches, or {@link Untranslatable}: a text test, a nested path, an unknown
+ * matches, or {@link Untranslatable}: a text or period test, a nested path, an unknown
  * field or relationship, and a value the field cannot hold have none.
  *
  * Text is ordered by code point where `Query` orders it by UTF-16 code unit;

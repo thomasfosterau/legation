@@ -47,7 +47,7 @@ catalog:
   "@sveltejs/adapter-static": ^4.0.1
   "@sveltejs/kit": ^3.4.1
   "@sveltejs/vite-plugin-svelte": ^7.3.2
-  "@thomasfosterau/effect-jsonapi": ^0.32.0
+  "@thomasfosterau/effect-jsonapi": ^0.36.0
   "@thomasfosterau/effect-auth": 0.8.0
   # legation-domain's kernel.
   "@thomasfosterau/effect-domain": ^0.2.0
@@ -101,8 +101,9 @@ catalogs:
   peers:
     effect: ^4.2.0
     # The core's `Reads` and `Live`; every package on the core peers it too.
-    # `Query` and `Dataflow` are the same in every minor of the range.
-    "@thomasfosterau/effect-ext": ">=0.6.0 <0.15.0"
+    # `Dataflow` is the same in every minor of the range, and `Query` too but
+    # for the filters 0.15 added, which `QueryFilter` refuses.
+    "@thomasfosterau/effect-ext": ">=0.6.0 <0.18.0"
     "@effect/platform-browser": ^4.0.0
     # legation-browser's `./OpfsSqliteClientStore`, an optional peer.
     "@journeyapps/wa-sqlite": ^2.0.0
@@ -127,11 +128,11 @@ catalogs:
   domain-peers:
     effect: ^4.2.0
     "@thomasfosterau/effect-domain": ^0.2.0
-  # legation-jsonapi: effect-jsonapi 0.32.x peers `effect ^4.2.0`, the
+  # legation-jsonapi: effect-jsonapi 0.36.x peers `effect ^4.2.0`, the
   # core's floor too. Legation tracks every effect-jsonapi minor.
   jsonapi-peers:
     effect: ^4.2.0
-    "@thomasfosterau/effect-jsonapi": ^0.32.0
+    "@thomasfosterau/effect-jsonapi": ^0.36.0
 
 overrides:
   # `effect` must be a singleton: two copies break Context / Layer / Schema identity.
