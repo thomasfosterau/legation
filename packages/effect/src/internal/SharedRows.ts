@@ -10,13 +10,13 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import type { ClientStore } from "../ClientStore.js";
 import * as Defined from "../Defined.js";
@@ -60,7 +60,7 @@ const mark = (collection: string) => `own:${collection}`;
 
 /** What is stored among a pull's windows to say which collections are own. */
 export const marksOf = (own: HashSet.HashSet<string>): ReadonlyArray<string> =>
-  Arr.map(Arr.fromIterable(own), mark);
+  Array.map(Array.fromIterable(own), mark);
 
 /** Put the public replica beside `account`. */
 export const beside = (
@@ -85,9 +85,10 @@ export const beside = (
       (collection) =>
         HashSet.has(windows, mark(collection))
           ? Effect.succeed(true)
-          : Effect.map(account.listRows(collection), Arr.isReadonlyArrayNonEmpty),
+          : Effect.map(account.listRows(collection), Array.isReadonlyArrayNonEmpty),
       { concurrency: 1 }
     );
+
     return HashSet.fromIterable(own);
   });
   return {
@@ -104,7 +105,7 @@ export const beside = (
     take: (own) =>
       Effect.sync(() => {
         const before = MutableRef.getAndSet(current, own);
-        return Arr.filter(
+        return Array.filter(
           replica.collections,
           (collection) => HashSet.has(before, collection) !== HashSet.has(own, collection)
         );
@@ -141,15 +142,15 @@ const encodeConversations = Schema.encodeSync(Conversations);
 /** The shared conversations the public replica holds, as they are kept beside its rows. */
 export const encodeState = ({ conversations }: SharedMembership.State): string =>
   encodeConversations(
-    R.fromEntries(
-      Arr.map(
+    Record.fromEntries(
+      Array.map(
         HashMap.toEntries(conversations),
         ([key, { cookie, members }]) =>
           [
             key,
             {
               ...Defined.fields({ cookie: Option.getOrUndefined(cookie) }),
-              rows: Arr.map(
+              rows: Array.map(
                 HashMap.toValues(members),
                 ({ collection, id }) => [collection, id] as const
               ),
@@ -164,12 +165,12 @@ export const decodeState = (text: string): Option.Option<SharedMembership.State>
   Option.map(decodeConversations(text), (held) => ({
     ...SharedMembership.empty,
     conversations: HashMap.fromIterable(
-      Arr.map(R.toEntries(held), ([key, { cookie, rows }]) => [
+      Array.map(Record.toEntries(held), ([key, { cookie, rows }]) => [
         key,
         {
           cookie: Option.fromUndefinedOr(cookie),
           members: HashMap.fromIterable(
-            Arr.map(rows, ([collection, id]) => [
+            Array.map(rows, ([collection, id]) => [
               SharedMembership.rowKey(collection, id),
               { collection, id },
             ])

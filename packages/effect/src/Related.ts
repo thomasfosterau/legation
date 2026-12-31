@@ -20,14 +20,14 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
@@ -36,7 +36,7 @@ import * as Collection from "./Collection.js";
 import * as Background from "./internal/Background.js";
 import type { ClientEngine, LocalRow } from "./ClientEngine.js";
 import type * as ClientView from "./ClientView.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as Subset from "./Subset.js";
 
 /** A resolved relationship: a row value, a list of them, `null`, or `undefined`. */
@@ -70,7 +70,7 @@ export interface RelatedRow {
 export interface Target {
   readonly collection: string;
   readonly field: string;
-  readonly ids: ReadonlySet<Predicate.Literal>;
+  readonly ids: ReadonlySet<RowPredicate.Literal>;
   /**
    * The per-parent sync window a paginated edge declares: each pinned value
    * registers its own `(field = value, orderBy, limit)` subset, so the
@@ -85,7 +85,7 @@ export interface Target {
    * subset the target registers. Absent when the target is unconditioned, or
    * pinned by relationships that disagree on it (the sound superset).
    */
-  readonly where?: Predicate.Predicate;
+  readonly where?: RowPredicate.Predicate;
   /**
    * Pinned through another targeted collection's rows (a through edge's
    * targets, keyed by its join rows), so which base rows a change to it
@@ -106,7 +106,7 @@ export interface EdgeSelect {
 
 /** Normalize an edge selection input. */
 export const edgeSelect = (input: string | EdgeSelect): EdgeSelect =>
-  P.isString(input) ? { name: input } : input;
+  Predicate.isString(input) ? { name: input } : input;
 
 /**
  * What a target is keyed by: its collection and the field its rows are
@@ -158,11 +158,11 @@ export interface Strategy {
  * A join key: the literal value of the pinned field (ADR-0028), or `null`
  * for a NULL, absent or non-literal one.
  */
-type JoinKey = Predicate.Literal;
+type JoinKey = RowPredicate.Literal;
 
 const keyOfValue = (value: LocalRow["value"], field: string): JoinKey => {
-  const key = Predicate.fieldValue(value, field);
-  return Predicate.isLiteral(key) ? key : null;
+  const key = RowPredicate.fieldValue(value, field);
+  return RowPredicate.isLiteral(key) ? key : null;
 };
 
 /** Group a collection's rows by the value of one field (the pinned join key). */
@@ -170,7 +170,7 @@ const groupByField = (
   rows: ReadonlyArray<LocalRow>,
   field: string
 ): Map<JoinKey, ReadonlyArray<LocalRow>> =>
-  Arr.reduce(rows, new Map<JoinKey, Array<LocalRow>>(), (map, row) => {
+  Array.reduce(rows, new Map<JoinKey, Array<LocalRow>>(), (map, row) => {
     const key = keyOfValue(row.value, field);
     const bucket = map.get(key);
     if (bucket === undefined) map.set(key, [row]);
@@ -179,23 +179,23 @@ const groupByField = (
   });
 
 /** Two resolved relationship values are equal when they share row references. */
-const sameRelated = (a: RelatedValue, b: RelatedValue): boolean => {
-  if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((row, i) => row === b[i]);
+const sameRelated = (left: RelatedValue, right: RelatedValue): boolean => {
+  if (left === right) return true;
+  if (globalThis.Array.isArray(left) && globalThis.Array.isArray(right)) {
+    return left.length === right.length && left.every((row, index) => row === right[index]);
   }
   return false;
 };
 
 /** Two joins are equal when base rows and every resolved relationship match by reference. */
-const sameJoin = (a: ReadonlyArray<RelatedRow>, b: ReadonlyArray<RelatedRow>): boolean =>
-  a.length === b.length &&
-  a.every((row, i) => {
-    const other = b[i];
+const sameJoin = (left: ReadonlyArray<RelatedRow>, right: ReadonlyArray<RelatedRow>): boolean =>
+  left.length === right.length &&
+  left.every((row, index) => {
+    const other = right[index];
     if (other === undefined || row.id !== other.id || row.value !== other.value) return false;
-    const names = R.keys(row.related);
+    const names = Record.keys(row.related);
     return (
-      names.length === R.keys(other.related).length &&
+      names.length === Record.keys(other.related).length &&
       names.every((name) => sameRelated(row.related[name], other.related[name]))
     );
   });
@@ -209,36 +209,36 @@ const windowOf = (
   relationship.kind === "paginated" &&
   relationship.first !== undefined &&
   relationship.order !== undefined &&
-  Arr.isReadonlyArrayNonEmpty(relationship.order)
+  Array.isReadonlyArrayNonEmpty(relationship.order)
     ? Option.some({ orderBy: relationship.order, limit: relationship.first })
     : Option.none();
 
 /** The rows of a bucket that meet an edge's `where` (all of them without one). */
 const meeting = (
   rows: ReadonlyArray<LocalRow>,
-  where: Option.Option<Predicate.Predicate>
+  where: Option.Option<RowPredicate.Predicate>
 ): ReadonlyArray<LocalRow> =>
   Option.match(where, {
     onNone: () => rows,
     onSome: (condition) =>
-      Arr.filter(rows, (row) =>
-        Option.getOrElse(Predicate.evaluate(condition, row.value), () => false)
+      Array.filter(rows, (row) =>
+        Option.getOrElse(RowPredicate.evaluate(condition, row.value), () => false)
       ),
   });
 
 /** A target's key condition, ANDed with its `where` when it has one. */
-const conditioned = (target: Target, key: Predicate.Predicate): Predicate.Predicate =>
-  target.where === undefined ? key : Predicate.and(key, target.where);
+const conditioned = (target: Target, key: RowPredicate.Predicate): RowPredicate.Predicate =>
+  target.where === undefined ? key : RowPredicate.and(key, target.where);
 
 /** Collect the non-null `localField` values a relationship pins. */
 const pinIds = (
-  ids: Set<Predicate.Literal>,
+  ids: Set<RowPredicate.Literal>,
   baseRows: ReadonlyArray<LocalRow>,
   localField: string
 ): void => {
   for (const row of baseRows) {
-    const value = Predicate.fieldValue(row.value, localField);
-    if (Predicate.isLiteral(value)) ids.add(value);
+    const value = RowPredicate.fieldValue(row.value, localField);
+    if (RowPredicate.isLiteral(value)) ids.add(value);
   }
 };
 
@@ -264,7 +264,7 @@ export const fieldMappingStrategy = (
       const key = targetKey(first.collection, first.field);
       const existing = entries.get(key);
       if (existing === undefined) {
-        const entry = { ...first, ids: new Set<Predicate.Literal>(), indirect };
+        const entry = { ...first, ids: new Set<RowPredicate.Literal>(), indirect };
         entries.set(key, entry);
         return entry;
       }
@@ -327,7 +327,7 @@ export const fieldMappingStrategy = (
       );
       const buckets = index?.get(targetKey(through.collection, through.parentField));
       if (buckets !== undefined) {
-        Arr.forEach(baseRows, (row) =>
+        Array.forEach(baseRows, (row) =>
           pinIds(targets.ids, joinRowsOf(buckets, row, relationship, through), through.targetField)
         );
       }
@@ -382,9 +382,9 @@ export const fieldMappingStrategy = (
 const pinLinks = (
   relationship: Collection.LinkedRelationship,
   baseRows: ReadonlyArray<LocalRow>,
-  pin: (target: Collection.LinkTarget) => { readonly ids: Set<Predicate.Literal> }
+  pin: (target: Collection.LinkTarget) => { readonly ids: Set<RowPredicate.Literal> }
 ): void => {
-  const links = Arr.groupBy(
+  const links = Array.groupBy(
     baseRows.flatMap((row) => Collection.linksOf(relationship, row)),
     (link) => link.type
   );
@@ -403,10 +403,10 @@ const pinLinks = (
 const linkedForms = new WeakMap<object, Linked>();
 
 const linkedOf = (link: Collection.Link, value: LocalRow["value"]): Linked => {
-  const known = P.isObject(value) ? linkedForms.get(value) : undefined;
+  const known = Predicate.isObject(value) ? linkedForms.get(value) : undefined;
   if (known !== undefined && known.type === link.type && known.id === link.id) return known;
   const linked = { type: link.type, id: link.id, value };
-  if (P.isObject(value)) linkedForms.set(value, linked);
+  if (Predicate.isObject(value)) linkedForms.set(value, linked);
   return linked;
 };
 
@@ -429,9 +429,9 @@ const linkedRows = (
 interface TargetEntry {
   collection: string;
   field: string;
-  ids: Set<Predicate.Literal>;
+  ids: Set<RowPredicate.Literal>;
   window: Option.Option<NonNullable<Target["window"]>>;
-  where: Option.Option<Predicate.Predicate>;
+  where: Option.Option<RowPredicate.Predicate>;
   indirect: boolean;
 }
 
@@ -471,7 +471,9 @@ const throughValues = (
     const target = targets.get(joinKey(join.value, through.targetField))?.[0];
     return target === undefined ? [] : [target];
   });
-  return Arr.dedupeWith(reached, (a, b) => a.id === b.id).map((target) => target.value);
+  return Array.dedupeWith(reached, (left, right) => left.id === right.id).map(
+    (target) => target.value
+  );
 };
 
 /** The declared relationships an edge selection picks (unknown names skipped). */
@@ -481,7 +483,7 @@ const selectRelationships = (
   edges: ReadonlyArray<string | EdgeSelect>
 ): ReadonlyArray<Collection.Relationship & { readonly first?: number }> => {
   const all = Collection.relationshipsOf(registry, collectionName);
-  return Arr.flatMap(edges, (input) => {
+  return Array.flatMap(edges, (input) => {
     const select = edgeSelect(input);
     const relationship = all.get(select.name);
     return relationship === undefined
@@ -522,7 +524,7 @@ const primeInto = <E>(
         : rowsOf(
             Subset.make({
               collection: target.collection,
-              where: Predicate.isIn(target.field, [...target.ids]),
+              where: RowPredicate.isIn(target.field, [...target.ids]),
             })
           )
       ).pipe(Effect.map((rows) => index.set(key, groupByField(rows, target.field)))),
@@ -551,6 +553,7 @@ const primeIndex = Effect.fnUntraced(function* <E>(
   if (!hasIndirect(direct)) return { index, targets: direct };
   const targets = strategy.targets(base, index);
   yield* primeInto(rowsOf, indirectOf(targets), index);
+
   return { index, targets };
 });
 
@@ -591,6 +594,7 @@ const joinRowsWith = Effect.fnUntraced(function* (
   base: ReadonlyArray<LocalRow>
 ): Effect.fn.Return<ReadonlyArray<RelatedRow>, ClientView.ClientViewError> {
   const { index } = yield* primeIndex(view.query, strategy, base);
+
   return hydrate(strategy, base, index);
 });
 
@@ -704,12 +708,12 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
   // the shared traversal.
   const forEachIndexed = (
     keys: ReadonlyMap<string, ReadonlySet<JoinKey>>,
-    f: (byKey: Map<JoinKey, Set<Collection.RowId>>, key: JoinKey) => void
+    transform: (byKey: Map<JoinKey, Set<Collection.RowId>>, key: JoinKey) => void
   ): void => {
     for (const [target, ids] of keys) {
       const byKey = reverseIndex.get(target);
       if (byKey === undefined) continue;
-      for (const key of ids) f(byKey, key);
+      for (const key of ids) transform(byKey, key);
     }
   };
 
@@ -886,7 +890,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     const justPrimed = pendingTargets.delete(key);
     // Which base rows an indirect target touches goes through another
     // collection's rows: re-hydrate the page when one of its keys changes.
-    const affected = Arr.fromIterable(
+    const affected = Array.fromIterable(
       state.target.indirect === true && changedKeys.size > 0
         ? baseRowsById.keys()
         : affectedByKeys(key, changedKeys)
@@ -894,7 +898,7 @@ export const makeJoinEngine = (strategy: Strategy): JoinEngine => {
     for (const id of affected) rehydrateById(id);
 
     if (pendingTargets.size > 0) return { result: undefined };
-    if (Arr.isReadonlyArrayEmpty(affected) && !justPrimed) return { result: undefined };
+    if (Array.isReadonlyArrayEmpty(affected) && !justPrimed) return { result: undefined };
     return { result: currentOutput() };
   };
 
@@ -914,7 +918,7 @@ export const hydrateFromScratch = (
 ): ReadonlyArray<RelatedRow> => {
   const targets = strategy.targets(base);
   const index = new Map<string, Buckets>();
-  Arr.forEach(targets, ([key, target]) =>
+  Array.forEach(targets, ([key, target]) =>
     index.set(key, groupByField(foreignRows.get(target.collection) ?? [], target.field))
   );
   return hydrate(strategy, base, index);
@@ -991,7 +995,7 @@ export const observeWith = (
         Effect.forever(
           Queue.take(events).pipe(
             Effect.flatMap((event) =>
-              P.isTagged(event, "base")
+              Predicate.isTagged(event, "base")
                 ? Effect.gen(function* () {
                     const { added, removed, result } = engine.applyBase(event.rows);
                     yield* Effect.forEach(removed, stopCollection, {
@@ -1062,13 +1066,13 @@ const subsetsForTargets = (
         ? [
             Subset.make({
               collection,
-              where: conditioned(target, Predicate.isIn(target.field, [...target.ids])),
+              where: conditioned(target, RowPredicate.isIn(target.field, [...target.ids])),
             }),
           ]
         : [...target.ids].map((id) =>
             Subset.make({
               collection,
-              where: conditioned(target, Predicate.eq(target.field, id)),
+              where: conditioned(target, RowPredicate.eq(target.field, id)),
               orderBy: window.orderBy,
               limit: window.limit,
             })
@@ -1081,7 +1085,7 @@ const missingFrom = (
   others: ReadonlyArray<Subset.Subset>
 ): ReadonlyArray<Subset.Subset> => {
   const held = HashSet.fromIterable(others.map(Subset.hash));
-  return Arr.filter(list, (subset) => !HashSet.has(held, Subset.hash(subset)));
+  return Array.filter(list, (subset) => !HashSet.has(held, Subset.hash(subset)));
 };
 
 /** Diff subscribed vs desired foreign subsets; returns whether anything changed. */
@@ -1102,7 +1106,8 @@ const reconcile = Effect.fnUntraced(function* (
     discard: true,
   });
   yield* Ref.set(subscribed, desired);
-  return Arr.isReadonlyArrayNonEmpty(stale) || Arr.isReadonlyArrayNonEmpty(fresh);
+
+  return Array.isReadonlyArrayNonEmpty(stale) || Array.isReadonlyArrayNonEmpty(fresh);
 });
 
 /** Whether a background pull is running, and whether another is wanted after it. */
@@ -1163,7 +1168,7 @@ const trackWith = Effect.fnUntraced(function* (
   yield* Effect.addFinalizer(() =>
     Ref.get(subscribed).pipe(
       Effect.flatMap((subs) =>
-        Effect.forEach([subset, ...subs], (s) => engine.unsubscribe(s), {
+        Effect.forEach([subset, ...subs], (state) => engine.unsubscribe(state), {
           concurrency: 1,
           discard: true,
         })
@@ -1203,7 +1208,7 @@ const trackWith = Effect.fnUntraced(function* (
   yield* refresh();
   yield* Effect.forkIn(
     Stream.runForEach(
-      (Arr.isReadonlyArrayNonEmpty(linking)
+      (Array.isReadonlyArrayNonEmpty(linking)
         ? Stream.mergeAll([engine.observe(subset), ...linking], { concurrency: "unbounded" })
         : engine.observe(subset)
       ).pipe(Stream.orDie),
@@ -1267,12 +1272,12 @@ export const queryVia: <E>(
   const fetchInto = (targets: Iterable<readonly [string, Target]>) => {
     const foreignSubsets = subsetsForTargets(targets);
     return (
-      Arr.isReadonlyArrayEmpty(foreignSubsets)
+      Array.isReadonlyArrayEmpty(foreignSubsets)
         ? Effect.succeed<ReadonlyArray<SourcedRow>>([])
         : fetchRows(foreignSubsets)
     ).pipe(
       Effect.map((foreign) =>
-        Arr.forEach(targets, ([key, target]) =>
+        Array.forEach(targets, ([key, target]) =>
           index.set(
             key,
             groupByField(
@@ -1290,6 +1295,7 @@ export const queryVia: <E>(
   yield* fetchInto(direct);
   // A through edge's targets are keyed by the join rows the first batch found.
   if (hasIndirect(direct)) yield* fetchInto(indirectOf(strategy.targets(base, index)));
+
   return hydrate(strategy, base, index);
 });
 
@@ -1397,12 +1403,12 @@ export const related = (
  */
 export const resolveExistsLocally = (
   view: ClientView.Reader,
-  predicate: Predicate.Predicate
-): Effect.Effect<Predicate.Predicate, ClientView.ClientViewError> =>
-  Predicate.resolveExists(predicate, (node) =>
+  predicate: RowPredicate.Predicate
+): Effect.Effect<RowPredicate.Predicate, ClientView.ClientViewError> =>
+  RowPredicate.resolveExists(predicate, (node) =>
     view.query(Subset.make({ collection: node.collection })).pipe(
       Effect.map((rows) =>
-        Predicate.existsValues(
+        RowPredicate.existsValues(
           node,
           rows.map((row) => row.value)
         )

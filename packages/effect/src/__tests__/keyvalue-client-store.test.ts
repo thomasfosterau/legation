@@ -4,7 +4,7 @@
  * engine end to end like the memory store.
  */
 import { describeWrapped, expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -114,7 +114,7 @@ describe("ClientStore.makeKeyValue", () => {
 
         yield* store.acknowledge("c1", 1);
         const pending = yield* store.pendingMutations;
-        expect(pending.map((m) => [m.clientId, m.mutationId])).toEqual([
+        expect(pending.map((match) => [match.clientId, match.mutationId])).toEqual([
           ["c1", 2],
           ["c2", 1],
         ]);
@@ -148,7 +148,7 @@ describe("ClientStore.makeKeyValue", () => {
           const result = yield* store.compactPending("c1", [2]);
           expect(result).toEqual({ dropped: [2], renumbered: [{ from: 3, to: 2 }] });
           const pending = yield* store.pendingMutations;
-          expect(pending.map((m) => [m.clientId, m.mutationId])).toEqual([
+          expect(pending.map((match) => [match.clientId, match.mutationId])).toEqual([
             ["c1", 1],
             ["c1", 2],
             ["c2", 1],
@@ -162,7 +162,9 @@ describe("ClientStore.makeKeyValue", () => {
           // in-memory index — same rehydration guarantee as `acknowledge`.
           const rehydrated = yield* ClientStoreModule.makeKeyValue();
           expect(
-            (yield* rehydrated.pendingMutations).map((m) => m.mutationId).toSorted((a, b) => a - b)
+            (yield* rehydrated.pendingMutations)
+              .map((pendingMutation) => pendingMutation.mutationId)
+              .toSorted((left, right) => left - right)
           ).toEqual([1, 1, 2]);
         })
     );
@@ -171,12 +173,12 @@ describe("ClientStore.makeKeyValue", () => {
   layer(KeyValueStore.layerMemory)((scoped) => {
     scoped.effect("prefixes isolate two stores sharing one KVS", () =>
       Effect.gen(function* () {
-        const a = yield* ClientStoreModule.makeKeyValue({ prefix: "a/" });
-        const b = yield* ClientStoreModule.makeKeyValue({ prefix: "b/" });
-        yield* a.putRow("todos", { id: RowId.make("1"), version: 1, value: {} });
-        yield* a.setCookie("a-cookie");
-        expect(yield* b.listRows("todos")).toEqual([]);
-        expect(yield* b.getCookie).toBeUndefined();
+        const firstKeyValue = yield* ClientStoreModule.makeKeyValue({ prefix: "a/" });
+        const secondKeyValue = yield* ClientStoreModule.makeKeyValue({ prefix: "b/" });
+        yield* firstKeyValue.putRow("todos", { id: RowId.make("1"), version: 1, value: {} });
+        yield* firstKeyValue.setCookie("a-cookie");
+        expect(yield* secondKeyValue.listRows("todos")).toEqual([]);
+        expect(yield* secondKeyValue.getCookie).toBeUndefined();
       })
     );
   });
@@ -243,7 +245,7 @@ describe("ClientStore.makeKeyValue", () => {
 });
 
 const idsOf = (mutations: ReadonlyArray<{ readonly mutationId: number }>) =>
-  mutations.map((m) => m.mutationId);
+  mutations.map((match) => match.mutationId);
 
 const numbered = (mutationId: number, clientId = "c1"): Mutation => ({
   ...mutation(mutationId),
@@ -309,13 +311,14 @@ const seeded = (size: number) =>
       Effect.provideService(KeyValueStore.KeyValueStore, kv.store)
     );
     yield* Effect.forEach(
-      Arr.range(1, size),
+      Array.range(1, size),
       () =>
         Effect.gen(function* () {
           yield* first.appendMutation(numbered(yield* first.nextMutationId("c1")));
         }),
       { concurrency: 1, discard: true }
     );
+
     return { kv, first };
   });
 
@@ -327,7 +330,7 @@ const reopen = (kv: Faulty) =>
 /** A new store handle over a copy of the persisted bytes, as a restarted process would see. */
 const structuredCloneOf = (kv: Faulty): Faulty => {
   const copy = faultyStore();
-  Arr.forEach(kv.data, ([key, value]) => {
+  Array.forEach(kv.data, ([key, value]) => {
     MutableHashMap.set(copy.data, key, value);
   });
   return copy;
@@ -338,7 +341,7 @@ const expectWhole = (store: ClientStoreModule.ClientStore, label: string) =>
   Effect.gen(function* () {
     const pending = yield* store.pendingMutations;
     const ids = idsOf(pending);
-    const ns = pending.map((m) => countOf(m.args));
+    const ns = pending.map((match) => countOf(match.args));
     const isOld = ids.join() === "1,2,3,4,5" && ns.join() === "1,2,3,4,5";
     const isNew = ids.join() === "1,2,3" && ns.join() === "1,3,5";
     expect(isOld || isNew, `${label}: ${ids.join()} / ${ns.join()}`).toBe(true);
@@ -346,7 +349,8 @@ const expectWhole = (store: ClientStoreModule.ClientStore, label: string) =>
     expect(nextId, label).toBe(isOld ? 6 : 4);
     yield* store.appendMutation(numbered(nextId));
     const after = idsOf(yield* store.pendingMutations);
-    expect(after, label).toEqual(after.map((_, i) => i + 1));
+
+    expect(after, label).toEqual(after.map((_, index) => index + 1));
     return isNew;
   });
 
@@ -359,8 +363,8 @@ const onDisk = (kv: Faulty) => {
   const index = decodeJournalIndex(
     Json.parse(Option.getOrElse(MutableHashMap.get(kv.data, "legation/journalIndex"), () => "[]"))
   );
-  const withBody = index.filter((e) =>
-    MutableHashMap.has(kv.data, `legation/journal/${e.clientId}/${e.mutationId}`)
+  const withBody = index.filter((entry) =>
+    MutableHashMap.has(kv.data, `legation/journal/${entry.clientId}/${entry.mutationId}`)
   ).length;
   return { index, withBody };
 };
@@ -474,7 +478,8 @@ describeWrapped("KeyValue journal compaction is crash-safe", (it) => {
   it.effect("a compaction reads the index and only the bodies it moves, not the journal (S3)", () =>
     Effect.gen(function* () {
       const { kv, first } = yield* seeded(200);
-      const bodyReads = () => kv.reads.filter((k) => k.startsWith("legation/journal/")).length;
+      const bodyReads = () =>
+        kv.reads.filter((read) => read.startsWith("legation/journal/")).length;
 
       // The usual paced shape: the superseded entry is at the tail, so nothing
       // is renumbered and no body is read at all.
@@ -549,6 +554,7 @@ describeWrapped("KeyValue acknowledge leaves no index entry without a body", (it
     const { kv, first } = yield* seeded(5);
     yield* first.appendMutation(numbered(yield* first.nextMutationId("c2"), "c2"));
     yield* first.appendMutation(numbered(yield* first.nextMutationId("c2"), "c2"));
+
     return { kv, first };
   });
 
@@ -582,8 +588,16 @@ describeWrapped("KeyValue acknowledge leaves no index entry without a body", (it
 
             // Some prefix of the acknowledged run may survive (re-pushing it is an
             // idempotent skip), but nothing above `upTo` and nothing of c2 is lost.
-            const c1 = idsOf((yield* store.pendingMutations).filter((m) => m.clientId === "c1"));
-            const c2 = idsOf((yield* store.pendingMutations).filter((m) => m.clientId === "c2"));
+            const c1 = idsOf(
+              (yield* store.pendingMutations).filter(
+                (pendingMutation) => pendingMutation.clientId === "c1"
+              )
+            );
+            const c2 = idsOf(
+              (yield* store.pendingMutations).filter(
+                (pendingMutation) => pendingMutation.clientId === "c2"
+              )
+            );
             expect(
               [
                 [1, 2, 3, 4, 5],
@@ -599,7 +613,7 @@ describeWrapped("KeyValue acknowledge leaves no index entry without a body", (it
             restarted.reads.length = 0;
             yield* store.pendingCount;
             expect(
-              restarted.reads.filter((k) => k.startsWith("legation/journal/")),
+              restarted.reads.filter((read) => read.startsWith("legation/journal/")),
               label
             ).toEqual([]);
 
@@ -614,7 +628,11 @@ describeWrapped("KeyValue acknowledge leaves no index entry without a body", (it
             expect(next.mutationId, label).toBe(6);
             yield* store.compactPending("c1", [4]);
             expect(
-              idsOf((yield* store.pendingMutations).filter((m) => m.clientId === "c1")).at(-1)
+              idsOf(
+                (yield* store.pendingMutations).filter(
+                  (pendingMutation) => pendingMutation.clientId === "c1"
+                )
+              ).at(-1)
             ).toBe(5);
           }),
         step: () => {
@@ -663,7 +681,7 @@ const todo = (id: string) => ({ id: RowId.make(id), version: 1, value: { id } })
 describeWrapped("KeyValue rows and journal stay with the identity across a crash", (it) => {
   it.effect("a crash while a row is written or removed never hides a value from a clear", () =>
     Effect.forEach(
-      Arr.range(0, 8),
+      Array.range(0, 8),
       (writes) =>
         Effect.gen(function* () {
           const kv = faultyStore();
@@ -674,7 +692,7 @@ describeWrapped("KeyValue rows and journal stay with the identity across a crash
           yield* Effect.exit(first.delRow("todos", RowId.make("kept")));
           const restarted = structuredCloneOf(kv);
           yield* (yield* reopen(restarted)).clearRows;
-          const left = Arr.filter([...MutableHashMap.keys(restarted.data)], (key) =>
+          const left = Array.filter([...MutableHashMap.keys(restarted.data)], (key) =>
             key.startsWith("legation/row/")
           );
           expect(left, `writes=${writes}`).toEqual([]);

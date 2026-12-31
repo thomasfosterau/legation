@@ -26,7 +26,7 @@ import * as Defined from "./Defined.js";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ClientEngine, EngineEvent, type LocalRow, type MutationOutcome } from "./ClientEngine.js";
@@ -337,7 +337,7 @@ export const fromEngine = (raw: ClientEngine): ClientView => {
           : (subsets: ReadonlyArray<Subset.Subset>) =>
               readThrough(subsets).pipe(
                 Effect.mapError((error) =>
-                  P.isTagged(error, "VersionNotSupportedError")
+                  Predicate.isTagged(error, "VersionNotSupportedError")
                     ? new TransportError({ message: error.message, cause: error })
                     : error
                 )

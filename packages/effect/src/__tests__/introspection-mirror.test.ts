@@ -6,7 +6,7 @@
  * store does not serve them.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -80,6 +80,7 @@ const setup = (
     const pair = yield* MirrorChannel.makeLoopbackPair;
     yield* EngineHost.run({ channel: pair.host, engine, store });
     const mirror = yield* Mirror.make({ channel: pair.mirror, mutators });
+
     return {
       engine,
       owned: Introspection.make(engine, store),
@@ -154,7 +155,7 @@ describe("Introspection.fromMirror", () => {
       yield* Scope.provide(engine.runSync, syncScope);
       // Two periodic pulls (at 0 and 20ms), each failing on its first attempt.
       yield* TestClock.adjust(Duration.millis(25));
-      expect(Arr.isReadonlyArrayNonEmpty(yield* owned.syncFailures)).toBe(true);
+      expect(Array.isReadonlyArrayNonEmpty(yield* owned.syncFailures)).toBe(true);
       yield* Scope.close(syncScope, Exit.void);
       const failures = yield* remote.syncFailures;
       const ownedFailures = yield* owned.syncFailures;

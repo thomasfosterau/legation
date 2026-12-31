@@ -1,4 +1,4 @@
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
@@ -93,13 +93,13 @@ const checkRows = (
         onSome: (declared) =>
           Schema.decodeUnknownEffect(declared.schema)(value).pipe(
             Effect.mapError((error) => {
-              const paths = Arr.dedupe(
-                Arr.map(issuePaths(error.issue).issues, (issue) =>
+              const paths = Array.dedupe(
+                Array.map(issuePaths(error.issue).issues, (issue) =>
                   Option.match(
-                    Option.filter(Option.fromNullishOr(issue.path), Arr.isReadonlyArrayNonEmpty),
+                    Option.filter(Option.fromNullishOr(issue.path), Array.isReadonlyArrayNonEmpty),
                     {
                       onNone: () => "(root)",
-                      onSome: (path) => Arr.map(path, String).join("."),
+                      onSome: (path) => Array.map(path, String).join("."),
                     }
                   )
                 )
@@ -163,7 +163,7 @@ export const hydrate: (
     // it is not journaled again. The store's tail is read too, since an entry the store already
     // parked can sit in a snapshot's journal; `appendMutation` refuses such an entry, so it must be skipped.
     const parked = HashSet.fromIterable(
-      (yield* store.unpulled).map((m) => `${m.clientId}\u0000${m.mutationId}`)
+      (yield* store.unpulled).map((match) => `${match.clientId}\u0000${match.mutationId}`)
     );
     yield* Effect.forEach(
       decoded.journal,

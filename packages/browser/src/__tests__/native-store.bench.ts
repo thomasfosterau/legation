@@ -30,18 +30,18 @@
  * https://vitest.dev/guide/benchmarking#module-runner-overhead.
  */
 import { describe, test } from "vite-plus/test";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import type * as Ordering from "effect/Ordering";
 import { KeyValueStore } from "effect/persistence";
 import { IndexedDb } from "@effect/platform-browser";
-import { ClientStore, Predicate } from "@thomasfosterau/legation";
+import { ClientStore, Predicate as RowPredicate } from "@thomasfosterau/legation";
 import { CollectionIndex, Subset, Defined } from "@thomasfosterau/legation/internal";
 import { Protocol } from "@thomasfosterau/legation/internal";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -61,9 +61,9 @@ const COLLECTION = "items";
 const mulberry32 = (seed: number) => () => {
   seed |= 0;
   seed = (seed + 0x6d2b79f5) | 0;
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  let product = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  product = (product + Math.imul(product ^ (product >>> 7), 61 | product)) ^ product;
+  return ((product ^ (product >>> 14)) >>> 0) / 4294967296;
 };
 type Rng = () => number;
 const int = (rng: Rng, max: number) => Math.floor(rng() * max);
@@ -98,11 +98,11 @@ interface Item {
 }
 
 const makeRows = (rng: Rng, count: number): Array<Item> =>
-  Array.from({ length: count }, (_, i) => {
+  globalThis.Array.from({ length: count }, (_, position) => {
     const words = 1 + int(rng, 3);
-    const name = Array.from({ length: words }, () => pick(rng, WORDS)).join(" ");
+    const name = globalThis.Array.from({ length: words }, () => pick(rng, WORDS)).join(" ");
     const noteRoll = rng();
-    const base: Item = { id: `r${i}`, name, qty: int(rng, 1000), done: rng() < 0.5 };
+    const base: Item = { id: `r${position}`, name, qty: int(rng, 1000), done: rng() < 0.5 };
     if (noteRoll < 0.1) return base; // absent
     if (noteRoll < 0.4) return { ...base, note: null }; // explicit null
     return { ...base, note: `note ${pick(rng, WORDS)} ${int(rng, 100)}` };
@@ -121,32 +121,33 @@ const putOps = (items: ReadonlyArray<Item>): Array<Protocol.PatchOp> =>
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 const encoder = new TextEncoder();
-const utf8 = (s: string) => encoder.encode(s);
+const utf8 = (text: string) => encoder.encode(text);
 /**
  * A UTF-8 `ArrayBuffer` key in this realm's `ArrayBuffer`. Under the jsdom
  * vitest project `TextEncoder` is jsdom's, and its buffer fails
  * fake-indexeddb's `instanceof ArrayBuffer` key check; copying through
  * `Uint8Array` lands the bytes in the realm fake-indexeddb sees.
  */
-const keyBytes = (s: string): ArrayBuffer => new Uint8Array(utf8(s)).buffer;
+const keyBytes = (text: string): ArrayBuffer => new Uint8Array(utf8(text)).buffer;
 const kb = (bytes: number) => Math.round(bytes / 102.4) / 10;
-const ms = (t: number) => Math.round(t * 100) / 100;
+const ms = (time: number) => Math.round(time * 100) / 100;
 const gc = () => globalThis.gc?.();
-const gcExposed = P.isFunction(globalThis.gc);
+const gcExposed = Predicate.isFunction(globalThis.gc);
 const heap = () => process.memoryUsage().heapUsed;
-const timed = async <A>(f: () => Promise<A> | A): Promise<[A, number]> => {
+const timed = async <A>(transform: () => Promise<A> | A): Promise<[A, number]> => {
   const t0 = performance.now();
-  const result = await f();
+  const result = await transform();
   return [result, performance.now() - t0];
 };
-const median = (xs: ReadonlyArray<number>) => defined(xs.toSorted((a, b) => a - b)[xs.length >> 1]);
+const median = (xs: ReadonlyArray<number>) =>
+  defined(xs.toSorted((left, right) => left - right)[xs.length >> 1]);
 
-const codePoints = (s: string): ReadonlyArray<number> =>
-  Arr.map(Arr.fromIterable(s), (c) => defined(c.codePointAt(0)));
+const codePoints = (text: string): ReadonlyArray<number> =>
+  Array.map(Array.fromIterable(text), (character) => defined(character.codePointAt(0)));
 const byCodePoints = Order.Array(Order.Number);
 /** UTF-8 byte order is code-point order; JS `<` is UTF-16 code-unit order. */
-const compareCodePoints = (a: string, b: string): Ordering.Ordering =>
-  byCodePoints(codePoints(a), codePoints(b));
+const compareCodePoints = (left: string, right: string): Ordering.Ordering =>
+  byCodePoints(codePoints(left), codePoints(right));
 
 /** An in-memory KVS that counts `set` calls and UTF-8 bytes written per key. */
 const countingStore = () => {
@@ -175,18 +176,18 @@ const countingStore = () => {
     let rowBytes = 0;
     let otherSets = 0;
     let otherBytes = 0;
-    Arr.forEach(sets, ([key, n]) => {
-      const b = bytes.get(key) ?? 0;
+    Array.forEach(sets, ([key, count]) => {
+      const bound = bytes.get(key) ?? 0;
       if (key.startsWith("legation/row/")) {
-        rowSets += n;
-        rowBytes += b;
+        rowSets += count;
+        rowBytes += bound;
       } else {
-        otherSets += n;
-        otherBytes += b;
+        otherSets += count;
+        otherBytes += bound;
       }
     });
     // The layout-3 row index: the bucket directory and every id bucket.
-    const indexBytes = Arr.reduce(sets, 0, (sum, [key]) =>
+    const indexBytes = Array.reduce(sets, 0, (sum, [key]) =>
       key === `legation/rowDir/${COLLECTION}` || key.startsWith(`legation/rowBucket/${COLLECTION}/`)
         ? sum + (bytes.get(key) ?? 0)
         : sum
@@ -210,19 +211,19 @@ const withCounting = <A, E>(
 /** Run `f` over `items` one at a time, in order: timed runs must never overlap. */
 const sequential = <A, B>(
   items: Iterable<A>,
-  f: (item: A, index: number) => Promise<B>
+  transform: (item: A, index: number) => Promise<B>
 ): Promise<Array<B>> =>
   runtime.runPromise(
     Effect.forEach(
       items,
       (item, index) =>
         Effect.tryPromise({
-          try: () => f(item, index),
+          try: () => transform(item, index),
           catch: (cause) =>
             cause instanceof TestFailure
               ? cause
               : new TestFailure({
-                  message: P.isError(cause) ? cause.message : "bench step rejected",
+                  message: Predicate.isError(cause) ? cause.message : "bench step rejected",
                 }),
         }),
       { concurrency: 1 }
@@ -245,12 +246,12 @@ const sectionA = async () => {
   const [loaded, loadMs] = await timed(() => withCounting(counting, kv.listRows(COLLECTION)));
   gc();
   const h1 = heap();
-  const raw = [...counting.data.entries()].filter(([k]) => k.startsWith("legation/row/"));
+  const raw = [...counting.data.entries()].filter(([key]) => key.startsWith("legation/row/"));
   const [parsed, parseMs] = await timed(() =>
     raw.map(
-      ([, v]) =>
+      ([, value]) =>
         // SAFETY: widening `JSON.parse`'s `any` to `unknown` only drops type information.
-        JSON.parse(v) as unknown
+        JSON.parse(value) as unknown
     )
   );
 
@@ -275,19 +276,19 @@ const sectionA = async () => {
   // Write amplification: a pull touching K existing rows.
   const amplification = await sequential(
     [1, 100, 1000],
-    async (k): Promise<Record<string, number | string>> => {
-      const ops = putOps(rows.slice(0, k));
+    async (position): Promise<Record<string, number | string>> => {
+      const ops = putOps(rows.slice(0, position));
       counting.reset();
       const [, pullMs] = await timed(() => withCounting(counting, kv.applyRowOps(ops)));
-      const s = counting.summarise();
-      const total = s.rowBytes + s.otherBytes;
+      const summariseResult = counting.summarise();
+      const total = summariseResult.rowBytes + summariseResult.otherBytes;
       return {
-        "ops in pull": k,
-        "row KB": kb(s.rowBytes),
-        "id-index KB": kb(s.indexBytes),
+        "ops in pull": position,
+        "row KB": kb(summariseResult.rowBytes),
+        "id-index KB": kb(summariseResult.indexBytes),
         "total KB": kb(total),
-        "amplification ×": Math.round((total / s.rowBytes) * 10) / 10,
-        sets: s.rowSets + s.otherSets,
+        "amplification ×": Math.round((total / summariseResult.rowBytes) * 10) / 10,
+        sets: summariseResult.rowSets + summariseResult.otherSets,
         ms: ms(pullMs),
       };
     }
@@ -297,36 +298,41 @@ const sectionA = async () => {
   // Id-index growth: the index's whole size, and what one 1-op pull writes.
   const growth = await sequential(
     [10_000, 50_000, 200_000],
-    async (n): Promise<Record<string, number | string>> => {
-      const c = countingStore();
-      const s = await withCounting(c, ClientStore.makeKeyValue());
-      await withCounting(c, s.applyRowOps(putOps(makeRows(mulberry32(SEED + n), n))));
+    async (count): Promise<Record<string, number | string>> => {
+      const countingStoreResult = countingStore();
+      const clientStore = await withCounting(countingStoreResult, ClientStore.makeKeyValue());
+      await withCounting(
+        countingStoreResult,
+        clientStore.applyRowOps(putOps(makeRows(mulberry32(SEED + count), count)))
+      );
       const indexKb = kb(
-        Arr.reduce([...c.data], 0, (sum, [key, value]) =>
+        Array.reduce([...countingStoreResult.data], 0, (sum, [key, value]) =>
           key.startsWith(`legation/rowBucket/${COLLECTION}/`) ? sum + utf8(value).byteLength : sum
         )
       );
       // A 1-op pull of each kind: an update of an existing row, a new row, a deleted row.
       const pullOf = async (ops: ReadonlyArray<Protocol.PatchOp>) => {
-        c.reset();
-        const [, t] = await timed(() => withCounting(c, s.applyRowOps(ops)));
-        const sum = c.summarise();
-        return { kb: sum.rowBytes + sum.otherBytes, ms: t };
+        countingStoreResult.reset();
+        const [, time] = await timed(() =>
+          withCounting(countingStoreResult, clientStore.applyRowOps(ops))
+        );
+        const sum = countingStoreResult.summarise();
+        return { kb: sum.rowBytes + sum.otherBytes, ms: time };
       };
       const updated = await pullOf(putOps(rows.slice(0, 1)));
-      const inserts = await sequential(Arr.range(1, 7), (k) =>
-        pullOf(putOps([{ ...defined(rows[0]), id: `new${k}` }]))
+      const inserts = await sequential(Array.range(1, 7), (position) =>
+        pullOf(putOps([{ ...defined(rows[0]), id: `new${position}` }]))
       );
       const deleted = await pullOf([
-        { _tag: "Del", collection: COLLECTION, id: Protocol.RowId.make(`r${n - 1}`) },
+        { _tag: "Del", collection: COLLECTION, id: Protocol.RowId.make(`r${count - 1}`) },
       ]);
       return {
-        rows: n,
+        rows: count,
         "id-index KB (all buckets)": indexKb,
         "update 1 row KB": kb(updated.kb),
         "insert 1 row KB": kb(defined(inserts[0]).kb),
         "delete 1 row KB": kb(deleted.kb),
-        "insert ms (median of 7)": ms(median(inserts.map((i) => i.ms))),
+        "insert ms (median of 7)": ms(median(inserts.map((insert) => insert.ms))),
       };
     }
   );
@@ -337,24 +343,27 @@ const sectionA = async () => {
 // ─── B. CollectionIndex: rebuild and indexed evaluate vs full scan ───────────
 
 const storedRows = rows.map((row) => ({ id: Protocol.RowId.make(row.id), value: row }));
-const rowsById = new Map(storedRows.map((r) => [r.id, r]));
+const rowsById = new Map(storedRows.map((storedRow) => [storedRow.id, storedRow]));
 const index = CollectionIndex.empty(["qty", "name", "note"]);
 
-const fullScan = (where: Predicate.Predicate) => {
+const fullScan = (where: RowPredicate.Predicate) => {
   const out: Array<{ id: string; value: unknown }> = [];
-  Arr.forEach(rowsById.values(), (row) => {
-    if (Predicate.test(where, row.value)) out.push(row);
+  Array.forEach(rowsById.values(), (row) => {
+    if (RowPredicate.test(where, row.value)) out.push(row);
   });
   return out;
 };
 
 const predicates = {
-  "eq qty=42 (~1/1000)": Predicate.eq("qty", 42),
-  "qty in [990,995) (~1/200)": Predicate.and(Predicate.gte("qty", 990), Predicate.lt("qty", 995)),
-  "name < 'b' (text range)": Predicate.lt("name", "b"),
-  "eq qty=42 and done (residual)": Predicate.and(
-    Predicate.eq("qty", 42),
-    Predicate.eq("done", true)
+  "eq qty=42 (~1/1000)": RowPredicate.eq("qty", 42),
+  "qty in [990,995) (~1/200)": RowPredicate.and(
+    RowPredicate.gte("qty", 990),
+    RowPredicate.lt("qty", 995)
+  ),
+  "name < 'b' (text range)": RowPredicate.lt("name", "b"),
+  "eq qty=42 and done (residual)": RowPredicate.and(
+    RowPredicate.eq("qty", 42),
+    RowPredicate.eq("done", true)
   ),
 } as const;
 
@@ -378,13 +387,13 @@ const sectionB = async () => {
       "heap delta MB": Math.round(((h1 - h0) / 1048576) * 10) / 10,
     },
   ];
-  const evaluated = await sequential(R.toEntries(predicates), async ([label, where]) => {
-    const runs = await sequential(Arr.range(1, 9), async () => {
-      const [a, ta] = await timed(() => fullScan(where));
-      const [b, tb] = await timed(() => CollectionIndex.evaluate(index, rowsById, where));
-      if (b === undefined || a.length !== b.length)
+  const evaluated = await sequential(Record.toEntries(predicates), async ([label, where]) => {
+    const runs = await sequential(Array.range(1, 9), async () => {
+      const [left, ta] = await timed(() => fullScan(where));
+      const [right, tb] = await timed(() => CollectionIndex.evaluate(index, rowsById, where));
+      if (right === undefined || left.length !== right.length)
         throw new TestFailure({ message: `mismatch for ${label}` });
-      return { hits: a.length, scan: ta, indexed: tb };
+      return { hits: left.length, scan: ta, indexed: tb };
     });
     return {
       what: label,
@@ -396,7 +405,9 @@ const sectionB = async () => {
   table.push(...evaluated);
   // Sort cost in memory, the fallback when orderBy is not one indexed field.
   const [, sortMs] = await timed(() =>
-    storedRows.toSorted((a, b) => compareCodePoints(a.value.name, b.value.name))
+    storedRows.toSorted((storedRow, right) =>
+      compareCodePoints(storedRow.value.name, right.value.name)
+    )
   );
   table.push({ what: `in-memory sort by name, code-point order (${ROWS})`, ms: ms(sortMs) });
   void Object(shadow);
@@ -455,11 +466,13 @@ const sectionC = async () => {
 
       yield* Effect.forEach(
         [1, 100, 1000],
-        (k) =>
+        (position) =>
           Effect.gen(function* () {
             counted.reset();
-            const [pullTime] = yield* Effect.timed(store.applyRowOps(putOps(idbRows.slice(0, k))));
-            row(`pull touching ${k} rows`, pullTime);
+            const [pullTime] = yield* Effect.timed(
+              store.applyRowOps(putOps(idbRows.slice(0, position)))
+            );
+            row(`pull touching ${position} rows`, pullTime);
           }),
         { concurrency: 1, discard: true }
       );
@@ -525,10 +538,10 @@ const toRecord = (row: Item): NativeRecord => ({
   }),
 });
 
-const request = <A>(r: IDBRequest<A>): Promise<A> =>
+const request = <A>(idbRequest: IDBRequest<A>): Promise<A> =>
   new Promise((resolve, reject) => {
-    r.addEventListener("success", () => resolve(r.result));
-    r.addEventListener("error", () => reject(r.error));
+    idbRequest.addEventListener("success", () => resolve(idbRequest.result));
+    idbRequest.addEventListener("error", () => reject(idbRequest.error));
   });
 const complete = (tx: IDBTransaction): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -542,9 +555,9 @@ const walk = (
   visit: (record: NativeRecord) => void
 ): Promise<void> =>
   new Promise((resolve, reject) => {
-    const r = source.openCursor(range);
-    r.addEventListener("success", () => {
-      const cursor = r.result;
+    const idbRequest = source.openCursor(range);
+    idbRequest.addEventListener("success", () => {
+      const cursor = idbRequest.result;
       if (cursor === null) {
         resolve();
         return;
@@ -554,13 +567,13 @@ const walk = (
       visit(cursor.value);
       cursor.continue();
     });
-    r.addEventListener("error", () => reject(r.error));
+    idbRequest.addEventListener("error", () => reject(idbRequest.error));
   });
 
 const openNative = (factory: IDBFactory): Promise<IDBDatabase> => {
-  const r = factory.open("native", 1);
-  r.addEventListener("upgradeneeded", () => {
-    const db = r.result;
+  const idbOpenDBRequest = factory.open("native", 1);
+  idbOpenDBRequest.addEventListener("upgradeneeded", () => {
+    const db = idbOpenDBRequest.result;
     const items = db.createObjectStore(COLLECTION, { keyPath: "id" });
     items.createIndex("name", "k_name");
     items.createIndex("qty", "k_qty");
@@ -568,7 +581,7 @@ const openNative = (factory: IDBFactory): Promise<IDBDatabase> => {
     db.createObjectStore("journal", { keyPath: ["clientId", "mutationId"] });
     db.createObjectStore("meta", { keyPath: "key" });
   });
-  return request(r);
+  return request(idbOpenDBRequest);
 };
 
 const sectionD = async () => {
@@ -578,7 +591,7 @@ const sectionD = async () => {
   const [, seedMs] = await timed(async () => {
     const tx = db.transaction(COLLECTION, "readwrite");
     const store = tx.objectStore(COLLECTION);
-    Arr.forEach(idbRows, (row) => {
+    Array.forEach(idbRows, (row) => {
       store.put(toRecord(row));
     });
     await complete(tx);
@@ -599,15 +612,15 @@ const sectionD = async () => {
     await walk(
       tx.objectStore(COLLECTION).index("qty"),
       IDBKeyRange.bound(990, 995, false, true),
-      (r) => out.push(r)
+      (nativeRecord) => out.push(nativeRecord)
     );
     return out;
   });
   const [viaScan, scanMs] = await timed(async () => {
     const out: Array<NativeRecord> = [];
     const tx = db.transaction(COLLECTION, "readonly");
-    await walk(tx.objectStore(COLLECTION), null, (r) => {
-      if (Predicate.test(rangeWhere, r.value)) out.push(r);
+    await walk(tx.objectStore(COLLECTION), null, (nativeRecord) => {
+      if (RowPredicate.test(rangeWhere, nativeRecord.value)) out.push(nativeRecord);
     });
     return out;
   });
@@ -621,16 +634,16 @@ const sectionD = async () => {
 
   // Text range with a UTF-8 key: bound = utf8("b"), exclusive upper.
   const textWhere = predicates["name < 'b' (text range)"];
-  const expectedText = idbRows.filter((r) => Predicate.test(textWhere, r)).length;
+  const expectedText = idbRows.filter((idbRow) => RowPredicate.test(textWhere, idbRow)).length;
   const [textHits, textMs] = await timed(async () => {
-    let n = 0;
+    let count = 0;
     const tx = db.transaction(COLLECTION, "readonly");
     await walk(
       tx.objectStore(COLLECTION).index("name"),
       IDBKeyRange.upperBound(keyBytes("b"), true),
-      () => void (n += 1)
+      () => void (count += 1)
     );
-    return n;
+    return count;
   });
   table.push({
     what: "name < 'b': UTF-8 key upperBound cursor",
@@ -644,26 +657,33 @@ const sectionD = async () => {
   const [walked, walkMs] = await timed(async () => {
     const names: Array<string> = [];
     const tx = db.transaction(COLLECTION, "readonly");
-    await walk(tx.objectStore(COLLECTION).index("name"), null, (r) => names.push(r.value.name));
+    await walk(tx.objectStore(COLLECTION).index("name"), null, (nativeRecord) =>
+      names.push(nativeRecord.value.name)
+    );
     return names;
   });
-  const byCodePoint = Arr.sort(
-    idbRows.map((r) => r.name),
+  const byCodePoint = Array.sort(
+    idbRows.map((idbRow) => idbRow.name),
     compareCodePoints
   );
-  const byCodeUnit = Arr.sort(
-    idbRows.map((r) => r.name),
+  const byCodeUnit = Array.sort(
+    idbRows.map((idbRow) => idbRow.name),
     Order.String
   );
-  const cursorMatchesCodePoint = walked.every((n, i) => n === byCodePoint[i]);
-  const divergent = Arr.filter(byCodePoint, (name, i) => name !== byCodeUnit[i]).length;
+  const cursorMatchesCodePoint = walked.every((name, position) => name === byCodePoint[position]);
+  const divergent = Array.filter(
+    byCodePoint,
+    (name, position) => name !== byCodeUnit[position]
+  ).length;
   table.push({
     what: `ordered walk of name index (${walked.length} rows)`,
     ms: ms(walkMs),
     "equals code-point order": cursorMatchesCodePoint,
     "positions where UTF-16 order differs": divergent,
   });
-  const nullCount = idbRows.filter((r) => r.note === null || r.note === undefined).length;
+  const nullCount = idbRows.filter(
+    (idbRow) => idbRow.note === null || idbRow.note === undefined
+  ).length;
   const [noteIndexed] = await timed(() =>
     request(db.transaction(COLLECTION, "readonly").objectStore(COLLECTION).index("note").count())
   );
@@ -675,19 +695,19 @@ const sectionD = async () => {
   });
 
   // A pull as one transaction across items + journal + meta.
-  const pulls = await sequential([1, 100, 1000], async (k) => {
+  const pulls = await sequential([1, 100, 1000], async (position) => {
     const [, pullMs] = await timed(async () => {
       const tx = db.transaction([COLLECTION, "journal", "meta"], "readwrite");
       const items = tx.objectStore(COLLECTION);
-      Arr.forEach(idbRows.slice(0, k), (row) => {
+      Array.forEach(idbRows.slice(0, position), (row) => {
         items.put(toRecord(row));
       });
       tx.objectStore("journal").delete(IDBKeyRange.bound(["c1", 0], ["c1", 5]));
-      tx.objectStore("meta").put({ key: "cookie", value: `cookie-${k}` });
+      tx.objectStore("meta").put({ key: "cookie", value: `cookie-${position}` });
       await complete(tx);
     });
     return {
-      what: `pull touching ${k} rows: rows + ack + cookie, one transaction`,
+      what: `pull touching ${position} rows: rows + ack + cookie, one transaction`,
       ms: ms(pullMs),
     };
   });

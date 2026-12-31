@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
@@ -86,6 +86,7 @@ const setup = (serveDevtools: boolean) =>
       requests: serveDevtools ? Devtools.hostRequests(engine, store, { log, collections }) : [],
     });
     const mirror = yield* Mirror.make({ channel: pair.mirror, mutators });
+
     return {
       engine,
       owned: Devtools.make(engine, store, { log, collections }),
@@ -135,7 +136,7 @@ describe("Devtools.fromMirror", () => {
       const held = yield* Stream.runCollect(Stream.take(owned.activity, 3));
       const mirrored = yield* Stream.runCollect(Stream.take(remote.activity, 3));
       expect(mirrored).toEqual(held);
-      expect(Arr.map(held, (entry) => entry.seq)).toEqual([1, 2, 3]);
+      expect(Array.map(held, (entry) => entry.seq)).toEqual([1, 2, 3]);
     })
   );
 

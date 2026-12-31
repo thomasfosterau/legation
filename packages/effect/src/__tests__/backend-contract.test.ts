@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import { Backend, evaluateAll, evaluateCountedAll, totalsOf } from "../Backend.js";
 import * as BackendContract from "../BackendContract.js";
@@ -21,7 +21,7 @@ import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
 
 /** The reference handlers without the named contract mutator, i.e. an unregistered one. */
 const withoutHandler = (name: string) =>
-  Effect.map(BackendContract.makeMemoryHandlers, (handlers) => R.remove(handlers, name));
+  Effect.map(BackendContract.makeMemoryHandlers, (handlers) => Record.remove(handlers, name));
 
 /** A contract counter row's value, absent before its first count. */
 const decodeCounter = Schema.decodeUnknownSync(
@@ -59,7 +59,7 @@ layer(BackendContract.layerParkGates)("verifyBackendContract", (it) => {
         applyMutations: (context, mutations) =>
           inner.applyMutations(
             context,
-            mutations.map((m) => ({ ...m, mutationId: MutationId.make(++sequence) }))
+            mutations.map((mutation) => ({ ...mutation, mutationId: MutationId.make(++sequence) }))
           ),
       };
       const failure = yield* Effect.flip(BackendContract.verifyBackendContract(broken));
@@ -81,13 +81,13 @@ layer(BackendContract.layerParkGates)("verifyBackendContract", (it) => {
             const running = { ...lastIds };
             return inner.applyMutations(
               context,
-              mutations.map((m) => {
-                const last = running[m.clientId] ?? 0;
+              mutations.map((mutation) => {
+                const last = running[mutation.clientId] ?? 0;
                 const mutationId = MutationId.make(
-                  m.mutationId > last + 1 ? last + 1 : m.mutationId
+                  mutation.mutationId > last + 1 ? last + 1 : mutation.mutationId
                 );
-                running[m.clientId] = MutationId.make(Math.max(last, mutationId));
-                return { ...m, mutationId };
+                running[mutation.clientId] = MutationId.make(Math.max(last, mutationId));
+                return { ...mutation, mutationId };
               })
             );
           }),
@@ -352,18 +352,19 @@ layer(BackendContract.layerParkGates)("Backend totals", (it) => {
     const backend = yield* MemoryBackend.make(yield* BackendContract.makeMemoryHandlers);
     yield* Effect.forEach(
       [1, 2, 3, 4, 5],
-      (n) =>
+      (count) =>
         backend.applyMutations({ clientGroupId: ClientGroupId.make("g") }, [
           {
             clientId: "c",
-            mutationId: MutationId.make(n),
+            mutationId: MutationId.make(count),
             mutator: BackendContract.putRow.name,
-            args: { collection: "items", id: `i-${n}`, value: { id: `i-${n}`, n } },
+            args: { collection: "items", id: `i-${count}`, value: { id: `i-${count}`, n: count } },
             createdAt: 0,
           },
         ]),
       { concurrency: 1, discard: true }
     );
+
     return backend;
   });
   const window = Subset.make({

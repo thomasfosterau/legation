@@ -55,7 +55,7 @@
 import * as Workers from "@alchemy.run/cloudflare/Workers";
 import type { HttpEffect } from "alchemy/Http";
 import { RuntimeContext, type BaseRuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import type * as ByteSize from "effect/ByteSize";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -66,7 +66,7 @@ import * as HashSet from "effect/HashSet";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -322,7 +322,8 @@ type AutoResponsePair = NonNullable<
 /** The pair's constructor: a workerd global, so any function found under its name is it. */
 const isPairConstructor = (
   value: unknown
-): value is new (request: string, response: string) => AutoResponsePair => P.isFunction(value);
+): value is new (request: string, response: string) => AutoResponsePair =>
+  Predicate.isFunction(value);
 
 /**
  * Register `ping` → `pong` as the object's WebSocket auto-response, so a
@@ -332,7 +333,7 @@ const isPairConstructor = (
 const registerAutoResponse = (state: Workers.DurableObjectState["Service"]) =>
   Effect.suspend(() => {
     const runtime: unknown = globalThis;
-    if (!P.hasProperty(runtime, "WebSocketRequestResponsePair")) return Effect.void;
+    if (!Predicate.hasProperty(runtime, "WebSocketRequestResponsePair")) return Effect.void;
     const Pair = runtime.WebSocketRequestResponsePair;
     return isPairConstructor(Pair)
       ? state.setWebSocketAutoResponse(new Pair(pingFrame, pongFrame))
@@ -351,7 +352,7 @@ const reservedCloseCodes: ReadonlyArray<number> = [1005, 1006, 1015];
  */
 const reciprocateClose = (socket: Workers.WebSocket, code: number, reason: string) =>
   socket
-    .close(Arr.contains(reservedCloseCodes, code) ? 1000 : code, reason)
+    .close(Array.contains(reservedCloseCodes, code) ? 1000 : code, reason)
     .pipe(Effect.ignoreCause({ log: "Debug", message: "room: poke socket close failed" }));
 
 /** Close a socket whose client is to dial again, and be asked who it is again. */
@@ -536,7 +537,7 @@ export const make = <R>(
               ),
               undefined
             );
-            const hasSockets = Effect.map(state.getWebSockets(), Arr.isReadonlyArrayNonEmpty);
+            const hasSockets = Effect.map(state.getWebSockets(), Array.isReadonlyArrayNonEmpty);
             if (yield* hasSockets) yield* armAlarm;
             const cvrs = yield* DurableCvrStore.make(state.storage, config.cvrs);
             let build = SyncServer.makeWithIntrospectionWith({
@@ -586,7 +587,7 @@ export const make = <R>(
                 runtime,
                 Effect.gen(function* () {
                   const held = yield* Ref.get(restored);
-                  if (Arr.isReadonlyArrayEmpty(held)) return held;
+                  if (Array.isReadonlyArrayEmpty(held)) return held;
                   const known = HashSet.fromIterable(
                     (yield* introspection.groups).map((group) => group.clientGroupId)
                   );
@@ -605,6 +606,7 @@ export const make = <R>(
                   );
                   if (!covered) return held;
                   yield* Ref.set(restored, []);
+
                   return [];
                 })
               )
@@ -636,6 +638,7 @@ export const make = <R>(
                 concurrency: "unbounded",
                 discard: true,
               });
+
               return live;
             });
             const socketsOf = (feed: Feed, tag: string) =>
@@ -684,7 +687,7 @@ export const make = <R>(
                     const open = (yield* socketsOf(feed, tag)).filter(
                       (socket) => socket.ws !== closing.ws
                     );
-                    if (Arr.isReadonlyArrayNonEmpty(open)) return;
+                    if (Array.isReadonlyArrayNonEmpty(open)) return;
                     const running = HashMap.get(yield* Ref.get(forwarders), feedKey(feed));
                     yield* Ref.update(forwarders, HashMap.remove(feedKey(feed)));
                     if (Option.isSome(running)) yield* Fiber.interrupt(running.value);
@@ -764,7 +767,7 @@ export const make = <R>(
                       onSome: ({ tag, viewer }) => [
                         opened,
                         tag,
-                        ...Arr.fromOption(Option.map(viewer, viewerTag)),
+                        ...Array.fromOption(Option.map(viewer, viewerTag)),
                       ],
                     }),
                   });
@@ -809,6 +812,7 @@ export const make = <R>(
                     answerOptions
                   );
                 }
+
                 return notFound;
               }).pipe(Effect.provideService(HttpServerRequest.MaxBodySize, maxBodySize))
             );

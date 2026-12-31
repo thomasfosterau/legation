@@ -19,16 +19,17 @@ const makeWorld = Effect.fn("makeWorld")(function* () {
     push: () => Effect.succeed({ lastMutationIds: {} }),
     pull: () =>
       Effect.gen(function* () {
-        yield* Ref.update(pulls, (n) => n + 1);
+        yield* Ref.update(pulls, (count) => count + 1);
         if (yield* Ref.get(isRefusing)) {
           return yield* new SyncRejectedError({ reason: "Unauthorized", message: "session over" });
         }
+
         return { cookie: "c1", patch: [], lastMutationIds: {} };
       }),
     pokes: Stream.never,
     status: Effect.succeed("connected"),
     statusChanges: Stream.make("connected"),
-    renew: Ref.update(renewals, (n) => n + 1),
+    renew: Ref.update(renewals, (count) => count + 1),
   };
   const store = yield* ClientStore.makeMemory;
   yield* store.setIdentity(ALICE);
@@ -43,6 +44,7 @@ const makeWorld = Effect.fn("makeWorld")(function* () {
   yield* engine.runSync;
   // Every retry the loop would make has had its time.
   yield* TestClock.adjust("10 minutes");
+
   const signInAgain = Effect.andThen(engine.reset(ALICE), TestClock.adjust("10 minutes"));
   return {
     signInAgain,

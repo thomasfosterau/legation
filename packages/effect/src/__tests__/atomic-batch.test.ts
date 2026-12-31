@@ -7,16 +7,16 @@
  * would. Without the seam the release-record path is unchanged
  * (unpulled-tail.test.ts).
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
 import * as Authorization from "../Authorization.js";
@@ -80,7 +80,7 @@ const recordingKeyValue = () => {
 
 /** A store's full contents, sorted, for comparing two stores write for write. */
 const contents = (data: MutableHashMap.MutableHashMap<string, string>) =>
-  [...data].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  [...data].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 
 /**
  * The test batch: each `apply` either aborts before anything lands (a transaction that failed to
@@ -115,9 +115,9 @@ const batchOver = (
           return Effect.fail(new StoreError({ message: "batch aborted" }));
         }
         const commit = Effect.sync(() => {
-          Arr.forEach(ops, (op) => {
+          Array.forEach(ops, (op) => {
             writes.push(op.key);
-            if (P.isTagged(op, "Set")) MutableHashMap.set(data, op.key, op.value);
+            if (Predicate.isTagged(op, "Set")) MutableHashMap.set(data, op.key, op.value);
             else MutableHashMap.remove(data, op.key);
           });
           state.afterCommit?.();
@@ -151,12 +151,12 @@ const mutation = (clientId: string, mutationId: number): Mutation => ({
   createdAt: 0,
 });
 
-const put = (id: string, n: number): PatchOp => ({
+const put = (id: string, count: number): PatchOp => ({
   _tag: "Put",
   collection: "counters",
   id: RowId.make(id),
   version: 1,
-  value: { id, n },
+  value: { id, n: count },
 });
 
 const ROW_A = "legation/row/counters/a";
@@ -173,7 +173,7 @@ const pullOnRecordPath = (store: ClientStore, release: PullRelease) =>
     yield* store.applyRowOps(release.patch);
     if (release.cookie !== undefined) yield* store.setCookie(release.cookie);
     yield* Effect.forEach(
-      R.toEntries(release.lastMutationIds),
+      Record.toEntries(release.lastMutationIds),
       ([clientId, upTo]) => store.acknowledge(clientId, upTo),
       { concurrency: 1, discard: true }
     );
@@ -189,7 +189,7 @@ const acknowledgeOnRecordPath = (
   Effect.gen(function* () {
     yield* store.parkUnpulled(parked);
     yield* Effect.forEach(
-      R.toEntries(lastMutationIds),
+      Record.toEntries(lastMutationIds),
       ([clientId, upTo]) => store.acknowledge(clientId, upTo),
       { concurrency: 1, discard: true }
     );
@@ -235,7 +235,7 @@ describe("the atomic batch on the key-value store", () => {
       const ops = state.batches.flat();
       const keys = ops.map((op) => op.key);
       // Three patch ops touch two rows, and the batch carries one operation per distinct key.
-      expect(keys).toHaveLength(Arr.dedupe(keys).length);
+      expect(keys).toHaveLength(Array.dedupe(keys).length);
       expect(keys.filter((key) => key === ROW_A)).toHaveLength(1);
       expect(keys.filter((key) => key === ROW_B)).toHaveLength(1);
       expect(keys).not.toContain(RECORD);
@@ -271,7 +271,7 @@ describe("the atomic batch on the key-value store", () => {
         [batchStore, recordStore],
         (store) =>
           Effect.gen(function* () {
-            yield* Effect.forEach(history, (m) => store.appendMutation(m), {
+            yield* Effect.forEach(history, (match) => store.appendMutation(match), {
               concurrency: 1,
               discard: true,
             });
@@ -355,7 +355,7 @@ describe("the atomic batch on the key-value store", () => {
 
         // A restart over the same store shows the tail, not a revert: the entry is still parked.
         const reopened = yield* openStore(kv, batch);
-        expect((yield* reopened.unpulled).map((m) => m.mutationId)).toEqual([1]);
+        expect((yield* reopened.unpulled).map((match) => match.mutationId)).toEqual([1]);
         expect(yield* reopened.pendingMutations).toEqual([]);
         expect(yield* reopened.getCookie).toBeUndefined();
       })
@@ -450,7 +450,7 @@ describe("the atomic batch on the key-value store", () => {
       (store) => defined(store.commitAcknowledgement)([mutation("c", 2)], {}),
     ],
   ];
-  Arr.forEach(batchMemberCalls, ([member, call]) => {
+  Array.forEach(batchMemberCalls, ([member, call]) => {
     it.effect(
       `${member} finishes an outstanding release record first, or fails with nothing written`,
       () =>
@@ -531,7 +531,7 @@ describe("the atomic batch on the key-value store", () => {
       // One batch for the whole pull, and within it one operation per key, so no row is written twice.
       expect(state.batches).toHaveLength(1);
       const keys = state.batches.flat().map((op) => op.key);
-      expect(keys).toHaveLength(Arr.dedupe(keys).length);
+      expect(keys).toHaveLength(Array.dedupe(keys).length);
       expect(keys.filter((key) => key === rowKey)).toHaveLength(1);
       expect(keys).not.toContain(RECORD);
       expect(writes).not.toContain(RECORD);
@@ -735,4 +735,6 @@ const counterValue = (engine: ClientEngineModule.ClientEngine) =>
     .pipe(Effect.map((rows) => optionalCountOf(rows.find((row) => row.id === "c")?.value)));
 
 const tailOf = (store: ClientStore) =>
-  store.unpulled.pipe(Effect.map((entries) => entries.map((m) => `${m.clientId}#${m.mutationId}`)));
+  store.unpulled.pipe(
+    Effect.map((entries) => entries.map((entry) => `${entry.clientId}#${entry.mutationId}`))
+  );

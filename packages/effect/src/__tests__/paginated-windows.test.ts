@@ -7,7 +7,7 @@
  * a hosted engine, windows crossing the mirror protocol.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 import * as Ref from "effect/Ref";
@@ -96,6 +96,7 @@ const makeServer = Effect.fn("makeServer")(function* () {
       ),
     },
   });
+
   return { backend, server };
 });
 
@@ -111,6 +112,7 @@ const makeEngine = (handler: Transport.ServerHandler, group: string) =>
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
+
     return engine;
   });
 
@@ -154,7 +156,7 @@ describe("per-parent windowed subsets", () => {
           engine.activeSubscriptions,
           (all) => reviewWindows(all).length === 2
         );
-        Arr.forEach(reviewWindows(subs), (window) => {
+        Array.forEach(reviewWindows(subs), (window) => {
           expect(window.limit).toBe(2);
           expect(window.orderBy).toEqual([{ field: "createdAt", direction: "desc" }]);
           expect(window.where._tag).toBe("Compare");
@@ -199,7 +201,7 @@ describe("per-parent windowed subsets", () => {
           .query(Subset.make({ collection: "reviews" }))
           .pipe(Effect.orDie);
         expect(
-          Arr.sort(
+          Array.sort(
             local.map((row) => row.id),
             Order.String
           )
@@ -253,7 +255,7 @@ describe("per-parent windowed subsets", () => {
           .query(Subset.make({ collection: "reviews" }))
           .pipe(Effect.orDie);
         expect(
-          Arr.sort(
+          Array.sort(
             local.map((row) => row.id),
             Order.String
           )
@@ -309,7 +311,7 @@ describe("per-parent windowed subsets", () => {
           engine.activeSubscriptions,
           (all) =>
             all.some((subset) => subset.collection === "reviews" && subset.limit === undefined) &&
-            Arr.isReadonlyArrayEmpty(reviewWindows(all))
+            Array.isReadonlyArrayEmpty(reviewWindows(all))
         );
       })
     )

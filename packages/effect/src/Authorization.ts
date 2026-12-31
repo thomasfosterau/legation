@@ -21,7 +21,7 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -29,15 +29,15 @@ import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import { AuthorizationError, LocalCollectionError } from "./Errors.js";
 import { type Backend, forRequest, type SyncContext } from "./Backend.js";
 import * as Collection from "./Collection.js";
 import * as FilterPolicy from "./FilterPolicy.js";
-import type { Predicate } from "./Predicate.js";
+import type { Predicate as RowPredicate } from "./Predicate.js";
 import * as Predicates from "./Predicate.js";
 import type { PullRequest, PushRequest, ReadRequest } from "./Protocol.js";
 import type { Subset } from "./Subset.js";
@@ -85,7 +85,7 @@ export interface NamedSetOptions {
    * identity. `None` is the empty set without a read: the viewer has no
    * members (an anonymous viewer, say).
    */
-  readonly where: (context: SyncContext) => Option.Option<Predicate>;
+  readonly where: (context: SyncContext) => Option.Option<RowPredicate>;
   /**
    * The field of each matching row that is a member: text, a number or a
    * boolean. A row whose field is absent or `null` contributes nothing. A
@@ -103,13 +103,15 @@ const membersOf = (
   field: string,
   rows: ReadonlyArray<{ readonly value: unknown }>
 ): Result.Result<ReadonlyArray<Predicates.Literal>, string> => {
-  const present = rows.flatMap(({ value }) => (P.hasProperty(value, field) ? [value[field]] : []));
-  if (Arr.isReadonlyArrayEmpty(present) && Arr.isReadonlyArrayNonEmpty(rows)) {
+  const present = rows.flatMap(({ value }) =>
+    Predicate.hasProperty(value, field) ? [value[field]] : []
+  );
+  if (Array.isReadonlyArrayEmpty(present) && Array.isReadonlyArrayNonEmpty(rows)) {
     return Result.fail(`no row has the member field "${field}"`);
   }
-  const members = present.filter(P.isNotNullish);
+  const members = present.filter(Predicate.isNotNullish);
   return members.every(Predicates.isLiteral)
-    ? Result.succeed(Arr.dedupe(members.filter(Predicates.isLiteral)))
+    ? Result.succeed(Array.dedupe(members.filter(Predicates.isLiteral)))
     : Result.fail(
         `its member field "${field}" holds a value that is not text, a number or a boolean`
       );
@@ -149,7 +151,7 @@ export const namedSet = (backend: Backend, options: NamedSetOptions): NamedSet =
                   acquired.getRows(
                     context,
                     source,
-                    Arr.map(entries, (entry) => entry.id)
+                    Array.map(entries, (entry) => entry.id)
                   )
                 )
               )
@@ -177,7 +179,7 @@ export type ReadScope =
   | { readonly _tag: "Deny" }
   | {
       readonly _tag: "Filter";
-      readonly predicate: Predicate;
+      readonly predicate: RowPredicate;
       readonly sets: Readonly<Record<string, NamedSet>>;
     };
 
@@ -193,7 +195,7 @@ export const Deny: ReadScope = { _tag: "Deny" };
  * not declare binds to nothing.
  */
 export const filter = (
-  predicate: Predicate,
+  predicate: RowPredicate,
   sets: Readonly<Record<string, NamedSet>> = {}
 ): ReadScope => ({ _tag: "Filter", predicate, sets });
 
@@ -203,7 +205,7 @@ export const filter = (
  */
 export type AuthFilter = (
   context: SyncContext
-) => Effect.Effect<ReadScope | Predicate, AuthorizationError>;
+) => Effect.Effect<ReadScope | RowPredicate, AuthorizationError>;
 
 /**
  * Allow every row (public collection): a filter that returns `AllowAll`. It
@@ -212,12 +214,14 @@ export type AuthFilter = (
 export const allowAll: AuthFilter = () => Effect.succeed(AllowAll);
 
 /** The scope a filter's output stands for: a bare predicate is a `Filter` without sets. */
-export const scopeOf = (output: ReadScope | Predicate): ReadScope =>
+export const scopeOf = (output: ReadScope | RowPredicate): ReadScope =>
   isReadScope(output) ? output : filter(output);
 
 /** Whether a filter's output is a {@link ReadScope} rather than a bare predicate. */
-const isReadScope = (output: ReadScope | Predicate): output is ReadScope =>
-  P.isTagged(output, "AllowAll") || P.isTagged(output, "Deny") || P.isTagged(output, "Filter");
+const isReadScope = (output: ReadScope | RowPredicate): output is ReadScope =>
+  Predicate.isTagged(output, "AllowAll") ||
+  Predicate.isTagged(output, "Deny") ||
+  Predicate.isTagged(output, "Filter");
 
 /**
  * How {@link authorize} binds a named set for one request: the members, or
@@ -286,7 +290,7 @@ export const policy = (
   options?: PolicyOptions
 ): AuthPolicy => {
   const collections = options?.collections;
-  const built = { filters: new Map(R.toEntries(filters)) };
+  const built = { filters: new Map(Record.toEntries(filters)) };
   if (collections === undefined) return built;
   if (collections === filtersUnchecked) return { ...built, declarations: filtersUnchecked };
   return declaring(built, collections);
@@ -306,8 +310,8 @@ export const declaring = (
   return {
     ...authPolicy,
     declarations: new Map(
-      Arr.map(
-        Arr.filter([...collections.values()], (collection) => !Collection.isLocal(collection)),
+      Array.map(
+        Array.filter([...collections.values()], (collection) => !Collection.isLocal(collection)),
         (collection) => [collection.name, Collection.filterDeclarationOf(collection)] as const
       )
     ),
@@ -355,7 +359,7 @@ export const publicScopes = (
     authPolicy.filters,
     ([collection, authFilter]) =>
       Effect.all(
-        Arr.map(SHAREABILITY_PROBES, (clientGroupId) =>
+        Array.map(SHAREABILITY_PROBES, (clientGroupId) =>
           authFilter({ clientGroupId, identity: anonymous.identity }).pipe(Effect.map(scopeOf))
         ),
         { concurrency: 1 }
@@ -366,7 +370,7 @@ export const publicScopes = (
         Effect.orElseSucceed(() => Option.none<readonly [string, string]>())
       ),
     { concurrency: 1 }
-  ).pipe(Effect.map((shareable) => HashMap.fromIterable(Arr.getSomes(shareable))));
+  ).pipe(Effect.map((shareable) => HashMap.fromIterable(Array.getSomes(shareable))));
 
 /**
  * Those of `collections` whose public rows are not what `context`'s user may read: the auth filter
@@ -411,15 +415,15 @@ const scopeKey = (scope: ReadScope): Option.Option<string> =>
     AllowAll: () => Option.some("AllowAll"),
     Deny: () => Option.none<string>(),
     Filter: (narrowed) =>
-      Arr.isReadonlyArrayEmpty(Predicates.setNames(narrowed.predicate))
+      Array.isReadonlyArrayEmpty(Predicates.setNames(narrowed.predicate))
         ? Option.some(Hash.canonicalJson(narrowed.predicate))
         : Option.none(),
   });
 
 /** The key of the one constant every probe's scope is, if it is one. */
 const constantScope = (scopes: ReadonlyArray<ReadScope>): Option.Option<string> =>
-  Option.flatMap(Option.all(Arr.map(scopes, scopeKey)), (keys) =>
-    Option.filter(Arr.head(keys), (first) => Arr.every(keys, (key) => key === first))
+  Option.flatMap(Option.all(Array.map(scopes, scopeKey)), (keys) =>
+    Option.filter(Array.head(keys), (first) => Array.every(keys, (key) => key === first))
   );
 
 /**
@@ -509,7 +513,7 @@ const bindScope = (
   context: SyncContext,
   collection: string,
   bindSet: SetBinder
-): Effect.Effect<Predicate> =>
+): Effect.Effect<RowPredicate> =>
   Effect.forEach(
     Predicates.setNames(scope.predicate),
     (name) => {
@@ -526,7 +530,9 @@ const bindScope = (
       Predicates.bindSets(
         scope.predicate,
         HashMap.fromIterable(
-          entries.flatMap(([name, values]) => Option.toArray(values).map((v) => [name, v] as const))
+          entries.flatMap(([name, values]) =>
+            Option.toArray(values).map((value) => [name, value] as const)
+          )
         )
       )
     )
@@ -605,7 +611,7 @@ const redacted = (): string => "RequestCredentials(<redacted>)";
 /** A {@link RequestCredentials} over an already lowercased header map. */
 const credentialsOf = (headers: HashMap.HashMap<string, string>): RequestCredentials => {
   const header = (name: string): Option.Option<string> =>
-    HashMap.get(headers, Str.toLowerCase(name));
+    HashMap.get(headers, String.toLowerCase(name));
   const credentials = { header, toJSON: redacted, toString: redacted };
   return credentials;
 };
@@ -619,11 +625,11 @@ const credentialsOf = (headers: HashMap.HashMap<string, string>): RequestCredent
  */
 export const credentialsFromHeaders = (headers: CredentialHeaders): RequestCredentials =>
   credentialsOf(
-    Arr.reduce(
-      P.isIterable(headers) ? Arr.fromIterable(headers) : R.toEntries(headers),
+    Array.reduce(
+      Predicate.isIterable(headers) ? Array.fromIterable(headers) : Record.toEntries(headers),
       HashMap.empty<string, string>(),
       (collected, [rawName, value]) => {
-        const name = Str.toLowerCase(rawName);
+        const name = String.toLowerCase(rawName);
         return HashMap.set(
           collected,
           name,
@@ -691,8 +697,8 @@ export interface IdentityResolver {
 
 /** An identity that names its principal by itself. */
 const defaultPrincipal = (identity: unknown): Option.Option<string> =>
-  P.isNumber(identity) || (P.isString(identity) && identity !== "")
-    ? Option.some(String(identity))
+  Predicate.isNumber(identity) || (Predicate.isString(identity) && identity !== "")
+    ? Option.some(globalThis.String(identity))
     : Option.none();
 
 /** The {@link IdentityResolver} service; absent leaves `SyncContext.identity` undefined. */

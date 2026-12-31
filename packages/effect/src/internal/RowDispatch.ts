@@ -12,7 +12,7 @@
  * vs 20 ns, `holds` 5.4 ns vs 21 ns (`Match.when`).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import { absurd } from "effect/Function";
 import type { Aggregate, AggregateValue } from "../Aggregate.js";
 import type { Comparison } from "../Predicate.js";
@@ -45,17 +45,17 @@ export const foldNumeric = (
     case "Sum":
       return values.reduce((total, value) => total + value, 0);
     case "Avg":
-      return Arr.isReadonlyArrayEmpty(values)
+      return Array.isReadonlyArrayEmpty(values)
         ? undefined
         : values.reduce((total, value) => total + value, 0) / values.length;
     case "Min":
-      return Arr.isReadonlyArrayEmpty(values)
+      return Array.isReadonlyArrayEmpty(values)
         ? undefined
-        : values.reduce((a, b) => (a < b ? a : b));
+        : values.reduce((total, value) => (total < value ? total : value));
     case "Max":
-      return Arr.isReadonlyArrayEmpty(values)
+      return Array.isReadonlyArrayEmpty(values)
         ? undefined
-        : values.reduce((a, b) => (a > b ? a : b));
+        : values.reduce((total, value) => (total > value ? total : value));
   }
   return absurd(agg._tag);
 };
@@ -73,9 +73,17 @@ export const emptyBucket = (agg: Aggregate): Bucket => {
     case "Avg":
       return { _tag: "Avg", sum: 0, count: 0 };
     case "Min":
-      return { _tag: "MinMax", pick: (a, b) => (a < b ? a : b), current: undefined };
+      return {
+        _tag: "MinMax",
+        pick: (left, right) => (left < right ? left : right),
+        current: undefined,
+      };
     case "Max":
-      return { _tag: "MinMax", pick: (a, b) => (a > b ? a : b), current: undefined };
+      return {
+        _tag: "MinMax",
+        pick: (left, right) => (left > right ? left : right),
+        current: undefined,
+      };
   }
   return absurd(agg);
 };
@@ -95,45 +103,45 @@ export const bucketValue = (bucket: Bucket): AggregateValue => {
   return absurd(bucket);
 };
 
-/** Fold a row's numeric field value `n` into `bucket`: per row, on every insert and update. */
-export const addNumber = (bucket: NumericBucket, n: number): void => {
+/** Fold a row's numeric field value `count` into `bucket`: per row, on every insert and update. */
+export const addNumber = (bucket: NumericBucket, count: number): void => {
   switch (bucket._tag) {
     case "Sum":
-      bucket.sum += n;
+      bucket.sum += count;
       return;
     case "Avg":
-      bucket.sum += n;
+      bucket.sum += count;
       bucket.count += 1;
       return;
     case "MinMax":
-      bucket.current = bucket.current === undefined ? n : bucket.pick(bucket.current, n);
+      bucket.current = bucket.current === undefined ? count : bucket.pick(bucket.current, count);
       return;
   }
 };
 
 /**
- * Retract a row's numeric field value `n` from `bucket`: per row, on every
+ * Retract a row's numeric field value `count` from `bucket`: per row, on every
  * removal and update. `remainingValues` is called only when `Min` / `Max`
  * loses its current extremum, and returns the values still present after the
  * removal.
  */
 export const removeNumber = (
   bucket: NumericBucket,
-  n: number,
+  count: number,
   remainingValues: () => ReadonlyArray<number>
 ): void => {
   switch (bucket._tag) {
     case "Sum":
-      bucket.sum -= n;
+      bucket.sum -= count;
       return;
     case "Avg":
-      bucket.sum -= n;
+      bucket.sum -= count;
       bucket.count -= 1;
       return;
     case "MinMax": {
-      if (n !== bucket.current) return; // not the extremum: O(1), no refold needed
+      if (count !== bucket.current) return; // not the extremum: O(1), no refold needed
       const rest = remainingValues();
-      bucket.current = Arr.isReadonlyArrayEmpty(rest) ? undefined : rest.reduce(bucket.pick);
+      bucket.current = Array.isReadonlyArrayEmpty(rest) ? undefined : rest.reduce(bucket.pick);
       return;
     }
   }

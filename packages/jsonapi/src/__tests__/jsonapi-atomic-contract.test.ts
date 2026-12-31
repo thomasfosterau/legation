@@ -10,7 +10,7 @@
  * the operation and `fail` a server fault (500).
  */
 import { expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
@@ -21,8 +21,8 @@ import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -130,8 +130,8 @@ const ClientIdRequest = Schema.Struct({
 /** One operation, as the default request document would decode it, without the add's client id. */
 const decodeOperation = (raw: unknown): Effect.Effect<BatchOperation> => {
   const { id: _clientId, ...data } =
-    P.hasProperty(raw, "data") && P.isObject(raw.data) ? raw.data : {};
-  const withoutId = P.hasProperty(raw, "op") && raw.op === "add" ? { ...raw, data } : raw;
+    Predicate.hasProperty(raw, "data") && Predicate.isObject(raw.data) ? raw.data : {};
+  const withoutId = Predicate.hasProperty(raw, "op") && raw.op === "add" ? { ...raw, data } : raw;
   return Schema.decodeUnknownEffect(Atomic.Operations([Row, EvalRow]))(withoutId).pipe(
     Effect.orDie
   );
@@ -195,6 +195,7 @@ const rowsLive = (store: Store) =>
         Effect.gen(function* () {
           const row = MutableHashMap.get(tableOf(store, COLLECTION), params.id);
           if (Option.isNone(row)) return yield* new NotFound();
+
           return Handlers.data(contractResource(row.value));
         })
       )
@@ -214,6 +215,7 @@ const evalRowsLive = (store: Store) =>
         Effect.gen(function* () {
           const row = MutableHashMap.get(tableOf(store, EVAL_COLLECTION), params.id);
           if (Option.isNone(row)) return yield* new NotFound();
+
           return Handlers.data(evalResource(row.value));
         })
       )
@@ -282,6 +284,7 @@ const applyAdd = (
       yield* Deferred.succeed(hold.value.entered, undefined);
       yield* Deferred.await(hold.value.release);
     }
+
     return { data: resourceOf(row) };
   });
 };
@@ -318,6 +321,7 @@ const applyUpdate = (
   return Effect.gen(function* () {
     const read = current.attributes.n ?? 0;
     yield* gates.park(increment);
+
     const row: Stored = { ...current, attributes: { ...current.attributes, n: read + 1 } };
     MutableHashMap.set(tableOf(staged, row.type), id, row);
     return { data: resourceOf(row) };
@@ -384,8 +388,8 @@ const operationsLive = (
           Effect.orDie
         );
         const staged: Store = MutableHashMap.fromIterable(
-          Arr.map(
-            Arr.fromIterable(store),
+          Array.map(
+            Array.fromIterable(store),
             ([type, rows]) => [type, MutableHashMap.fromIterable(rows)] as const
           )
         );
@@ -402,9 +406,10 @@ const operationsLive = (
             }),
           { concurrency: 1, discard: true }
         );
+
         // Commit.
         MutableHashMap.clear(store);
-        Arr.forEach(staged, ([type, rows]) => {
+        Array.forEach(staged, ([type, rows]) => {
           MutableHashMap.set(store, type, rows);
         });
         return Atomic.results(entries);
@@ -437,12 +442,14 @@ const makeInProcessClient = (store: Store, probe: ServerProbe = noProbe) =>
       Effect.sync(() => HttpRouter.toWebHandler(app, { disableLogger: true })),
       ({ dispose }) => awaitPromise(dispose).pipe(Effect.orDie)
     );
+
     const requests: Array<{ readonly method: string; readonly path: string }> = [];
     const client = HttpClient.make((request, url) =>
       Effect.gen(function* () {
         requests.push({ method: request.method, path: url.pathname });
         const web = yield* HttpClientRequest.toWeb(request);
         const response = yield* awaitPromise(() => handler(web));
+
         return HttpClientResponse.fromWeb(request, response);
       }).pipe(Effect.orDie)
     );
@@ -477,20 +484,20 @@ const expressions: ReadonlyArray<readonly [string, (args: unknown) => JsonApiBac
   [
     BackendContract.putRow.name,
     (args) => {
-      const a = decodePutRow(args);
+      const putRow = decodePutRow(args);
       return {
         operation: "create",
-        type: a.collection,
-        id: a.id,
-        attributes: decodeAttributes(a.value),
+        type: putRow.collection,
+        id: putRow.id,
+        attributes: decodeAttributes(putRow.value),
       };
     },
   ],
   [
     BackendContract.delRow.name,
     (args) => {
-      const a = decodeRowRef(args);
-      return { operation: "delete", type: a.collection, id: a.id };
+      const rowRef = decodeRowRef(args);
+      return { operation: "delete", type: rowRef.collection, id: rowRef.id };
     },
   ],
   [
@@ -505,33 +512,38 @@ const expressions: ReadonlyArray<readonly [string, (args: unknown) => JsonApiBac
   [
     BackendContract.rejectAlways.name,
     (args) => {
-      const a = decodeRowRef(args);
-      return { operation: "create", type: a.collection, id: a.id, attributes: { poison: true } };
+      const rowRef = decodeRowRef(args);
+      return {
+        operation: "create",
+        type: rowRef.collection,
+        id: rowRef.id,
+        attributes: { poison: true },
+      };
     },
   ],
   [
     BackendContract.countUp.name,
     (args) => {
-      const a = decodeCountUp(args);
+      const countUp = decodeCountUp(args);
       // An update the server turns into the increment (see applyUpdate).
       return {
         operation: "update",
-        type: a.collection,
-        id: a.id,
-        attributes: { increment: a.gate },
+        type: countUp.collection,
+        id: countUp.id,
+        attributes: { increment: countUp.gate },
       };
     },
   ],
   [
     BackendContract.writeThenFail.name,
     (args) => {
-      const a = decodeRowRef(args);
+      const rowRef = decodeRowRef(args);
       // The server stages the row before it falls over (see applyAdd), so the
       // staged write must be discarded with the batch.
       return {
         operation: "create",
-        type: a.collection,
-        id: a.id,
+        type: rowRef.collection,
+        id: rowRef.id,
         attributes: { n: 99, crash: true },
       };
     },
@@ -583,6 +595,7 @@ const makeBackend = (
       query: { encode: () => Effect.succeedSome("") },
       ...Defined.fields({ ledger: options.ledger }),
     }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
     return { backend, requests, store };
   });
 
@@ -647,6 +660,7 @@ const readView = (backend: Backend.Backend) =>
     ])).map((row) => row.value);
     const entries = yield* backend.evaluate(probeContext, Subset.make({ collection: COLLECTION }));
     const ledger = yield* backend.lastMutationIds(probeContext);
+
     return { rows, entries, ledger };
   });
 
@@ -679,6 +693,7 @@ const probeBatch = (publishEarly: boolean) =>
       Effect.ensuring(Deferred.succeed(release, undefined).pipe(Effect.ignore))
     );
     const result = yield* Fiber.join(push);
+
     return { parked, committed: yield* readView(backend), reported: result.lastMutationIds };
   }).pipe(Effect.scoped);
 
@@ -928,7 +943,7 @@ describe("JsonApiBackend ledger store failures, atomic mode", () => {
           });
           const acknowledged = yield* first.backend.lastMutationIds(firstContext);
           const rejected = yield* first.backend.rejections(firstContext);
-          expect(R.keys(acknowledged)).not.toHaveLength(0);
+          expect(Record.keys(acknowledged)).not.toHaveLength(0);
           expect(rejected).not.toHaveLength(0);
 
           // The restart: a new backend over the same durable store reports the group it left.
@@ -986,6 +1001,7 @@ const restartInSameGroup = (restartWith: (ledger: Ledger.LedgerStore) => Ledger.
         restoredPeerLedger: peerAcknowledged[CONTRACT_CLIENT] ?? 0,
       })
     );
+
     return { acknowledged, rejected, restartedLedger, restartedRejected, outcome };
   });
 

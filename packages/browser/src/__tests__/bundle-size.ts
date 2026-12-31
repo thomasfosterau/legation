@@ -11,11 +11,11 @@
  * So the measurement needs no prior build and catches a regression in the
  * pack settings, the `exports` map and the `sideEffects` flag alike.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import { build } from "vite-plus/pack";
 import { rolldown, type Plugin } from "vite/rolldown";
 import { packOptions } from "../../../../vite.package.js";
@@ -53,7 +53,7 @@ export interface BundleSize {
 interface Packed {
   readonly manifest: Manifest;
   readonly directory: URL;
-  readonly files: R.ReadonlyRecord<string, string>;
+  readonly files: Record.ReadonlyRecord<string, string>;
 }
 
 const virtualPrefix = "\0packed:";
@@ -64,10 +64,10 @@ const entryId = "\0entry";
  * module, `dist/<path>.js` is built from `src/<path>.ts`.
  */
 const entriesOf = (manifest: Manifest): Record<string, string> =>
-  R.fromEntries(
-    Arr.getSomes(
-      Arr.map(R.values(manifest.exports), (target) =>
-        Option.fromNullishOr(P.isString(target) ? undefined : target.import).pipe(
+  Record.fromEntries(
+    Array.getSomes(
+      Array.map(Record.values(manifest.exports), (target) =>
+        Option.fromNullishOr(Predicate.isString(target) ? undefined : target.import).pipe(
           Option.flatMap((path) => Option.fromNullishOr(/^\.\/dist\/(.+)\.js$/.exec(path)?.[1])),
           Option.map((path): [string, string] => [path, `src/${path}.ts`])
         )
@@ -91,9 +91,9 @@ const pack = (pkg: WorkspacePackage): Effect.Effect<Packed, PromiseRejected> =>
     Effect.map((handle) => ({
       manifest: pkg.manifest,
       directory: pkg.directory,
-      files: R.fromEntries(
-        Arr.flatMap(handle.bundles, (bundle) =>
-          Arr.flatMap(bundle.chunks, (chunk) =>
+      files: Record.fromEntries(
+        Array.flatMap(handle.bundles, (bundle) =>
+          Array.flatMap(bundle.chunks, (chunk) =>
             chunk.type === "chunk" ? [[chunk.fileName, chunk.code] as const] : []
           )
         )
@@ -111,7 +111,7 @@ const packedId = (pkg: Packed, path: string): string =>
 
 /** The packed package a module id belongs to, and the module's path in its `dist/`. */
 const packedModule = (packages: ReadonlyArray<Packed>, id: string) =>
-  Arr.findFirst(packages, (pkg) =>
+  Array.findFirst(packages, (pkg) =>
     id.startsWith(packedId(pkg, ""))
       ? Option.some({ pkg, path: id.slice(packedId(pkg, "").length) })
       : Option.none()
@@ -119,11 +119,13 @@ const packedModule = (packages: ReadonlyArray<Packed>, id: string) =>
 
 /** A package specifier (`name` or `name/subpath`) resolved through a packed manifest's `exports`. */
 const exported = (packages: ReadonlyArray<Packed>, specifier: string) =>
-  Arr.findFirst(packages, (pkg) => {
+  Array.findFirst(packages, (pkg) => {
     const name = pkg.manifest.name;
     if (specifier !== name && !specifier.startsWith(`${name}/`)) return Option.none();
-    return R.get(pkg.manifest.exports, `.${specifier.slice(name.length)}`).pipe(
-      Option.flatMap((target) => Option.fromNullishOr(P.isString(target) ? target : target.import)),
+    return Record.get(pkg.manifest.exports, `.${specifier.slice(name.length)}`).pipe(
+      Option.flatMap((target) =>
+        Option.fromNullishOr(Predicate.isString(target) ? target : target.import)
+      ),
       Option.map((path) => packedId(pkg, path.replace(/^\.\/dist\//, "")))
     );
   });
@@ -155,7 +157,7 @@ const packedPackages = (packages: ReadonlyArray<Packed>, entry: string): Plugin 
     if (id === entryId) return entry;
     return Option.getOrNull(
       Option.flatMap(packedModule(packages, id), ({ pkg, path }) =>
-        Option.map(R.get(pkg.files, path), (code) => ({
+        Option.map(Record.get(pkg.files, path), (code) => ({
           code,
           moduleSideEffects: pkg.manifest.sideEffects !== false,
         }))
@@ -197,12 +199,16 @@ export const measurer = (
         const { output } = yield* awaitPromise(() =>
           bundle.generate({ format: "esm", minify: true })
         );
+
         const chunk = output[0];
         return {
           gzip: yield* gzipSize(chunk.code),
           minified: chunk.code.length,
-          modules: Arr.map(
-            Arr.filter(R.toEntries(chunk.modules), ([, module]) => module.renderedLength > 0),
+          modules: Array.map(
+            Array.filter(
+              Record.toEntries(chunk.modules),
+              ([, module]) => module.renderedLength > 0
+            ),
             ([id]) => moduleName(id)
           ),
         };

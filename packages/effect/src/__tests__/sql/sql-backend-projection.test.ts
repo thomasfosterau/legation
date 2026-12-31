@@ -8,14 +8,14 @@
 import { PGlite } from "@electric-sql/pglite";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { describe, expect, it } from "@effect/vitest";
-import { BackendError, Predicate } from "@thomasfosterau/legation";
+import { BackendError, Predicate as RowPredicate } from "@thomasfosterau/legation";
 import { FilterCorpus, Subset } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -29,10 +29,12 @@ import { ClientGroupId } from "../../Protocol.js";
 
 const context = { clientGroupId: ClientGroupId.make("g") };
 const corpusColumns = FilterCorpus.corpusColumns;
-const kinds: Sql.Kinds = R.fromEntries(corpusColumns.map((column) => [column.name, column.kind]));
+const kinds: Sql.Kinds = Record.fromEntries(
+  corpusColumns.map((column) => [column.name, column.kind])
+);
 const declared = ["id", ...corpusColumns.map((column) => column.name)];
 
-const types: Record<"sqlite" | "postgres", Record<Predicate.LiteralKind, string>> = {
+const types: Record<"sqlite" | "postgres", Record<RowPredicate.LiteralKind, string>> = {
   sqlite: { text: "TEXT", integer: "INTEGER", double: "REAL", boolean: "INTEGER", instant: "TEXT" },
   postgres: {
     text: `TEXT COLLATE "C"`,
@@ -87,6 +89,7 @@ const sqliteEngine = Effect.fn("sqliteEngine")(function* (): Effect.fn.Return<
   const sql = Context.get(built, SqlClient);
   yield* sql.unsafe(createText(Sql.sqlite, "sqlite")).unprepared;
   const log = yield* Ref.make<ReadonlyArray<string>>([]);
+
   const executor = recorded(log, (text, params) => sql.unsafe<SqlBackend.SqlRow>(text, params));
   return { dialect: Sql.sqlite, executor, log };
 });
@@ -106,6 +109,7 @@ const postgresEngine = Effect.fn("postgresEngine")(function* (): Effect.fn.Retur
   );
   yield* awaitPromise(() => db.exec(createText(Sql.postgres, "postgres")));
   const log = yield* Ref.make<ReadonlyArray<string>>([]);
+
   const executor = recorded(log, (text, params) =>
     awaitPromise(() => db.query<SqlBackend.SqlRow>(text, [...params])).pipe(
       Effect.map((result) => result.rows)
@@ -121,7 +125,11 @@ const load = (engine: Engine, rows: ReadonlyArray<FilterCorpus.CorpusRow>) =>
       const values = corpusColumns.map((column) => {
         const value = row.value[column.name];
         if (value === undefined) return null;
-        return P.isBoolean(value) && engine.dialect === Sql.sqlite ? (value ? 1 : 0) : value;
+        return Predicate.isBoolean(value) && engine.dialect === Sql.sqlite
+          ? value
+            ? 1
+            : 0
+          : value;
       });
       const params = [row.id, ...values, `${"lorem ipsum ".repeat(40)}${index}`, index * 7];
       const placeholders = params.map((_, at) => engine.dialect.placeholder(at + 1)).join(", ");
@@ -146,7 +154,7 @@ const base: SqlBackend.TableMapping = {
   table: "corpus",
   kinds,
   versionColumn: "v",
-  tombstone: Predicate.eq("i", 0),
+  tombstone: RowPredicate.eq("i", 0),
 };
 
 /** Every generated predicate over an order, unwindowed, windowed and after a cursor. */
@@ -170,19 +178,19 @@ const subsetsOf = (corpus: FilterCorpus.Corpus): ReadonlyArray<Subset.Subset> =>
 const exists: ReadonlyArray<Subset.Subset> = [
   Subset.make({
     collection: "corpus",
-    where: Predicate.exists({
+    where: RowPredicate.exists({
       collection: "corpus",
       localField: "s",
       foreignField: "s",
-      where: Predicate.gt("d", 0),
+      where: RowPredicate.gt("d", 0),
     }),
     orderBy: [{ field: "i", direction: "desc" }],
     limit: 6,
   }),
   Subset.make({
     collection: "corpus",
-    where: Predicate.not(
-      Predicate.exists({ collection: "corpus", localField: "i", foreignField: "i" })
+    where: RowPredicate.not(
+      RowPredicate.exists({ collection: "corpus", localField: "i", foreignField: "i" })
     ),
   }),
 ];
@@ -193,7 +201,7 @@ const engines = [
 ] as const;
 
 describe("evaluation column projection", () => {
-  Arr.forEach(engines, ([name, makeEngine]) => {
+  Array.forEach(engines, ([name, makeEngine]) => {
     it.effect(
       `${name}: a projected backend answers every corpus subset as SELECT * does`,
       () =>
@@ -249,13 +257,13 @@ describe("evaluation column projection", () => {
           const { versionColumn: _, ...hashed } = base;
           const backend = backendOf(engine, { ...hashed, columns: declared });
           const answers = yield* defined(backend.evaluateMany)(context, subsetsOf(corpus));
-          const entries = Arr.dedupeWith(answers.flat(), (left, right) => left.id === right.id);
+          const entries = Array.dedupeWith(answers.flat(), (left, right) => left.id === right.id);
           const rows = yield* backend.getRows(
             context,
             "corpus",
             entries.map((entry) => entry.id)
           );
-          const versions = R.fromEntries(rows.map((row) => [row.id, row.version]));
+          const versions = Record.fromEntries(rows.map((row) => [row.id, row.version]));
           expect(entries.every((entry) => versions[entry.id] === entry.version)).toBe(true);
           expect(entries.length).toBeGreaterThan(0);
         })

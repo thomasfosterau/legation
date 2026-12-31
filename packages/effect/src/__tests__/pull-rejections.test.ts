@@ -83,6 +83,7 @@ const lossyPush = (inner: ClientTransport, lose: Ref.Ref<boolean>): ClientTransp
       if (yield* Ref.get(lose)) {
         return yield* new TransportError({ message: "push response lost" });
       }
+
       return response;
     }),
 });
@@ -110,6 +111,7 @@ const makeLossyEngine = Effect.fn("makeLossyEngine")(function* () {
     Effect.provideService(ClientTransport, lossyPush(inner, lose))
   );
   yield* engine.subscribe(allTodos);
+
   return { backend, engine, store, lose };
 });
 

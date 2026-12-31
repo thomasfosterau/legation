@@ -43,9 +43,9 @@
  * superset list) is deliberately not built (ADR-0029 section 3).
  */
 
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -56,7 +56,7 @@ import * as Order from "effect/Order";
 import type * as Collection from "./Collection.js";
 import type { LocalRow } from "./ClientEngine.js";
 import type * as Node from "./Node.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as Query from "./Query.js";
 import * as Related from "./Related.js";
 import * as Json from "./internal/Json.js";
@@ -107,20 +107,20 @@ export type Verdict =
 // ─── Structural keys ─────────────────────────────────────────────────────────
 
 /** A literal's key: its type and its value, so `"1"` and `1` never collide. */
-const literalKey = (literal: Predicate.Literal): string =>
-  literal === null ? "null" : `${Predicate.typeName(literal)}:${Json.stringify(literal)}`;
+const literalKey = (literal: RowPredicate.Literal): string =>
+  literal === null ? "null" : `${RowPredicate.typeName(literal)}:${Json.stringify(literal)}`;
 
 /** Deduplicate and sort keys (plain string order; only determinism matters). */
 const sortedUnique = (keys: ReadonlyArray<string>): ReadonlyArray<string> =>
-  Arr.sort(HashSet.fromIterable(keys), Order.String);
+  Array.sort(HashSet.fromIterable(keys), Order.String);
 
 type Junction = "And" | "Or";
 
 /** Flatten nested junctions of one kind: `And(a, And(b, c))` is `And(a, b, c)`. */
 const flatten = (
   tag: Junction,
-  members: ReadonlyArray<Predicate.Predicate>
-): ReadonlyArray<Predicate.Predicate> =>
+  members: ReadonlyArray<RowPredicate.Predicate>
+): ReadonlyArray<RowPredicate.Predicate> =>
   members.flatMap((member) => (member._tag === tag ? flatten(tag, member.predicates) : [member]));
 
 /**
@@ -128,16 +128,16 @@ const flatten = (
  * (commutativity and idempotence are syntactic facts of `And`/`Or`). A
  * single member is the member itself; an empty `And` is `True`.
  */
-const junctionKey = (tag: Junction, members: ReadonlyArray<Predicate.Predicate>): string => {
+const junctionKey = (tag: Junction, members: ReadonlyArray<RowPredicate.Predicate>): string => {
   const keys = sortedUnique(flatten(tag, members).map(structuralKey));
   const first = keys[0];
   if (keys.length === 1 && first !== undefined) return first;
-  if (Arr.isReadonlyArrayEmpty(keys) && tag === "And") return "True";
+  if (Array.isReadonlyArrayEmpty(keys) && tag === "And") return "True";
   return `${tag}(${keys.join(",")})`;
 };
 
 type Leaf = Extract<
-  Predicate.Predicate,
+  RowPredicate.Predicate,
   { _tag: "True" | "Compare" | "In" | "NotIn" | "IsNull" | "InSet" }
 >;
 
@@ -167,8 +167,8 @@ const leafKey: (leaf: Leaf) => string = Match.type<Leaf>().pipe(
  * `IsNull` with `negated: false` keys as without it. Two predicates with
  * the same key are equal as `WHERE` clauses; the converse is not claimed.
  */
-export const structuralKey: (predicate: Predicate.Predicate) => string =
-  Match.type<Predicate.Predicate>().pipe(
+export const structuralKey: (predicate: RowPredicate.Predicate) => string =
+  Match.type<RowPredicate.Predicate>().pipe(
     // `junctionKey` and the recursive cases read `structuralKey` only when called.
     Match.tag("And", "Or", (predicate) => junctionKey(predicate._tag, predicate.predicates)),
     Match.tag("Not", (predicate) => `Not(${structuralKey(predicate.predicate)})`),
@@ -185,7 +185,7 @@ export const structuralKey: (predicate: Predicate.Predicate) => string =
 /** One top-level conjunct with its structural key (computed once). */
 export interface Conjunct {
   readonly key: string;
-  readonly predicate: Predicate.Predicate;
+  readonly predicate: RowPredicate.Predicate;
 }
 
 /**
@@ -194,19 +194,19 @@ export interface Conjunct {
  * {@link structuralKey}. An absent `where`, `True` and an empty `And` all
  * yield the empty set. `Or`, `Not` and `Exists` members stay whole.
  */
-export const canonicalConjuncts = (predicate: Predicate.Predicate): ReadonlyArray<Conjunct> => {
-  const byKey = MutableHashMap.empty<string, Predicate.Predicate>();
-  Arr.forEach(flatten("And", [predicate]), (member) => {
+export const canonicalConjuncts = (predicate: RowPredicate.Predicate): ReadonlyArray<Conjunct> => {
+  const byKey = MutableHashMap.empty<string, RowPredicate.Predicate>();
+  Array.forEach(flatten("And", [predicate]), (member) => {
     const key = structuralKey(member);
     if (key !== "True" && !MutableHashMap.has(byKey, key)) MutableHashMap.set(byKey, key, member);
   });
-  return Arr.sort(
+  return Array.sort(
     byKey,
-    Order.mapInput(Order.String, ([key]: readonly [string, Predicate.Predicate]) => key)
+    Order.mapInput(Order.String, ([key]: readonly [string, RowPredicate.Predicate]) => key)
   ).map(([key, member]) => ({ key, predicate: member }));
 };
 
-const conjunctKeys = (predicate: Predicate.Predicate): ReadonlyArray<string> =>
+const conjunctKeys = (predicate: RowPredicate.Predicate): ReadonlyArray<string> =>
   canonicalConjuncts(predicate).map((conjunct) => conjunct.key);
 
 /** A request's predicate canonicalised once, for a scan across many subscriptions. */
@@ -215,7 +215,7 @@ interface RequestedKeys {
   readonly keySet: HashSet.HashSet<string>;
 }
 
-const requestedKeysOf = (predicate: Predicate.Predicate): RequestedKeys => {
+const requestedKeysOf = (predicate: RowPredicate.Predicate): RequestedKeys => {
   const keys = conjunctKeys(predicate);
   return { keys, keySet: HashSet.fromIterable(keys) };
 };
@@ -235,14 +235,14 @@ const sameKeys = (subscribed: ReadonlyArray<string>, requested: ReadonlyArray<st
  * request wants is in the replica.
  */
 export const subsumes = (
-  subscribed: Predicate.Predicate,
-  requested: Predicate.Predicate
+  subscribed: RowPredicate.Predicate,
+  requested: RowPredicate.Predicate
 ): boolean => subsumedBy(conjunctKeys(subscribed), HashSet.fromIterable(conjunctKeys(requested)));
 
 /** Whether two predicates are the same conjunct set (rule 3 under a windowed subscription). */
 export const sameConjuncts = (
-  subscribed: Predicate.Predicate,
-  requested: Predicate.Predicate
+  subscribed: RowPredicate.Predicate,
+  requested: RowPredicate.Predicate
 ): boolean => sameKeys(conjunctKeys(subscribed), conjunctKeys(requested));
 
 // ─── Windows (rule 2) ────────────────────────────────────────────────────────
@@ -362,7 +362,7 @@ export const covering = <S extends Registration>(
 ): S | undefined => {
   const request = canonical(requested);
   return Option.getOrUndefined(
-    Arr.findFirst(subscriptions, (subscription) => coversCanonical(subscription, request))
+    Array.findFirst(subscriptions, (subscription) => coversCanonical(subscription, request))
   );
 };
 
@@ -409,12 +409,12 @@ export const windowKey = (window: Subset.Subset): string =>
 
 /** The field and the values an unwindowed window pins: `field IN (...)` or `field = value`. */
 const pinnedOf = (
-  where: Predicate.Predicate
+  where: RowPredicate.Predicate
 ): Option.Option<{ readonly field: string; readonly values: ReadonlyArray<string> }> => {
-  if (P.isTagged(where, "In")) {
+  if (Predicate.isTagged(where, "In")) {
     return Option.some({ field: where.field, values: where.values.map(literalKey) });
   }
-  if (P.isTagged(where, "Compare") && where.op === "eq") {
+  if (Predicate.isTagged(where, "Compare") && where.op === "eq") {
     return Option.some({ field: where.field, values: [literalKey(where.value)] });
   }
   return Option.none();
@@ -448,12 +448,12 @@ const windowPulled = (held: ReadonlyArray<PulledWindow>, window: Subset.Subset):
   if (Option.isNone(pinnedWanted)) return false;
   const wanted = pinnedWanted.value;
   const have = MutableHashSet.empty<string>();
-  Arr.forEach(held, (entry) => {
+  Array.forEach(held, (entry) => {
     if (!entry.pulled || isWindowed(entry.subset)) return;
     if (entry.subset.collection !== window.collection) return;
     const pinnedEntry = pinnedOf(entry.subset.where);
     if (Option.isNone(pinnedEntry) || pinnedEntry.value.field !== wanted.field) return;
-    Arr.forEach(pinnedEntry.value.values, (value) => {
+    Array.forEach(pinnedEntry.value.values, (value) => {
       MutableHashSet.add(have, value);
     });
   });
@@ -515,7 +515,7 @@ export const requestedOf = <E>(
   rowsOf: RowsOf<E>
 ): Effect.Effect<Requested, E> => {
   const registration = ofPlan(plan);
-  if (Arr.isReadonlyArrayEmpty(registration.edges))
+  if (Array.isReadonlyArrayEmpty(registration.edges))
     return Effect.succeed({ ...registration, windows: [] });
   return rowsOf(plan.root).pipe(
     Effect.flatMap((rows) =>

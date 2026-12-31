@@ -21,7 +21,7 @@
 import { SealError, Unlock } from "@thomasfosterau/legation";
 import { Defined } from "@thomasfosterau/legation/internal";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 
 /** What a passkey gives at each use: 32 bytes that only its authenticator can work out. */
@@ -87,7 +87,10 @@ export const fromCredential = Effect.fnUntraced(function* (
   credential: Assertion
 ): Effect.fn.Return<Output, SealError> {
   const { response } = credential;
-  if (!P.hasProperty(response, "authenticatorData") || !isBuffer(response.authenticatorData)) {
+  if (
+    !Predicate.hasProperty(response, "authenticatorData") ||
+    !isBuffer(response.authenticatorData)
+  ) {
     return yield* refused("Unlock with the answer to a sign-in, not to a new passkey's creation");
   }
   // An authenticator gives another output to someone it did not verify.
@@ -99,6 +102,7 @@ export const fromCredential = Effect.fnUntraced(function* (
   if (first === undefined) {
     return yield* unsupported("This passkey cannot unlock: its authenticator gave no PRF output");
   }
+
   return Redacted.make(bytesOf(first));
 });
 
@@ -117,7 +121,9 @@ export interface AskOptions {
 const CHALLENGE = new Uint8Array(32);
 
 const isOneOf = (names: ReadonlyArray<string>) => (cause: unknown) =>
-  P.hasProperty(cause, "name") && P.isString(cause.name) && names.includes(cause.name);
+  Predicate.hasProperty(cause, "name") &&
+  Predicate.isString(cause.name) &&
+  names.includes(cause.name);
 const isDeclined = isOneOf(["NotAllowedError", "AbortError"]);
 
 /**

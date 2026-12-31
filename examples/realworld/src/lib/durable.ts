@@ -7,7 +7,7 @@
  * durable client store again. The `todo`, `northwind` and `realworld` examples
  * carry the same copy of this file.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -56,7 +56,7 @@ const committedOf = (
   before: Readonly<Record<string, number>>,
   after: Readonly<Record<string, number>>
 ): ReadonlyArray<Protocol.Mutation> =>
-  Arr.filter(
+  Array.filter(
     mutations,
     (mutation) =>
       mutation.mutationId > (before[mutation.clientId] ?? 0) &&
@@ -123,6 +123,7 @@ export const make: (
     yield* root.clear;
     yield* options.seed(backend);
   }
+
   return { backend, restored: stored > 0 };
 });
 

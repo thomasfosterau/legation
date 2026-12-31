@@ -5,12 +5,12 @@
  * answered per caller. This module is private.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Request from "effect/Request";
 import * as RequestResolver from "effect/RequestResolver";
 import * as Predicate from "../Predicate.js";
@@ -42,14 +42,14 @@ const reEvaluable = (subset: Subset.Subset): boolean => {
 };
 
 const collectionsOf = (subsets: ReadonlyArray<Subset.Subset>): ReadonlyArray<string> =>
-  Arr.dedupe(subsets.map((subset) => subset.collection));
+  Array.dedupe(subsets.map((subset) => subset.collection));
 
 // The collections more than one entry reads.
 const sharedOf = (entries: ReadonlyArray<Entry<unknown>>): HashSet.HashSet<string> =>
   HashSet.fromIterable(
-    R.keys(
-      R.filter(
-        Arr.groupBy(
+    Record.keys(
+      Record.filter(
+        Array.groupBy(
           entries.flatMap((entry) => collectionsOf(entry.request.subsets)),
           (collection) => collection
         ),
@@ -86,12 +86,12 @@ const poolsOf = (
   rows: ReadonlyArray<ReadRow>,
   shared: HashSet.HashSet<string>
 ): Readonly<Record<string, ReadonlyArray<ReadRow>>> =>
-  R.map(
-    Arr.groupBy(
+  Record.map(
+    Array.groupBy(
       rows.filter((row) => HashSet.has(shared, row.collection)),
       (row) => row.collection
     ),
-    (group) => R.values(R.fromIterableWith(group, (row) => [row.id, row]))
+    (group) => Record.values(Record.fromIterableWith(group, (row) => [row.id, row]))
   );
 
 // The subsets sent for the batch: each subset of a collection one entry reads, as it
@@ -104,7 +104,10 @@ const batchSubsets = (
   const isShared = (subset: Subset.Subset) => HashSet.has(shared, subset.collection);
   return [
     ...all.filter((subset) => !isShared(subset)),
-    ...Arr.dedupeWith(all.filter(isShared), (a, b) => Subset.hash(a) === Subset.hash(b)),
+    ...Array.dedupeWith(
+      all.filter(isShared),
+      (left, right) => Subset.hash(left) === Subset.hash(right)
+    ),
   ];
 };
 
@@ -113,17 +116,17 @@ const runAlone = <E>(send: Send<E>, entry: Entry<E>): Effect.Effect<void> =>
 
 const runTogether = <E>(
   send: Send<E>,
-  entries: Arr.NonEmptyReadonlyArray<Entry<E>>
+  entries: Array.NonEmptyReadonlyArray<Entry<E>>
 ): Effect.Effect<void> => {
   if (entries.length === 1) return runAlone(send, entries[0]);
   const shared = sharedOf(entries);
   return Effect.exit(send(batchSubsets(entries, shared))).pipe(
     Effect.map((exit) =>
       Exit.match(exit, {
-        onFailure: () => Arr.forEach(entries, (entry) => entry.completeUnsafe(exit)),
+        onFailure: () => Array.forEach(entries, (entry) => entry.completeUnsafe(exit)),
         onSuccess: (rows) => {
           const pools = poolsOf(rows, shared);
-          Arr.forEach(entries, (entry) =>
+          Array.forEach(entries, (entry) =>
             entry.completeUnsafe(Exit.succeed(answerOf(entry.request.subsets, rows, pools)))
           );
         },
@@ -137,7 +140,7 @@ const runTogether = <E>(
 // enough.
 const runBatch = <E>(
   send: Send<E>,
-  entries: Arr.NonEmptyReadonlyArray<Entry<E>>
+  entries: Array.NonEmptyReadonlyArray<Entry<E>>
 ): Effect.Effect<void> => {
   const shared = sharedOf(entries);
   const splittable = (entry: Entry<E>): boolean =>
@@ -148,7 +151,7 @@ const runBatch = <E>(
   const alone = entries.filter((entry) => !splittable(entry));
   return Effect.forEach(
     [
-      ...(Arr.isReadonlyArrayNonEmpty(together) ? [runTogether(send, together)] : []),
+      ...(Array.isReadonlyArrayNonEmpty(together) ? [runTogether(send, together)] : []),
       ...alone.map((entry) => runAlone(send, entry)),
     ],
     (run) => run,

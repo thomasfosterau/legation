@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as ClientOwner from "../../ClientOwner.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -215,7 +215,7 @@ describe("SqlBackend ledger on SQLite", () => {
         const ran = yield* Ref.make(0);
         const backend = backendWith(sql, {
           "todo/set": (raw, tx) =>
-            Ref.update(ran, (n) => n + 1).pipe(Effect.andThen(applyWrite(tx, asArgs(raw)))),
+            Ref.update(ran, (count) => count + 1).pipe(Effect.andThen(applyWrite(tx, asArgs(raw)))),
         });
         yield* backend.applyMutations(context, [mutation(1), mutation(2)]);
         expect(yield* ledgerOf(sql)).toBe(2);
@@ -727,7 +727,7 @@ describe("SqlBackend rejections in one push", () => {
           mutators,
           handlers: rejecting,
         });
-        const push = Arr.makeBy(50, (n) => mutation(n + 1, "todo/reject"));
+        const push = Array.makeBy(50, (index) => mutation(index + 1, "todo/reject"));
         const result = yield* backend.applyMutations(context, push);
         expect(result.rejected).toHaveLength(50);
         const touching = (yield* Ref.get(statements)).filter((text) => text.includes("rejections"));
@@ -763,7 +763,10 @@ describe("SqlBackend rejections in one push", () => {
         Effect.gen(function* () {
           const backend = backendWith(sql, rejecting, transactional);
           const old = Object.fromEntries(
-            Arr.makeBy(RejectionMemory.MAX_REMEMBERED, (n) => [String(n + 1), "Forbidden"])
+            Array.makeBy(RejectionMemory.MAX_REMEMBERED, (index) => [
+              String(index + 1),
+              "Forbidden",
+            ])
           );
           const last = RejectionMemory.MAX_REMEMBERED;
           yield* sql.unsafe(`INSERT INTO sync_mutations VALUES (?, ?, ?, ?, NULL)`, [

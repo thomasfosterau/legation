@@ -10,7 +10,7 @@
  *               (visibility = 'followers' AND ownerId IN set(followingIds))
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -18,8 +18,8 @@ import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as Authorization from "../Authorization.js";
@@ -29,7 +29,7 @@ import { AuthorizationError } from "../Errors.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import type { PatchOp, PullResponse } from "../Protocol.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
@@ -60,7 +60,7 @@ const identities = {
 } satisfies Record<string, typeof Identity.Type>;
 
 /** The identities by any client group id: an unknown group has none. */
-const identityTable: R.ReadonlyRecord<string, typeof Identity.Type> = identities;
+const identityTable: Record.ReadonlyRecord<string, typeof Identity.Type> = identities;
 
 const identityOf = (context: { readonly identity?: unknown }) =>
   Schema.decodeUnknownOption(Identity)(context.identity);
@@ -82,13 +82,14 @@ const policyOver = (backend: Backend, source: string, gate: Effect.Effect<void> 
       return Effect.gen(function* () {
         const entries = yield* backend.evaluate(
           context,
-          Subset.make({ collection: "follows", where: Predicate.eq("follower", user) })
+          Subset.make({ collection: "follows", where: RowPredicate.eq("follower", user) })
         );
         const rows = yield* backend.getRows(
           context,
           "follows",
           entries.map((entry) => entry.id)
         );
+
         return rows.flatMap((row) =>
           Option.toArray(decodeFollow(row.value)).map((follow) => follow.followee)
         );
@@ -103,18 +104,18 @@ const policyOver = (backend: Backend, source: string, gate: Effect.Effect<void> 
     if (Option.isNone(decoded)) return Effect.succeed(Authorization.Deny);
     const identity = decoded.value;
     if (identity.role === "moderator") return Effect.succeed(Authorization.AllowAll);
-    const isPublic = Predicate.eq("visibility", "public");
+    const isPublic = RowPredicate.eq("visibility", "public");
     if (identity.role === "anonymous" || identity.user === undefined) {
       return Effect.succeed(Authorization.filter(isPublic));
     }
     return Effect.succeed(
       Authorization.filter(
-        Predicate.or(
+        RowPredicate.or(
           isPublic,
-          Predicate.eq("ownerId", identity.user),
-          Predicate.and(
-            Predicate.eq("visibility", "followers"),
-            Predicate.inSet("ownerId", "followingIds")
+          RowPredicate.eq("ownerId", identity.user),
+          RowPredicate.and(
+            RowPredicate.eq("visibility", "followers"),
+            RowPredicate.inSet("ownerId", "followingIds")
           )
         ),
         { followingIds }
@@ -167,7 +168,7 @@ const setupWith = (
       ),
       Effect.provideService(Authorization.IdentityResolver, {
         resolve: ({ clientGroupId }) =>
-          Effect.succeed(Option.getOrUndefined(R.get(identityTable, clientGroupId))),
+          Effect.succeed(Option.getOrUndefined(Record.get(identityTable, clientGroupId))),
       }),
       Effect.provideService(Cvr.CvrStore, cvrStore),
       Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
@@ -187,10 +188,11 @@ const setupWith = (
         ],
       });
     yield* Effect.forEach(seed, write, { concurrency: 1, discard: true });
+
     const pull = (clientGroupId: string, cookie?: string, ...collections: Array<string>) => {
       const request = {
         clientGroupId: ClientGroupId.make(clientGroupId),
-        subscriptions: (Arr.isReadonlyArrayEmpty(collections) ? ["posts"] : collections).map(
+        subscriptions: (Array.isReadonlyArrayEmpty(collections) ? ["posts"] : collections).map(
           (collection) => Subset.make({ collection })
         ),
       };
@@ -209,17 +211,22 @@ const setOf = (members: ReadonlyArray<string>): Authorization.NamedSet => ({
 });
 
 const putIds = (response: PullResponse) =>
-  response.patch.flatMap((op: PatchOp) => (P.isTagged(op, "Put") ? [op.id] : [])).toSorted();
+  response.patch
+    .flatMap((op: PatchOp) => (Predicate.isTagged(op, "Put") ? [op.id] : []))
+    .toSorted();
 
 const delIds = (response: PullResponse) =>
-  response.patch.flatMap((op: PatchOp) => (P.isTagged(op, "Del") ? [op.id] : [])).toSorted();
+  response.patch
+    .flatMap((op: PatchOp) => (Predicate.isTagged(op, "Del") ? [op.id] : []))
+    .toSorted();
 
-const hasClear = (response: PullResponse) => response.patch.some((op) => P.isTagged(op, "Clear"));
+const hasClear = (response: PullResponse) =>
+  response.patch.some((op) => Predicate.isTagged(op, "Clear"));
 
 /** The row ids a replica holds after applying `responses` in order. */
 const replicaOf = (...responses: ReadonlyArray<PullResponse>): ReadonlyArray<string> =>
-  Arr.sort(
-    Arr.reduce(
+  Array.sort(
+    Array.reduce(
       responses.flatMap((response) => response.patch),
       HashSet.empty<string>(),
       (held, op) =>
@@ -263,7 +270,7 @@ describe("session-resolved read scopes", () => {
       ): Effect.Effect<PullResponse, Effect.Error<ReturnType<typeof pull>>> =>
         pull("group-alice", first.cookie).pipe(
           Effect.filterOrElse(
-            (response) => Arr.isReadonlyArrayNonEmpty(response.patch) || attempt >= 100,
+            (response) => Array.isReadonlyArrayNonEmpty(response.patch) || attempt >= 100,
             () => Effect.yieldNow.pipe(Effect.andThen(pullUntilChanged(attempt + 1)))
           )
         );
@@ -286,7 +293,7 @@ describe("session-resolved read scopes", () => {
       const { pull, write } = yield* setupWith("follows", (backend) =>
         policyOver(backend, "follows", Deferred.await(gate))
       );
-      const settle = Effect.forEach(Arr.range(1, 100), () => Effect.yieldNow, {
+      const settle = Effect.forEach(Array.range(1, 100), () => Effect.yieldNow, {
         concurrency: 1,
         discard: true,
       });
@@ -390,7 +397,7 @@ describe("session-resolved read scopes", () => {
 
   it.effect("binds a set the scope does not declare to nothing", () =>
     Effect.gen(function* () {
-      const scope = Authorization.filter(Predicate.inSet("ownerId", "undeclared"));
+      const scope = Authorization.filter(RowPredicate.inSet("ownerId", "undeclared"));
       const authorized = yield* Authorization.authorize(
         Authorization.policy(
           { posts: () => Effect.succeed(scope) },
@@ -400,7 +407,7 @@ describe("session-resolved read scopes", () => {
         Subset.make({ collection: "posts" }),
         "server"
       );
-      expect(Predicate.test(authorized.where, { ownerId: "bob" })).toBe(false);
+      expect(RowPredicate.test(authorized.where, { ownerId: "bob" })).toBe(false);
     })
   );
 
@@ -465,11 +472,13 @@ describe("session-resolved read scopes", () => {
           {
             posts: () =>
               Effect.succeed(
-                Authorization.filter(Predicate.inSet("ownerId", "ids"), { ids: setOf(["bob"]) })
+                Authorization.filter(RowPredicate.inSet("ownerId", "ids"), { ids: setOf(["bob"]) })
               ),
             notes: () =>
               Effect.succeed(
-                Authorization.filter(Predicate.inSet("ownerId", "ids"), { ids: setOf(["alice"]) })
+                Authorization.filter(RowPredicate.inSet("ownerId", "ids"), {
+                  ids: setOf(["alice"]),
+                })
               ),
           },
           { collections: Authorization.filtersUnchecked }

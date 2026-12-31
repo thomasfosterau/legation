@@ -18,7 +18,7 @@
  * A lock encrypts what was not sent, and leaves no key to it on the device: one
  * of the account's unlock methods opens it again (`Unlock`).
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -27,7 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -170,7 +170,7 @@ export interface Options {
    * ({@link Accounts.addMethod}). The signed-out replica belongs to nobody who could hold a key, so
    * what is set aside of it is always plain text.
    */
-  readonly unlockWith: Arr.NonEmptyReadonlyArray<Unlock.Method<never>> | "none";
+  readonly unlockWith: Array.NonEmptyReadonlyArray<Unlock.Method<never>> | "none";
   /**
    * What a lock keeps, sealed. `"unsent"`, the default, is the unsent work alone, and the account's
    * synced rows are pulled again once it is back. `"everything"` keeps those too, so that an
@@ -332,7 +332,7 @@ const usesPrefixOf = (base: string, identity: Identity.Fingerprint, nth = 1) => 
 
 /** The first prefix for `identity` that no other account has. */
 const freePrefix = (base: string, book: Book, identity: Identity.Fingerprint, nth = 1): string =>
-  Arr.some(all(book), usesPrefixOf(base, identity, nth))
+  Array.some(all(book), usesPrefixOf(base, identity, nth))
     ? freePrefix(base, book, identity, nth + 1)
     : prefixFor(base, identity, nth);
 
@@ -350,7 +350,7 @@ const undecided = (last: Identity.Fingerprint) =>
       "Accounts: another account is active and never signed out; say whether to lock or keep it (`last`)",
   });
 
-const isLock = (step: Step) => P.isTagged(step, "Move") && step.last === "lock";
+const isLock = (step: Step) => Predicate.isTagged(step, "Move") && step.last === "lock";
 
 const unattached = new StoreError({
   message: "Accounts: no Client has been made over these accounts yet",
@@ -364,11 +364,11 @@ const notOffered = (name: string) =>
 
 /** What {@link Account.sealed} says of `kept`. */
 const sealedOf = ({ sealed = [] }: Kept): Pick<Account, "sealed"> =>
-  Arr.isReadonlyArrayEmpty(sealed)
+  Array.isReadonlyArrayEmpty(sealed)
     ? {}
     : {
-        sealed: Arr.map(sealed, ({ methods, hasUnsent, hasRows = false }) => ({
-          methods: Arr.map(methods, ({ name, params }) => ({ name, params })),
+        sealed: Array.map(sealed, ({ methods, hasUnsent, hasRows = false }) => ({
+          methods: Array.map(methods, ({ name, params }) => ({ name, params })),
           hasUnsent,
           hasRows,
         })),
@@ -376,11 +376,15 @@ const sealedOf = ({ sealed = [] }: Kept): Pick<Account, "sealed"> =>
 
 /** A seal's failure as the engine's reset carries it. */
 const asStoreError = (error: SealError | StoreError): StoreError =>
-  P.isTagged(error, "SealError") ? new StoreError({ message: error.message, cause: error }) : error;
+  Predicate.isTagged(error, "SealError")
+    ? new StoreError({ message: error.message, cause: error })
+    : error;
 
 /** The seal's failure a reset carried, as itself. */
 const unwrapped = (error: ClientViewError): ClientViewError | SealError =>
-  P.isTagged(error, "StoreError") && Schema.is(SealError)(error.cause) ? error.cause : error;
+  Predicate.isTagged(error, "StoreError") && Schema.is(SealError)(error.cause)
+    ? error.cause
+    : error;
 
 const isStoreFailure = (cause: unknown) =>
   new StoreError({ message: "Accounts: the device's list of accounts could not be used", cause });
@@ -424,12 +428,13 @@ export const open: (
   const unlisted = Effect.fnUntraced(function* (identity: Identity.Fingerprint) {
     const prefix = prefixFor(base, identity);
     const stamp = yield* KeyValueStore.prefix(device, prefix).get(Quarantine.IDENTITY_KEY);
+
     return stamp === identity
       ? Option.some<Kept>({ identity, prefix, ...(yield* freshIds), isLocked: false })
       : Option.none<Kept>();
   }, Effect.mapError(isStoreFailure));
   const listing = (book: Book, identity: Identity.Fingerprint): Effect.Effect<Book, StoreError> =>
-    Arr.some(all(book), (kept) => isOf(identity)(kept) || usesPrefixOf(base, identity)(kept))
+    Array.some(all(book), (kept) => isOf(identity)(kept) || usesPrefixOf(base, identity)(kept))
       ? Effect.succeed(book)
       : Effect.map(
           unlisted(identity),
@@ -450,6 +455,7 @@ export const open: (
       ...Defined.fields({ clientId: options.clientId, clientGroupId: options.clientGroupId }),
       isLocked: false,
     };
+
     return { active, others: [] };
   }).pipe(Effect.mapError(isStoreFailure));
 
@@ -463,6 +469,7 @@ export const open: (
     }).pipe(Effect.provideContext(kv));
     // One that could not be opened for its identity refuses this, rather than having failed.
     yield* store.getIdentity;
+
     return store;
   });
   const inShared = Effect.provideContext(kv);
@@ -480,8 +487,8 @@ export const open: (
       Effect.map(
         storeOf(`${base}public/`, Identity.anonymous),
         (store): SharedRows.PublicReplica => ({
-          collections: Arr.map(
-            Arr.filter([...nodes.collections.values()], Collection.isShared),
+          collections: Array.map(
+            Array.filter([...nodes.collections.values()], Collection.isShared),
             ({ name }) => name
           ),
           store,
@@ -502,11 +509,12 @@ export const open: (
   const restoreRows = Effect.fnUntraced(function* (kept: Kept) {
     const { restoring = [], ...done } = kept;
     // The last lock's rows are the newest: once they are in place, no others are.
-    yield* Effect.forEach(Arr.reverse(restoring), (sealing) => replicaSeal.open(kept, sealing), {
+    yield* Effect.forEach(Array.reverse(restoring), (sealing) => replicaSeal.open(kept, sealing), {
       concurrency: 1,
       discard: true,
     });
     yield* locks.erase(kept.identity, restoring);
+
     return done;
   });
 
@@ -535,7 +543,7 @@ export const open: (
     }
     if (!keepAnonymous) return Effect.succeed({ _tag: "Move", last: "lock" });
     return Effect.succeed(
-      Arr.some(book.others, isOf(next)) ? { _tag: "Move", last: "keep" } : { _tag: "Upgrade" }
+      Array.some(book.others, isOf(next)) ? { _tag: "Move", last: "keep" } : { _tag: "Upgrade" }
     );
   };
 
@@ -560,6 +568,7 @@ export const open: (
     const store = yield* storeOf(from.prefix, from.identity);
     yield* store.quarantinePending(from.identity);
     yield* inShared(Quarantine.move({ from, to, rows: false }));
+
     return from;
   });
 
@@ -567,8 +576,9 @@ export const open: (
   const hasUnsent = Effect.fnUntraced(function* ({ prefix, identity }: Kept) {
     const store = yield* storeOf(prefix, identity);
     if ((yield* store.pendingCount) > 0) return true;
-    if (Arr.isReadonlyArrayNonEmpty(yield* store.listLocalCollections)) return true;
+    if (Array.isReadonlyArrayNonEmpty(yield* store.listLocalCollections)) return true;
     const beside = yield* besideNow;
+
     return Option.isSome(beside) ? yield* beside.value.unsent.exists(identity) : false;
   });
 
@@ -580,7 +590,7 @@ export const open: (
   /** Fails if the active account would have to be sealed and cannot be. */
   const checkLock = Effect.fnUntraced(function* (kept: Kept) {
     if (!isSealing(kept) || kept.locking !== undefined) return;
-    if (Arr.isReadonlyArrayEmpty(kept.methods ?? [])) {
+    if (Array.isReadonlyArrayEmpty(kept.methods ?? [])) {
       yield* Effect.filterOrFail(
         hasUnsent(kept),
         (isUnsent) => !isUnsent,
@@ -609,25 +619,26 @@ export const open: (
   const sealRows = Effect.fnUntraced(function* (kept: Kept, sealing: Sealing) {
     const { sealed = [], identity } = kept;
     const isThis = ({ id }: SealedWork) => id === sealing.id;
-    if (!Arr.some(sealed, (work) => isThis(work) && work.hasRows === true)) return kept;
+    if (!Array.some(sealed, (work) => isThis(work) && work.hasRows === true)) return kept;
     const isKept = yield* replicaSeal.seal(kept, sealing);
     if (!isKept) {
-      const rowless = Arr.map(sealed, (work) =>
+      const rowless = Array.map(sealed, (work) =>
         isThis(work) ? { ...work, hasRows: false } : work
       );
       return { ...kept, sealed: rowless };
     }
-    const [older, rest] = Arr.partition(sealed, (work) =>
+    const [older, rest] = Array.partition(sealed, (work) =>
       !isThis(work) && work.hasRows === true ? Result.succeed(work) : Result.fail(work)
     );
     yield* Effect.forEach(older, (work) => replicaSeal.erase(identity, work), {
       concurrency: 1,
       discard: true,
     });
-    const [standing, empty] = Arr.partition(older, (work) =>
+    const [standing, empty] = Array.partition(older, (work) =>
       work.hasUnsent ? Result.succeed({ ...work, hasRows: false }) : Result.fail(work)
     );
     yield* locks.erase(identity, empty);
+
     return { ...kept, sealed: [...standing, ...rest] };
   });
 
@@ -639,6 +650,7 @@ export const open: (
     yield* locks.sealReplica(kept, sealing);
     const beside = yield* besideNow;
     if (Option.isSome(beside)) yield* locks.sealBeside(kept, sealing, beside.value);
+
     const done = AccountLock.forgetSealing(kept);
     const owed = [...(kept.besideOwed ?? []), sealing];
     return { kept: Option.isSome(beside) ? done : { ...done, besideOwed: owed }, quarantined };
@@ -648,7 +660,7 @@ export const open: (
     yield* clearPublic;
     const from = yield* restoreRows(book.active);
     if (from.locking !== undefined) return yield* finishLock(from, from.locking);
-    if (!isSealing(from) || Arr.isReadonlyArrayEmpty(from.methods ?? [])) {
+    if (!isSealing(from) || Array.isReadonlyArrayEmpty(from.methods ?? [])) {
       if (isSealing(from) && (yield* hasUnsent(from)))
         return yield* AccountLock.noMethod(from.identity);
       const { methods: _methods, ...kept } = from;
@@ -673,6 +685,7 @@ export const open: (
       return { left: { ...kept, isLocked: true }, quarantined };
     }
     const left = from.identity === Identity.anonymous ? yield* takeUnsent(book, active) : from;
+
     return { left, quarantined: 0 };
   });
 
@@ -691,6 +704,7 @@ export const open: (
       beside: yield* besideNow,
       save: (restored) => save({ ...book, active: restored }),
     });
+
     return { book: { ...book, active: undone }, quarantined: 0 };
   });
 
@@ -704,11 +718,12 @@ export const open: (
         }),
       Move: Effect.fnUntraced(function* ({ last }) {
         const ids = { ...(yield* freshIds), isLocked: false };
-        const active: Kept = Option.match(Arr.findFirst(book.others, isOf(next)), {
+        const active: Kept = Option.match(Array.findFirst(book.others, isOf(next)), {
           onNone: () => ({ identity: next, prefix: freePrefix(base, book, next), ...ids }),
           onSome: (kept) => ({ ...kept, isLocked: false }),
         });
         const { left, quarantined } = yield* leave(book, active, last);
+
         return { book: withOther({ active, others: without(book, next) }, left), quarantined };
       }),
     });
@@ -728,6 +743,7 @@ export const open: (
     const book = { ...moved, active };
     const store = yield* storeOf(active.prefix, next);
     yield* save(book);
+
     return { book, store, quarantined, released: held };
   });
 
@@ -804,6 +820,7 @@ export const open: (
       Upgrade: "Upgrade",
       Move: "Reset",
     } as const;
+
     return { current: book.active.identity, transition: transitions[step._tag] };
   });
 
@@ -825,6 +842,7 @@ export const open: (
         yield* Ref.set(isTorn, false);
         yield* Ref.set(isReopening, false);
         yield* followOpen;
+
         return { quarantined: entered.quarantined, released: entered.released };
       }).pipe(Effect.mapError(asStoreError))
     );
@@ -836,6 +854,7 @@ export const open: (
   ) {
     const book = yield* load;
     const step = yield* Effect.option(stepTo(book, next, chosen));
+
     return Option.exists(step, isLock) ? Option.some(book.active) : Option.none<Kept>();
   });
 
@@ -880,8 +899,8 @@ export const open: (
   });
   const attach: Replicas["attach"] = Effect.fnUntraced(function* (engine) {
     yield* Ref.set(attached, Option.some(engine));
-    const owing = Arr.filter(all(yield* Ref.get(books)), ({ besideOwed = [] }) =>
-      Arr.isReadonlyArrayNonEmpty(besideOwed)
+    const owing = Array.filter(all(yield* Ref.get(books)), ({ besideOwed = [] }) =>
+      Array.isReadonlyArrayNonEmpty(besideOwed)
     );
     yield* Effect.forEach(owing, (kept) => sealOwed(kept, engine), {
       concurrency: 1,
@@ -900,7 +919,7 @@ export const open: (
 
   const offers = (name: string) =>
     options.unlockWith !== "none" &&
-    Arr.some(options.unlockWith, (method: { readonly name: string }) => method.name === name);
+    Array.some(options.unlockWith, (method: { readonly name: string }) => method.name === name);
 
   /** Fails unless `identity` is still the active account and may have the method `name`. */
   const checkOffered = (name: string, identity: Identity.Fingerprint) =>
@@ -927,7 +946,7 @@ export const open: (
       // The method may have taken its time to ask.
       yield* checkOffered(name, identity);
       const book = yield* Ref.get(books);
-      const others = Arr.filter(book.active.methods ?? [], (held) => held.name !== name);
+      const others = Array.filter(book.active.methods ?? [], (held) => held.name !== name);
       yield* update({ ...book, active: { ...book.active, methods: [...others, enrolment] } });
     }).pipe(Semaphore.withPermit(turn));
   });
@@ -938,7 +957,7 @@ export const open: (
         ...book,
         active: {
           ...book.active,
-          methods: Arr.filter(book.active.methods ?? [], (held) => held.name !== name),
+          methods: Array.filter(book.active.methods ?? [], (held) => held.name !== name),
         },
       })
     ).pipe(Semaphore.withPermit(turn));
@@ -951,11 +970,12 @@ export const open: (
       (collection) =>
         Effect.map(
           store.listLocalRows(collection),
-          Arr.map((row) => Quarantine.localRowKey({ collection, row }))
+          Array.map((row) => Quarantine.localRowKey({ collection, row }))
         ),
       { concurrency: 1 }
     );
-    return HashSet.fromIterable(Arr.flatten(rows));
+
+    return HashSet.fromIterable(Array.flatten(rows));
   });
 
   const unlock: Accounts["unlock"] = Effect.fn("legation/Accounts.unlock")(function* <Secret>(
@@ -971,13 +991,13 @@ export const open: (
         const book = yield* Ref.get(books);
         const works = book.active.sealed ?? [];
         // One lock's failure does not keep another's work from its user.
-        const [opened, unopened] = Arr.partition(
+        const [opened, unopened] = Array.partition(
           yield* Effect.forEach(
             works,
             (work) =>
               Effect.result(
                 Effect.gen(function* () {
-                  const params = Arr.findFirst(work.methods, ({ name }) => name === method.name);
+                  const params = Array.findFirst(work.methods, ({ name }) => name === method.name);
                   if (Option.isNone(params)) return yield* AccountLock.refused;
                   const key = yield* method.open(secret, params.value.params);
                   return yield* locks.unwrap(book.active, work, method.name, key);
@@ -987,8 +1007,8 @@ export const open: (
           ),
           (result) => result
         );
-        if (Arr.isReadonlyArrayEmpty(opened)) {
-          yield* Effect.forEach(Option.toArray(Arr.head(unopened)), Effect.fail, {
+        if (Array.isReadonlyArrayEmpty(opened)) {
+          yield* Effect.forEach(Option.toArray(Array.head(unopened)), Effect.fail, {
             concurrency: 1,
           });
         }
@@ -1001,11 +1021,13 @@ export const open: (
             save: (active) => update({ ...book, active }),
           });
         const active = yield* Effect.reduce(opened, () => book.active, reopen);
-        yield* Ref.set(isReopening, Arr.isReadonlyArrayNonEmpty(opened));
-        return { identity: active.identity, isPartly: Arr.isReadonlyArrayNonEmpty(unopened) };
+        yield* Ref.set(isReopening, Array.isReadonlyArrayNonEmpty(opened));
+
+        return { identity: active.identity, isPartly: Array.isReadonlyArrayNonEmpty(unopened) };
       })
     );
     const { released } = yield* engine.reset(outcome.identity);
+
     return { released, isPartly: outcome.isPartly };
   });
 
@@ -1036,7 +1058,7 @@ export const open: (
         readPrefix === undefined
           ? Effect.void
           : Effect.flatMap(readPrefix(prefix), (entries) =>
-              apply(Arr.map(entries, ({ key }) => ({ _tag: "Remove", key })))
+              apply(Array.map(entries, ({ key }) => ({ _tag: "Remove", key })))
             ),
     });
   const erase = Effect.fnUntraced(function* (kept: Kept) {
@@ -1066,13 +1088,14 @@ export const open: (
         yield* stopOpen(identity);
         // Set aside in the first replica, by one from before the account had its own.
         yield* inShared(Quarantine.discard(base, identity));
-        const [kept, others] = Arr.partition(book.others, (other) =>
+        const [kept, others] = Array.partition(book.others, (other) =>
           isOf(identity)(other) ? Result.succeed(other) : Result.fail(other)
         );
         yield* Effect.forEach(kept, erase, { concurrency: 1 });
         const left = { ...book, others };
         yield* save(left);
         yield* Ref.set(books, left);
+
         return left;
       })
     );
@@ -1094,11 +1117,12 @@ export const open: (
           })),
         { concurrency: 1 }
       );
+
       return [{ identity: active.identity, state: "active", ...sealedOf(active) }, ...kepts];
     }),
     switchTo,
     signOut: switchTo(Identity.anonymous, { last: "lock" }),
-    methods: Effect.map(activeNow, ({ methods = [] }) => Arr.map(methods, ({ name }) => name)),
+    methods: Effect.map(activeNow, ({ methods = [] }) => Array.map(methods, ({ name }) => name)),
     addMethod,
     removeMethod,
     unlock,

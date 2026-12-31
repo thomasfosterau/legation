@@ -16,17 +16,17 @@
  * This module is private.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Metric from "effect/Metric";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -114,7 +114,7 @@ const rowKey = (collection: string, id: RowId): string => `${collection.length}:
 /** Narrows an op to the patch's `Clear`, the one variant that names no row. */
 export const isClear = (
   op: PatchOp | OverlayOp
-): op is Extract<PatchOp, { readonly _tag: "Clear" }> => P.isTagged(op, "Clear");
+): op is Extract<PatchOp, { readonly _tag: "Clear" }> => Predicate.isTagged(op, "Clear");
 
 /** A row's value in a view's collection map before a write, none when absent. */
 const priorValue = (rows: ReadonlyMap<RowId, LocalRow>, id: RowId): Option.Option<unknown> =>
@@ -142,6 +142,7 @@ const timedRebase = Effect.fnUntraced(function* <A, E>(
   const result = yield* effect;
   const elapsed = (yield* Clock.currentTimeMillis) - start;
   yield* Metric.update(Telemetry.rebaseDurationMs, elapsed);
+
   return result;
 });
 
@@ -300,11 +301,12 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     if (held.size === 0)
       yield* Ref.set(confirmedCookie, Option.fromUndefinedOr(yield* store.getCookie));
     const loaded = new Map<RowId, LocalRow>(
-      Arr.map(
+      Array.map(
         yield* store.listRows(collection),
         (row) => [row.id, { id: row.id, value: row.value }] as const
       )
     );
+
     held.set(collection, loaded);
     return loaded;
   });
@@ -316,6 +318,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     const existing = view.get(collection);
     if (existing !== undefined) return existing;
     const rows = yield* confirmedRows(collection);
+
     // A handler that touches one collection concurrently must not replace the map the other filled.
     const raced = view.get(collection);
     if (raced !== undefined) return raced;
@@ -386,6 +389,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
         }),
       { concurrency: 1, discard: true }
     );
+
     return undefined;
   });
 
@@ -471,13 +475,13 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
   // collection, since the store keeps the local ones (ADR-0038).
   const foldConfirmedLocked = (ops: ReadonlyArray<PatchOp>): Effect.Effect<void> =>
     Ref.update(confirmed, (held) => {
-      const start = Arr.findLastIndex(ops, isClear);
+      const start = Array.findLastIndex(ops, isClear);
       const next: OverlayView = Option.isSome(start) ? new Map() : held;
-      Arr.forEach(ops.slice(Option.isSome(start) ? start.value + 1 : 0), (op) => {
+      Array.forEach(ops.slice(Option.isSome(start) ? start.value + 1 : 0), (op) => {
         if (isClear(op)) return;
         const rows = next.get(op.collection);
         if (rows === undefined) return;
-        if (P.isTagged(op, "Put")) rows.set(op.id, { id: op.id, value: op.value });
+        if (Predicate.isTagged(op, "Put")) rows.set(op.id, { id: op.id, value: op.value });
         else rows.delete(op.id);
       });
       return next;
@@ -486,7 +490,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
   // Forget what collections held: they are read from elsewhere in the store from now on.
   const forgetConfirmedLocked = (collections: ReadonlyArray<string>): Effect.Effect<void> =>
     Ref.update(confirmed, (held) => {
-      Arr.forEach(collections, (collection) => held.delete(collection));
+      Array.forEach(collections, (collection) => held.delete(collection));
       return held;
     });
 
@@ -507,6 +511,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     function* () {
       const tail = yield* tailLocked;
       const forms = yield* Ref.get(formsInFlight);
+
       return [...tail, ...forms, ...(yield* store.pendingMutations)];
     }
   );
@@ -517,6 +522,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
   > {
     const view = new Map<string, Map<RowId, LocalRow>>();
     yield* replayMutations(view, yield* journalLocked);
+
     return view;
   });
 
@@ -535,6 +541,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
         get: () => Effect.undefined,
       };
       yield* handler(decodedArgs, writer);
+
       return Option.some<ReadonlySet<string>>(touched);
     },
     Effect.catchTag(["MutatorError", "StoreError"], () => Effect.succeedNone)
@@ -583,11 +590,11 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     const definition = mutators.mutators.get(mutator);
     if (definition !== undefined) {
       const after = yield* Effect.exit(Schema.encodeUnknownEffect(definition.args)(decodedArgs));
-      if (Exit.isFailure(after) || !Eq.equals(after.value, encodedArgs)) {
+      if (Exit.isFailure(after) || !Equal.equals(after.value, encodedArgs)) {
         yield* reportNotReplayable(mutator, "MutatedArgs");
       }
     }
-    if (Exit.isSuccess(rehearsed) && Exit.isSuccess(ran) && !Eq.equals(recorded, ops)) {
+    if (Exit.isSuccess(rehearsed) && Exit.isSuccess(ran) && !Equal.equals(recorded, ops)) {
       yield* reportNotReplayable(mutator, "DifferentWrites");
     }
   });
@@ -597,19 +604,19 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     tracked: MutableHashMap.MutableHashMap<string, TrackedWrite>
   ) {
     const pairKey = (write: TrackedWrite) => Json.stringify([mutator, write.collection]);
-    const candidates = Arr.filter(
-      Arr.fromIterable(MutableHashMap.values(tracked)),
+    const candidates = Array.filter(
+      Array.fromIterable(MutableHashMap.values(tracked)),
       (write) =>
         Option.isSome(write.written) && !MutableHashSet.has(uncoveredReported, pairKey(write))
     );
-    if (Arr.isReadonlyArrayEmpty(candidates)) return;
+    if (Array.isReadonlyArrayEmpty(candidates)) return;
     const raw = yield* Ref.get(deps.subscriptions);
     const named = yield* deps.namedSubsets;
     if (named.some(Option.isNone)) return;
-    const subsets = [...raw, ...Arr.getSomes(named)];
-    const uncovered = Arr.dedupeWith(
-      Arr.filter(candidates, (write) => !isWriteCovered(subsets, write)),
-      (a: TrackedWrite, b: TrackedWrite) => a.collection === b.collection
+    const subsets = [...raw, ...Array.getSomes(named)];
+    const uncovered = Array.dedupeWith(
+      Array.filter(candidates, (write) => !isWriteCovered(subsets, write)),
+      (left: TrackedWrite, right: TrackedWrite) => left.collection === right.collection
     );
     yield* Effect.forEach(
       uncovered,
@@ -635,7 +642,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
       return REBUILD;
     }
     let view: OverlayView;
-    if (P.isTagged(base, "Warm")) {
+    if (Predicate.isTagged(base, "Warm")) {
       view = base.view;
     } else {
       const journalBefore = base.journalBefore;
@@ -644,6 +651,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
           Effect.gen(function* () {
             const fresh = new Map<string, Map<RowId, LocalRow>>();
             yield* replayMutations(fresh, journalBefore);
+
             return fresh;
           })
         )
@@ -671,6 +679,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     }
     yield* Ref.set(cache, Option.some(view));
     yield* reportUncoveredWrites(mutator, tracked);
+
     return { _tag: "Patch", ops };
   });
 
@@ -678,14 +687,14 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     lastMutationIds: Readonly<Record<string, number>>
   ): Effect.fn.Return<void, StoreError> {
     yield* Effect.forEach(
-      R.toEntries(lastMutationIds),
+      Record.toEntries(lastMutationIds),
       ([clientId, upTo]) => store.acknowledge(clientId, upTo),
       { concurrency: 1, discard: true }
     );
     yield* deps.settleOwnApplied()(lastMutationIds);
     yield* store.releaseUnpulled(lastMutationIds);
     yield* Ref.update(unpulled, (tail) =>
-      tail.filter((m) => !deps.isCoveredBy(lastMutationIds, m))
+      tail.filter((match) => !deps.isCoveredBy(lastMutationIds, match))
     );
     yield* Ref.set(cache, Option.none());
     yield* deps.sampleJournalDepth;
@@ -767,11 +776,12 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
         const rejectedKeys = new Set(
           (response.rejected ?? []).map((entry) => `${entry.clientId}\u0000${entry.mutationId}`)
         );
-        const isRejected = (m: Mutation) => rejectedKeys.has(`${m.clientId}\u0000${m.mutationId}`);
-        const covered = (yield* store.pendingMutations).filter((m) =>
-          deps.isCoveredBy(response.lastMutationIds, m)
+        const isRejected = (match: Mutation) =>
+          rejectedKeys.has(`${match.clientId}\u0000${match.mutationId}`);
+        const covered = (yield* store.pendingMutations).filter((pendingMutation) =>
+          deps.isCoveredBy(response.lastMutationIds, pendingMutation)
         );
-        const applied = covered.filter((m) => !isRejected(m));
+        const applied = covered.filter((match) => !isRejected(match));
         const held = yield* tailLocked;
         if (store.commitAcknowledgement !== undefined) {
           yield* store
@@ -780,13 +790,14 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
         } else {
           yield* store.parkUnpulled(applied);
           yield* Effect.forEach(
-            R.toEntries(response.lastMutationIds),
+            Record.toEntries(response.lastMutationIds),
             ([clientId, upTo]) => store.acknowledge(clientId, upTo),
             { concurrency: 1, discard: true }
           ).pipe(Effect.onError(() => settleFailedTail));
         }
         yield* Ref.set(unpulled, [...held, ...applied]);
         yield* Ref.set(cache, Option.none());
+
         return covered.filter(isRejected);
       })
     );
@@ -825,10 +836,10 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
     ): Effect.fn.Return<Option.Option<ViewChange>, StoreError | MutatorError> {
       const view = yield* materialize;
       const rows = new Map(before);
-      Arr.forEach(patch, (op) => {
+      Array.forEach(patch, (op) => {
         if (!isClear(op)) rows.set(rowKey(op.collection, op.id), op);
       });
-      Arr.forEach([...writesOf(view)], ([key, row]) => rows.set(key, row));
+      Array.forEach([...writesOf(view)], ([key, row]) => rows.set(key, row));
       const ops = yield* Effect.forEach(
         rows.values(),
         ({ collection, id }) =>
@@ -841,6 +852,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
                     (row) => row.value
                   )
                 : Option.map(Option.fromUndefinedOr(overlaid.get(id)), (row) => row.value);
+
             return Option.match(value, {
               onNone: (): OverlayOp => ({ _tag: "Del", collection, id }),
               onSome: (current): OverlayOp => ({ _tag: "Put", collection, id, value: current }),
@@ -848,6 +860,7 @@ export const make = Effect.fnUntraced(function* (deps: OverlayDeps) {
           }),
         { concurrency: 1 }
       );
+
       return Option.some<ViewChange>({ _tag: "Patch", ops });
     },
     Effect.catchTag(["MutatorError", "StoreError"], () => Effect.succeedNone)

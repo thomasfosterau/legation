@@ -6,8 +6,8 @@
  * logger and metrics.
  */
 
-import * as P from "effect/Predicate";
-import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -19,7 +19,7 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
@@ -246,7 +246,7 @@ const withRenumbered = (
   entries: ReadonlyArray<Entry>,
   ids: HashSet.HashSet<number>
 ): HashSet.HashSet<number> => {
-  const joined = Arr.reduce(entries, ids, (acc, entry) =>
+  const joined = Array.reduce(entries, ids, (acc, entry) =>
     "previousMutationId" in entry &&
     (HashSet.has(acc, entry.previousMutationId) || HashSet.has(acc, entry.mutationId))
       ? HashSet.add(HashSet.add(acc, entry.previousMutationId), entry.mutationId)
@@ -264,53 +264,53 @@ const withRenumbered = (
  * mutations' entries are left out. Empty when `entries` holds no entry `seq`.
  */
 export const chain = (entries: ReadonlyArray<Entry>, seq: number): ReadonlyArray<Entry> => {
-  const bySeq = R.fromIterableBy(entries, (entry) => String(entry.seq));
-  const caused = Arr.groupBy(
-    Arr.filter(entries, (entry) => entry.cause !== undefined),
+  const bySeq = Record.fromIterableBy(entries, (entry) => String(entry.seq));
+  const caused = Array.groupBy(
+    Array.filter(entries, (entry) => entry.cause !== undefined),
     (entry) => String(entry.cause)
   );
   const children = (entry: Entry): ReadonlyArray<Entry> =>
-    Option.getOrElse(R.get(caused, String(entry.seq)), () => []);
+    Option.getOrElse(Record.get(caused, String(entry.seq)), () => []);
   const everything = (entry: Entry): ReadonlyArray<Entry> =>
-    Arr.flatMap(children(entry), (child) => [child, ...everything(child)]);
+    Array.flatMap(children(entry), (child) => [child, ...everything(child)]);
   const ancestors = (entry: Entry): ReadonlyArray<Entry> =>
     entry.cause === undefined
       ? []
-      : Option.match(R.get(bySeq, String(entry.cause)), {
+      : Option.match(Record.get(bySeq, String(entry.cause)), {
           onNone: () => [],
           onSome: (parent) => [parent, ...ancestors(parent)],
         });
-  return Option.match(R.get(bySeq, String(seq)), {
+  return Option.match(Record.get(bySeq, String(seq)), {
     onNone: () => [],
     onSome: (start) => {
       const focus = [start, ...ancestors(start)];
       // The mutations the entry names, or else the ones the run it is part of names.
-      const own = Arr.flatMap([start, ...everything(start)], mutationIdsOf);
+      const own = Array.flatMap([start, ...everything(start)], mutationIdsOf);
       const ids = withRenumbered(
         entries,
         HashSet.fromIterable(
-          Arr.isReadonlyArrayNonEmpty(own)
+          Array.isReadonlyArrayNonEmpty(own)
             ? own
-            : Arr.flatMap(focus, (entry) => [
+            : Array.flatMap(focus, (entry) => [
                 ...mutationIdsOf(entry),
-                ...Arr.flatMap(everything(entry), mutationIdsOf),
+                ...Array.flatMap(everything(entry), mutationIdsOf),
               ])
         )
       );
-      const named = Arr.filter(entries, (entry) =>
-        Arr.some(mutationIdsOf(entry), (id) => HashSet.has(ids, id))
+      const named = Array.filter(entries, (entry) =>
+        Array.some(mutationIdsOf(entry), (id) => HashSet.has(ids, id))
       );
-      const anchors = [...focus, ...named, ...Arr.flatMap(named, ancestors)];
+      const anchors = [...focus, ...named, ...Array.flatMap(named, ancestors)];
       // Another mutation's entry, which a chain about `ids` leaves out with what it caused.
       const unrelated = (entry: Entry): boolean =>
         HashSet.size(ids) > 0 && "mutationId" in entry && !HashSet.has(ids, entry.mutationId);
       const descendants = (entry: Entry): ReadonlyArray<Entry> =>
-        Arr.flatMap(children(entry), (child) =>
+        Array.flatMap(children(entry), (child) =>
           unrelated(child) ? [] : [child, ...descendants(child)]
         );
-      const all = [...anchors, ...Arr.flatMap(anchors, descendants)];
-      return Arr.sort(
-        Arr.dedupeWith(all, (a, b) => a.seq === b.seq),
+      const all = [...anchors, ...Array.flatMap(anchors, descendants)];
+      return Array.sort(
+        Array.dedupeWith(all, (left, right) => left.seq === right.seq),
         Order.mapInput(Order.Number, (entry: Entry) => entry.seq)
       );
     },
@@ -362,7 +362,7 @@ export const make = (...sinks: ReadonlyArray<Sink>): ActivityLog => {
         onSome: (by) => ({ ...input, seq, at, cause: by }),
       }) as Entry;
       // A sink is a development tool; its failure must not reach the engine.
-      Arr.forEach(sinks, (sink) => Result.try(() => sink.record(numbered)));
+      Array.forEach(sinks, (sink) => Result.try(() => sink.record(numbered)));
       return seq;
     },
   };
@@ -424,6 +424,7 @@ export const memory = (options?: {
   Effect.gen(function* () {
     const size = Math.max(1, options?.size ?? DEFAULT_SIZE);
     const hub = yield* Effect.acquireRelease(PubSub.unbounded<Entry>(), PubSub.shutdown);
+
     let held: Array<Entry> = [];
     const snapshot = Effect.sync((): ReadonlyArray<Entry> => held.slice());
     return {
@@ -438,7 +439,8 @@ export const memory = (options?: {
         Effect.gen(function* () {
           const subscription = yield* PubSub.subscribe(hub);
           const before = yield* snapshot;
-          const after = Option.match(Arr.last(before), {
+
+          const after = Option.match(Array.last(before), {
             onNone: () => 0,
             onSome: (last) => last.seq,
           });
@@ -536,7 +538,7 @@ export const socket: (
     outbox = queue;
     const backlog = [
       hello,
-      ...Arr.filter(started, (frame) => !Arr.contains(replay, frame)),
+      ...Array.filter(started, (frame) => !Array.contains(replay, frame)),
       ...replay,
     ];
     yield* Effect.forEach(backlog, (frame) => writer.write(frame), {
@@ -574,7 +576,7 @@ export const socket: (
   return {
     record: (entry) => {
       const frame = encodeWire({ _tag: "Frame", session, entry });
-      if (P.isTagged(entry, "EngineStarted")) started.push(frame);
+      if (Predicate.isTagged(entry, "EngineStarted")) started.push(frame);
       replay.push(frame);
       if (replay.length > size) replay = replay.slice(-size);
       if (outbox !== undefined) Queue.offerUnsafe(outbox, frame);

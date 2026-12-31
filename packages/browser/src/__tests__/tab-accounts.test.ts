@@ -27,7 +27,7 @@ import {
   Protocol,
   SyncServer,
 } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Latch from "effect/Latch";
@@ -67,10 +67,10 @@ const sleepReal = (millis: number) =>
 
 /** Poll until `read` passes `until`, with a bounded number of attempts. */
 const eventually = <A, E>(read: Effect.Effect<A, E>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A, E> =>
-    n === 300
+  const attempt = (count: number): Effect.Effect<A, E> =>
+    count === 300
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -92,6 +92,7 @@ const makeServer = Effect.fnUntraced(function* () {
   const bus = yield* InvalidationBus.makeInProcess;
   const pushed = yield* Ref.make<ReadonlyArray<Pushed>>([]);
   const isOffline = yield* Ref.make(false);
+
   const online = Effect.filterOrFail(
     Ref.get(isOffline),
     (off) => !off,
@@ -114,6 +115,7 @@ const makeServer = Effect.fnUntraced(function* () {
       Effect.provideService(InvalidationBus.InvalidationBus, bus)
     );
     const inner = yield* Transport.makeInMemory(handler, clientGroupId);
+
     const carrier: Transport.ClientTransport = {
       ...inner,
       pull: (request) => Effect.andThen(online, inner.pull(request)),
@@ -122,8 +124,8 @@ const makeServer = Effect.fnUntraced(function* () {
           Effect.andThen(
             Ref.update(
               pushed,
-              Arr.appendAll(
-                Arr.map(request.mutations, ({ args }) => ({
+              Array.appendAll(
+                Array.map(request.mutations, ({ args }) => ({
                   by: identity,
                   id: Schema.decodeUnknownSync(NoteArgs)(args).id,
                 }))
@@ -220,9 +222,11 @@ const makeBrowser = Effect.fnUntraced(function* (
             accounts: { storage, ...opening, ...choice },
           });
     const { client, accounts } = yield* tab.pipe(reporting, Scope.provide(scope));
+
     return { client, accounts, close: Scope.close(scope, Exit.void) } satisfies Tab;
   });
   if (host === "worker") yield* worker;
+
   return {
     open,
     worker,
@@ -240,13 +244,14 @@ const watch = Effect.fnUntraced(function* (tab: Tab) {
   yield* tab.client.subscribe(notes);
   yield* Effect.forkScoped(
     Stream.runForEach(tab.client.observe(notes), (rows) => {
-      const ids = Arr.sort(
-        Arr.map(rows, (row) => row.id),
+      const ids = Array.sort(
+        Array.map(rows, (row) => row.id),
         Order.String
       );
-      return Effect.andThen(Ref.set(shown, ids), Ref.update(everShown, Arr.appendAll(ids)));
+      return Effect.andThen(Ref.set(shown, ids), Ref.update(everShown, Array.appendAll(ids)));
     })
   );
+
   return { shown: Ref.get(shown), everShown: Ref.get(everShown) };
 });
 
@@ -263,7 +268,7 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
       const tab = yield* browser.open();
       const { shown } = yield* watch(tab);
       yield* write(tab, "a1", ALICE);
-      yield* eventually(browser.server.pushed, Arr.isReadonlyArrayNonEmpty);
+      yield* eventually(browser.server.pushed, Array.isReadonlyArrayNonEmpty);
       yield* eventually(shown, has("a1"));
       yield* browser.server.setOffline(true);
       yield* write(tab, "a2", ALICE);
@@ -274,7 +279,7 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
         { identity: BOB, state: "active" },
         { identity: ALICE, state: "open" },
       ]);
-      yield* eventually(shown, Arr.isReadonlyArrayEmpty);
+      yield* eventually(shown, Array.isReadonlyArrayEmpty);
       yield* write(tab, "b1", BOB);
       yield* eventually(shown, has("b1"));
 
@@ -300,7 +305,7 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
         const tab = yield* browser.open();
         const { shown } = yield* watch(tab);
         yield* write(tab, "a1", ALICE);
-        yield* eventually(browser.server.pushed, Arr.isReadonlyArrayNonEmpty);
+        yield* eventually(browser.server.pushed, Array.isReadonlyArrayNonEmpty);
         yield* eventually(shown, has("a1"));
 
         yield* browser.hasSession.close;
@@ -334,7 +339,7 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
       yield* eventually(shown, has("b1"));
       yield* eventually(
         Effect.sync(() => browser.problems),
-        Arr.isReadonlyArrayNonEmpty
+        Array.isReadonlyArrayNonEmpty
       );
       expect(browser.problems.map((problem) => problem._tag)).toEqual(["IdentityChanged"]);
 
@@ -389,13 +394,13 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
       const tab = yield* browser.open();
       const { shown } = yield* watch(tab);
       yield* write(tab, "a1", ALICE);
-      yield* eventually(browser.server.pushed, Arr.isReadonlyArrayNonEmpty);
+      yield* eventually(browser.server.pushed, Array.isReadonlyArrayNonEmpty);
       yield* eventually(shown, has("a1"));
       yield* browser.server.setOffline(true);
       yield* write(tab, "a2", ALICE);
       yield* browser.signIn(BOB);
       yield* tab.accounts.switchTo({ last: "keep" });
-      yield* eventually(shown, Arr.isReadonlyArrayEmpty);
+      yield* eventually(shown, Array.isReadonlyArrayEmpty);
       yield* browser.server.setOffline(false);
 
       yield* eventually(browser.server.pushed, (all) =>
@@ -441,7 +446,7 @@ describe.each(["tab", "worker"] as const)("accounts across tabs, hosted by a %s"
 
       yield* browser.signIn(Identity.anonymous);
       yield* tab.accounts.switchTo({ last: "lock" });
-      yield* eventually(shown, Arr.isReadonlyArrayEmpty);
+      yield* eventually(shown, Array.isReadonlyArrayEmpty);
       expect(yield* tab.accounts.list).toContainEqual({ identity: ALICE, state: "locked" });
 
       yield* browser.signIn(ALICE);

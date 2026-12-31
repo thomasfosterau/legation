@@ -27,9 +27,10 @@ const setup = Effect.fn("setup")(function* () {
     )
   );
   const loads = yield* Ref.make(0);
+
   const counted = <A>(value: A) =>
     Effect.as(
-      Ref.update(loads, (n) => n + 1),
+      Ref.update(loads, (count) => count + 1),
       value
     );
   return { store, cache: ReadThroughCache.make(store), loads, counted };
@@ -57,12 +58,12 @@ describe("ReadThroughCache", () => {
   it.effect("misses every page of a collection after a write to one of its rows", () =>
     Effect.gen(function* () {
       const { cache, loads, counted } = yield* setup();
-      const a = cache.page("posts", "a", Page, counted([post("1")]));
-      const b = cache.page("posts", "b", Page, counted([post("2")]));
+      const firstEffect = cache.page("posts", "a", Page, counted([post("1")]));
+      const secondEffect = cache.page("posts", "b", Page, counted([post("2")]));
       const other = cache.page("notes", "a", Page, counted([post("3")]));
-      yield* Effect.all([a, b, other], { concurrency: "unbounded" });
+      yield* Effect.all([firstEffect, secondEffect, other], { concurrency: "unbounded" });
       yield* cache.invalidate({ collections: ["posts"], rows: [{ collection: "posts", id: "1" }] });
-      yield* Effect.all([a, b, other], { concurrency: "unbounded" });
+      yield* Effect.all([firstEffect, secondEffect, other], { concurrency: "unbounded" });
       expect(yield* Ref.get(loads)).toBe(5);
     })
   );

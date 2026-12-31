@@ -28,7 +28,7 @@ import { identity } from "effect/Function";
 import * as Result from "effect/Result";
 import { Predicate } from "@thomasfosterau/legation";
 import { FilterCorpus, Subset } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -36,7 +36,7 @@ import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import { describe, expect, layer } from "@effect/vitest";
 import * as Sql from "../../sql/Sql.js";
 import { defined } from "../defined.js";
@@ -65,7 +65,7 @@ const sameIds = (left: Ids, right: Ids): boolean => Json.show(left) === Json.sho
 /** Render verdicts as `id=T` entries in id order, for comparison and reporting. */
 const renderVerdicts = (verdicts: Verdicts): Ids =>
   [...verdicts]
-    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([id, verdict]) => `${id}=${verdict}`);
 
 // ─── JS subject ──────────────────────────────────────────────────────────────
@@ -145,6 +145,7 @@ const checkWhere = (corpus: FilterCorpus.Corpus, subject: Leg, oracle: Leg) => {
     Effect.gen(function* () {
       const expected = yield* oracle.where(candidate.predicate, candidate.rows);
       const actual = yield* subject.where(candidate.predicate, candidate.rows);
+
       return !sameIds(actual, expected);
     });
 
@@ -183,6 +184,7 @@ const checkVerdicts = (corpus: FilterCorpus.Corpus, subject: Leg, oracle: Leg) =
     Effect.gen(function* () {
       const expected = yield* oracle.judge(candidate.predicate, candidate.rows);
       const actual = yield* subject.judge(candidate.predicate, candidate.rows);
+
       return !sameIds(renderVerdicts(actual), renderVerdicts(expected));
     });
 
@@ -221,7 +223,7 @@ const shrinkOrderRows = (
   rows: Rows
 ): Effect.Effect<Rows> =>
   Effect.findFirst(
-    Arr.map(rows, (_, i) => Arr.remove(rows, i)),
+    Array.map(rows, (_, index) => Array.remove(rows, index)),
     (fewer) => disagrees(terms, fewer)
   ).pipe(
     Effect.flatMap(
@@ -248,6 +250,7 @@ const shrinkOrder = (
         }),
       { concurrency: 1, discard: true }
     );
+
     return { terms, rows: yield* shrinkOrderRows(disagrees, terms, rows) };
   });
 
@@ -257,6 +260,7 @@ const checkOrder = (corpus: FilterCorpus.Corpus, subject: Leg, oracle: Leg) => {
     Effect.gen(function* () {
       const expected = yield* oracle.order(orderBy, rows);
       const actual = yield* subject.order(orderBy, rows);
+
       return !sameIds(actual, expected);
     });
 
@@ -324,6 +328,7 @@ const differentialLayer = Layer.effect(Differential)(
     yield* sqliteEngine.load(loaded);
     yield* jsonListsEngine.load(loaded);
     yield* postgresEngine.load(loaded);
+
     return {
       full,
       restrictedQ,
@@ -361,7 +366,7 @@ layer(differentialLayer, { timeout: "120 seconds" })(
           `differential corpus seed ${seed}; coverage ${Json.show(full.coverage)}`
         );
         // `true` is deliberately rare; everything else must recur.
-        const thin = R.toEntries(full.coverage).filter(
+        const thin = Record.toEntries(full.coverage).filter(
           ([name, count]) => count < (name === "true" ? 1 : 10)
         );
         expect(thin).toEqual([]);
@@ -459,7 +464,7 @@ layer(differentialLayer, { timeout: "120 seconds" })(
     });
 
     describe("focused minimal cases", () => {
-      Arr.forEach(focusedWhere, (focused) => {
+      Array.forEach(focusedWhere, (focused) => {
         const rows = focusedRows.filter((row) => focused.ids.includes(row.id));
         it.effect(`SQLite agrees with Postgres: ${focused.name}`, () =>
           Effect.gen(function* () {
@@ -480,7 +485,7 @@ layer(differentialLayer, { timeout: "120 seconds" })(
           })
         );
       });
-      Arr.forEach(focusedOrder, (focused) => {
+      Array.forEach(focusedOrder, (focused) => {
         const rows = focusedRows.filter((row) => focused.ids.includes(row.id));
         it.effect(`SQLite agrees with Postgres: ${focused.name}`, () =>
           Effect.gen(function* () {

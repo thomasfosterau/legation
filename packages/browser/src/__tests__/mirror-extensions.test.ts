@@ -28,7 +28,7 @@ import {
   Protocol,
 } from "@thomasfosterau/legation/internal";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -104,10 +104,10 @@ const sleepReal = (millis: number) =>
 
 // Generous under parallel-suite worker contention; passing runs exit early.
 const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A> =>
-    n === 1500
+  const attempt = (count: number): Effect.Effect<A> =>
+    count === 1500
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -146,6 +146,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   return engine;
 });
 
@@ -253,7 +254,7 @@ describe("EngineHost ↔ Mirror extensions", () => {
         // Scope closed → UnsubscribeRelated posted → host released the engine
         // subscriptions the reconcile loop held.
         const remaining = yield* eventually(engine.activeSubscriptions, (subs) =>
-          Arr.isReadonlyArrayEmpty(subs)
+          Array.isReadonlyArrayEmpty(subs)
         );
         expect(remaining).toHaveLength(0);
       }),
@@ -291,7 +292,7 @@ describe("Mirror interest ledger", () => {
 
         // The stream was the last interest: its end releases the registration.
         const remaining = yield* eventually(engine.activeSubscriptions, (subs) =>
-          Arr.isReadonlyArrayEmpty(subs)
+          Array.isReadonlyArrayEmpty(subs)
         );
         expect(remaining).toHaveLength(0);
       }),
@@ -323,7 +324,7 @@ describe("Mirror interest ledger", () => {
 
         // Releasing the pin (no observers left) drops the registration.
         yield* mirror.unsubscribe(allTodos);
-        yield* eventually(engine.activeSubscriptions, (subs) => Arr.isReadonlyArrayEmpty(subs));
+        yield* eventually(engine.activeSubscriptions, (subs) => Array.isReadonlyArrayEmpty(subs));
       }),
     20_000
   );
@@ -435,7 +436,7 @@ describe("ServiceWorkerHost.start", () => {
           const held = yield* eventually(host.registrations, (current) => current.length === 1);
           expect(held).toMatchObject([{ root: allTodos, edges: [] }]);
           yield* mirror.unsubscribe(allTodos);
-          yield* eventually(host.registrations, (current) => Arr.isReadonlyArrayEmpty(current));
+          yield* eventually(host.registrations, (current) => Array.isReadonlyArrayEmpty(current));
         })
       ),
     20_000

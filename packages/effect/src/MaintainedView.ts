@@ -20,14 +20,14 @@
  * Like `ReadThroughCache`, a view is shared by every reader: declare it only
  * over a predicate every viewer may see (ADR-0032's anonymous eligibility).
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import type { ChangeHint } from "./Backend.js";
 import * as Ids from "./internal/Ids.js";
 import * as LiveView from "./LiveView.js";
@@ -203,11 +203,11 @@ export const make = <A, I>(
     Option.isSome(groupBy)
       ? Effect.map(
           Effect.forEach(entries, ([id, group]) => indexRow(id, group), { concurrency: 8 }),
-          Arr.every((done) => done)
+          Array.every((done) => done)
         )
       : Effect.succeed(true);
 
-  const sameToken = Option.makeEquivalence(Str.Equivalence);
+  const sameToken = Option.makeEquivalence(String.Equivalence);
   /** Whether two reads of one token both succeeded and agree. */
   const isSameToken = (
     before: Option.Option<Option.Option<string>>,
@@ -251,7 +251,7 @@ export const make = <A, I>(
       const unindexed = yield* get(unindexedKey);
       const loaded = yield* load(count);
       // A reader names the group, so one with no rows is not kept: it would be there for good.
-      const isKept = Option.isNone(groupBy) || Arr.isReadonlyArrayNonEmpty(loaded);
+      const isKept = Option.isNone(groupBy) || Array.isReadonlyArrayNonEmpty(loaded);
       if (Option.isSome(generation) && Option.isSome(token) && isKept) {
         const rows = loaded.slice(0, definition.capacity);
         // Indexed first, so a change from here on finds the group of every row the window holds; one
@@ -268,6 +268,7 @@ export const make = <A, I>(
           });
         }
       }
+
       return slice(loaded);
     });
   };
@@ -278,7 +279,7 @@ export const make = <A, I>(
     (row: Row<A>): boolean =>
       window.isComplete ||
       Option.exists(
-        Arr.last(window.rows),
+        Array.last(window.rows),
         (last) =>
           compare(
             { id: Ids.rowId(row.id), value: row.value },
@@ -316,10 +317,10 @@ export const make = <A, I>(
         subset,
         window.rows.map((row) => ({ id: Ids.rowId(row.id), value: row.value }))
       );
-      const withoutRemoved = Arr.reduce(removedIds, start, (view, id) =>
+      const withoutRemoved = Array.reduce(removedIds, start, (view, id) =>
         LiveView.del(view, Ids.rowId(id))
       );
-      const updated = Arr.reduce(added, withoutRemoved, (view, row) =>
+      const updated = Array.reduce(added, withoutRemoved, (view, row) =>
         LiveView.put(view, { id: Ids.rowId(row.id), value: row.value })
       );
       // An incomplete window holds a prefix of the order: a row that sorts after
@@ -340,7 +341,7 @@ export const make = <A, I>(
   const oldValue = (id: string, hints: ReadonlyArray<ChangeHint>): Option.Option<A> =>
     Option.filter(
       Option.map(
-        Arr.findFirst(
+        Array.findFirst(
           hints.flatMap((hint) => hint.oldValues ?? []),
           (row) => row.id === id
         ),
@@ -361,7 +362,7 @@ export const make = <A, I>(
           ),
         { concurrency: 8 }
       ),
-      (found) => Option.map(Option.all(found), Arr.getSomes)
+      (found) => Option.map(Option.all(found), Array.getSomes)
     );
 
   /**
@@ -373,7 +374,7 @@ export const make = <A, I>(
     hints: ReadonlyArray<ChangeHint>
   ): Effect.fn.Return<Option.Option<ReadonlyArray<readonly [string, string]>>> {
     if (Option.isNone(groupBy)) return Option.some(ids.map((id) => ["", id] as const));
-    const [named, unknown] = Arr.partition(ids, (id) =>
+    const [named, unknown] = Array.partition(ids, (id) =>
       Result.fromOption(
         Option.map(oldValue(id, hints), (value) => [groupOf(value), id] as const),
         () => id
@@ -386,6 +387,7 @@ export const make = <A, I>(
     // A row the index lacks is new, or in a load still running: that load sees the token move and
     // stores nothing, or stored its window meanwhile and the index has the row by now.
     if (Option.isNone(yield* bump(unindexedKey))) return Option.none();
+
     return Option.map(yield* groupsIndexed(unknown), (found) => [...named, ...found]);
   });
 
@@ -396,7 +398,7 @@ export const make = <A, I>(
         [
           id,
           Option.map(
-            Arr.findFirst(current, (row) => row.id === id),
+            Array.findFirst(current, (row) => row.id === id),
             (row) => groupOf(row.value)
           ),
         ] as const
@@ -405,7 +407,7 @@ export const make = <A, I>(
   const apply: MaintainedView<A>["apply"] = (hints) =>
     Effect.gen(function* () {
       const mine = hints.filter((hint) => hint.collection === definition.collection);
-      if (Arr.isReadonlyArrayEmpty(mine)) return;
+      if (Array.isReadonlyArrayEmpty(mine)) return;
       const values = mine.flatMap((hint) => hint.values ?? []);
       const valued = values.filter((row): row is Valued<A> & typeof row => isValue(row.value));
       // A change the view can't follow row by row: every window misses.
@@ -413,8 +415,8 @@ export const make = <A, I>(
         yield* bumpGeneration();
         return;
       }
-      const ids = Arr.dedupe(mine.flatMap((hint) => hint.ids.map(String)));
-      const current = Arr.map(valued, (row): Row<A> => ({ id: row.id, value: row.value }));
+      const ids = Array.dedupe(mine.flatMap((hint) => hint.ids.map(globalThis.String)));
+      const current = Array.map(valued, (row): Row<A> => ({ id: row.id, value: row.value }));
       const known = yield* groupsBefore(ids, mine);
       // Indexed before any window holds the rows, as a load does.
       const isIndexed = yield* indexRows(movedTo(ids, current));
@@ -424,7 +426,7 @@ export const make = <A, I>(
       }
       const previous = known.value;
       const additions = current.map((row) => [groupOf(row.value), row] as const);
-      const groups = Arr.dedupe([
+      const groups = Array.dedupe([
         ...previous.map(([group]) => group),
         ...additions.map(([group]) => group),
       ]);

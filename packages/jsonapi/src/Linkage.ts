@@ -37,17 +37,23 @@
  * `@thomasfosterau/legation-jsonapi` derives linkage.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as HashMap from "effect/HashMap";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import { type Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
-import { Collection, Edge, type Node, Predicate, Query } from "@thomasfosterau/legation";
+import {
+  Collection,
+  Edge,
+  type Node,
+  Predicate as RowPredicate,
+  Query,
+} from "@thomasfosterau/legation";
 import { type Related, Subset } from "@thomasfosterau/legation/internal";
 import * as DocumentWriter from "./DocumentWriter.js";
 import * as Schema from "effect/Schema";
@@ -87,16 +93,17 @@ const declared = (resource: Resource.Any, name: string): string =>
 
 const descriptorsOf = (
   resource: Resource.Any
-): ReadonlyArray<readonly [string, Relationship.Descriptor]> => R.toEntries(resource.relationships);
+): ReadonlyArray<readonly [string, Relationship.Descriptor]> =>
+  Record.toEntries(resource.relationships);
 
 /** The resources a relationship's target stands for: a family's members, or itself. */
 export const membersOf = (target: Resource.Any): ReadonlyArray<Resource.Any> =>
   Resource.isFamily(target) ? target.members : [target];
 
-const sameTypes = Arr.makeEquivalence<string>(Eq.asEquivalence());
+const sameTypes = Array.makeEquivalence<string>(Equal.asEquivalence());
 
 const sortedTypes = (types: ReadonlyArray<string>): ReadonlyArray<string> =>
-  Arr.sort(Arr.dedupe(types), Order.String);
+  Array.sort(Array.dedupe(types), Order.String);
 
 /** One declared relationship checked against the node's edge of that name: same name, same arity, same targets. */
 const checkDeclaration = (
@@ -112,7 +119,7 @@ const checkDeclaration = (
     });
   }
   const toMany = descriptor.kind === "many" || descriptor.kind === "paginated";
-  if (toMany === (P.isTagged(edge, "one") || P.isTagged(edge, "oneOf"))) {
+  if (toMany === (Predicate.isTagged(edge, "one") || Predicate.isTagged(edge, "oneOf"))) {
     throw new LinkageMismatch({
       message: `${declared(resource, name)} is "${descriptor.kind}" but the node edge is "${edge._tag}"`,
     });
@@ -137,7 +144,7 @@ const manyEdgesOf = (resource: Resource.Any, node: Node.AnyNode): ReadonlyArray<
   descriptors.forEach(([name, descriptor]) => checkDeclaration(resource, node, name, descriptor));
   return descriptors.flatMap(([name, descriptor]) => {
     const edge = node.edges[name];
-    const held = edge !== undefined && P.isTagged(edge, "links");
+    const held = edge !== undefined && Predicate.isTagged(edge, "links");
     return descriptor.kind === "many" && !held ? [name] : [];
   });
 };
@@ -167,10 +174,10 @@ export const planOf = (
 /** The read to run: the URL's read with the root linkage edges selected beside its includes. */
 export const withLinkage = (plan: Plan, read: Query.Read): Query.Read => {
   const include = {
-    ...R.fromIterableWith(plan.root, (name): [string, true] => [name, true]),
+    ...Record.fromIterableWith(plan.root, (name): [string, true] => [name, true]),
     ...read.include,
   } satisfies Record<string, true | Query.IncludeOptions>;
-  return R.isEmptyReadonlyRecord(include) ? read : { ...read, include };
+  return Record.isEmptyReadonlyRecord(include) ? read : { ...read, include };
 };
 
 /**
@@ -189,28 +196,28 @@ export const collectionsOf = (
 ): ReadonlyArray<string> => {
   const included = read.include ?? {};
   // An included through edge's join rows are read beside its targets.
-  const joins = R.keys(included).flatMap((name) => {
+  const joins = Record.keys(included).flatMap((name) => {
     const edge = node.edges[name];
-    return edge !== undefined && P.isTagged(edge, "through") ? [edge.join] : [];
+    return edge !== undefined && Predicate.isTagged(edge, "through") ? [edge.join] : [];
   });
   const roots = plan.root.flatMap((name) => {
     const edge = node.edges[name];
     return included[name] === undefined && edge !== undefined ? collectionsReached(edge) : [];
   });
-  const nested = R.keys(included).flatMap((name) => includedTargets(nodes, plan, name));
-  return Arr.dedupe([...joins, ...roots, ...nested]);
+  const nested = Record.keys(included).flatMap((name) => includedTargets(nodes, plan, name));
+  return Array.dedupe([...joins, ...roots, ...nested]);
 };
 
 /** The collections an edge's rows are read from: its targets, and a through edge's join. */
 const collectionsReached = (edge: Node.AnyNode["edges"][string]): ReadonlyArray<string> =>
-  P.isTagged(edge, "through") ? [edge.join, edge.target] : Edge.targetsOf(edge);
+  Predicate.isTagged(edge, "through") ? [edge.join, edge.target] : Edge.targetsOf(edge);
 
 /** The edges the plan resolves for the rows included edge `name` reaches, by their type. */
 const includedEdges = (
   plan: Plan,
   name: string
 ): ReadonlyArray<readonly [string, ReadonlyArray<string>]> =>
-  Option.toArray(HashMap.get(plan.included, name)).flatMap((byType) => Arr.fromIterable(byType));
+  Option.toArray(HashMap.get(plan.included, name)).flatMap((byType) => Array.fromIterable(byType));
 
 /** The targets of the declared `many` edges of included edge `name`'s types. */
 const includedTargets = (
@@ -250,7 +257,7 @@ interface LinkageQuery {
   readonly field: string;
   readonly order: ReadonlyArray<Subset.OrderBy>;
   /** The edge's `where`, ANDed into the subset and checked on each fetched row. */
-  readonly where: Option.Option<Predicate.Predicate>;
+  readonly where: Option.Option<RowPredicate.Predicate>;
   readonly parents: Set<string>;
   /** The edge's client-local selection over each parent's rows (its join rows, over a through edge). */
   readonly select: Option.Option<Collection.Select>;
@@ -327,24 +334,24 @@ const linkageQueries = (
   rows: ReadonlyArray<Related.RelatedRow>
 ): ReadonlyArray<LinkageQuery> => {
   const queries = MutableHashMap.empty<string, LinkageQuery>();
-  R.keys(read.include ?? {}).forEach((name) => {
+  Record.keys(read.include ?? {}).forEach((name) => {
     const via = node.edges[name];
     if (via === undefined) return;
     includedEdges(plan, name).forEach(([type, edges]) => {
-      if (Arr.isReadonlyArrayEmpty(edges)) return;
+      if (Array.isReadonlyArrayEmpty(edges)) return;
       const parents = includedIds(rows, name, via, type);
       if (parents.size === 0) return;
       edges.forEach((edge) => addLinkageQuery(nodes, queries, type, edge, parents));
     });
   });
-  return Arr.fromIterable(MutableHashMap.values(queries));
+  return Array.fromIterable(MutableHashMap.values(queries));
 };
 
 /** Whether a fetched row meets a query's edge `where` (always, without one). */
 const meets = (query: LinkageQuery, row: Related.SourcedRow): boolean =>
   Option.match(query.where, {
     onNone: () => true,
-    onSome: (where) => Option.getOrElse(Predicate.evaluate(where, row.value), () => false),
+    onSome: (where) => Option.getOrElse(RowPredicate.evaluate(where, row.value), () => false),
   });
 
 /** Rows by an id: a map, because a client chooses its rows' ids and may name one `constructor`. */
@@ -364,7 +371,7 @@ const groupById = <A>(rows: ReadonlyArray<A>, idOf: (row: A) => string): Groups<
 const mapGroups = <A, B>(
   groups: Groups<A>,
   each: (rows: ReadonlyArray<A>) => ReadonlyArray<B>
-): Groups<B> => new Map(Arr.map([...groups], ([id, rows]) => [id, each(rows)] as const));
+): Groups<B> => new Map(Array.map([...groups], ([id, rows]) => [id, each(rows)] as const));
 
 /** A query's fetched rows, grouped by the parent they belong to, in fetch order. */
 const byParent = (
@@ -376,24 +383,24 @@ const byParent = (
       (row) =>
         row.collection === query.collection &&
         meets(query, row) &&
-        query.parents.has(String(Predicate.fieldValue(row.value, query.field)))
+        query.parents.has(String(RowPredicate.fieldValue(row.value, query.field)))
     ),
-    (row) => String(Predicate.fieldValue(row.value, query.field))
+    (row) => String(RowPredicate.fieldValue(row.value, query.field))
   );
 
 /** The keys a through query's join rows name in its target collection. */
 const hopKeys = (
   query: LinkageQuery,
   fetched: ReadonlyArray<Related.SourcedRow>
-): ReadonlyArray<Predicate.Literal> =>
+): ReadonlyArray<RowPredicate.Literal> =>
   Option.match(query.hop, {
     onNone: () => [],
     onSome: (hop) =>
-      Arr.dedupe(
+      Array.dedupe(
         [...byParent(query, fetched).values()].flatMap((rows) =>
           rows.flatMap((row) => {
-            const key = Predicate.fieldValue(row.value, hop.targetField);
-            return P.isString(key) || P.isNumber(key) ? [key] : [];
+            const key = RowPredicate.fieldValue(row.value, hop.targetField);
+            return Predicate.isString(key) || Predicate.isNumber(key) ? [key] : [];
           })
         )
       ),
@@ -409,9 +416,9 @@ const hopSubsets = (
       onNone: () => [],
       onSome: (hop) => {
         const keys = hopKeys(query, fetched);
-        return Arr.isReadonlyArrayEmpty(keys)
+        return Array.isReadonlyArrayEmpty(keys)
           ? []
-          : [Subset.make({ collection: hop.target, where: Predicate.isIn(hop.key, keys) })];
+          : [Subset.make({ collection: hop.target, where: RowPredicate.isIn(hop.key, keys) })];
       },
     })
   );
@@ -436,17 +443,17 @@ const linkageOf = (
     onSome: (hop) => {
       const byKey = groupById(
         targets.filter((target) => target.collection === hop.target),
-        (target) => String(Predicate.fieldValue(target.value, hop.key))
+        (target) => String(RowPredicate.fieldValue(target.value, hop.key))
       );
       return mapGroups(grouped, (joins) =>
-        Arr.dedupeWith(
+        Array.dedupeWith(
           joins.flatMap((join) => {
             const target = byKey.get(
-              String(Predicate.fieldValue(join.value, hop.targetField))
+              String(RowPredicate.fieldValue(join.value, hop.targetField))
             )?.[0];
             return target === undefined ? [] : [target.value];
           }),
-          (a, b) => a === b
+          (left, right) => left === right
         )
       );
     },
@@ -498,22 +505,23 @@ export const resolve: <E>(
 ) {
   const rows = yield* Query.runVia(fetchRows, nodes, withLinkage(plan, read));
   const queries = linkageQueries(nodes, plan, node, read, rows);
-  const fetched = Arr.isReadonlyArrayEmpty(queries)
+  const fetched = Array.isReadonlyArrayEmpty(queries)
     ? []
     : yield* fetchRows(
         queries.map((query) =>
           Subset.make({
             collection: query.collection,
             where: Option.match(query.where, {
-              onNone: () => Predicate.isIn(query.field, [...query.parents]),
+              onNone: () => RowPredicate.isIn(query.field, [...query.parents]),
               onSome: (where) =>
-                Predicate.and(Predicate.isIn(query.field, [...query.parents]), where),
+                RowPredicate.and(RowPredicate.isIn(query.field, [...query.parents]), where),
             }),
             orderBy: query.order,
           })
         )
       );
   const second = hopSubsets(queries, fetched);
-  const targets = Arr.isReadonlyArrayEmpty(second) ? [] : yield* fetchRows(second);
+  const targets = Array.isReadonlyArrayEmpty(second) ? [] : yield* fetchRows(second);
+
   return { rows, linkage: assignLinkage(queries, fetched, targets) };
 });

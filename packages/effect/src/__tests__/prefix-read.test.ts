@@ -4,11 +4,11 @@
  * result equals the per-key path's over the same entries.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue } from "../AtomicKeyValue.js";
 import { type ClientStore, makeKeyValue } from "../ClientStore.js";
@@ -38,8 +38,8 @@ const countingStore = (seed: Iterable<readonly [string, string]> = []) => {
   const batch = AtomicKeyValue.of({
     apply: (ops) =>
       Effect.sync(() =>
-        Arr.forEach(ops, (op) => {
-          if (P.isTagged(op, "Set")) MutableHashMap.set(data, op.key, op.value);
+        Array.forEach(ops, (op) => {
+          if (Predicate.isTagged(op, "Set")) MutableHashMap.set(data, op.key, op.value);
           else MutableHashMap.remove(data, op.key);
         })
       ),
@@ -63,12 +63,12 @@ const openStore = (
   return batch === undefined ? open : open.pipe(Effect.provideService(AtomicKeyValue, batch));
 };
 
-const put = (collection: string, id: string, n: number): PatchOp => ({
+const put = (collection: string, id: string, count: number): PatchOp => ({
   _tag: "Put",
   collection,
   id: RowId.make(id),
   version: 1,
-  value: { id, n },
+  value: { id, n: count },
 });
 
 const append = (store: ClientStore) =>
@@ -158,8 +158,8 @@ describe("the prefix read on the key-value store", () => {
       expect(counts.prefixReads).toBe(2);
       expect(journal).toEqual(yield* perKey.pendingMutations);
       expect(unpulled).toEqual(yield* perKey.unpulled);
-      expect(journal.map((m) => m.mutationId)).toEqual([2, 3]);
-      expect(unpulled.map((m) => m.mutationId)).toEqual([1]);
+      expect(journal.map((match) => match.mutationId)).toEqual([2, 3]);
+      expect(unpulled.map((match) => match.mutationId)).toEqual([1]);
     })
   );
 });

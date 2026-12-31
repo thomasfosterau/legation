@@ -14,17 +14,17 @@
  * an "own" policy to false for it and its scope translates exactly like any other.
  */
 import { assert, describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as HashMap from "effect/HashMap";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Random from "effect/Random";
 import { Condition, Entity, Policy, ReadScope as AuthScope } from "@thomasfosterau/effect-auth";
-import { type Authorization, Predicate } from "@thomasfosterau/legation";
+import { type Authorization, Predicate as RowPredicate } from "@thomasfosterau/legation";
 import { Principal, ReadScopes } from "@thomasfosterau/legation-auth";
 import { orFail } from "./support.js";
 
@@ -75,10 +75,10 @@ const map = orFail(
 
 // ─── Pools ───────────────────────────────────────────────────────────────────
 
-const texts: Arr.NonEmptyReadonlyArray<string> = ["", "a", "b", "é", "😀", "z", "a😀"];
-const integers: Arr.NonEmptyReadonlyArray<number> = [-7, -1, 0, 1, 2, 100];
-const doubles: Arr.NonEmptyReadonlyArray<number> = [-0.5, 0, 0.25, 1, 1.75];
-const instants: Arr.NonEmptyReadonlyArray<number> = [
+const texts: Array.NonEmptyReadonlyArray<string> = ["", "a", "b", "é", "😀", "z", "a😀"];
+const integers: Array.NonEmptyReadonlyArray<number> = [-7, -1, 0, 1, 2, 100];
+const doubles: Array.NonEmptyReadonlyArray<number> = [-0.5, 0, 0.25, 1, 1.75];
+const instants: Array.NonEmptyReadonlyArray<number> = [
   ReadScopes.minInstant,
   -86_400_001,
   -1,
@@ -88,7 +88,7 @@ const instants: Arr.NonEmptyReadonlyArray<number> = [
   1_700_000_000_001,
   ReadScopes.maxInstant,
 ];
-const owners: Arr.NonEmptyReadonlyArray<string> = [
+const owners: Array.NonEmptyReadonlyArray<string> = [
   "user-alice",
   "user-bob",
   "user-carol",
@@ -99,12 +99,12 @@ const owners: Arr.NonEmptyReadonlyArray<string> = [
  * compiles to the empty id; a row may still hold one, so the corpus checks that
  * no principal (the anonymous one included) is taken to own such a row.
  */
-const rowOwners: Arr.NonEmptyReadonlyArray<string> = [...owners, ""];
+const rowOwners: Array.NonEmptyReadonlyArray<string> = [...owners, ""];
 
 const int = (max: number) => Random.nextIntBetween(0, max, { halfOpen: true });
 /** A uniform pick from a non-empty pool. */
-const pick = <A>(xs: Arr.NonEmptyReadonlyArray<A>): Effect.Effect<A> =>
-  Effect.map(int(xs.length), (index) => Option.getOrElse(Arr.get(xs, index), () => xs[0]));
+const pick = <A>(xs: Array.NonEmptyReadonlyArray<A>): Effect.Effect<A> =>
+  Effect.map(int(xs.length), (index) => Option.getOrElse(Array.get(xs, index), () => xs[0]));
 
 // ─── Rows ────────────────────────────────────────────────────────────────────
 
@@ -120,7 +120,7 @@ interface CorpusRow {
 }
 
 /** A field value: from the pool, or (about one in five) NULL or absent. */
-const field = <A>(pool: Arr.NonEmptyReadonlyArray<A>): Effect.Effect<A | null | undefined> =>
+const field = <A>(pool: Array.NonEmptyReadonlyArray<A>): Effect.Effect<A | null | undefined> =>
   pick<A | null | undefined>([...pool, ...pool, null, undefined]);
 
 const generateRow = (index: number): Effect.Effect<CorpusRow> =>
@@ -132,7 +132,7 @@ const generateRow = (index: number): Effect.Effect<CorpusRow> =>
       b: field([true, false]),
       // A real Date, as a row codec decodes an instant column.
       t: Effect.map(field(instants), (ms) =>
-        P.isNumber(ms) ? DateTime.toDateUtc(DateTime.makeUnsafe(ms)) : ms
+        Predicate.isNumber(ms) ? DateTime.toDateUtc(DateTime.makeUnsafe(ms)) : ms
       ),
       owner: field(rowOwners),
     },
@@ -145,22 +145,22 @@ const authRowOf = (row: CorpusRow): AuthScope.Row => ({
   i: row.i,
   d: row.d,
   b: row.b,
-  t: P.isDate(row.t) ? row.t.getTime() : row.t,
+  t: Predicate.isDate(row.t) ? row.t.getTime() : row.t,
   owner: row.owner,
 });
 
 /** The row as legation stores it: the instant as ISO text, the edge under its key, absent fields absent. */
-const legationRowOf = (row: CorpusRow): Readonly<Record<string, Predicate.Literal>> => {
-  const entries: ReadonlyArray<readonly [string, Predicate.Literal | undefined]> = [
+const legationRowOf = (row: CorpusRow): Readonly<Record<string, RowPredicate.Literal>> => {
+  const entries: ReadonlyArray<readonly [string, RowPredicate.Literal | undefined]> = [
     ["id", row.id],
     ["s", row.s],
     ["i", row.i],
     ["d", row.d],
     ["b", row.b],
-    ["t", P.isDate(row.t) ? row.t.toISOString() : row.t],
+    ["t", Predicate.isDate(row.t) ? row.t.toISOString() : row.t],
     ["ownerId", row.owner],
   ];
-  return R.fromEntries(
+  return Record.fromEntries(
     entries.flatMap(([name, value]) => (value === undefined ? [] : [[name, value] as const]))
   );
 };
@@ -181,21 +181,21 @@ const compareOf = (
 ): AuthScope.Predicate => ({ _tag: "Compare", op, attribute, value });
 
 /** One generator per leaf shape, every literal of its column's kind. */
-const leaves: Arr.NonEmptyReadonlyArray<Effect.Effect<AuthScope.Predicate>> = [
-  Effect.map(pick(texts), (v) => eqOf("s", AuthScope.text(v))),
-  Effect.map(pick(integers), (v) => eqOf("i", AuthScope.integer(v))),
-  Effect.map(pick(doubles), (v) => eqOf("d", AuthScope.double(v))),
-  Effect.map(pick([true, false]), (v) => eqOf("b", AuthScope.boolean(v))),
-  Effect.map(pick(instants), (v) => eqOf("t", AuthScope.instant(v))),
-  Effect.map(pick(rowOwners), (v) => eqOf("owner", AuthScope.text(v))),
-  Effect.map(Effect.all([pick(ops), pick(integers)], { concurrency: 1 }), ([op, v]) =>
-    compareOf(op, "i", AuthScope.integer(v))
+const leaves: Array.NonEmptyReadonlyArray<Effect.Effect<AuthScope.Predicate>> = [
+  Effect.map(pick(texts), (value) => eqOf("s", AuthScope.text(value))),
+  Effect.map(pick(integers), (value) => eqOf("i", AuthScope.integer(value))),
+  Effect.map(pick(doubles), (value) => eqOf("d", AuthScope.double(value))),
+  Effect.map(pick([true, false]), (flag) => eqOf("b", AuthScope.boolean(flag))),
+  Effect.map(pick(instants), (value) => eqOf("t", AuthScope.instant(value))),
+  Effect.map(pick(rowOwners), (value) => eqOf("owner", AuthScope.text(value))),
+  Effect.map(Effect.all([pick(ops), pick(integers)], { concurrency: 1 }), ([op, value]) =>
+    compareOf(op, "i", AuthScope.integer(value))
   ),
-  Effect.map(Effect.all([pick(ops), pick(doubles)], { concurrency: 1 }), ([op, v]) =>
-    compareOf(op, "d", AuthScope.double(v))
+  Effect.map(Effect.all([pick(ops), pick(doubles)], { concurrency: 1 }), ([op, value]) =>
+    compareOf(op, "d", AuthScope.double(value))
   ),
-  Effect.map(Effect.all([pick(ops), pick(instants)], { concurrency: 1 }), ([op, v]) =>
-    compareOf(op, "t", AuthScope.instant(v))
+  Effect.map(Effect.all([pick(ops), pick(instants)], { concurrency: 1 }), ([op, value]) =>
+    compareOf(op, "t", AuthScope.instant(value))
   ),
   Effect.map(pick(["s", "i", "d", "b", "t", "owner"]), (attribute) => ({
     _tag: "IsNull" as const,
@@ -214,8 +214,8 @@ const leaf: Effect.Effect<AuthScope.Predicate> = Effect.flatten(pick(leaves));
 
 /** A list of one to three sub-predicates one level down. */
 const children = (depth: number): Effect.Effect<ReadonlyArray<AuthScope.Predicate>> =>
-  Effect.flatMap(int(3), (n) =>
-    Effect.forEach(Arr.range(0, n), () => generatePredicate(depth - 1), { concurrency: 1 })
+  Effect.flatMap(int(3), (count) =>
+    Effect.forEach(Array.range(0, count), () => generatePredicate(depth - 1), { concurrency: 1 })
   );
 
 /** A depth-bounded predicate: `And` / `Or` / `Not` over leaves, every operator covered. */
@@ -238,7 +238,7 @@ const generatePredicate = (depth: number): Effect.Effect<AuthScope.Predicate> =>
 // ─── The oracle ──────────────────────────────────────────────────────────────
 
 const inSet = (set: string, value: string | number | boolean) =>
-  P.isString(value) &&
+  Predicate.isString(value) &&
   ((set === "friends" && members.friends.includes(value)) ||
     (set === "watched" && members.watched.includes(value)));
 
@@ -250,7 +250,7 @@ const legationAdmits = (translated: Authorization.ReadScope, row: CorpusRow): bo
     AllowAll: () => true,
     Deny: () => false,
     Filter: ({ predicate }) =>
-      Predicate.test(Predicate.bindSets(predicate, bindings), legationRowOf(row)),
+      RowPredicate.test(RowPredicate.bindSets(predicate, bindings), legationRowOf(row)),
   });
 
 /** The ids legation admits under the translated scope, and the ids effect-auth admits. */
@@ -266,15 +266,16 @@ const admitted = (scope: AuthScope.ReadScope, rows: ReadonlyArray<CorpusRow>) =>
 
 /** Whether a set of admitted ids discriminates: some rows, not all. */
 const discriminates = (ids: ReadonlyArray<string>) =>
-  Arr.isReadonlyArrayNonEmpty(ids) && ids.length < ROWS;
+  Array.isReadonlyArrayNonEmpty(ids) && ids.length < ROWS;
 
 const corpus = Effect.gen(function* () {
-  const rows = yield* Effect.forEach(Arr.range(0, ROWS - 1), generateRow, { concurrency: 1 });
+  const rows = yield* Effect.forEach(Array.range(0, ROWS - 1), generateRow, { concurrency: 1 });
   const predicates = yield* Effect.forEach(
-    Arr.range(0, PREDICATES - 1),
+    Array.range(0, PREDICATES - 1),
     (index) => generatePredicate(1 + (index % 3)),
     { concurrency: 1 }
   );
+
   return { rows, predicates };
 }).pipe(Random.withSeed(SEED));
 
@@ -321,7 +322,7 @@ const anonymousScopeOf = (set: ReadonlyArray<Policy.DeclarativePolicy>): AuthSco
     principal: ReadScopes.principalRef(Principal.anonymous),
     action: Entity.ref("Action", "read"),
   });
-  return P.isTagged(compiled, "Exact") ? compiled.scope : assert.fail("expected Exact");
+  return Predicate.isTagged(compiled, "Exact") ? compiled.scope : assert.fail("expected Exact");
 };
 
 describe("the corpus oracle: translated scopes admit exactly what effect-auth admits", () => {
@@ -329,7 +330,7 @@ describe("the corpus oracle: translated scopes admit exactly what effect-auth ad
     Effect.gen(function* () {
       const { rows, predicates } = yield* corpus;
       // The corpus is real: it carries instants as Dates, NULLs and absences.
-      expect(rows.some((row) => P.isDate(row.t))).toBe(true);
+      expect(rows.some((row) => Predicate.isDate(row.t))).toBe(true);
       expect(rows.some((row) => row.t === null)).toBe(true);
       expect(rows.some((row) => row.t === undefined)).toBe(true);
       const results = predicates.map((predicate, index) => {
@@ -369,7 +370,7 @@ describe("the corpus oracle: translated scopes admit exactly what effect-auth ad
         }),
       }));
       const exact = compiled.flatMap(({ user, compiled: result }) =>
-        P.isTagged(result, "Exact") ? [{ user, scope: result.scope }] : []
+        Predicate.isTagged(result, "Exact") ? [{ user, scope: result.scope }] : []
       );
       expect(exact).toHaveLength(owners.length);
       const results = exact.map(({ user, scope }) => {
@@ -417,7 +418,7 @@ const userScopeOf = (
     principal: Entity.ref("User", user),
     action: Entity.ref("Action", "read"),
   });
-  return P.isTagged(compiled, "Exact") ? compiled.scope : assert.fail("expected Exact");
+  return Predicate.isTagged(compiled, "Exact") ? compiled.scope : assert.fail("expected Exact");
 };
 
 const allIds = (rows: ReadonlyArray<CorpusRow>) => rows.map((row) => row.id);

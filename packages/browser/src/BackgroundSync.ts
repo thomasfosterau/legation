@@ -120,11 +120,11 @@ import {
   type TransportError,
 } from "@thomasfosterau/legation";
 import type { ClientEngine } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -171,7 +171,7 @@ interface ProbedRegistration {
 
 /** Whether a probed `sync` member is a `SyncManager`: an object with a `register` method. */
 const isSyncManager = (sync: unknown): sync is SyncManager =>
-  P.isObjectOrArray(sync) && "register" in sync && P.isFunction(sync.register);
+  Predicate.isObjectOrArray(sync) && "register" in sync && Predicate.isFunction(sync.register);
 
 /** The registration's `SyncManager`, if the browser gives it one. */
 const syncManagerOf = (registration?: ProbedRegistration): Option.Option<SyncManager> => {
@@ -330,7 +330,7 @@ export const registerOnJournal: (
     );
   yield* registerOn(
     engine.engineEvents.pipe(
-      Stream.filter((event) => P.isTagged(event, "MutationJournaled")),
+      Stream.filter((event) => Predicate.isTagged(event, "MutationJournaled")),
       Stream.filterEffect(() => offline)
     )
   );
@@ -453,8 +453,8 @@ const flushAttachments = Effect.fnUntraced(function* (
     push: Effect.void,
   });
   yield* engine.push;
-  const remaining = Arr.length(
-    Arr.filter(yield* queue.records, (record) => record.state === "queuedUpload")
+  const remaining = Array.length(
+    Array.filter(yield* queue.records, (record) => record.state === "queuedUpload")
   );
   yield* Effect.when(
     new UploadsUnfinished({
@@ -503,7 +503,8 @@ const flushOpen = Effect.fnUntraced(function* (open?: ClientEngine.OpenEngines) 
       push.pipe(
         Effect.catchTag("VersionNotSupportedError", () => Effect.void),
         Effect.catchIf(
-          (error) => P.isTagged(error, "SyncRejectedError") && error.reason === "Unauthorized",
+          (error) =>
+            Predicate.isTagged(error, "SyncRejectedError") && error.reason === "Unauthorized",
           () => Effect.void
         ),
         Effect.result
@@ -665,14 +666,15 @@ export const listen = (options: ListenOptions): Listener => {
         Effect.flatMap(({ flush: run, services }) =>
           run.pipe(
             Effect.tapError((error) =>
-              P.isTagged(error, "TransportError") || P.isTagged(error, "UploadsUnfinished")
+              Predicate.isTagged(error, "TransportError") ||
+              Predicate.isTagged(error, "UploadsUnfinished")
                 ? Effect.logDebug(
                     event.lastChance === true
                       ? "Background Sync flush failed on its last chance; the journal flushes on the next connectivity signal"
                       : "Background Sync flush failed; the browser will reschedule it",
                     error
                   )
-                : P.isTagged(error, "SyncRejectedError")
+                : Predicate.isTagged(error, "SyncRejectedError")
                   ? Effect.logWarning("Background Sync flush was refused by the sync server", error)
                   : Effect.logWarning("Background Sync flush failed on the store", error)
             ),

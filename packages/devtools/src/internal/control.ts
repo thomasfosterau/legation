@@ -4,7 +4,7 @@
  * replies. JSON text frames, one per WebSocket message.
  */
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Live from "./live.js";
 
@@ -61,7 +61,7 @@ export const metaContent = (meta: Meta): string => Schema.encodeSync(MetaJson)(m
 
 /** The server URL the Vite plugin put in the page, when there is a DOM and a tag. */
 export const serverFromPage = (): Option.Option<string> =>
-  P.isUndefined(globalThis.document)
+  Predicate.isUndefined(globalThis.document)
     ? Option.none()
     : Option.fromNullishOr(
         globalThis.document.querySelector<HTMLMetaElement>(`meta[name="${metaName}"]`)?.content

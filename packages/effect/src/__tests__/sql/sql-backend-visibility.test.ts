@@ -96,6 +96,7 @@ const parkingHandler =
       yield* tx.run({ text: `INSERT INTO rows (id, n) VALUES (?, ?)`, params: [args.id, args.n] });
       yield* Deferred.succeed(parked, undefined);
       yield* Deferred.await(release);
+
       return [{ collection: "rows", ids: [RowId.make(args.id)] }];
     });
 
@@ -113,6 +114,7 @@ const readView = (reader: ReturnType<typeof SqlBackend.make>) =>
     );
     const entries = yield* reader.evaluate(context, Subset.make({ collection: "rows" }));
     const ledger = yield* reader.lastMutationIds(context);
+
     return { rows, entries, ledger } satisfies View;
   });
 
@@ -193,6 +195,7 @@ const probe = (executorOf: (sql: SqlClient) => SqlBackend.SqlExecutor) =>
       yield* Deferred.succeed(release, undefined);
       const result = yield* Fiber.join(push);
       const committed = yield* readView(reader);
+
       return { parked, committed, reported: result.lastMutationIds } satisfies Probe;
     })
   );

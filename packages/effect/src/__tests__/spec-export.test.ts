@@ -5,9 +5,9 @@
  * and that both projections are structurally well-formed.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Order from "effect/Order";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Collection from "../Collection.js";
 import * as Mutator from "../Mutator.js";
@@ -21,7 +21,11 @@ const Todo = Schema.Struct({
   isDone: Schema.Boolean,
 });
 
-const todos = Collection.make({ name: "todos", schema: Todo, id: (t) => RowId.make(t.id) });
+const todos = Collection.make({
+  name: "todos",
+  schema: Todo,
+  id: (target) => RowId.make(target.id),
+});
 const setTodo = Mutator.make("todo/set", Todo);
 const removeTodo = Mutator.make("todo/remove", Schema.Struct({ id: Schema.String }));
 const byDone = Query.make("todos/byDone", Schema.Struct({ isDone: Schema.Boolean }));
@@ -63,7 +67,7 @@ const decodeAsyncApi = Schema.decodeUnknownSync(
 describe("SpecExport.build", () => {
   it("specializes the protocol with per-name component schemas", () => {
     const spec = SpecExport.build(api);
-    const keys = R.keys(spec.components);
+    const keys = Record.keys(spec.components);
 
     // Each app type gets a named, sanitized component.
     expect(keys).toContain("Row_todos");
@@ -81,7 +85,10 @@ describe("SpecExport.build", () => {
 
     // The catalog points at the real component names.
     expect(spec.catalog.collections).toEqual([{ name: "todos", schema: "Row_todos" }]);
-    expect(spec.catalog.mutators.map((m) => m.name)).toEqual(["todo/set", "todo/remove"]);
+    expect(spec.catalog.mutators.map((mutator) => mutator.name)).toEqual([
+      "todo/set",
+      "todo/remove",
+    ]);
     expect(spec.catalog.queries).toEqual([
       { name: "todos/byDone", schema: "QueryArgs_todos_byDone" },
     ]);
@@ -96,7 +103,7 @@ describe("SpecExport.build", () => {
   it("falls back to the generic envelope when nothing is supplied", () => {
     const spec = SpecExport.build({ info: { title: "Empty", version: "0.0.0" } });
     expect(spec.path).toBe("/sync");
-    expect(R.keys(spec.components)).toContain("PushRequest");
+    expect(Record.keys(spec.components)).toContain("PushRequest");
     expect(spec.catalog).toEqual({ collections: [], mutators: [], queries: [] });
   });
 
@@ -128,7 +135,7 @@ describe("SpecExport.toOpenApi", () => {
 
   it("honours a custom path", () => {
     const doc = decodePaths(SpecExport.openApi({ ...api, path: "/api/v2/sync" }));
-    expect(R.keys(doc.paths)).toEqual(["/api/v2/sync/push", "/api/v2/sync/pull"]);
+    expect(Record.keys(doc.paths)).toEqual(["/api/v2/sync/push", "/api/v2/sync/pull"]);
   });
 });
 
@@ -136,7 +143,7 @@ describe("SpecExport.toAsyncApi", () => {
   it("emits push/pull/poke channels and operations", () => {
     const doc = decodeAsyncApi(SpecExport.asyncApi(api));
     expect(doc.asyncapi).toBe("3.0.0");
-    expect(Arr.sort(R.keys(doc.channels), Order.String)).toEqual(["pokes", "pull", "push"]);
+    expect(Array.sort(Record.keys(doc.channels), Order.String)).toEqual(["pokes", "pull", "push"]);
     expect(doc.operations.receivePokes?.action).toBe("receive");
     expect(doc.operations.push?.action).toBe("send");
     expect(doc.components.messages["Poke"]).toBeDefined();

@@ -90,6 +90,7 @@ export const fromServices: Effect.Effect<EngineIntrospection, never, ClientEngin
   Effect.gen(function* () {
     const engine = yield* ClientEngine;
     const store = yield* ClientStore;
+
     return make(engine, store);
   }).pipe(Effect.withSpan("legation/Introspection.fromServices"));
 

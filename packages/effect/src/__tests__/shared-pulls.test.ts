@@ -5,14 +5,14 @@
  * read nor serves a signed-in identity.
  */
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
@@ -24,7 +24,7 @@ import * as InvalidationBus from "../InvalidationBus.js";
 import * as SharedConversations from "../internal/SharedConversations.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import { ClientGroupId, MutationId, type PatchOp, RowId } from "../Protocol.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
@@ -40,7 +40,7 @@ const put = Mutator.make(
 /** Anonymous readers see published posts; a signed-in one sees every post. */
 const postsFilter: Authorization.AuthFilter = (context) =>
   Effect.succeed(
-    context.identity === undefined ? Predicate.eq("published", true) : Authorization.AllowAll
+    context.identity === undefined ? RowPredicate.eq("published", true) : Authorization.AllowAll
   );
 
 const posts = Subset.make({ collection: "posts" });
@@ -49,8 +49,11 @@ const posts = Subset.make({ collection: "posts" });
 const sharedServer = Effect.fn("sharedServer")(function* () {
   const inner = yield* MemoryBackend.make(
     MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(put, (args, w) =>
-        w.put("posts", RowId.make(args.id), { id: args.id, published: args.isPublished })
+      MemoryBackend.handler(put, (args, backendWriter) =>
+        backendWriter.put("posts", RowId.make(args.id), {
+          id: args.id,
+          published: args.isPublished,
+        })
       ),
     ])
   );
@@ -59,7 +62,7 @@ const sharedServer = Effect.fn("sharedServer")(function* () {
   const backend: Backend = {
     ...inner,
     evaluateCounted: (context, subsets) =>
-      Ref.update(evaluations, (n) => n + subsets.length).pipe(
+      Ref.update(evaluations, (count) => count + subsets.length).pipe(
         Effect.andThen(
           counted === undefined
             ? inner
@@ -85,6 +88,7 @@ const sharedServer = Effect.fn("sharedServer")(function* () {
     Effect.provideServiceEffect(Cvr.CvrStore, Cvr.makeKeyValueStore()),
     Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)
   );
+
   return { server, evaluations, signedIn };
 });
 
@@ -107,7 +111,7 @@ const sharedPull = (server: ServerHandler, cookie?: string, subscription = posts
   defined(server.handleSharedPull)({ subscription, ...Defined.fields({ cookie }) });
 
 const putIds = (patch: ReadonlyArray<PatchOp>) =>
-  Arr.flatMap(patch, (op) => (P.isTagged(op, "Put") ? [op.id] : []));
+  Array.flatMap(patch, (op) => (Predicate.isTagged(op, "Put") ? [op.id] : []));
 
 describe("Authorization.shareableCollections", () => {
   it.effect("shares only filters that are a constant for the anonymous identity", () =>
@@ -116,19 +120,19 @@ describe("Authorization.shareableCollections", () => {
         Authorization.policy(
           {
             open: Authorization.allowAll,
-            published: () => Effect.succeed(Predicate.eq("published", true)),
+            published: () => Effect.succeed(RowPredicate.eq("published", true)),
             byIdentity: postsFilter,
             denied: () => Effect.succeed(Authorization.Deny),
             sets: () =>
-              Effect.succeed(Authorization.filter(Predicate.inSet("author", "following"), {})),
-            perGroup: (context) => Effect.succeed(Predicate.eq("group", context.clientGroupId)),
+              Effect.succeed(Authorization.filter(RowPredicate.inSet("author", "following"), {})),
+            perGroup: (context) => Effect.succeed(RowPredicate.eq("group", context.clientGroupId)),
             failing: () => Effect.fail(new AuthorizationError({ message: "no anonymous access" })),
           },
           { collections: Authorization.filtersUnchecked }
         ),
         { identity: undefined }
       );
-      expect(Arr.sort(Arr.fromIterable(shareable), Order.String)).toEqual([
+      expect(Array.sort(Array.fromIterable(shareable), Order.String)).toEqual([
         "byIdentity",
         "open",
         "published",
@@ -154,21 +158,21 @@ describe("shared pulls", () => {
         yield* write(server, "p1", true);
         yield* write(server, "p2", true);
         const answers = yield* Effect.all(
-          Arr.makeBy(50, () => sharedPull(server)),
+          Array.makeBy(50, () => sharedPull(server)),
           { concurrency: "unbounded" }
         );
         expect(yield* Ref.get(evaluations)).toBe(1);
         const [first] = answers;
-        expect(Arr.every(answers, (answer) => answer.cookie === first?.cookie)).toBe(true);
+        expect(Array.every(answers, (answer) => answer.cookie === first?.cookie)).toBe(true);
         expect(putIds(first?.patch ?? [])).toEqual(["p1", "p2"]);
         expect(first?.total).toBe(2);
 
         // Readers at that cookie, with no write since, get the empty patch.
         const again = yield* Effect.all(
-          Arr.makeBy(20, () => sharedPull(server, first?.cookie)),
+          Array.makeBy(20, () => sharedPull(server, first?.cookie)),
           { concurrency: "unbounded" }
         );
-        expect(Arr.every(again, (answer) => Arr.isReadonlyArrayEmpty(answer.patch))).toBe(true);
+        expect(Array.every(again, (answer) => Array.isReadonlyArrayEmpty(answer.patch))).toBe(true);
         expect(yield* Ref.get(evaluations)).toBe(1);
       })
     );
@@ -186,9 +190,9 @@ describe("shared pulls", () => {
         const second = yield* sharedPull(server, first.cookie);
         expect(second.cookie).not.toBe(first.cookie);
         expect(putIds(second.patch)).toEqual(["p2"]);
-        expect(Arr.flatMap(second.patch, (op) => (P.isTagged(op, "Del") ? [op.id] : []))).toEqual([
-          "p1",
-        ]);
+        expect(
+          Array.flatMap(second.patch, (op) => (Predicate.isTagged(op, "Del") ? [op.id] : []))
+        ).toEqual(["p1"]);
         // An unknown cookie resets.
         const reset = yield* sharedPull(server, "::shared::g-unknown");
         expect(reset.patch[0]?._tag).toBe("Clear");
@@ -226,7 +230,7 @@ describe("shared pulls", () => {
             clientGroupId: ClientGroupId.make("g"),
             subscriptions: [posts],
           });
-          expect(Arr.sort(putIds(own.patch), Order.String)).toEqual(["draft", "public"]);
+          expect(Array.sort(putIds(own.patch), Order.String)).toEqual(["draft", "public"]);
           // And the shared one still never follows it.
           expect(Exit.isFailure(yield* Effect.exit(sharedPull(server, anonymous.cookie)))).toBe(
             true
@@ -257,7 +261,7 @@ describe("shared pulls", () => {
               clientGroupId: ClientGroupId.make("g"),
               subscriptions: [],
               ...Defined.fields({
-                sharedCollections: Arr.isReadonlyArrayEmpty(sharedCollections)
+                sharedCollections: Array.isReadonlyArrayEmpty(sharedCollections)
                   ? undefined
                   : sharedCollections,
               }),
@@ -282,7 +286,9 @@ describe("shared pulls", () => {
       const backend = yield* MemoryBackend.make({});
       const shared = yield* SharedConversations.make(yield* Cvr.makeMemoryStore, sharedOptions);
       yield* Effect.forEach(
-        Arr.makeBy(20, (n) => (n % 2 === 0 ? `made-up-${n}` : `::shared::g-${n}`)),
+        Array.makeBy(20, (index) =>
+          index % 2 === 0 ? `made-up-${index}` : `::shared::g-${index}`
+        ),
         (cookie) => shared.pull(backend, anonymousContext, posts, Option.some(cookie)),
         { concurrency: 1 }
       );
@@ -305,14 +311,14 @@ describe("shared pulls", () => {
         },
         sharedOptions
       );
-      const pull = (n: number) =>
+      const pull = (count: number) =>
         shared.pull(
           backend,
           anonymousContext,
-          Subset.make({ collection: "posts", where: Predicate.eq("id", `p${n}`) }),
+          Subset.make({ collection: "posts", where: RowPredicate.eq("id", `p${count}`) }),
           Option.none()
         );
-      yield* Effect.forEach(Arr.range(1, 1005), pull, { concurrency: 1, discard: true });
+      yield* Effect.forEach(Array.range(1, 1005), pull, { concurrency: 1, discard: true });
       expect(HashSet.size(yield* Ref.get(stored))).toBe(1000);
     })
   );
@@ -323,7 +329,8 @@ describe("shared pulls", () => {
       const keys = yield* Ref.make<ReadonlyArray<string>>([]);
       const recording: Cvr.CvrStore = {
         ...memory,
-        set: (key, cvr) => Effect.andThen(Ref.update(keys, Arr.append(key)), memory.set(key, cvr)),
+        set: (key, cvr) =>
+          Effect.andThen(Ref.update(keys, Array.append(key)), memory.set(key, cvr)),
       };
       const serve = Effect.fnUntraced(function* (namespace: string) {
         const shared = yield* SharedConversations.make(recording, { ...sharedOptions, namespace });

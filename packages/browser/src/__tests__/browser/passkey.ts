@@ -31,6 +31,7 @@ const start = Effect.fnUntraced(function* (identity: Identity.Fingerprint) {
     unlockWith: [Passkey.passkey, Unlock.recoveryCode],
   });
   const { client, store } = yield* Client.make({ nodes, mutations, accounts, sync: false });
+
   return { accounts, client, pending: Effect.map(store.pendingMutations, ({ length }) => length) };
 });
 
@@ -59,6 +60,7 @@ const everything = Effect.flatMap(KeyValueStore.KeyValueStore, (kv) =>
       (key) => Effect.map(kv.getUint8Array(key), (bytes) => `${key} = ${decoder.decode(bytes)}`),
       { concurrency: 1 }
     );
+
     return stored.join("\n");
   })
 );
@@ -75,6 +77,7 @@ export const lockAndUnlock = Effect.gen(function* () {
       yield* accounts.addMethod(Passkey.passkey, output);
       const kept = yield* everything;
       yield* accounts.signOut;
+
       return kept;
     })
   );
@@ -84,9 +87,11 @@ export const lockAndUnlock = Effect.gen(function* () {
       const { accounts, pending } = yield* start(ALICE);
       const before = yield* pending;
       const { released } = yield* accounts.unlock(Passkey.passkey, yield* Passkey.ask());
+
       return { before, released, after: yield* pending };
     })
   );
+
   return {
     ...opened,
     isOutputStored: [active, locked].some((stored) => stored.includes(raw)),

@@ -42,7 +42,7 @@ catalog:
   # `@typescript/native` or `vite-plus`.
   "@effect/tsgo": 0.80.0
   "@electric-sql/pglite": ^0.6.0
-  "@enfect/oxlint": 0.10.0
+  "@enfect/oxlint": 0.15.0
   "@sveltejs/adapter-node": ^6.0.6
   "@sveltejs/adapter-static": ^4.0.1
   "@sveltejs/kit": ^3.4.1

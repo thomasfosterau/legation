@@ -5,7 +5,7 @@
  * declaration, and the NULL-bearing forms whose three-valued text must match
  * `Predicate.evaluate`.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import { describe, expect, it } from "@effect/vitest";
 import { Predicate } from "@thomasfosterau/legation";
 import * as Sql from "../../sql/Sql.js";
@@ -128,7 +128,7 @@ describe("Sql.compileWhere", () => {
   });
 
   it("emits the collation clause for declared-text operands only", () => {
-    Arr.forEach([Sql.sqlite, Sql.postgres], (dialect) => {
+    Array.forEach([Sql.sqlite, Sql.postgres], (dialect) => {
       const clause = `COLLATE ${dialect.textCollation}`;
       const ph = dialect.placeholder(1);
       expect(Sql.compileWhere(Predicate.gt("s", "￿"), dialect, { kinds }).text).toBe(

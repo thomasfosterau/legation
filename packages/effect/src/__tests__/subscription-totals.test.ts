@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Scope from "effect/Scope";
 import * as Authorization from "../Authorization.js";
 import { Backend } from "../Backend.js";
@@ -17,7 +17,7 @@ import * as Cvr from "../Cvr.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
@@ -43,7 +43,7 @@ const handlers = {
 } satisfies Record<string, MemoryBackend.BackendHandler>;
 
 const byRank = [{ field: "rank", direction: "asc" as const }];
-const open = Predicate.eq("done", false);
+const open = RowPredicate.eq("done", false);
 /** The first two open todos: a window strictly smaller than the three it is cut from. */
 const firstOpen = Subset.make({ collection: "todos", where: open, orderBy: byRank, limit: 2 });
 
@@ -59,6 +59,7 @@ const seededBackend = Effect.fnUntraced(function* () {
       createdAt: 0,
     }))
   );
+
   return backend;
 });
 
@@ -110,7 +111,7 @@ describe("subscription totals on the pull", () => {
         subscriptions: [firstOpen, all],
       });
       // The window holds two rows; its where matches three. The unwindowed one holds all five.
-      expect(response.patch.filter(P.isTagged("Put"))).toHaveLength(5);
+      expect(response.patch.filter(Predicate.isTagged("Put"))).toHaveLength(5);
       expect(response.totals).toEqual([3, 5]);
     })
   );
@@ -162,7 +163,7 @@ describe("ClientEngine.totalOf", () => {
         yield* engine.totalOf(
           Subset.make({
             collection: "todos",
-            where: Predicate.and(open),
+            where: RowPredicate.and(open),
             orderBy: [{ field: "rank", direction: "desc" }],
             limit: 1,
             cursor: "t-4",
@@ -172,7 +173,7 @@ describe("ClientEngine.totalOf", () => {
       // A different filter, or one no subscription has, has none.
       expect(
         yield* engine.totalOf(
-          Subset.make({ collection: "todos", where: Predicate.eq("done", true) })
+          Subset.make({ collection: "todos", where: RowPredicate.eq("done", true) })
         )
       ).toBeUndefined();
     })

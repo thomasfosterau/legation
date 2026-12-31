@@ -8,7 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -54,8 +54,8 @@ const makePushLoop = (options: Options) =>
   Effect.gen(function* () {
     const store = yield* ClientStoreModule.makeMemory;
     yield* Effect.forEach(
-      Array.from({ length: options.pending }, (_, i) => mutation(i + 1)),
-      (m) => store.appendMutation(m),
+      Array.from({ length: options.pending }, (_, index) => mutation(index + 1)),
+      (match) => store.appendMutation(match),
       { concurrency: 1, discard: true }
     );
     const overlay = yield* EngineOverlay.make({
@@ -66,10 +66,10 @@ const makePushLoop = (options: Options) =>
       namedSubsets: Effect.succeed([]),
       sampleJournalDepth: Effect.void,
       settleOwnApplied: () => () => Effect.void,
-      isCoveredBy: (lastMutationIds, m) =>
+      isCoveredBy: (lastMutationIds, match) =>
         Option.exists(
-          Option.fromUndefinedOr(lastMutationIds[m.clientId]),
-          (upTo) => m.mutationId <= upTo
+          Option.fromUndefinedOr(lastMutationIds[match.clientId]),
+          (upTo) => match.mutationId <= upTo
         ),
     });
     const events = yield* EngineEvents.make({
@@ -83,11 +83,14 @@ const makePushLoop = (options: Options) =>
     const inFlight = yield* Ref.make(0);
     const transport: ClientTransport = {
       push: (request: PushRequest) =>
-        Ref.update(chunks, (all) => [...all, request.mutations.map((m) => m.mutationId)]).pipe(
+        Ref.update(chunks, (all) => [
+          ...all,
+          request.mutations.map((match) => match.mutationId),
+        ]).pipe(
           Effect.as({
-            lastMutationIds: R.singleton(
+            lastMutationIds: Record.singleton(
               "c1",
-              MutationId.make(Math.max(...request.mutations.map((m) => m.mutationId)))
+              MutationId.make(Math.max(...request.mutations.map((match) => match.mutationId)))
             ),
           })
         ),
@@ -98,7 +101,7 @@ const makePushLoop = (options: Options) =>
     };
     // A pull stands in for the pull loop: it releases the tail (or not), as a pull that reports
     // the acknowledged entries would.
-    const pull = Ref.update(pulls, (n) => n + 1).pipe(
+    const pull = Ref.update(pulls, (count) => count + 1).pipe(
       Effect.andThen(
         options.pullReleases === false
           ? Effect.void
@@ -128,6 +131,7 @@ const makePushLoop = (options: Options) =>
       pullAhead: Effect.void,
       pushGate: Effect.succeed,
     });
+
     return { pushLoop, chunks, pulls, inFlight, store };
   });
 
@@ -155,13 +159,15 @@ describe("PushLoop", () => {
       });
       const exit = yield* Effect.exit(pushLoop.push);
       expect(
-        Exit.findErrorOption(exit).pipe(Option.map((e) => e instanceof TransportError))
+        Exit.findErrorOption(exit).pipe(Option.map((error) => error instanceof TransportError))
       ).toEqual(Option.some(true));
       expect(yield* Ref.get(chunks)).toEqual([
         [1, 2],
         [3, 4],
       ]);
-      expect((yield* store.pendingMutations).map((m) => m.mutationId)).toEqual([5]);
+      expect(
+        (yield* store.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+      ).toEqual([5]);
       expect(yield* Ref.get(inFlight)).toBe(0);
     })
   );

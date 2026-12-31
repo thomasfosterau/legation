@@ -16,7 +16,7 @@
  * `legation_fanout_pokes_dropped_total`.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -113,7 +113,7 @@ export const carried = (
   hints: ReadonlyArray<ChangeHint>,
   maxEntries: number = MAX_CARRIED_ENTRIES
 ): Option.Option<ReadonlyArray<ChangeHint>> => {
-  const entries = Arr.reduce(
+  const entries = Array.reduce(
     hints,
     0,
     (total, hint) => total + hint.ids.length + (hint.values?.length ?? 0)
@@ -173,6 +173,7 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
       const hub = yield* PubSub.dropping<Poke>({ capacity: POKE_CAPACITY });
       yield* Scope.addFinalizer(scope, PubSub.shutdown(hub));
       yield* Ref.update(hubs, HashMap.set(roomId, hub));
+
       return hub;
     });
 
@@ -185,7 +186,7 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
         );
       }),
       publish: Effect.fnUntraced(function* (topics, hints) {
-        const wanted = Arr.dedupe(topics);
+        const wanted = Array.dedupe(topics);
         const now = yield* Clock.currentTimeMillis;
         // Lazy lease sweep: expired rooms drop out as publishes pass by.
         const live = HashMap.filter(yield* Ref.get(leases), (lease) => lease.expiresAt > now);
@@ -196,7 +197,7 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
           ([roomId, lease]) =>
             Effect.gen(function* () {
               const matched = wanted.filter((topic) => lease.topics.has(topic));
-              if (Arr.isReadonlyArrayEmpty(matched)) return;
+              if (Array.isReadonlyArrayEmpty(matched)) return;
               const hub = HashMap.get(hubMap, roomId);
               if (Option.isNone(hub)) return;
               const published = yield* PubSub.publish(
@@ -210,6 +211,7 @@ export const makeInProcess: Effect.Effect<FanoutBroker, never, Scope.Scope> = Ef
       }),
       pokes: Effect.fnUntraced(function* (roomId) {
         const hub = yield* hubFor(roomId);
+
         return Stream.fromSubscription(yield* PubSub.subscribe(hub));
       }),
     });

@@ -7,7 +7,7 @@
  * conformance cases (`legation-browser`).
  */
 import { describe, expect, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { KeyValueStore } from "effect/persistence";
@@ -34,7 +34,7 @@ const openFor = (identity: string) => ClientStore.makeKeyValue({ prefix: "shared
 
 describe("ClientStore local rows", () => {
   layer(KeyValueStore.layerMemory)((scoped) => {
-    Arr.forEach(stores, ([name, make]) => {
+    Array.forEach(stores, ([name, make]) => {
       scoped.effect(`${name}: writes local rows apart from the synced ones`, () =>
         Effect.gen(function* () {
           const store = yield* make;
@@ -44,7 +44,7 @@ describe("ClientStore local rows", () => {
             Option.some({ body: "one" })
           );
           expect(Option.isNone(yield* store.getLocalRow("drafts", d2))).toBe(true);
-          expect(Arr.map(yield* store.listLocalRows("drafts"), (row) => row.id)).toEqual([d1]);
+          expect(Array.map(yield* store.listLocalRows("drafts"), (row) => row.id)).toEqual([d1]);
           expect(yield* store.listLocalCollections).toEqual(["drafts"]);
           // The synced side doesn't see them.
           expect(yield* store.getRow("drafts", d1)).toBeUndefined();
@@ -93,7 +93,7 @@ describe("ClientStore local rows", () => {
         expect(yield* bob.listLocalRows("drafts")).toEqual([]);
         expect(yield* bob.quarantines).toEqual(["alice"]);
         const alice = yield* openFor("alice");
-        expect(Arr.map(yield* alice.listLocalRows("drafts"), (row) => row.value)).toEqual([
+        expect(Array.map(yield* alice.listLocalRows("drafts"), (row) => row.value)).toEqual([
           { body: "hers" },
         ]);
         expect(yield* alice.quarantines).toEqual([]);

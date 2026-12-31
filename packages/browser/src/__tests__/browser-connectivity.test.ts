@@ -31,7 +31,7 @@ import {
   Protocol,
 } from "@thomasfosterau/legation/internal";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -97,12 +97,12 @@ const setVisible = () =>
 // exhaust it.
 const advanceUntil = <E>(condition: Effect.Effect<boolean, E>, maxSteps = 200) => {
   // Check, then step, `maxSteps` times; one last check after the final step.
-  const attempt = (n: number): Effect.Effect<undefined, E> =>
+  const attempt = (total: number): Effect.Effect<undefined, E> =>
     Effect.flatMap(condition, (held) =>
       held
         ? Effect.undefined
-        : n < maxSteps
-          ? Effect.andThen(TestClock.adjust(Duration.millis(1)), attempt(n + 1))
+        : total < maxSteps
+          ? Effect.andThen(TestClock.adjust(Duration.millis(1)), attempt(total + 1))
           : Effect.die(
               new TestFailure({
                 message: `advanceUntil: condition never held in ${maxSteps} steps`,
@@ -126,10 +126,10 @@ const stubWorkerGlobals = (navigatorStub: { onLine: boolean }) =>
 
 // Transport legs are counted once they have completed, so a count the test
 // waits on means the leg's effects (a drained journal) are visible.
-const count = (counter: Ref.Ref<number>) => Ref.update(counter, (n) => n + 1);
+const count = (counter: Ref.Ref<number>) => Ref.update(counter, (total) => total + 1);
 
-const atLeast = (counter: Ref.Ref<number>, n: number) =>
-  Effect.map(Ref.get(counter), (value) => value >= n);
+const atLeast = (counter: Ref.Ref<number>, total: number) =>
+  Effect.map(Ref.get(counter), (value) => value >= total);
 
 // A host signal of Effect UI's shape (`Query.makeSignal`), notifying only on a change.
 const settableSignal = (initial: boolean) => {
@@ -181,7 +181,9 @@ describe("BrowserConnectivity", () => {
         ),
       };
       const hasSeen = (statuses: ReadonlyArray<Transport.ConnectionStatus>) =>
-        Effect.map(Ref.get(seen), (all) => statuses.every((status, i) => all[i] === status));
+        Effect.map(Ref.get(seen), (all) =>
+          statuses.every((status, index) => all[index] === status)
+        );
 
       const engine = yield* ClientEngine.make({
         clientId: "client-a",
@@ -260,7 +262,9 @@ describe("BrowserConnectivity", () => {
             ),
           };
           const hasSeen = (statuses: ReadonlyArray<Transport.ConnectionStatus>) =>
-            Effect.map(Ref.get(seen), (all) => statuses.every((status, i) => all[i] === status));
+            Effect.map(Ref.get(seen), (all) =>
+              statuses.every((status, index) => all[index] === status)
+            );
 
           const engine = yield* ClientEngine.make({
             clientId: "client-a",
@@ -428,7 +432,7 @@ describe("BrowserConnectivity", () => {
         expect(yield* Ref.get(pokes)).toEqual([]);
         visibility = "visible";
         document.dispatchEvent(new Event("visibilitychange"));
-        yield* advanceUntil(Effect.map(Ref.get(pokes), Arr.isReadonlyArrayNonEmpty));
+        yield* advanceUntil(Effect.map(Ref.get(pokes), Array.isReadonlyArrayNonEmpty));
         yield* TestClock.adjust(Duration.millis(10));
         expect(yield* Ref.get(pokes)).toEqual([{ reason: "visibilitychange" }]);
       })
@@ -479,7 +483,7 @@ describe("BrowserConnectivity", () => {
         yield* TestClock.adjust(Duration.millis(10));
         expect(yield* Ref.get(pokes)).toEqual([]);
         visible.set(true);
-        yield* advanceUntil(Effect.map(Ref.get(pokes), Arr.isReadonlyArrayNonEmpty));
+        yield* advanceUntil(Effect.map(Ref.get(pokes), Array.isReadonlyArrayNonEmpty));
         expect(yield* Ref.get(pokes)).toEqual([{ reason: "visibilitychange" }]);
       })
     )

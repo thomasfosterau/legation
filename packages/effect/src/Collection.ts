@@ -14,15 +14,15 @@
  * deprecated; the graph is preferred when it applies.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type * as Schema from "effect/Schema";
 import { DuplicateNameError, UnknownCollectionError } from "./Errors.js";
 import * as FilterPolicy from "./FilterPolicy.js";
 import { fieldValue } from "./internal/EncodedField.js";
-import type { Predicate } from "./Predicate.js";
+import type { Predicate as RowPredicate } from "./Predicate.js";
 import { RowId } from "./Protocol.js";
 
 /** The identifier of one row within a collection: a branded string (`RowId.make("…")`). */
@@ -65,7 +65,7 @@ export interface KeyedRelationship {
    * The condition the foreign rows of a `"many"` or `"paginated"` relationship
    * meet, ANDed into each parent's window (the edge's `where`).
    */
-  readonly where?: Predicate;
+  readonly where?: RowPredicate;
   /**
    * For a `"many"` relationship over a join collection (a through edge): the
    * join rows whose `parentField` holds this row's `localField` value, whose
@@ -125,7 +125,9 @@ export interface Link {
 }
 
 const isLink = (value: unknown): value is Link =>
-  P.isObject(value) && P.isString(fieldValue(value, "type")) && P.isString(fieldValue(value, "id"));
+  Predicate.isObject(value) &&
+  Predicate.isString(fieldValue(value, "type")) &&
+  Predicate.isString(fieldValue(value, "id"));
 
 /**
  * The references a row holds for a linked relationship, in order. One to a
@@ -139,10 +141,10 @@ export const linksOf = (
   const links =
     relationship.kind === "oneOf"
       ? [{ type: fieldValue(value, relationship.typeField), id: held }]
-      : Array.isArray(held)
+      : globalThis.Array.isArray(held)
         ? held
         : [];
-  return Arr.filter(links, isLink).filter((link) =>
+  return Array.filter(links, isLink).filter((link) =>
     relationship.targets.some((target) => target.collection === link.type)
   );
 };
@@ -167,10 +169,10 @@ export const applySelect = <A extends { readonly value: unknown }>(
   if (select === undefined) return rows;
   const given = rows.flatMap((row) => {
     const value = row.value;
-    return P.isObject(value) ? [{ row, value }] : [];
+    return Predicate.isObject(value) ? [{ row, value }] : [];
   });
   return select(given.map(({ value }) => value)).flatMap((value) =>
-    Arr.findFirst(given, (entry) => entry.value === value).pipe(
+    Array.findFirst(given, (entry) => entry.value === value).pipe(
       Option.map(({ row }) => row),
       Option.toArray
     )
@@ -186,7 +188,7 @@ export interface Through {
   /** The join row field holding the target's key. */
   readonly targetField: string;
   /** The condition the join rows meet, ANDed into the join window. */
-  readonly where?: Predicate;
+  readonly where?: RowPredicate;
 }
 
 /**
@@ -320,7 +322,7 @@ export const isShared = (collection: AnyCollection): boolean =>
 export const filterDeclarationOf = (collection: AnyCollection): FilterPolicy.FilterDeclaration => {
   const identity = collection.identity ?? "id";
   const keyFields = [identity];
-  Arr.forEach(collection.relationships ?? [], (relationship) => {
+  Array.forEach(collection.relationships ?? [], (relationship) => {
     if (relationship.kind === "one") keyFields.push(relationship.localField);
   });
   return FilterPolicy.withKeyDefaults(
@@ -356,12 +358,12 @@ const validateRelationships = (
   map: ReadonlyMap<string, AnyCollection>
 ): void => {
   const seen = MutableHashSet.empty<string>();
-  Arr.forEach(collection.relationships ?? [], (relationship) => {
+  Array.forEach(collection.relationships ?? [], (relationship) => {
     if (MutableHashSet.has(seen, relationship.name)) {
       throw new DuplicateNameError({ kind: "relationship", duplicate: relationship.name });
     }
     MutableHashSet.add(seen, relationship.name);
-    Arr.forEach(collectionsReached(relationship), (reached) => {
+    Array.forEach(collectionsReached(relationship), (reached) => {
       if (!map.has(reached)) {
         throw new UnknownCollectionError({
           from: collection.name,
@@ -380,13 +382,13 @@ const validateRelationships = (
  */
 export const registry = (collections: ReadonlyArray<AnyCollection>): CollectionRegistry => {
   const map = new Map<string, AnyCollection>();
-  Arr.forEach(collections, (collection) => {
+  Array.forEach(collections, (collection) => {
     if (map.has(collection.name)) {
       throw new DuplicateNameError({ kind: "collection", duplicate: collection.name });
     }
     map.set(collection.name, collection);
   });
-  Arr.forEach(collections, (collection) => {
+  Array.forEach(collections, (collection) => {
     validateRelationships(collection, map);
   });
   return map;
@@ -402,7 +404,7 @@ export const relationshipsOf = (
   collectionName: string
 ): ReadonlyMap<string, Relationship> => {
   const map = new Map<string, Relationship>();
-  Arr.forEach(collections.get(collectionName)?.relationships ?? [], (relationship) => {
+  Array.forEach(collections.get(collectionName)?.relationships ?? [], (relationship) => {
     map.set(relationship.name, relationship);
   });
   return map;

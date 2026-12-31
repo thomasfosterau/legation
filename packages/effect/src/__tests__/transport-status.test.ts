@@ -63,6 +63,7 @@ const makeFake = (
     const failing = yield* Ref.make(false);
     const pulls = yield* Ref.make(0);
     const reads = yield* Ref.make(0);
+
     const attempt = <A>(value: A): Effect.Effect<A, TransportError | VersionNotSupportedError> =>
       Effect.flatMap(Ref.get(failing), (down) =>
         down ? Effect.fail(error()) : Effect.succeed(value)
@@ -73,9 +74,10 @@ const makeFake = (
       reads,
       transport: {
         push: () => attempt(pushResponse),
-        pull: () => Ref.update(pulls, (n) => n + 1).pipe(Effect.andThen(attempt(pullResponse))),
+        pull: () =>
+          Ref.update(pulls, (count) => count + 1).pipe(Effect.andThen(attempt(pullResponse))),
         read: () =>
-          Ref.update(reads, (n) => n + 1).pipe(Effect.andThen(attempt(readResponse(name)))),
+          Ref.update(reads, (count) => count + 1).pipe(Effect.andThen(attempt(readResponse(name)))),
         pokes,
         status: Effect.succeed("connected" as const),
         statusChanges: Stream.succeed("connected" as const),
@@ -219,7 +221,7 @@ describe("Transport.withFallback", () => {
         const hangs = yield* Ref.make(0);
         const hanging: Transport.ClientTransport = {
           push: () => Effect.never,
-          pull: () => Ref.update(hangs, (n) => n + 1).pipe(Effect.andThen(Effect.never)),
+          pull: () => Ref.update(hangs, (count) => count + 1).pipe(Effect.andThen(Effect.never)),
           pokes: Stream.empty,
           status: Effect.succeed("connected" as const),
           statusChanges: Stream.succeed("connected" as const),
@@ -311,7 +313,7 @@ describe("Transport.withFallback", () => {
         });
         const received = yield* collectPokes(combined.pokes);
 
-        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (n) => n === 1));
+        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (count) => count === 1));
         yield* primaryPokes.poke("primary");
         yield* eventually(Effect.map(Ref.get(received), (all) => all.length === 1));
         expect(yield* Ref.get(received)).toEqual(["primary"]);
@@ -331,21 +333,21 @@ describe("Transport.withFallback", () => {
           pokeRetry: Schedule.spaced("1 second"),
         });
         const received = yield* collectPokes(combined.pokes);
-        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (n) => n === 1));
+        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (count) => count === 1));
 
         // The socket drops: the fallback takes over the pokes at once.
         yield* primaryPokes.fail;
-        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 1));
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (count) => count === 1));
         yield* fallbackPokes.poke("fallback");
         yield* eventually(Effect.map(Ref.get(received), (all) => all.length === 1));
 
         // After the retry delay the primary is subscribed again; the fallback
         // stays until the primary proves itself with a poke.
         yield* TestClock.adjust("1 second");
-        yield* eventually(Effect.map(Ref.get(primaryPokes.subscriptions), (n) => n === 2));
+        yield* eventually(Effect.map(Ref.get(primaryPokes.subscriptions), (count) => count === 2));
         expect(yield* Ref.get(fallbackPokes.active)).toBe(1);
         yield* primaryPokes.poke("primary again");
-        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 0));
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (count) => count === 0));
         expect(yield* Ref.get(received)).toEqual(["fallback", "primary again"]);
       })
     )
@@ -362,16 +364,16 @@ describe("Transport.withFallback", () => {
           restoreAfter: "30 seconds",
         });
         yield* collectPokes(combined.pokes);
-        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (n) => n === 1));
+        yield* eventually(Effect.map(Ref.get(primaryPokes.active), (count) => count === 1));
 
         yield* Ref.set(primary.failing, true);
         yield* combined.pull(pullRequest);
-        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 1));
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (count) => count === 1));
 
         yield* Ref.set(primary.failing, false);
         yield* TestClock.adjust("30 seconds");
         yield* combined.pull(pullRequest);
-        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 0));
+        yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (count) => count === 0));
       })
     )
   );
@@ -389,10 +391,12 @@ describe("Transport.withFallback", () => {
           });
           const received = yield* collectPokes(combined.pokes);
 
-          yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (n) => n === 1));
+          yield* eventually(Effect.map(Ref.get(fallbackPokes.active), (count) => count === 1));
           yield* fallbackPokes.fail;
           yield* TestClock.adjust("1 second");
-          yield* eventually(Effect.map(Ref.get(fallbackPokes.subscriptions), (n) => n === 2));
+          yield* eventually(
+            Effect.map(Ref.get(fallbackPokes.subscriptions), (count) => count === 2)
+          );
           yield* fallbackPokes.poke("fallback");
           yield* eventually(Effect.map(Ref.get(received), (all) => all.length === 1));
           expect(yield* Ref.get(received)).toEqual(["fallback"]);
@@ -411,13 +415,17 @@ const makePokeSource = Effect.fn("makePokeSource")(function* () {
   const current = yield* Ref.make<Queue.Queue<{ readonly reason?: string }, TransportError>>(
     yield* Queue.unbounded<{ readonly reason?: string }, TransportError>()
   );
+
   const stream: Stream.Stream<{ readonly reason?: string }, TransportError> = Stream.unwrap(
     Effect.gen(function* () {
       const queue = yield* Queue.unbounded<{ readonly reason?: string }, TransportError>();
       yield* Ref.set(current, queue);
-      yield* Ref.update(subscriptions, (n) => n + 1);
-      yield* Ref.update(active, (n) => n + 1);
-      return Stream.fromQueue(queue).pipe(Stream.ensuring(Ref.update(active, (n) => n - 1)));
+      yield* Ref.update(subscriptions, (count) => count + 1);
+      yield* Ref.update(active, (count) => count + 1);
+
+      return Stream.fromQueue(queue).pipe(
+        Stream.ensuring(Ref.update(active, (count) => count - 1))
+      );
     })
   );
   return {
@@ -439,6 +447,7 @@ const collectPokes = (pokes: Stream.Stream<Poke, TransportError>) =>
     yield* Stream.runForEach(pokes, (poke) =>
       Ref.update(received, (all) => [...all, poke.reason ?? ""])
     ).pipe(Effect.forkScoped);
+
     return received;
   });
 

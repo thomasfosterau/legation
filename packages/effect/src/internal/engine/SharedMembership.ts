@@ -10,11 +10,11 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type { RowId } from "../../Collection.js";
 import type { PatchOp } from "../../Protocol.js";
 
@@ -44,9 +44,9 @@ export const empty: State = { conversations: HashMap.empty(), alsoSession: HashS
 export const rowKey = (collection: string, id: string): string => `${collection}\u0000${id}`;
 
 const isClear = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Clear" }> =>
-  P.isTagged(op, "Clear");
+  Predicate.isTagged(op, "Clear");
 const isPut = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Put" }> =>
-  P.isTagged(op, "Put");
+  Predicate.isTagged(op, "Put");
 
 const heldBy = (conversations: HashMap.HashMap<string, Conversation>, key: string): boolean =>
   HashMap.some(conversations, (conversation) => HashMap.has(conversation.members, key));
@@ -70,11 +70,11 @@ const release = (
   alsoSession: HashSet.HashSet<string>,
   rows: ReadonlyArray<readonly [string, RowRef]>
 ): { readonly alsoSession: HashSet.HashSet<string>; readonly ops: ReadonlyArray<PatchOp> } =>
-  Arr.reduce(rows, { alsoSession, ops: Arr.empty<PatchOp>() }, (acc, [key, row]) => {
+  Array.reduce(rows, { alsoSession, ops: Array.empty<PatchOp>() }, (acc, [key, row]) => {
     if (heldBy(others, key)) return acc;
     return HashSet.has(acc.alsoSession, key)
       ? { alsoSession: HashSet.remove(acc.alsoSession, key), ops: acc.ops }
-      : { alsoSession: acc.alsoSession, ops: Arr.append(acc.ops, del(row)) };
+      : { alsoSession: acc.alsoSession, ops: Array.append(acc.ops, del(row)) };
   });
 
 /**
@@ -95,15 +95,15 @@ export const foldShared = (
     onNone: () => HashMap.empty<string, RowRef>(),
     onSome: (held) => held.members,
   });
-  const cleared = Arr.some(patch, isClear);
+  const cleared = Array.some(patch, isClear);
   const others = HashMap.remove(state.conversations, conversation);
-  const folded = Arr.reduce(
+  const folded = Array.reduce(
     patch,
     {
       members: cleared ? HashMap.empty<string, RowRef>() : before,
       alsoSession: state.alsoSession,
-      ops: Arr.empty<PatchOp>(),
-      released: Arr.empty<readonly [string, RowRef]>(),
+      ops: Array.empty<PatchOp>(),
+      released: Array.empty<readonly [string, RowRef]>(),
     },
     (acc, op) => {
       if (isClear(op)) return acc;
@@ -115,7 +115,7 @@ export const foldShared = (
         return {
           members: HashMap.set(acc.members, key, row),
           alsoSession: mark ? HashSet.add(acc.alsoSession, key) : acc.alsoSession,
-          ops: Arr.append(acc.ops, op),
+          ops: Array.append(acc.ops, op),
           released: acc.released,
         };
       }
@@ -123,13 +123,13 @@ export const foldShared = (
         ? {
             ...acc,
             members: HashMap.remove(acc.members, key),
-            released: Arr.append(acc.released, [key, row] as const),
+            released: Array.append(acc.released, [key, row] as const),
           }
         : acc;
     }
   );
   const dropped = cleared
-    ? Arr.filter(Arr.fromIterable(before), ([key]) => !HashMap.has(folded.members, key))
+    ? Array.filter(Array.fromIterable(before), ([key]) => !HashMap.has(folded.members, key))
     : [];
   const released = release(others, folded.alsoSession, [...folded.released, ...dropped]);
   return {
@@ -152,16 +152,16 @@ export const foldShared = (
  */
 export const foldSession = (state: State, patch: ReadonlyArray<PatchOp>): Folded => {
   if (HashMap.isEmpty(state.conversations)) return { state, ops: patch };
-  if (Arr.some(patch, isClear)) return { state: empty, ops: patch };
-  const folded = Arr.reduce(
+  if (Array.some(patch, isClear)) return { state: empty, ops: patch };
+  const folded = Array.reduce(
     patch,
-    { alsoSession: state.alsoSession, ops: Arr.empty<PatchOp>() },
+    { alsoSession: state.alsoSession, ops: Array.empty<PatchOp>() },
     (acc, op) => {
       if (isClear(op)) return acc;
       const key = rowKey(op.collection, op.id);
-      if (!heldBy(state.conversations, key)) return { ...acc, ops: Arr.append(acc.ops, op) };
+      if (!heldBy(state.conversations, key)) return { ...acc, ops: Array.append(acc.ops, op) };
       return isPut(op)
-        ? { alsoSession: HashSet.add(acc.alsoSession, key), ops: Arr.append(acc.ops, op) }
+        ? { alsoSession: HashSet.add(acc.alsoSession, key), ops: Array.append(acc.ops, op) }
         : { alsoSession: HashSet.remove(acc.alsoSession, key), ops: acc.ops };
     }
   );
@@ -178,14 +178,14 @@ export const foldSession = (state: State, patch: ReadonlyArray<PatchOp>): Folded
  * gets its rows back from that pull.
  */
 export const retain = (state: State, keep: HashSet.HashSet<string>): Folded => {
-  const entries = Arr.fromIterable(state.conversations);
-  const leaving = Arr.filter(entries, ([key]) => !HashSet.has(keep, key));
-  const staying = Arr.filter(entries, ([key]) => HashSet.has(keep, key));
-  if (Arr.isReadonlyArrayEmpty(leaving)) return { state, ops: [] };
+  const entries = Array.fromIterable(state.conversations);
+  const leaving = Array.filter(entries, ([key]) => !HashSet.has(keep, key));
+  const staying = Array.filter(entries, ([key]) => HashSet.has(keep, key));
+  if (Array.isReadonlyArrayEmpty(leaving)) return { state, ops: [] };
   const conversations = HashMap.fromIterable(staying);
-  const rows = Arr.reduce(leaving, HashMap.empty<string, RowRef>(), (acc, [, conversation]) =>
+  const rows = Array.reduce(leaving, HashMap.empty<string, RowRef>(), (acc, [, conversation]) =>
     HashMap.union(acc, conversation.members)
   );
-  const released = release(conversations, state.alsoSession, Arr.fromIterable(rows));
+  const released = release(conversations, state.alsoSession, Array.fromIterable(rows));
   return { state: { conversations, alsoSession: released.alsoSession }, ops: released.ops };
 };

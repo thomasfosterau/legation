@@ -6,15 +6,15 @@
  */
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { ActivityLog } from "@thomasfosterau/legation";
@@ -294,7 +294,7 @@ const ActionTools = Toolkit.make(ForcePull, ForcePush, SetOffline, Mutate);
 export const Tools = Toolkit.merge(ReadTools, ActionTools);
 
 /** The names of the action tools. */
-export const actionNames: ReadonlyArray<string> = R.keys(ActionTools.tools);
+export const actionNames: ReadonlyArray<string> = Record.keys(ActionTools.tools);
 
 /** The server's instructions to an agent. */
 export const instructions =
@@ -319,7 +319,7 @@ const namesCollection = (entry: ActivityLog.Entry, collection: string): boolean 
   ("collections" in entry &&
     entry.collections !== undefined &&
     entry.collections.includes(collection)) ||
-  ("rows" in entry && Arr.some(entry.rows, (row) => row.collection === collection));
+  ("rows" in entry && Array.some(entry.rows, (row) => row.collection === collection));
 
 const problemTags = HashSet.make<ReadonlyArray<ActivityLog.Entry["_tag"]>>(
   "ProblemReported",
@@ -329,7 +329,7 @@ const problemTags = HashSet.make<ReadonlyArray<ActivityLog.Entry["_tag"]>>(
 );
 
 const newest = <A>(items: ReadonlyArray<A>, limit: Option.Option<number>): ReadonlyArray<A> =>
-  Arr.takeRight(
+  Array.takeRight(
     items,
     Option.getOrElse(limit, () => 50)
   );
@@ -360,38 +360,38 @@ const ancestorsOf = (
 
 /** The causal chain of `target` among `entries`: its root's tree by cause, and the entries naming the same mutations. */
 const chainOf = (entries: ReadonlyArray<ActivityLog.Entry>, target: ActivityLog.Entry) => {
-  const bySeq = HashMap.fromIterable(Arr.map(entries, (entry) => [entry.seq, entry] as const));
-  const root = Option.getOrElse(Arr.last(ancestorsOf(bySeq, target)), () => target);
+  const bySeq = HashMap.fromIterable(Array.map(entries, (entry) => [entry.seq, entry] as const));
+  const root = Option.getOrElse(Array.last(ancestorsOf(bySeq, target)), () => target);
   // Entries come in seq order and a cause precedes what it caused, so one pass finds the tree.
-  const inTree = Arr.reduce(entries, HashSet.make(root.seq), (tree, entry) =>
+  const inTree = Array.reduce(entries, HashSet.make(root.seq), (tree, entry) =>
     entry.cause !== undefined && HashSet.has(tree, entry.cause)
       ? HashSet.add(tree, entry.seq)
       : tree
   );
-  const tree = Arr.filter(entries, (entry) => HashSet.has(inTree, entry.seq));
-  const mutations = HashSet.fromIterable(Arr.flatMap(tree, mutationIdsOf));
-  const related = Arr.filter(
+  const tree = Array.filter(entries, (entry) => HashSet.has(inTree, entry.seq));
+  const mutations = HashSet.fromIterable(Array.flatMap(tree, mutationIdsOf));
+  const related = Array.filter(
     entries,
     (entry) =>
       !HashSet.has(inTree, entry.seq) &&
-      Arr.some(mutationIdsOf(entry), (id) => HashSet.has(mutations, id))
+      Array.some(mutationIdsOf(entry), (id) => HashSet.has(mutations, id))
   );
-  return R.getSomes({
+  return Record.getSomes({
     root: Option.some(root.seq),
     missingCause: Option.filter(
       Option.fromNullishOr(root.cause),
       (cause) => !HashMap.has(bySeq, cause)
     ),
-    chain: Option.some(toJson(Arr.take(tree, chainLimit))),
+    chain: Option.some(toJson(Array.take(tree, chainLimit))),
     truncated: Option.liftPredicate(tree.length - chainLimit, (over) => over > 0),
-    sameMutations: Option.some(toJson(Arr.take(related, relatedLimit))),
+    sameMutations: Option.some(toJson(Array.take(related, relatedLimit))),
   });
 };
 
 /** The mutation ids still pending according to the log. */
 const pendingFromLog = (entries: ReadonlyArray<ActivityLog.Entry>): ReadonlyArray<number> =>
-  Arr.fromIterable(
-    Arr.reduce(entries, HashSet.empty<number>(), (pending, entry) =>
+  Array.fromIterable(
+    Array.reduce(entries, HashSet.empty<number>(), (pending, entry) =>
       Match.value(entry).pipe(
         Match.tag("MutationJournaled", ({ mutationId }) => HashSet.add(pending, mutationId)),
         Match.tag("MutationAcknowledged", "MutationRejected", "MutationDropped", ({ mutationId }) =>
@@ -422,18 +422,19 @@ export const handlers = (backend: Backend) => {
   const sessionOf = Effect.fnUntraced(function* (id: string | undefined) {
     const sessions = yield* backend.sessions;
     if (id !== undefined) {
-      const found = Arr.findFirst(sessions, (info) => info.session === id);
+      const found = Array.findFirst(sessions, (info) => info.session === id);
       if (Option.isNone(found)) return yield* fail(`No session ${id}. Call list_sessions.`);
       return found.value;
     }
-    const pick = Arr.findFirst(sessions, (info) => info.connected).pipe(
-      Option.orElse(() => Arr.head(sessions))
+    const pick = Array.findFirst(sessions, (info) => info.connected).pipe(
+      Option.orElse(() => Array.head(sessions))
     );
     if (Option.isNone(pick)) {
       return yield* fail(
         "No session has connected yet. Open the app in development with the devtools agent connected."
       );
     }
+
     return pick.value;
   });
 
@@ -449,12 +450,13 @@ export const handlers = (backend: Backend) => {
 
   const entryAt = Effect.fnUntraced(function* (info: SessionInfo, seq: number) {
     const entries = yield* backend.entries(info.session);
-    const entry = Arr.findFirst(entries, (candidate) => candidate.seq === seq);
+    const entry = Array.findFirst(entries, (candidate) => candidate.seq === seq);
     if (Option.isNone(entry)) {
       return yield* fail(
         `Entry #${seq} is not among the ${entries.length} entries held for ${info.session}.`
       );
     }
+
     return { entries, entry: entry.value };
   });
 
@@ -484,12 +486,16 @@ export const handlers = (backend: Backend) => {
     if (until === "pull") {
       const entries = yield* backend.entries(info.session);
       return Option.map(
-        Arr.findFirst(entries, (entry) => P.isTagged(entry, "PullCompleted") && entry.seq > since),
+        Array.findFirst(
+          entries,
+          (entry) => Predicate.isTagged(entry, "PullCompleted") && entry.seq > since
+        ),
         (entry): Schema.Json => ({ done: true, seq: entry.seq })
       );
     }
     const pending = yield* pendingOf(info);
-    return Arr.isReadonlyArrayEmpty(pending)
+
+    return Array.isReadonlyArrayEmpty(pending)
       ? Option.some<Schema.Json>({ done: true })
       : Option.none();
   });
@@ -527,12 +533,13 @@ export const handlers = (backend: Backend) => {
             ),
           { concurrency: 1 }
         );
+
         return ok({ sessions: rows, actions: backend.actions });
       }),
     list_entries: (params) =>
       Effect.gen(function* () {
         const info = yield* sessionOf(params.session);
-        const entries = Arr.filter(
+        const entries = Array.filter(
           yield* backend.entries(info.session),
           (entry) =>
             (params.after === undefined || entry.seq > params.after) &&
@@ -540,11 +547,12 @@ export const handlers = (backend: Backend) => {
             (params.collection === undefined || namesCollection(entry, params.collection)) &&
             (params.mutation === undefined || mutationIdsOf(entry).includes(params.mutation))
         );
+
         const limit = Option.fromNullishOr(params.limit);
         const shown =
           params.after === undefined
             ? newest(entries, limit)
-            : Arr.take(
+            : Array.take(
                 entries,
                 Option.getOrElse(limit, () => 50)
               );
@@ -561,6 +569,7 @@ export const handlers = (backend: Backend) => {
         const info = yield* sessionOf(params.session);
         const { entries, entry } = yield* entryAt(info, params.seq);
         const linked = yield* backend.linked(info.session, params.seq);
+
         return ok({
           ...chainOf(entries, entry),
           otherSessions: toJson(linked),
@@ -596,9 +605,10 @@ export const handlers = (backend: Backend) => {
     list_problems: (params) =>
       Effect.gen(function* () {
         const info = yield* sessionOf(params.session);
-        const problems = Arr.filter(yield* backend.entries(info.session), (entry) =>
+        const problems = Array.filter(yield* backend.entries(info.session), (entry) =>
           HashSet.has(problemTags, entry._tag)
         );
+
         return ok({
           session: info.session,
           total: problems.length,
@@ -612,6 +622,7 @@ export const handlers = (backend: Backend) => {
         const result = yield* waitFor(info, params.until, since).pipe(
           Effect.timeoutOption(Duration.millis(params.timeout ?? 5000))
         );
+
         return ok(
           yield* Option.match(result, {
             onSome: Effect.succeed,

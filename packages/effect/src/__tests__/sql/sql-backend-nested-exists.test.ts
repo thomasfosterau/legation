@@ -7,10 +7,15 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { SqlClient } from "effect/sql/SqlClient";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { BackendError, Collection, Mutation, Predicate } from "@thomasfosterau/legation";
+import {
+  BackendError,
+  Collection,
+  Mutation,
+  Predicate as RowPredicate,
+} from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import * as SqlBackend from "../../sql/SqlBackend.js";
 import { ClientGroupId } from "../../Protocol.js";
@@ -51,7 +56,7 @@ const bigintBlocked = (sql: SqlClient): SqlBackend.SqlExecutor => {
     query: (fragment) =>
       Effect.map(inner.query(fragment), (rows) =>
         rows.map((row) =>
-          P.isNumber(row["blocked"]) ? { ...row, blocked: BigInt(row["blocked"]) } : row
+          Predicate.isNumber(row["blocked"]) ? { ...row, blocked: BigInt(row["blocked"]) } : row
         )
       ),
   };
@@ -75,7 +80,7 @@ const withBackend = <A, E>(
             orgs: {
               table: "orgs_raw",
               readRelation: "orgs_live",
-              tombstone: Predicate.eq("deleted", 1),
+              tombstone: RowPredicate.eq("deleted", 1),
             },
             projects: { table: "projects_raw" },
             todos: { table: "todos" },
@@ -89,16 +94,16 @@ const withBackend = <A, E>(
 
 /** Todos whose project's org matches `orgWhere`. */
 const todosByOrg =
-  (projectWhere: (orgs: Predicate.Predicate) => Predicate.Predicate) =>
-  (orgWhere: Predicate.Predicate): Subset.Subset =>
+  (projectWhere: (orgs: RowPredicate.Predicate) => RowPredicate.Predicate) =>
+  (orgWhere: RowPredicate.Predicate): Subset.Subset =>
     Subset.make({
       collection: "todos",
-      where: Predicate.exists({
+      where: RowPredicate.exists({
         collection: "projects",
         localField: "project_id",
         foreignField: "id",
         where: projectWhere(
-          Predicate.exists({
+          RowPredicate.exists({
             collection: "orgs",
             localField: "org_id",
             foreignField: "id",
@@ -109,19 +114,19 @@ const todosByOrg =
     });
 
 const byOrg = todosByOrg((orgs) => orgs);
-const byOtherOrg = todosByOrg(Predicate.not);
+const byOtherOrg = todosByOrg(RowPredicate.not);
 
-const idsOf = (entries: ReadonlyArray<{ readonly id: string }>) => entries.map((e) => e.id);
+const idsOf = (entries: ReadonlyArray<{ readonly id: string }>) => entries.map((entry) => entry.id);
 
 describe("SqlBackend nested Exists", () => {
   it.effect("reads the inner level through its mapping, so a tombstoned row never correlates", () =>
     withBackend((backend) =>
       Effect.gen(function* () {
         // o1 is the only deleted org and it is tombstoned: nothing matches.
-        const deleted = yield* backend.evaluate(context, byOrg(Predicate.eq("deleted", 1)));
+        const deleted = yield* backend.evaluate(context, byOrg(RowPredicate.eq("deleted", 1)));
         expect(idsOf(deleted)).toEqual([]);
         // o1 is active too, but only the live o2 counts.
-        const active = yield* backend.evaluate(context, byOrg(Predicate.eq("active", 1)));
+        const active = yield* backend.evaluate(context, byOrg(RowPredicate.eq("active", 1)));
         expect(idsOf(active)).toEqual(["t2"]);
         // At the top level too: the tombstone's column is read back beside
         // the foreign field, so o1 is dropped.
@@ -129,11 +134,11 @@ describe("SqlBackend nested Exists", () => {
           context,
           Subset.make({
             collection: "projects",
-            where: Predicate.exists({
+            where: RowPredicate.exists({
               collection: "orgs",
               localField: "org_id",
               foreignField: "id",
-              where: Predicate.eq("active", 1),
+              where: RowPredicate.eq("active", 1),
             }),
           })
         );
@@ -147,7 +152,7 @@ describe("SqlBackend nested Exists", () => {
       Effect.gen(function* () {
         // Projects whose org is not live and active: p1 (tombstoned org) and
         // p3; p4's NULL org_id is unknown, so t4 is left out.
-        const others = yield* backend.evaluate(context, byOtherOrg(Predicate.eq("active", 1)));
+        const others = yield* backend.evaluate(context, byOtherOrg(RowPredicate.eq("active", 1)));
         expect(idsOf(others).toSorted()).toEqual(["t1", "t3"]);
       })
     )
@@ -159,7 +164,10 @@ describe("SqlBackend nested Exists", () => {
         const evaluateMany = backend.evaluateMany;
         expect(evaluateMany).toBeDefined();
         if (evaluateMany === undefined) return;
-        const subsets = [byOrg(Predicate.eq("active", 1)), byOtherOrg(Predicate.eq("active", 1))];
+        const subsets = [
+          byOrg(RowPredicate.eq("active", 1)),
+          byOtherOrg(RowPredicate.eq("active", 1)),
+        ];
         const many = yield* evaluateMany(context, subsets);
         const single = yield* Effect.forEach(
           subsets,
@@ -180,6 +188,7 @@ describe("SqlBackend rows it reads back", () => {
       concurrency: 1,
       discard: true,
     });
+
     return sql;
   });
 
@@ -191,7 +200,7 @@ describe("SqlBackend rows it reads back", () => {
       ]);
       const backend = SqlBackend.make({
         executor: executorOf(sql),
-        tables: { notes: { table: "notes", tombstone: Predicate.eq("deleted", true) } },
+        tables: { notes: { table: "notes", tombstone: RowPredicate.eq("deleted", true) } },
         mutators: Mutation.registry([]).mutators,
         handlers: {},
       });
@@ -209,12 +218,12 @@ describe("SqlBackend rows it reads back", () => {
       ]);
       const backend = SqlBackend.make({
         executor: executorOf(sql),
-        tables: { notes: { table: "notes", tombstone: Predicate.eq("deleted", 1) } },
+        tables: { notes: { table: "notes", tombstone: RowPredicate.eq("deleted", 1) } },
         mutators: Mutation.registry([]).mutators,
         handlers: {},
       });
       const windows = ["live", "gone"].map((id) =>
-        Subset.make({ collection: "notes", where: Predicate.eq("id", id) })
+        Subset.make({ collection: "notes", where: RowPredicate.eq("id", id) })
       );
       const batched = yield* Effect.fromNullishOr(backend.evaluateMany);
       expect((yield* batched(context, windows)).map(idsOf)).toEqual([["live"], []]);
@@ -237,8 +246,12 @@ describe("SqlBackend rows it reads back", () => {
       });
       const unblocked = Subset.make({
         collection: "posts",
-        where: Predicate.not(
-          Predicate.exists({ collection: "blocks", localField: "author", foreignField: "blocked" })
+        where: RowPredicate.not(
+          RowPredicate.exists({
+            collection: "blocks",
+            localField: "author",
+            foreignField: "blocked",
+          })
         ),
       });
       expect(idsOf(yield* backend.evaluate(context, unblocked))).toEqual(["p2"]);

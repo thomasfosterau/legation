@@ -22,6 +22,7 @@ export const everything = Effect.flatMap(KeyValueStore.KeyValueStore, (kv) =>
       (key) => Effect.map(kv.getUint8Array(key), (bytes) => `${key} = ${decoder.decode(bytes)}`),
       { concurrency: 1 }
     );
+
     return stored.join("\n");
   })
 );
@@ -30,11 +31,12 @@ export const everything = Effect.flatMap(KeyValueStore.KeyValueStore, (kv) =>
 export const failing = Effect.fnUntraced(function* (hasBatches: boolean) {
   const inner = yield* KeyValueStore.KeyValueStore;
   const left = yield* Ref.make(Number.POSITIVE_INFINITY);
+
   const spend = (key: string) =>
     Effect.flatMap(
-      Ref.updateAndGet(left, (n) => n - 1),
-      (n) =>
-        n < 0
+      Ref.updateAndGet(left, (count) => count - 1),
+      (count) =>
+        count < 0
           ? Effect.fail(
               new KeyValueStore.KeyValueStoreError({ method: "set", message: "disk full", key })
             )
@@ -60,7 +62,7 @@ export const failing = Effect.fnUntraced(function* (hasBatches: boolean) {
       ).pipe(Effect.mapError((cause) => new StoreError({ message: "disk full", cause }))),
   };
   return {
-    failAfter: (n: number) => Ref.set(left, n),
+    failAfter: (count: number) => Ref.set(left, count),
     on: <A, E, R>(self: Effect.Effect<A, E, R>) => {
       const stored = Effect.provideService(self, KeyValueStore.KeyValueStore, store);
       return hasBatches

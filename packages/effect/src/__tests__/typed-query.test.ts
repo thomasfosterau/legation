@@ -52,7 +52,11 @@ const Todo = Schema.Struct({
   title: Schema.String,
   isDone: Schema.Boolean,
 });
-const todos = Collection.make({ name: "todos", schema: Todo, id: (r) => RowId.make(r.id) });
+const todos = Collection.make({
+  name: "todos",
+  schema: Todo,
+  id: (result) => RowId.make(result.id),
+});
 
 const mutators = Mutator.registry([
   {
@@ -96,6 +100,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore, store),
     Effect.provideService(ClientTransport, transport)
   );
+
   return { engine, store };
 });
 
@@ -200,7 +205,7 @@ describe("typed subset builder + reads", () => {
     Effect.gen(function* () {
       const { engine } = yield* makeEngine();
       const openTodos = Subset.for(todos).make({
-        where: (p) => p.eq("isDone", false),
+        where: (typed) => typed.eq("isDone", false),
         orderBy: [{ field: "title", direction: "asc" }],
       });
       yield* engine.subscribe(openTodos);
@@ -215,7 +220,7 @@ describe("typed subset builder + reads", () => {
   );
 
   it("the builder erases to a plain Subset at runtime", () => {
-    const built = Subset.for(todos).make({ where: (p) => p.eq("isDone", true), limit: 5 });
+    const built = Subset.for(todos).make({ where: (typed) => typed.eq("isDone", true), limit: 5 });
     expect(built).toEqual(
       Subset.make({ collection: "todos", where: Predicate.eq("isDone", true), limit: 5 })
     );
@@ -226,11 +231,11 @@ describe("typed subset builder + reads", () => {
   it("rejects unknown fields and mismatched literals at compile time", () => {
     Subset.for(todos).make({
       // @ts-expect-error unknown field name is rejected
-      where: (p) => p.eq("nope", false),
+      where: (typed) => typed.eq("nope", false),
     });
     Subset.for(todos).make({
       // @ts-expect-error a boolean field rejects a string literal
-      where: (p) => p.eq("isDone", "not-a-boolean"),
+      where: (typed) => typed.eq("isDone", "not-a-boolean"),
     });
     Subset.for(todos).make({
       // @ts-expect-error unknown orderBy field is rejected
@@ -246,15 +251,21 @@ describe("typed subset builder + reads", () => {
       due: Schema.DateTimeUtcFromString,
       tags: Schema.Array(Schema.String),
     });
-    const tasks = Collection.make({ name: "tasks", schema: Task, id: (r) => RowId.make(r.id) });
+    const tasks = Collection.make({
+      name: "tasks",
+      schema: Task,
+      id: (result) => RowId.make(result.id),
+    });
     type StoredTask = Collection.StoredOf<typeof tasks>;
     expectTypeOf<StoredTask["due"]>().toEqualTypeOf<string>();
 
-    const dueBy = Subset.for(tasks).make({ where: (p) => p.lte("due", "2027-01-01T00:00:00Z") });
+    const dueBy = Subset.for(tasks).make({
+      where: (typed) => typed.lte("due", "2027-01-01T00:00:00Z"),
+    });
     expectTypeOf(dueBy).toEqualTypeOf<Subset.TypedSubset<StoredTask>>();
     Subset.for(tasks).make({
       // @ts-expect-error an array field is not a filterable literal
-      where: (p) => p.eq("tags", "a"),
+      where: (typed) => typed.eq("tags", "a"),
     });
 
     const onTodos = Predicate.on<Collection.StoredOf<typeof todos>>();

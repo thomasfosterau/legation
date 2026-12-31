@@ -8,11 +8,11 @@
  * the committed outcome a losing copy reports, at the backend and
  * through a ClientEngine whose two push responses arrive in either order.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Fiber from "effect/Fiber";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
@@ -59,14 +59,14 @@ const handlersFor = (hooks: {
 }) =>
   ({
     "test/set": (raw, writer) => {
-      const { id, n } = argsOf(raw);
-      return writer.put(rows, RowId.make(id), { n });
+      const { id, n: count } = argsOf(raw);
+      return writer.put(rows, RowId.make(id), { n: count });
     },
     // Write, then park before returning: the window a pull or evaluate can hit.
     "test/park": (raw, writer) => {
-      const { id, n } = argsOf(raw);
+      const { id, n: count } = argsOf(raw);
       return writer
-        .put(rows, RowId.make(id), { n })
+        .put(rows, RowId.make(id), { n: count })
         .pipe(
           Effect.andThen(Deferred.succeed(hooks.written, undefined)),
           Effect.andThen(Deferred.await(hooks.release))
@@ -74,9 +74,9 @@ const handlersFor = (hooks: {
     },
     // Write, park, then reject permanently.
     "test/park-reject": (raw, writer) => {
-      const { id, n } = argsOf(raw);
+      const { id, n: count } = argsOf(raw);
       return writer
-        .put(rows, RowId.make(id), { n })
+        .put(rows, RowId.make(id), { n: count })
         .pipe(
           Effect.andThen(Deferred.succeed(hooks.written, undefined)),
           Effect.andThen(Deferred.await(hooks.release)),
@@ -85,16 +85,16 @@ const handlersFor = (hooks: {
     },
     // Write, then fail transiently.
     "test/fail-after-write": (raw, writer) => {
-      const { id, n } = argsOf(raw);
+      const { id, n: count } = argsOf(raw);
       return writer
-        .put(rows, RowId.make(id), { n })
+        .put(rows, RowId.make(id), { n: count })
         .pipe(Effect.andThen(Effect.fail(new BackendError({ message: "transient after write" }))));
     },
     // Write, read it back, delete it, read again.
     "test/read-back": (raw, writer) => {
-      const { id, n } = argsOf(raw);
+      const { id, n: count } = argsOf(raw);
       return Effect.gen(function* () {
-        yield* writer.put(rows, RowId.make(id), { n });
+        yield* writer.put(rows, RowId.make(id), { n: count });
         const afterPut = yield* writer.get(rows, RowId.make(id));
         yield* writer.del(rows, RowId.make(id));
         const afterDel = yield* writer.get(rows, RowId.make(id));
@@ -254,20 +254,20 @@ const makeGates = Effect.all(
 const gatedHandlers = (gates: Record<GateName, Gate>) =>
   ({
     "test/gated": (raw, writer) => {
-      const { id, n, gate } = decodeGated(raw);
+      const { id, n: count, gate } = decodeGated(raw);
       const hook = gates[gate];
       return Effect.gen(function* () {
         yield* Deferred.succeed(hook.entered, undefined);
         yield* Deferred.await(hook.release);
         const current = decodeTally(yield* writer.get(rows, RowId.make("counter")));
         yield* writer.put(rows, RowId.make("counter"), { count: (current?.count ?? 0) + 1 });
-        yield* writer.put(rows, RowId.make(id), { n });
+        yield* writer.put(rows, RowId.make(id), { n: count });
       });
     },
   }) satisfies Record<string, MemoryBackend.BackendHandler>;
 
-const gatedMutation = (mutationId: number, gate: GateName, id: string, n: number): Mutation =>
-  mutation(mutationId, "test/gated", { id, n, gate });
+const gatedMutation = (mutationId: number, gate: GateName, id: string, count: number): Mutation =>
+  mutation(mutationId, "test/gated", { id, n: count, gate });
 
 describe("MemoryBackend concurrent applyMutations", () => {
   it.effect("applies a mutation once when two in-flight copies of it race", () =>
@@ -362,8 +362,8 @@ const outcomeHandlers = (gates: Record<GateName, Gate>) =>
     ...gatedHandlers(gates),
     "test/reject": () => Effect.fail(new MutationRejected({ reason: "forbidden" })),
     "test/set": (raw, writer) => {
-      const { id, n } = argsOf(raw);
-      return writer.put(rows, RowId.make(id), { n });
+      const { id, n: count } = argsOf(raw);
+      return writer.put(rows, RowId.make(id), { n: count });
     },
   }) satisfies Record<string, MemoryBackend.BackendHandler>;
 
@@ -490,10 +490,11 @@ const racingTransport = (
   ...inner,
   push: (request) =>
     Effect.gen(function* () {
-      const gate = defined(gates[(yield* Ref.updateAndGet(pushes, (n) => n + 1)) - 1]);
+      const gate = defined(gates[(yield* Ref.updateAndGet(pushes, (count) => count + 1)) - 1]);
       const response = yield* inner.push(request);
       yield* Deferred.succeed(gate.returned, undefined);
       yield* Deferred.await(gate.deliver);
+
       return response;
     }),
 });
@@ -519,7 +520,7 @@ const raceHandlers = (
   ({
     "todo/race": (args, writer) =>
       Effect.gen(function* () {
-        const copy = yield* Ref.updateAndGet(copies, (n) => n + 1);
+        const copy = yield* Ref.updateAndGet(copies, (count) => count + 1);
         if (copy > 1) return yield* new MutationRejected({ reason: "forbidden" });
         yield* Deferred.succeed(parked.entered, undefined);
         yield* Deferred.await(parked.release);
@@ -580,7 +581,9 @@ const openEngineEvents = (engine: ClientEngineModule.ClientEngine) =>
     const pull = yield* Stream.toPull(engine.engineEvents);
     const seen = yield* Ref.make<ReadonlyArray<ClientEngineModule.EngineEvent>>([]);
     const pullsSeen = Ref.get(seen).pipe(
-      Effect.map((events) => events.filter((event) => P.isTagged(event, "PullCompleted")).length)
+      Effect.map(
+        (events) => events.filter((event) => Predicate.isTagged(event, "PullCompleted")).length
+      )
     );
     yield* Effect.forkScoped(
       Effect.forever(
@@ -591,6 +594,7 @@ const openEngineEvents = (engine: ClientEngineModule.ClientEngine) =>
       Effect.map(pullsSeen, (count) => count !== 0),
       Effect.andThen(engine.pull, Effect.yieldNow)
     );
+
     return {
       read: Effect.gen(function* () {
         const before = yield* pullsSeen;
@@ -702,12 +706,14 @@ const withLateRejection = (
 ): Effect.Effect<ClientTransport> =>
   Effect.gen(function* () {
     const pushes = yield* Ref.make(0);
+
     return {
       ...inner,
       push: (request) =>
         Effect.gen(function* () {
           const response = yield* inner.push(request);
-          const sent = yield* Ref.updateAndGet(pushes, (n) => n + 1);
+          const sent = yield* Ref.updateAndGet(pushes, (count) => count + 1);
+
           return sent === pushNumber
             ? { ...response, rejected: [...(response.rejected ?? []), report] }
             : response;
@@ -808,7 +814,7 @@ describe("MemoryBackend serialisable isolation across client groups", () => {
         // between the read and the write, reporting the value it read.
         "test/count": (_raw, writer, callContext) =>
           Effect.gen(function* () {
-            yield* Ref.update(runs, (n) => n + 1);
+            yield* Ref.update(runs, (total) => total + 1);
             const current = decodeTally(yield* writer.get(rows, RowId.make("counter")));
             const count = current?.count ?? 0;
             if (callContext.clientGroupId === "group-x" && !(yield* Ref.getAndSet(parked, true))) {
@@ -819,7 +825,7 @@ describe("MemoryBackend serialisable isolation across client groups", () => {
           }),
       });
 
-      const x = yield* Effect.forkChild(
+      const fiber = yield* Effect.forkChild(
         backend.applyMutations({ clientGroupId: ClientGroupId.make("group-x") }, [
           countMutation("x-client"),
         ])
@@ -833,7 +839,7 @@ describe("MemoryBackend serialisable isolation across client groups", () => {
       ]);
 
       yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(x);
+      yield* Fiber.join(fiber);
 
       // Both increments land. X's read was stale when it committed, so X ran
       // again on Y's value (three runs in all: X, Y, X's retry).
@@ -861,13 +867,13 @@ describe("MemoryBackend serialisable isolation across client groups", () => {
             if (callContext.clientGroupId !== "group-x") {
               return yield* writer.put(rows, RowId.make("hot"), { by: callContext.clientGroupId });
             }
-            yield* Ref.update(xRuns, (n) => n + 1);
-            const y = yield* Ref.updateAndGet(yCommits, (n) => n + 1);
+            yield* Ref.update(xRuns, (count) => count + 1);
+            const yValue = yield* Ref.updateAndGet(yCommits, (count) => count + 1);
             if (Option.isNone(backend)) return yield* Effect.die("backend not built");
             yield* backend.value.applyMutations({ clientGroupId: ClientGroupId.make("group-y") }, [
-              hotMutation(`y-client-${y}`),
+              hotMutation(`y-client-${yValue}`),
             ]);
-            return yield* writer.put(rows, RowId.make("out"), { run: y });
+            return yield* writer.put(rows, RowId.make("out"), { run: yValue });
           }),
       });
       backend = Option.some(built);
@@ -896,7 +902,7 @@ describe("MemoryBackend serialisable isolation across client groups", () => {
       ).toEqual({});
       // Group y's own commits, one per run, did land.
       expect(
-        R.keys(yield* built.lastMutationIds({ clientGroupId: ClientGroupId.make("group-y") }))
+        Record.keys(yield* built.lastMutationIds({ clientGroupId: ClientGroupId.make("group-y") }))
       ).toHaveLength(16);
     })
   );
@@ -907,7 +913,7 @@ describe("MemoryBackend serialisable isolation across client groups", () => {
       const backend = yield* MemoryBackend.make({
         "test/count": (_raw, writer) =>
           Effect.gen(function* () {
-            yield* Ref.update(runs, (n) => n + 1);
+            yield* Ref.update(runs, (count) => count + 1);
             const current = decodeTally(yield* writer.get(rows, RowId.make("counter")));
             yield* writer.put(rows, RowId.make("counter"), { count: (current?.count ?? 0) + 1 });
           }),

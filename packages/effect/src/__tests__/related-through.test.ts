@@ -4,7 +4,7 @@
  * coverage registers for them.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -202,7 +202,7 @@ const syncAll = Effect.fn("syncAll")(function* (engine: ClientEngineModule.Clien
 const decodePeople = Schema.decodeUnknownSync(Schema.Array(Person));
 const decodeAssignments = Schema.decodeUnknownSync(Schema.Array(Assignment));
 const names = (rows: ReadonlyArray<Related.RelatedRow>, id: string, edge: string) =>
-  decodePeople(defined(rows.find((row) => row.id === id)).related[edge]).map((p) => p.name);
+  decodePeople(defined(rows.find((row) => row.id === id)).related[edge]).map((part) => part.name);
 
 describe("Related through edges", () => {
   it.effect("resolves targets in join-row order, each once, skipping missing ones", () =>
@@ -236,7 +236,7 @@ describe("Related through edges", () => {
         expect(names(once, "i1", "leads")).toEqual(["Grace"]);
         expect(
           decodeAssignments(defined(once.find((row) => row.id === "i1")).related["staffing"]).map(
-            (a) => a.id
+            (decodeAssignment) => decodeAssignment.id
           )
         ).toEqual(["a1", "a4"]);
         expect(names(once, "i2", "leads")).toEqual([]);
@@ -370,13 +370,13 @@ describe("Related through edges", () => {
       const unsubscribed: Array<string> = [];
       const spy: ClientEngineModule.ClientEngine = {
         ...engine,
-        subscribe: (s) =>
-          Effect.sync(() => void subscribed.push(s.collection)).pipe(
-            Effect.andThen(engine.subscribe(s))
+        subscribe: (state) =>
+          Effect.sync(() => void subscribed.push(state.collection)).pipe(
+            Effect.andThen(engine.subscribe(state))
           ),
-        unsubscribe: (s) =>
-          Effect.sync(() => void unsubscribed.push(s.collection)).pipe(
-            Effect.andThen(engine.unsubscribe(s))
+        unsubscribe: (state) =>
+          Effect.sync(() => void unsubscribed.push(state.collection)).pipe(
+            Effect.andThen(engine.unsubscribe(state))
           ),
       };
       const scope = yield* Scope.make();
@@ -386,7 +386,7 @@ describe("Related through edges", () => {
       const settled = yield* stream.pipe(
         Stream.filter((rows) => {
           const i1 = rows.find((row) => row.id === "i1");
-          return i1 !== undefined && Arr.isReadonlyArrayNonEmpty(decodePeople(i1.related.owners));
+          return i1 !== undefined && Array.isReadonlyArrayNonEmpty(decodePeople(i1.related.owners));
         }),
         Stream.runHead,
         Effect.timeoutOrElse({

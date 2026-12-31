@@ -6,8 +6,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import {
   transaction,
   withoutTransaction,
@@ -50,7 +50,10 @@ const scriptedStore = (options: {
           : ({
               _tag: "Watermark",
               lastMutationId: last,
-              rejection: R.get(options.rejections, `${mutation.clientId}:${mutation.mutationId}`),
+              rejection: Record.get(
+                options.rejections,
+                `${mutation.clientId}:${mutation.mutationId}`
+              ),
             } as const);
       }),
     run: (mutation, handler) => handler(mutation),
@@ -59,7 +62,8 @@ const scriptedStore = (options: {
         steps.push(`commit ${mutation.mutationId} ${outcome._tag}`);
         commits.push(outcome);
         const scripted = options.commitResults.shift() ?? { _tag: "Committed" };
-        if (P.isTagged(scripted, "Committed")) watermarks[mutation.clientId] = mutation.mutationId;
+        if (Predicate.isTagged(scripted, "Committed"))
+          watermarks[mutation.clientId] = mutation.mutationId;
         return scripted;
       }),
     release: (mutation) => Effect.sync(() => void steps.push(`release ${mutation.mutationId}`)),

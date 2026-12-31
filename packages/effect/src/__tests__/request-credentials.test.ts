@@ -81,6 +81,7 @@ const makeServer = (resolve?: Authorization.IdentityResolver["resolve"]) =>
       Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
       Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
     );
+
     const seen: Effect.Effect<Seen> = Effect.all(
       { requests: Ref.get(requests), contexts: Ref.get(contexts) },
       { concurrency: 1 }

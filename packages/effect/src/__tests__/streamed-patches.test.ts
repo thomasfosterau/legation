@@ -4,12 +4,12 @@
  * only from the cookie it holds and for the subscriptions it last pulled.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -84,6 +84,7 @@ const makeServer = Effect.fnUntraced(function* (
     )
   );
   const handler = yield* SyncServer.makeWith(options).pipe(Effect.provideContext(context));
+
   return { handler, cvrs, resolved };
 });
 
@@ -133,11 +134,12 @@ const collectPokes = Effect.fnUntraced(function* (
   );
   // Let the subscription start before anything is published.
   yield* TestClock.adjust(Duration.millis(1));
+
   return { seen: Ref.get(seen) };
 });
 
 const titles = (response: PullResponse) =>
-  response.patch.flatMap((op) => (P.isTagged(op, "Put") ? [titleOf(op.value)] : []));
+  response.patch.flatMap((op) => (Predicate.isTagged(op, "Put") ? [titleOf(op.value)] : []));
 
 /** The titles every streamed patch in `pokes` put. */
 const patches = (pokes: ReadonlyArray<Poke>) =>
@@ -271,7 +273,7 @@ describe("streamed patches: the server", () => {
         yield* handler.handlePull({ clientGroupId: reader, subscriptions: [allTodos] });
         const { seen: pokes } = yield* collectPokes(handler, reader);
         yield* write(handler, "1", "plain");
-        const seen = yield* advanceUntil(pokes, Arr.isReadonlyArrayNonEmpty);
+        const seen = yield* advanceUntil(pokes, Array.isReadonlyArrayNonEmpty);
         expect(seen.every((poke) => poke.streamed === undefined)).toBe(true);
       })
     )
@@ -293,7 +295,7 @@ describe("streamed patches: the server", () => {
             createdAt: 0,
           })),
         });
-        const seen = yield* advanceUntil(pokes, Arr.isReadonlyArrayNonEmpty);
+        const seen = yield* advanceUntil(pokes, Array.isReadonlyArrayNonEmpty);
         expect(seen.every((poke) => poke.streamed === undefined)).toBe(true);
       })
     )
@@ -331,7 +333,7 @@ describe("streamed patches: the server", () => {
         // They are still poked, without the patch, the replayed poke included.
         const others = yield* Effect.forEach(
           [anonymous, mallory, late],
-          (other) => advanceUntil(other.seen, Arr.isReadonlyArrayNonEmpty),
+          (other) => advanceUntil(other.seen, Array.isReadonlyArrayNonEmpty),
           { concurrency: 1 }
         );
         expect(others.flat().every((poke) => poke.streamed === undefined)).toBe(true);
@@ -357,7 +359,7 @@ describe("streamed patches: the server", () => {
         const { seen } = yield* collectPokes(handler, reader, ada);
         yield* Ref.set(revoked, true);
         yield* write(handler, "1", "after the sign-out");
-        const pokes = yield* advanceUntil(seen, Arr.isReadonlyArrayNonEmpty);
+        const pokes = yield* advanceUntil(seen, Array.isReadonlyArrayNonEmpty);
         expect(pokes.every((poke) => poke.streamed === undefined)).toBe(true);
       })
     )
@@ -385,7 +387,7 @@ describe("streamed patches: the server", () => {
         yield* Ref.set(revoked, true);
         const anonymous = yield* collectPokes(handler, reader);
         yield* write(handler, "1", "after the sign-out");
-        const pokes = yield* advanceUntil(anonymous.seen, Arr.isReadonlyArrayNonEmpty);
+        const pokes = yield* advanceUntil(anonymous.seen, Array.isReadonlyArrayNonEmpty);
         expect(pokes.every((poke) => poke.streamed === undefined)).toBe(true);
         expect(yield* cvrs.get(first.cookie)).toBeDefined();
       })
@@ -477,7 +479,7 @@ describe("streamed patches: the server", () => {
         yield* TestClock.adjust(Duration.millis(5));
         // The hub replays the latest poke to a late subscriber: a contentless one.
         const { seen: pokes } = yield* collectPokes(handler, reader);
-        const seen = yield* advanceUntil(pokes, Arr.isReadonlyArrayNonEmpty);
+        const seen = yield* advanceUntil(pokes, Array.isReadonlyArrayNonEmpty);
         expect(seen.every((poke) => poke.streamed === undefined)).toBe(true);
       })
     )
@@ -524,9 +526,11 @@ const countingTransport = Effect.fnUntraced(function* (
 ) {
   const inner = yield* Transport.makeInMemory(handler, clientGroupId);
   const pulls = yield* Ref.make(0);
+
   const transport: ClientTransport = {
     ...inner,
-    pull: (request) => Ref.update(pulls, (n) => n + 1).pipe(Effect.andThen(inner.pull(request))),
+    pull: (request) =>
+      Ref.update(pulls, (count) => count + 1).pipe(Effect.andThen(inner.pull(request))),
   };
   return { transport, pulls: Ref.get(pulls) };
 });
@@ -544,6 +548,7 @@ const makeEngine = Effect.fnUntraced(function* (
     Effect.provideService(ClientStore, store),
     Effect.provideService(ClientTransport, transport)
   );
+
   return { engine, store };
 });
 
@@ -562,7 +567,7 @@ describe("streamed patches: the engine", () => {
         yield* engine.subscribe(allTodos);
         yield* engine.runSync;
         // The connect pull, and the one the poke stream's first poke may start.
-        const settled = yield* advanceUntil(pulls, (n) => n > 0);
+        const settled = yield* advanceUntil(pulls, (count) => count > 0);
         yield* TestClock.adjust(Duration.millis(10));
         const before = yield* pulls;
         expect(before).toBeGreaterThanOrEqual(settled);
@@ -584,7 +589,7 @@ describe("streamed patches: the engine", () => {
         const transport: ClientTransport = {
           ...inner,
           pull: (request) =>
-            Ref.update(pulls, (n) => n + 1).pipe(Effect.andThen(inner.pull(request))),
+            Ref.update(pulls, (count) => count + 1).pipe(Effect.andThen(inner.pull(request))),
           pokes: Stream.fromQueue(pokes),
         };
         const { engine, store } = yield* makeEngine(transport, reader);
@@ -628,7 +633,7 @@ describe("streamed patches: the engine", () => {
         const { engine, store } = yield* makeEngine(transport, reader);
         yield* engine.subscribe(allTodos);
         yield* engine.runSync;
-        yield* advanceUntil(pulls, (n) => n > 0);
+        yield* advanceUntil(pulls, (count) => count > 0);
         yield* TestClock.adjust(Duration.millis(10));
         // A subscription the server has not seen yet: the streamed pull replays the old ones.
         yield* engine.subscribe(Subset.make({ collection: "todos", limit: 5 }));

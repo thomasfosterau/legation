@@ -28,7 +28,7 @@ import {
 } from "@thomasfosterau/legation/internal";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -74,10 +74,10 @@ const sleepReal = (millis: number) =>
 
 /** Poll until `read` passes `until`, with a bounded number of attempts. */
 const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A> =>
-    n === 300
+  const attempt = (count: number): Effect.Effect<A> =>
+    count === 300
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -251,6 +251,7 @@ describe("ElectedHost", () => {
                 ),
                 (count) => count === 1
               );
+
               return tabB;
             })
           );
@@ -364,6 +365,7 @@ describe("ElectedHost", () => {
               store.pendingMutations.pipe(Effect.orDie),
               (pending) => pending.length === 1
             );
+
             return [tabB, fiber] as const;
           })
         );
@@ -385,7 +387,7 @@ describe("ElectedHost", () => {
         // tab B's sync loop — same client id, same store — pushes it to
         // the real backend once it takes over.
         yield* eventually(store.pendingMutations.pipe(Effect.orDie), (pending) =>
-          Arr.isReadonlyArrayEmpty(pending)
+          Array.isReadonlyArrayEmpty(pending)
         );
         const rows = yield* survivor.client.query({ collection: "todos" }).pipe(Effect.orDie);
         expect(rows.map((row) => row.id)).toContain("orphan");
@@ -436,6 +438,7 @@ describe("ElectedHost", () => {
       const handler = yield* makeServer();
       const store = yield* ClientStoreModule.makeMemory;
       const session = yield* Ref.make(ALICE);
+
       const problems: Array<Problems.Any> = [];
       const locks = makeFakeLockManager();
       const open = ElectedHost.run({

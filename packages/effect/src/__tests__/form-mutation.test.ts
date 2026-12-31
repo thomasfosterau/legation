@@ -113,6 +113,7 @@ const makeEngine = (server: Server.Server, refusing: Ref.Ref<boolean>, unpulledL
       Effect.provideService(ClientTransport, transport)
     );
     yield* engine.subscribe(countersSubset);
+
     return { engine, store };
   });
 
@@ -146,7 +147,7 @@ describe("enhanced form submit", () => {
         // On the receipt the entry moves to the unpulled tail: still overlaid.
         yield* submission.settle(receipt);
         expect(yield* countsOf(engine)).toEqual([{ id: "c1", n: 1 }]);
-        expect((yield* store.unpulled).map((m) => [m.clientId, m.mutationId])).toEqual([
+        expect((yield* store.unpulled).map((match) => [match.clientId, match.mutationId])).toEqual([
           ["form-1", 1],
         ]);
 

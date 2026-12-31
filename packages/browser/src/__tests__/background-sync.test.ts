@@ -44,7 +44,7 @@ import {
 } from "@thomasfosterau/legation/internal";
 import { Protocol } from "@thomasfosterau/legation/internal";
 import { describe, describeWrapped, expect, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
@@ -122,7 +122,7 @@ const fakeScope = (options: { readonly firesOnRegister?: boolean } = {}) => {
         held.push(promise);
       },
     };
-    Arr.forEach(listeners, (listener) => {
+    Array.forEach(listeners, (listener) => {
       listener(event);
     });
     return { held };
@@ -234,6 +234,7 @@ const makeEngine = (
       Effect.provideService(Transport.ClientTransport, transport)
     );
     yield* engine.subscribe(allTodos);
+
     return { engine, store, pushes, failure, pullsDown };
   });
 
@@ -268,7 +269,7 @@ const phases = (engine: ClientEngine.ClientEngine) =>
             .map(({ mutator, phase, reason }) =>
               reason === undefined ? { mutator, phase } : { mutator, phase, reason }
             )
-            .toSorted((a, b) => a.mutator.localeCompare(b.mutator)),
+            .toSorted((left, right) => left.mutator.localeCompare(right.mutator)),
       })
     )
   );
@@ -278,11 +279,11 @@ const titles = (rows: ReadonlyArray<{ readonly value: unknown }>) =>
 
 /** Poll `check` until it holds (real time), or fail the test after ~2s. */
 const eventually = <A, E>(read: Effect.Effect<A, E>, check: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A, E> =>
-    n === 100
+  const attempt = (count: number): Effect.Effect<A, E> =>
+    count === 100
       ? Effect.die(new TestFailure({ message: "condition never held" }))
       : Effect.filterOrElse(read, check, () =>
-          Effect.andThen(Effect.sleep("20 millis"), attempt(n + 1))
+          Effect.andThen(Effect.sleep("20 millis"), attempt(count + 1))
         );
   return attempt(0);
 };
@@ -330,7 +331,7 @@ describeWrapped("BackgroundSync", (it) => {
         // bespoke replay loop.
         const sent = yield* Ref.get(pushes);
         expect(sent).toHaveLength(1);
-        expect(defined(sent[0]).mutations.map((m) => m.mutator)).toEqual([
+        expect(defined(sent[0]).mutations.map((mutation) => mutation.mutator)).toEqual([
           "todo/set",
           "todo/refused",
         ]);
@@ -432,8 +433,8 @@ describeWrapped("BackgroundSync", (it) => {
         );
         yield* listener.serve(engine);
         yield* Effect.forEach(
-          Arr.range(1, 9),
-          (i) => engine.mutate("todo/set", { id: String(i), title: `title ${i}` }),
+          Array.range(1, 9),
+          (index) => engine.mutate("todo/set", { id: String(index), title: `title ${index}` }),
           { concurrency: 1, discard: true }
         );
 
@@ -521,17 +522,21 @@ describeWrapped("BackgroundSync", (it) => {
               .mutate("todo/set", { id: "0", title: "warm-up" })
               // Longer than the debounce window, so a retry never resets it.
               .pipe(Effect.andThen(Effect.sleep("400 millis")), Effect.andThen(Ref.get(pushes))),
-            (sent) => Arr.isReadonlyArrayNonEmpty(sent)
+            (sent) => Array.isReadonlyArrayNonEmpty(sent)
           );
-          yield* eventually(store.pendingMutations, (pending) => Arr.isReadonlyArrayEmpty(pending));
+          yield* eventually(store.pendingMutations, (pending) =>
+            Array.isReadonlyArrayEmpty(pending)
+          );
           yield* Ref.set(pushes, []);
 
           yield* Effect.forEach(
-            Arr.range(1, 5),
-            (n) => engine.mutate("todo/set", { id: "1", title: `edit ${n}` }),
+            Array.range(1, 5),
+            (count) => engine.mutate("todo/set", { id: "1", title: `edit ${count}` }),
             { concurrency: 1, discard: true }
           );
-          yield* eventually(store.pendingMutations, (pending) => Arr.isReadonlyArrayEmpty(pending));
+          yield* eventually(store.pendingMutations, (pending) =>
+            Array.isReadonlyArrayEmpty(pending)
+          );
 
           expect(self.tags).toEqual([]);
           expect(self.fired).toEqual([]);
@@ -553,8 +558,8 @@ describeWrapped("BackgroundSync", (it) => {
         const paced = yield* Paced.coalesce(engine, "todo/set");
 
         yield* Effect.forEach(
-          Arr.range(1, 5),
-          (n) => paced.call("1", { id: "1", title: `edit ${n}` }),
+          Array.range(1, 5),
+          (count) => paced.call("1", { id: "1", title: `edit ${count}` }),
           { concurrency: 1, discard: true }
         );
         yield* Effect.sleep("50 millis");
@@ -564,7 +569,7 @@ describeWrapped("BackgroundSync", (it) => {
         expect(yield* Ref.get(pushes)).toEqual([]);
         // Compacted to the last edit.
         const pending = yield* store.pendingMutations;
-        expect(pending.map((m) => decodeTitled(m.args).title)).toEqual(["edit 5"]);
+        expect(pending.map((match) => decodeTitled(match.args).title)).toEqual(["edit 5"]);
       }).pipe(Effect.scoped)
     );
 
@@ -640,9 +645,11 @@ describeWrapped("BackgroundSync", (it) => {
             engine
               .mutate("todo/set", { id: "0", title: "warm-up" })
               .pipe(Effect.andThen(Effect.sleep("200 millis")), Effect.andThen(Ref.get(pushes))),
-            (sent) => Arr.isReadonlyArrayNonEmpty(sent)
+            (sent) => Array.isReadonlyArrayNonEmpty(sent)
           );
-          yield* eventually(store.pendingMutations, (pending) => Arr.isReadonlyArrayEmpty(pending));
+          yield* eventually(store.pendingMutations, (pending) =>
+            Array.isReadonlyArrayEmpty(pending)
+          );
           expect(self.tags).toEqual([]);
 
           // One write; the backend is unreachable.
@@ -747,6 +754,7 @@ layer(KeyValueStore.layerMemory, { excludeTestServices: true })(
       const page = BackgroundSync.registerOnPut(yield* makeQueue, {
         registration: Effect.succeed(self.scope.registration),
       });
+
       // Boot the worker: its queue is built now, over whatever the store holds.
       const boot = Effect.fnUntraced(function* () {
         const queue = yield* makeQueue;
@@ -757,8 +765,9 @@ layer(KeyValueStore.layerMemory, { excludeTestServices: true })(
           backgroundSync: listener,
           attachments: { queue, store: made.store },
         }).pipe(Effect.provideService(ClientEngine.ClientEngine, made.engine));
+
         const sent = Ref.get(made.pushes).pipe(
-          Effect.map(Arr.flatMap((push) => push.mutations.map((m) => m.mutationId)))
+          Effect.map(Array.flatMap((push) => push.mutations.map((mutation) => mutation.mutationId)))
         );
         return { ...made, queue, sent };
       });
@@ -796,11 +805,11 @@ layer(KeyValueStore.layerMemory, { excludeTestServices: true })(
 
         // More wakes than the queue's attempt limit.
         const settled = yield* Effect.forEach(
-          Arr.range(1, 6),
+          Array.range(1, 6),
           () => settle(self.dispatch(BackgroundSync.defaultTag).held[0]),
           { concurrency: 1 }
         );
-        expect(Arr.map(settled, (one) => one.ok)).toEqual(Arr.makeBy(6, () => false));
+        expect(Array.map(settled, (one) => one.ok)).toEqual(Array.makeBy(6, () => false));
         expect(settled[0]).toMatchObject({ error: { _tag: "UploadsUnfinished", remaining: 1 } });
         expect(yield* worker.sent).toEqual([]);
         expect(yield* worker.store.pendingMutations).toHaveLength(1);

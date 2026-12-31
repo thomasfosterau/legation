@@ -28,7 +28,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import * as IndexedDbClientStore from "../IndexedDbClientStore.js";
@@ -67,8 +67,8 @@ const withOpen = (open: (name: string) => IDBOpenDBRequest): IDBFactory =>
   new Proxy(indexedDB, {
     get: (target, prop) => {
       if (prop === "open") return open;
-      const value = P.hasProperty(target, prop) ? target[prop] : undefined;
-      return P.isFunction(value) ? value.bind(target) : value;
+      const value = Predicate.hasProperty(target, prop) ? target[prop] : undefined;
+      return Predicate.isFunction(value) ? value.bind(target) : value;
     },
   });
 
@@ -308,7 +308,7 @@ describe("IndexedDbClientStore: the unpulled tail", () => {
         yield* engine.mutate("counter/inc", { id: "c" });
         yield* engine.push;
         expect(yield* store.pendingMutations).toEqual([]);
-        expect((yield* store.unpulled).map((m) => m.mutationId)).toEqual([1]);
+        expect((yield* store.unpulled).map((match) => match.mutationId)).toEqual([1]);
       }).pipe(withLayer(storeLayer("unpulled-tail")), Effect.scoped);
 
       // The restart: a new engine over the reopened database, before any pull.
@@ -341,6 +341,7 @@ describe("Accounts over IndexedDB", () => {
   const start = Effect.fnUntraced(function* (options: Omit<Accounts.Options, "unlockWith">) {
     const accounts = yield* Accounts.open({ ...options, unlockWith: "none" });
     const { store, client } = yield* Client.make({ nodes, mutations, accounts });
+
     const pending = Effect.map(store.pendingMutations, (all) =>
       all.map(({ args }) => decodeIdentified(args).id)
     );

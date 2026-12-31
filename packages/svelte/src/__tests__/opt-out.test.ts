@@ -69,7 +69,7 @@ describe("read-thunk opt-out", () => {
     buttonByLabel("clear").click();
     await until(() => text().includes("state:Initial"));
     expect(text()).not.toContain("row:match");
-    await untilSubscriptions(runtime, (n) => n === 0);
+    await untilSubscriptions(runtime, (count) => count === 0);
 
     // Beside another read, as an engine with none left pulls for the last one it had.
     const other = Subset.make({ collection: "todos", where: Predicate.eq("title", "other") });
@@ -96,12 +96,12 @@ describe("read-thunk opt-out", () => {
     buttonByLabel("select").click();
     await until(() => text().includes("row:a-1"));
     expect(text()).toContain("state:Success");
-    await untilSubscriptions(runtime, (n) => n >= 1);
+    await untilSubscriptions(runtime, (count) => count >= 1);
 
     buttonByLabel("clear").click();
     await until(() => text().includes("state:Initial"));
     expect(text()).not.toContain("row:a-1");
-    await untilSubscriptions(runtime, (n) => n === 0);
+    await untilSubscriptions(runtime, (count) => count === 0);
 
     await unmount(app);
     await runtime.dispose();

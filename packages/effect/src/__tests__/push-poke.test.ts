@@ -5,7 +5,7 @@
  * budget. Time is the test clock.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -46,6 +46,7 @@ const recording = (
       budget: { pushes: 10, per: "1 hour" },
       ...options,
     });
+
     return { sink, sent };
   });
 
@@ -88,7 +89,7 @@ describe("PushPoke.sink", () => {
       });
       // One change a minute for four minutes.
       yield* Effect.forEach(
-        Arr.range(1, 4),
+        Array.range(1, 4),
         () => sink.invalidate(touched).pipe(Effect.andThen(TestClock.adjust("1 minute"))),
         { concurrency: 1, discard: true }
       );

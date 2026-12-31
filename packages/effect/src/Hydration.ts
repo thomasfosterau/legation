@@ -63,14 +63,14 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -115,12 +115,13 @@ const readMembers = Effect.fnUntraced(function* (
     yield* store.listCollections,
     (collection) =>
       Effect.gen(function* () {
-        Arr.forEach(yield* store.listRows(collection), (row) => {
+        Array.forEach(yield* store.listRows(collection), (row) => {
           rows.push({ collection, row });
         });
       }),
     { concurrency: 1, discard: true }
   );
+
   return {
     rows,
     cookie: yield* store.getCookie,
@@ -145,6 +146,7 @@ export const dehydrate: (store: ClientStore) => Effect.Effect<Snapshot, StoreErr
   "legation/Hydration.dehydrate"
 )(function* (store) {
   const state = yield* store.snapshot ?? readMembers(store);
+
   const base: Snapshot = {
     rows: state.rows.map(({ collection, row }) => ({
       collection,
@@ -155,10 +157,10 @@ export const dehydrate: (store: ClientStore) => Effect.Effect<Snapshot, StoreErr
     ...Defined.fields({ cookie: state.cookie }),
     journal: state.journal,
     ...Defined.fields({
-      unpulled: Arr.isReadonlyArrayNonEmpty(state.unpulled) ? state.unpulled : undefined,
+      unpulled: Array.isReadonlyArrayNonEmpty(state.unpulled) ? state.unpulled : undefined,
     }),
   };
-  return R.isEmptyRecord(state.counters) ? base : { ...base, counters: state.counters };
+  return Record.isEmptyRecord(state.counters) ? base : { ...base, counters: state.counters };
 });
 
 /**
@@ -169,11 +171,12 @@ export const isEmpty: (store: ClientStore) => Effect.Effect<boolean, StoreError>
   "legation/Hydration.isEmpty"
 )(function* (store) {
   if ((yield* store.getCookie) !== undefined) return false;
-  if (Arr.isReadonlyArrayNonEmpty(yield* store.pendingMutations)) return false;
-  if (Arr.isReadonlyArrayNonEmpty(yield* store.unpulled)) return false;
+  if (Array.isReadonlyArrayNonEmpty(yield* store.pendingMutations)) return false;
+  if (Array.isReadonlyArrayNonEmpty(yield* store.unpulled)) return false;
   const holding = yield* Effect.findFirst(yield* store.listCollections, (collection) =>
-    Effect.map(store.listRows(collection), Arr.isReadonlyArrayNonEmpty)
+    Effect.map(store.listRows(collection), Array.isReadonlyArrayNonEmpty)
   );
+
   return Option.isNone(holding);
 });
 
@@ -195,6 +198,7 @@ export const hydrateIfEmpty: (
   function* (store, snapshot, options) {
     if (!(yield* isEmpty(store))) return false;
     yield* hydrate(store, snapshot, options);
+
     return true;
   }
 );
@@ -255,6 +259,7 @@ const hydrateHeld = (
       if (!(yield* isEmpty(store))) return { hydrated: false, reason: "NotEmpty" } as const;
       if (counts.started > 0) return { hydrated: false, reason: "AlreadyPulling" } as const;
       yield* write(snapshot, options);
+
       return HYDRATED;
     })
   );
@@ -362,6 +367,7 @@ export const makeGate: (
     )
   );
   yield* Deferred.await(holding);
+
   return {
     hydrate: Effect.fn("legation/Hydration.makeGate.hydrate")(function* (snapshot) {
       const reply = yield* Deferred.make<HydrateOutcome, StoreError>();

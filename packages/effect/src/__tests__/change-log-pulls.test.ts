@@ -4,10 +4,10 @@
  * written since the CVR's position, and reuses the stored answers of the rest.
  */
 import { describe, expect, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -19,7 +19,7 @@ import * as Defined from "../Defined.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import { ClientGroupId, MutationId, type PatchOp, RowId } from "../Protocol.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
@@ -33,7 +33,7 @@ const put = Mutator.make(
 const todos = Subset.make({ collection: "todos", limit: 1 });
 const notes = Subset.make({ collection: "notes" });
 const owners = Subset.make({ collection: "owners" });
-const withNotes = Predicate.exists({
+const withNotes = RowPredicate.exists({
   collection: "notes",
   localField: "id",
   foreignField: "owner",
@@ -45,14 +45,17 @@ const countingServer = Effect.fn("countingServer")(function* (options: {
 }) {
   const inner = yield* MemoryBackend.make(
     MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(put, (args, w) =>
-        w.put(args.collection, RowId.make(args.id), { id: args.id, owner: args.owner })
+      MemoryBackend.handler(put, (args, backendWriter) =>
+        backendWriter.put(args.collection, RowId.make(args.id), { id: args.id, owner: args.owner })
       ),
     ])
   );
   const evaluated = yield* Ref.make<ReadonlyArray<string>>([]);
   const record = (subsets: ReadonlyArray<Subset.Subset>) =>
-    Ref.update(evaluated, (seen) => [...seen, ...Arr.map(subsets, (subset) => subset.collection)]);
+    Ref.update(evaluated, (seen) => [
+      ...seen,
+      ...Array.map(subsets, (subset) => subset.collection),
+    ]);
   const { changeLog, ...rest } = inner;
   const backend: Backend = {
     ...rest,
@@ -92,6 +95,7 @@ const countingServer = Effect.fn("countingServer")(function* (options: {
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)
   );
+
   const takeEvaluated = Ref.getAndSet(evaluated, []);
   return { server, takeEvaluated, takeRead: Ref.getAndSet(read, []) };
 });
@@ -123,7 +127,9 @@ const pull = (
   });
 
 const putIds = (patch: ReadonlyArray<PatchOp>) =>
-  Arr.flatMap(patch, (op) => (P.isTagged(op, "Put") ? [`${op.collection}/${op.id}`] : []));
+  Array.flatMap(patch, (op) =>
+    Predicate.isTagged(op, "Put") ? [`${op.collection}/${op.id}`] : []
+  );
 
 const seed = Effect.fn("seed")(function* (server: ServerHandler) {
   nextId = 0;
@@ -147,7 +153,7 @@ describe("change-log pulls", () => {
         const second = yield* pull(server, Option.some(first.cookie), [todos, notes]);
         expect(yield* takeEvaluated).toEqual(["notes"]);
         expect(putIds(second.patch)).toEqual(["notes/n1"]);
-        expect(second.patch.some((op) => P.isTagged(op, "Del"))).toBe(false);
+        expect(second.patch.some((op) => Predicate.isTagged(op, "Del"))).toBe(false);
         // The reused subscription's total survives from the stored answer.
         expect(second.totals).toEqual([2, 1]);
 

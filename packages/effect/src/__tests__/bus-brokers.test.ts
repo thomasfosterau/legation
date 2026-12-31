@@ -3,7 +3,7 @@
  * Redis Streams broker each carry a ChangeHint between two serialized buses.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -54,12 +54,15 @@ const makeHub = () => {
       this.listeners = [...this.listeners, [type, listener]];
     }
     removeEventListener(type: string, listener: Listener) {
-      this.listeners = Arr.filter(this.listeners, ([t, l]) => t !== type || l !== listener);
+      this.listeners = Array.filter(
+        this.listeners,
+        ([text, candidate]) => text !== type || candidate !== listener
+      );
     }
     send(data: string | Uint8Array) {
       if (this.readyState !== 1 || failSends)
         throw new DOMException("The socket is not open", "InvalidStateError");
-      Arr.forEach(Arr.fromIterable(sockets), (socket) => socket.emit("message", { data }));
+      Array.forEach(Array.fromIterable(sockets), (socket) => socket.emit("message", { data }));
     }
     close(code = 1000) {
       if (this.readyState === 3) return;
@@ -68,8 +71,8 @@ const makeHub = () => {
       this.emit("close", { code });
     }
     emit(type: string, event: Socket.WebSocketEvent) {
-      Arr.forEach(this.listeners, ([t, listener]) => {
-        if (t === type) listener(event);
+      Array.forEach(this.listeners, ([text, listener]) => {
+        if (text === type) listener(event);
       });
     }
   }
@@ -81,13 +84,13 @@ const makeHub = () => {
   };
   /** Send a raw frame to every open socket, as another peer's publish would. */
   const broadcast = (data: string | Uint8Array) =>
-    Arr.forEach(Arr.fromIterable(sockets), (socket) => socket.emit("message", { data }));
+    Array.forEach(Array.fromIterable(sockets), (socket) => socket.emit("message", { data }));
   return {
     broadcast,
     construct,
     /** How many sockets are open now. */
     open: () => MutableHashSet.size(sockets),
-    drop: () => Arr.forEach(Arr.fromIterable(sockets), (socket) => socket.close(1006)),
+    drop: () => Array.forEach(Array.fromIterable(sockets), (socket) => socket.close(1006)),
     setUp: (value: boolean) => {
       up = value;
     },
@@ -152,7 +155,7 @@ describe("makeWebSocketBroker (Durable Object relay pattern)", () => {
       const hub = makeHub();
       const frames = yield* (yield* brokerOn(hub, { capacity: 2 })).subscribe;
       yield* settle;
-      Arr.forEach(Arr.range(1, 20), (n) => hub.broadcast(`frame-${n}`));
+      Array.forEach(Array.range(1, 20), (count) => hub.broadcast(`frame-${count}`));
       expect(yield* Stream.runCollect(Stream.take(frames, 2))).toEqual(["frame-1", "frame-2"]);
       // The other eighteen were dropped, not queued behind the stalled reader.
       hub.broadcast("late");
@@ -350,11 +353,11 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
         const loop = (): Effect.Effect<unknown> =>
           Effect.gen(function* () {
             const slice = (yield* Ref.get(entries))
-              .filter((e) => seqOf(e.id) > after)
+              .filter((entry) => seqOf(entry.id) > after)
               .slice(0, count);
-            if (Arr.isReadonlyArrayNonEmpty(slice)) {
+            if (Array.isReadonlyArrayNonEmpty(slice)) {
               yield* Queue.offer(events, "delivered");
-              return [[stream, slice.map((e) => [e.id, ["p", e.payload]])]];
+              return [[stream, slice.map((entry) => [entry.id, ["p", entry.payload]])]];
             }
             yield* Deferred.succeed(readerParked, undefined);
             yield* Queue.offer(events, "parked");
@@ -365,6 +368,7 @@ const makeFakeRedis = Effect.fn("makeFakeRedis")(function* () {
             if (woke) return yield* loop();
             yield* Queue.offer(events, "timedOut");
             yield* Deferred.await(releaseTimeoutReply);
+
             return null;
           });
         return yield* loop();
@@ -582,7 +586,7 @@ describe("makeRedisBroker (Redis Streams)", () => {
       const times = yield* Ref.get(fake.refusedAt);
       const origin = defined(times[0]);
       // subscribe's attempt at 0, the reader's first step at 0, then each retry after its back-off.
-      expect(times.map((t) => t - origin)).toEqual([
+      expect(times.map((time) => time - origin)).toEqual([
         0, 0, 200, 600, 1400, 3000, 6200, 11200, 16200,
       ]);
     }).pipe(Effect.scoped)
@@ -696,7 +700,7 @@ describe("makeRedisBroker (Redis Streams)", () => {
       // outage 1's second at 200; outage 2's first at 800, then 200 and 400 ms back-offs.
       const times = yield* Ref.get(fake.refusedAt);
       const origin = defined(times[0]);
-      expect(times.map((t) => t - origin)).toEqual([0, 0, 200, 800, 1000, 1400]);
+      expect(times.map((time) => time - origin)).toEqual([0, 0, 200, 800, 1000, 1400]);
     }).pipe(
       Effect.scoped,
       Effect.withLogger(collector),

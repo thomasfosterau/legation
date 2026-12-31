@@ -8,7 +8,7 @@
  * backend that does not use `make` yet.
  */
 
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { BackendError } from "./Errors.js";
 
 /** The `cause` of a {@link BackendError} raised for a mutator with no registered handler. */
@@ -29,8 +29,8 @@ export const make = (mutator: string): BackendError =>
  * the typed unknown-mutator cause, whatever its message says.
  */
 export const isError = (error: unknown): boolean => {
-  if (!P.isObjectOrArray(error) || !P.isTagged(error, "BackendError")) return false;
+  if (!Predicate.isObjectOrArray(error) || !Predicate.isTagged(error, "BackendError")) return false;
   if (!("cause" in error)) return false;
   const cause = error.cause;
-  return P.isObjectOrArray(cause) && P.isTagged(cause, "UnknownMutator");
+  return Predicate.isObjectOrArray(cause) && Predicate.isTagged(cause, "UnknownMutator");
 };

@@ -34,6 +34,7 @@ const holding = Effect.fnUntraced(function* (
 const opened = Effect.fnUntraced(function* (prefix: string) {
   const store = yield* ClientStore.makeKeyValue({ prefix, identity: ALICE });
   const drafts = yield* store.listLocalRows("drafts");
+
   return {
     drafts: Object.fromEntries(drafts.map(({ id, value }) => [id, value])),
     pending: (yield* store.pendingMutations).map(({ clientId }) => clientId),

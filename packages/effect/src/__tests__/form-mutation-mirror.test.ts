@@ -157,6 +157,7 @@ const makeHosted = (
     yield* engine.subscribe(countersSubset);
     const pair = yield* MirrorChannel.makeLoopbackPair;
     yield* EngineHost.run({ channel: pair.host, engine, nodes });
+
     return { engine, store, channel: pair.mirror };
   });
 
@@ -201,7 +202,7 @@ describe("enhanced form submit over a connected host", () => {
         // Settling waits for the host: the entry is parked in its unpulled
         // tail, still overlaid.
         yield* submission.settle(receipt);
-        expect((yield* store.unpulled).map((m) => [m.clientId, m.mutationId])).toEqual([
+        expect((yield* store.unpulled).map((match) => [match.clientId, match.mutationId])).toEqual([
           ["form-1", 1],
         ]);
         expect(valuesOf(yield* engine.query(countersSubset))).toEqual([{ id: "c1", n: 1 }]);
@@ -313,7 +314,7 @@ describe("enhanced form submit over a connected host", () => {
         const tabA = yield* Client.connect({ nodes, mutations: mutators, channel });
         const tabB = yield* Client.connect({ nodes, mutations: widerMutators, channel });
 
-        const [a, b] = yield* Effect.all(
+        const [firstExit, secondExit] = yield* Effect.all(
           [
             Effect.exit(tabA.beginFormMutation(form, increment.name, { id: "a1" })),
             Effect.exit(
@@ -328,11 +329,11 @@ describe("enhanced form submit over a connected host", () => {
           ],
           { concurrency: "unbounded" }
         );
-        expect(Exit.isSuccess(a)).toBe(true);
-        expect(Exit.isFailure(b)).toBe(true);
-        expect(Exit.match(b, { onSuccess: () => "", onFailure: (cause) => String(cause) })).toMatch(
-          /Unknown mutator: counter\/unknown/
-        );
+        expect(Exit.isSuccess(firstExit)).toBe(true);
+        expect(Exit.isFailure(secondExit)).toBe(true);
+        expect(
+          Exit.match(secondExit, { onSuccess: () => "", onFailure: (cause) => String(cause) })
+        ).toMatch(/Unknown mutator: counter\/unknown/);
         expect(valuesOf(yield* engine.query(countersSubset))).toEqual([{ id: "a1", n: 1 }]);
       })
     )

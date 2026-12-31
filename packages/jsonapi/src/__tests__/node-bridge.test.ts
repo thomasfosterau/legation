@@ -6,9 +6,9 @@
  * — and the bridged registry drives a real Client read end to end.
  */
 import { assert, describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Order from "effect/Order";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -69,7 +69,7 @@ describe("NodeBridge.fromResource", () => {
   it("bridges one relationships to one-edges with the derived key field", () => {
     const node = NodeBridge.fromResource(Category);
     expect(node.type).toBe("categories");
-    expect(R.keys(node.attributes)).toEqual(["name"]);
+    expect(Record.keys(node.attributes)).toEqual(["name"]);
 
     const withEdge = NodeBridge.fromResource(
       Resource.make("profiles", {
@@ -99,7 +99,7 @@ describe("NodeBridge.fromResource", () => {
     const node = NodeBridge.fromResource(Review, bridgeOptions.reviews);
     expect(node.edges["product"]).toEqual(Edge.one("products", { via: "productId" }));
     // The promoted attribute now lives on the edge, not in attributes.
-    expect(Arr.sort(R.keys(node.attributes), Order.String)).toEqual(["body", "createdAt"]);
+    expect(Array.sort(Record.keys(node.attributes), Order.String)).toEqual(["body", "createdAt"]);
     expect([...Node.derivableSet(node)]).toEqual(["productId"]);
   });
 
@@ -108,7 +108,7 @@ describe("NodeBridge.fromResource", () => {
       ...bridgeOptions.reviews,
       hintKeys: ["tenantId"],
     });
-    expect(Arr.sort(Node.derivableSet(node), Order.String)).toEqual(["productId", "tenantId"]);
+    expect(Array.sort(Node.derivableSet(node), Order.String)).toEqual(["productId", "tenantId"]);
   });
 
   it("rejects a paginated relationship without an order", () => {
@@ -139,7 +139,7 @@ describe("NodeBridge.fromResource", () => {
 describe("NodeBridge.registry", () => {
   it("discovers inverses across bridged one-edges, declared ones included", () => {
     const nodes = NodeBridge.registry([Category, Product, Review], bridgeOptions);
-    expect(Arr.sort(nodes.nodes.keys(), Order.String)).toEqual([
+    expect(Array.sort(nodes.nodes.keys(), Order.String)).toEqual([
       "categories",
       "products",
       "reviews",
@@ -154,7 +154,7 @@ describe("NodeBridge.registry", () => {
     const product = nodes.collections.get("products");
     assert(product?.relationships !== undefined);
     expect(
-      Arr.sort(
+      Array.sort(
         product.relationships.map((rel) => rel.name),
         Order.String
       )
@@ -202,10 +202,10 @@ const sleepReal = (millis: number) =>
   });
 
 const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A> =>
-    n === 500
+  const attempt = (count: number): Effect.Effect<A> =>
+    count === 500
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(10), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -364,7 +364,7 @@ describe("NodeBridge filterable set", () => {
     });
     expect(node.sortable).toEqual(["id", "createdAt"]);
     // Nothing declared: only the key fields are reachable.
-    expect(R.keys(NodeBridge.fromResource(Category).filterable)).toEqual(["id"]);
+    expect(Record.keys(NodeBridge.fromResource(Category).filterable)).toEqual(["id"]);
   });
 });
 

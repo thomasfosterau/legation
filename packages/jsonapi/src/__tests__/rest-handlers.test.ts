@@ -19,8 +19,8 @@ import * as Ref from "effect/Ref";
 import { awaitPromise } from "./await-promise.js";
 import { defined } from "./defined.js";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -43,7 +43,7 @@ import {
   Edge,
   MemoryBackend,
   Node,
-  Predicate,
+  Predicate as RowPredicate,
 } from "@thomasfosterau/legation";
 import * as JsonApiQuery from "../JsonApiQuery.js";
 import {
@@ -112,9 +112,9 @@ const scopedBy =
   (field: string): Authorization.AuthFilter =>
   (context) =>
     Effect.succeed(
-      P.isString(context.identity)
-        ? Predicate.eq(field, context.identity)
-        : Predicate.isIn(field, [])
+      Predicate.isString(context.identity)
+        ? RowPredicate.eq(field, context.identity)
+        : RowPredicate.isIn(field, [])
     );
 
 const catalog = {
@@ -280,7 +280,7 @@ const byHeader: IdentitySeam = {
   context: (request) => {
     const user = request.headers["x-user"];
     return Effect.succeed(
-      P.isString(user)
+      Predicate.isString(user)
         ? { clientGroupId: Protocol.ClientGroupId.make("http"), identity: user }
         : { clientGroupId: Protocol.ClientGroupId.make("http") }
     );
@@ -351,6 +351,7 @@ const makeWorld = (
       Effect.sync(() => HttpRouter.toWebHandler(app, { disableLogger: true })),
       ({ dispose }) => awaitPromise(dispose).pipe(Effect.orDie)
     );
+
     // Every served body is decoded as a JSON:API document, so a malformed one fails the test.
     const getDocument = (path: string, user?: string, headers?: Record<string, string>) =>
       awaitPromise(async () => {
@@ -476,7 +477,7 @@ describe("RestHandlers over the read path", () => {
         );
         expect(status).toBe(200);
         expect(ids(many(body))).toEqual(["p-1", "p-3"]);
-        expect(included(body).map((r) => `${r.type}/${r.id}`)).toEqual([
+        expect(included(body).map((result) => `${result.type}/${result.id}`)).toEqual([
           "categories/c-audio",
           "variants/v-1",
           "variants/v-2",
@@ -581,7 +582,7 @@ describe("RestHandlers over the read path", () => {
         // `Relationship.paginated`: links only on a plain list and get...
         const paged = yield* getDocument("/api/paged/products");
         expect(paged.status).toBe(200);
-        expect(many(paged.body).map((r) => relationship(r, "reviews"))).toEqual(
+        expect(many(paged.body).map((result) => relationship(result, "reviews"))).toEqual(
           ["p-1", "p-2", "p-3"].map((id) => ({ links: reviewLinks(id) }))
         );
         const single = yield* getDocument("/api/paged/products/p-1");
@@ -785,10 +786,14 @@ describe("RestHandlers over the read path", () => {
             "/api/products?fields[products]=name,category&include=variants&fields[variants]="
           );
           expect(status).toBe(200);
-          expect(many(body).every((r) => R.keys(attributesOf(r)).join() === "name")).toBe(true);
+          expect(
+            many(body).every((result) => Record.keys(attributesOf(result)).join() === "name")
+          ).toBe(true);
           // A relationship is a field too: named, its linkage survives the projection.
           expect(toOne(defined(many(body)[0]), "category").id).toBe("c-audio");
-          expect(included(body).every((r) => R.isEmptyReadonlyRecord(attributesOf(r)))).toBe(true);
+          expect(
+            included(body).every((result) => Record.isEmptyReadonlyRecord(attributesOf(result)))
+          ).toBe(true);
         })
       )
   );

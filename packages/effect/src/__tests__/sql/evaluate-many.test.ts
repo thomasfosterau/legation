@@ -43,7 +43,7 @@ const countedExecutor = (
   binds?: Ref.Ref<ReadonlyArray<number>>
 ): SqlBackend.SqlExecutor => ({
   query: (fragment) =>
-    Ref.update(statements, (n) => n + 1).pipe(
+    Ref.update(statements, (count) => count + 1).pipe(
       Effect.andThen(
         binds === undefined
           ? Effect.void
@@ -53,7 +53,7 @@ const countedExecutor = (
       Effect.mapError((cause) => new BackendError({ message: fragment.text, cause }))
     ),
   run: (fragment) =>
-    Ref.update(statements, (n) => n + 1).pipe(
+    Ref.update(statements, (count) => count + 1).pipe(
       Effect.andThen(sql.unsafe(fragment.text, fragment.params)),
       Effect.asVoid,
       Effect.mapError((cause) => new BackendError({ message: fragment.text, cause }))

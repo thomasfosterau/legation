@@ -61,6 +61,7 @@ const makeServer = (principal?: Authorization.IdentityResolver["principal"]) =>
       Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
       Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
     );
+
     const push = (mutationId: number) =>
       handler.handlePush({
         clientGroupId: GROUP,

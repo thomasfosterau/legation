@@ -103,6 +103,7 @@ const reader = readerOf({
 
 const relatedOf = Effect.fn("relatedOf")(function* (read: Query.Read) {
   const rows = yield* Query.run(reader, graph, read);
+
   return (id: string) => defined(rows.find((row) => row.id === id)).related;
 });
 

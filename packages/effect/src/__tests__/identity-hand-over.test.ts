@@ -62,11 +62,12 @@ const harness = Effect.fn("harness")(function* (
       ...Transport.offline,
       pull: () =>
         Effect.as(
-          Ref.update(sent, (n) => n + 1),
+          Ref.update(sent, (count) => count + 1),
           { cookie: "cookie", patch: [], lastMutationIds: {} }
         ),
     })
   );
+
   return { store, engine, broken, sent };
 });
 

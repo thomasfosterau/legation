@@ -6,11 +6,11 @@
  * refuses a request over these before it resolves an identity or reads a row.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import type { Predicate } from "./Predicate.js";
+import * as Predicate from "effect/Predicate";
+import type { Predicate as RowPredicate } from "./Predicate.js";
 import type {
   PresenceRequest,
   PullRequest,
@@ -80,7 +80,7 @@ interface FilterSize {
   readonly values: number;
 }
 
-const childrenOf = (predicate: Predicate): ReadonlyArray<Predicate> =>
+const childrenOf = (predicate: RowPredicate): ReadonlyArray<RowPredicate> =>
   Match.value(predicate).pipe(
     Match.tag("And", "Or", (node) => node.predicates),
     Match.tag("Not", (node) => [node.predicate]),
@@ -88,22 +88,24 @@ const childrenOf = (predicate: Predicate): ReadonlyArray<Predicate> =>
     Match.orElse(() => [])
   );
 
-const listLength = (predicate: Predicate): number =>
-  P.isTagged(predicate, "In") || P.isTagged(predicate, "NotIn") ? predicate.values.length : 0;
+const listLength = (predicate: RowPredicate): number =>
+  Predicate.isTagged(predicate, "In") || Predicate.isTagged(predicate, "NotIn")
+    ? predicate.values.length
+    : 0;
 
 /** Measure a filter level by level, not by recursion: its depth is the client's choice. */
-const sizeOf = (where: Predicate): FilterSize => {
-  const top: ReadonlyArray<Predicate> = [where];
-  const nodes = Arr.flatten(
-    Arr.unfold(top, (level) =>
-      Arr.isReadonlyArrayEmpty(level)
+const sizeOf = (where: RowPredicate): FilterSize => {
+  const top: ReadonlyArray<RowPredicate> = [where];
+  const nodes = Array.flatten(
+    Array.unfold(top, (level) =>
+      Array.isReadonlyArrayEmpty(level)
         ? Option.none()
-        : Option.some([level, Arr.flatMap(level, childrenOf)] as const)
+        : Option.some([level, Array.flatMap(level, childrenOf)] as const)
     )
   );
   return {
     nodes: nodes.length,
-    values: Arr.reduce(nodes, 0, (sum, node) => sum + listLength(node)),
+    values: Array.reduce(nodes, 0, (sum, node) => sum + listLength(node)),
   };
 };
 
@@ -117,13 +119,13 @@ const subsetsExcess = (
 ): Excess => {
   const count = over("subsets", subsets.length + others, limits.subsets);
   if (Option.isSome(count)) return count;
-  const sizes = Arr.map(subsets, (subset) => sizeOf(subset.where));
-  const largest = Arr.reduce(sizes, 0, (most, size) => Math.max(most, size.nodes));
-  const total = Arr.reduce(sizes, { nodes: 0, values: 0 }, (sum, size) => ({
+  const sizes = Array.map(subsets, (subset) => sizeOf(subset.where));
+  const largest = Array.reduce(sizes, 0, (most, size) => Math.max(most, size.nodes));
+  const total = Array.reduce(sizes, { nodes: 0, values: 0 }, (sum, size) => ({
     nodes: sum.nodes + size.nodes,
     values: sum.values + size.values,
   }));
-  const longestOrder = Arr.reduce(subsets, 0, (most, subset) =>
+  const longestOrder = Array.reduce(subsets, 0, (most, subset) =>
     Math.max(most, subset.orderBy.length)
   );
   return firstOf([
@@ -145,7 +147,10 @@ export const push = (limits: RequestLimits, request: PushRequest): Excess =>
     over("mutations", request.mutations.length, limits.mutations),
     Option.flatten(
       Option.map(
-        Arr.findFirst(request.mutations, (mutation) => mutation.clientId.length > limits.idLength),
+        Array.findFirst(
+          request.mutations,
+          (mutation) => mutation.clientId.length > limits.idLength
+        ),
         (mutation) => tooLong("client id", mutation.clientId, limits.idLength)
       )
     ),

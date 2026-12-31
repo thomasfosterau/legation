@@ -67,6 +67,7 @@ const makeWorld = Effect.gen(function* () {
     { discard: true }
   );
   yield* engine.pull;
+
   const online = { current: false };
   const facade = makeFacade({
     view: client.view,

@@ -30,7 +30,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Match from "effect/Match";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as MirrorProtocol from "./MirrorProtocol.js";
@@ -143,7 +143,7 @@ export const registry = (handlers: ReadonlyArray<Handler>): Registry =>
 /** The text of a failure cause, for a `Failed` reply: its error's message, or its rendering. */
 const messageOf = (cause: Cause.Cause<unknown>): string => {
   const error = Cause.squash(cause);
-  return P.hasProperty(error, "message") && P.isString(error.message)
+  return Predicate.hasProperty(error, "message") && Predicate.isString(error.message)
     ? error.message
     : String(error);
 };

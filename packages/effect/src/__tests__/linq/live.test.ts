@@ -4,7 +4,7 @@
  * writes over two observed reads.
  */
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { pipe } from "effect/Function";
@@ -33,7 +33,7 @@ import {
 } from "./fixtures.js";
 
 const page = <A extends { readonly id: string }>(rows: Iterable<A>): ReadonlyArray<Live.Row<A>> =>
-  Arr.map(Arr.fromIterable(rows), (value) => ({ id: value.id, value }));
+  Array.map(Array.fromIterable(rows), (value) => ({ id: value.id, value }));
 
 const task = Query.fields<TaskRow>();
 const top = pipe(
@@ -69,9 +69,11 @@ const recompute = (tasks: ReadonlyArray<TaskRow>, lists: ReadonlyArray<ListRow>)
   top: Query.run(top, tasks),
   perList: pipe(
     lists,
-    Arr.map((list) => [list.name, Arr.countBy(tasks, (row) => row.listId === list.id)] as const),
-    Arr.filter(([, count]) => count > 0),
-    Arr.sortBy(byName)
+    Array.map(
+      (list) => [list.name, Array.countBy(tasks, (row) => row.listId === list.id)] as const
+    ),
+    Array.filter(([, count]) => count > 0),
+    Array.sortBy(byName)
   ),
 });
 
@@ -101,15 +103,18 @@ const settle = Effect.repeat(Effect.yieldNow, { times: 50 });
 const latest = Effect.fnUntraced(function* <A, E, R>(stream: Stream.Stream<A, E, R>) {
   const seen = yield* Ref.make(Option.none<A>());
   yield* Effect.forkScoped(Stream.runForEach(stream, (value) => Ref.set(seen, Option.some(value))));
+
   return seen;
 });
 
 describe("rows", () => {
   it.effect("equals a recompute after every change, for a window and for a counted join", () =>
     Effect.gen(function* () {
-      const tasks = new Map<string, TaskRow>(Arr.map(yield* makeTasks(20), (row) => [row.id, row]));
+      const tasks = new Map<string, TaskRow>(
+        Array.map(yield* makeTasks(20), (row) => [row.id, row])
+      );
       const lists = new Map<string, ListRow>(
-        Arr.map(listIds, (id) => [id, { id: List.Id.make(id), name: id }])
+        Array.map(listIds, (id) => [id, { id: List.Id.make(id), name: id }])
       );
       const taskPages = yield* PubSub.unbounded<ReadonlyArray<Live.Row<TaskRow>>>();
       const listPages = yield* PubSub.unbounded<ReadonlyArray<Live.Row<ListRow>>>();
@@ -122,20 +127,21 @@ describe("rows", () => {
       const counts = yield* latest(Live.rows(sources, perList, { order: byName }));
       yield* settle;
       const steps = yield* Effect.forEach(
-        Arr.range(0, 150),
+        Array.range(0, 150),
         Effect.fnUntraced(function* (step) {
           if (step > 0) yield* edit(tasks, lists, step);
           yield* PubSub.publish(taskPages, page(tasks.values()));
           yield* PubSub.publish(listPages, page(lists.values()));
           yield* settle;
           const actual = { top: yield* Ref.get(window), perList: yield* Ref.get(counts) };
+
           const expected = recompute([...tasks.values()], [...lists.values()]);
           return { actual, expected };
         }),
         { concurrency: 1 }
       );
-      expect(Arr.map(steps, ({ actual }) => actual)).toEqual(
-        Arr.map(steps, ({ expected }) => ({
+      expect(Array.map(steps, ({ actual }) => actual)).toEqual(
+        Array.map(steps, ({ expected }) => ({
           top: Option.some(expected.top),
           perList: Option.some(expected.perList),
         }))

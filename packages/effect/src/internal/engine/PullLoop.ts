@@ -8,13 +8,13 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as ActivityLog from "../../ActivityLog.js";
@@ -166,10 +166,10 @@ const namedOf = ({ named }: Asked): ReadonlyArray<NamedSubscription> =>
   named.map((entry) => ({ name: entry.name, args: entry.argsEncoded }));
 
 const isForbidden = (error: CallError | IdentityGate.Superseded): boolean =>
-  P.isTagged(error, "SyncRejectedError") && error.reason === "Forbidden";
+  Predicate.isTagged(error, "SyncRejectedError") && error.reason === "Forbidden";
 
 const isPut = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Put" }> =>
-  P.isTagged(op, "Put");
+  Predicate.isTagged(op, "Put");
 
 /** Build the pull loop over the engine's store, transport and view. */
 export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
@@ -203,11 +203,11 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   // replica answers.
   const sessionSubsets = ({ subsets }: Asked, { asked: publicly, own }: PublicPulls.PublicPlan) =>
     Effect.map(Ref.get(membership), ({ conversations }) =>
-      Arr.filter(
+      Array.filter(
         subsets,
         (subset) =>
           !HashMap.has(conversations, Subset.hash(subset)) &&
-          (HashSet.has(own, subset.collection) || !Arr.contains(publicly, subset.collection))
+          (HashSet.has(own, subset.collection) || !Array.contains(publicly, subset.collection))
       )
     );
 
@@ -216,9 +216,9 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
   // So are those of the public replica, for the server to say which differ for this user.
   const sharedCollectionsOf = ({ subsets }: Asked, plan: PublicPulls.PublicPlan) =>
     Effect.map(Ref.get(membership), ({ conversations }) =>
-      Arr.dedupe([
+      Array.dedupe([
         ...plan.asked,
-        ...Arr.flatMap(subsets, (subset) =>
+        ...Array.flatMap(subsets, (subset) =>
           HashMap.has(conversations, Subset.hash(subset)) ? [subset.collection] : []
         ),
       ])
@@ -244,14 +244,14 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       return [folded.ops, folded.state] as const;
     }).pipe(
       Effect.flatMap((ops) =>
-        Arr.isReadonlyArrayNonEmpty(ops) ? sharedDeps.apply(ops) : Effect.void
+        Array.isReadonlyArrayNonEmpty(ops) ? sharedDeps.apply(ops) : Effect.void
       )
     );
 
   // The rows of a shared patch's puts the replica holds now.
   const presentRows = (patch: ReadonlyArray<PatchOp>) =>
     Effect.forEach(
-      Arr.filter(patch, isPut),
+      Array.filter(patch, isPut),
       (op) =>
         Effect.map(store.getRow(op.collection, op.id), (row) =>
           row === undefined
@@ -259,7 +259,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
             : Option.some(SharedMembership.rowKey(op.collection, op.id))
         ),
       { concurrency: 1 }
-    ).pipe(Effect.map((keys) => HashSet.fromIterable(Arr.getSomes(keys))));
+    ).pipe(Effect.map((keys) => HashSet.fromIterable(Array.getSomes(keys))));
 
   // Pull one subscription through its shared conversation; its total, if any. A
   // refusal moves it to the session for good.
@@ -307,6 +307,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
           )
         )
       );
+
       return Option.map(Option.fromUndefinedOr(response.total), (total) => ({ subset, total }));
     });
 
@@ -323,13 +324,16 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
     const { signedIn: isSignedIn = false } = yield* signedIn;
     const candidates =
       !isSignedIn && (yield* shared.journalEmpty)
-        ? Arr.filter(shareable, (subset) => !HashSet.has(refusedNow, Subset.hash(subset)))
+        ? Array.filter(shareable, (subset) => !HashSet.has(refusedNow, Subset.hash(subset)))
         : [];
-    if (Arr.isReadonlyArrayNonEmpty(candidates) && !(yield* Ref.getAndSet(sharingStarted, true))) {
+    if (
+      Array.isReadonlyArrayNonEmpty(candidates) &&
+      !(yield* Ref.getAndSet(sharingStarted, true))
+    ) {
       const held = yield* store.listCollections;
-      if (Arr.isReadonlyArrayNonEmpty(held)) yield* gate.settle(session, shared.startOver);
+      if (Array.isReadonlyArrayNonEmpty(held)) yield* gate.settle(session, shared.startOver);
     }
-    const keep = HashSet.fromIterable(Arr.map(candidates, Subset.hash));
+    const keep = HashSet.fromIterable(Array.map(candidates, Subset.hash));
     yield* gate.settle(
       session,
       foldMembership(shared, (state) => SharedMembership.retain(state, keep))
@@ -339,7 +343,8 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       (subset) => pullOneShared(session, shared, subset),
       { concurrency: 1 }
     );
-    return Arr.getSomes(totalsOut);
+
+    return Array.getSomes(totalsOut);
   });
 
   // Pulls are serialised. Each pull runs in the fibre of the caller that holds `pullLock`,
@@ -385,17 +390,17 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
           settlePull({ ...response, patch }, subsets, Ref.set(pullsApplied, number), {
             totals: [
               ...sharedTotals,
-              ...Arr.flatMap(publicly, ({ subset, total }) =>
-                Arr.map(Option.toArray(total), (count) => ({ subset, total: count }))
+              ...Array.flatMap(publicly, ({ subset, total }) =>
+                Array.map(Option.toArray(total), (count) => ({ subset, total: count }))
               ),
             ],
-            windows: Arr.map(publicly, ({ subset }) => Subset.hash(subset)),
+            windows: Array.map(publicly, ({ subset }) => Subset.hash(subset)),
             own: publicPulls === undefined ? Option.none() : Option.some(plan.own),
           })
         ).pipe(Effect.andThen(reads.keep))
       );
       // A reset emptied the replica and forgot the shared conversations: pull them again now.
-      if (hadShared && Arr.some(response.patch, P.isTagged("Clear"))) {
+      if (hadShared && Array.some(response.patch, Predicate.isTagged("Clear"))) {
         const again = yield* pullShared(session, reads);
         yield* Ref.update(totals, (current) => [...current, ...again]);
       }
@@ -429,13 +434,13 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
           cookie,
           subscriptions: subsets,
           ...Defined.fields({
-            namedSubscriptions: Arr.isReadonlyArrayNonEmpty(namedSubscriptions)
+            namedSubscriptions: Array.isReadonlyArrayNonEmpty(namedSubscriptions)
               ? namedSubscriptions
               : undefined,
           }),
           ...Defined.fields({
             schemaVersion,
-            sharedCollections: Arr.isReadonlyArrayNonEmpty(sharedCollections)
+            sharedCollections: Array.isReadonlyArrayNonEmpty(sharedCollections)
               ? sharedCollections
               : undefined,
           }),
@@ -446,6 +451,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
         publicPulls === undefined
           ? HashSet.empty<string>()
           : yield* publicPulls.missing(plan, response);
+
       return HashSet.isEmpty(missing)
         ? { response, subsets, plan }
         : yield* request(session, reads, { ...plan, own: HashSet.union(plan.own, missing) });
@@ -471,7 +477,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       const windows = [
         ...subsets.map(Subset.hash),
         ...beside.windows,
-        ...Arr.flatMap(Option.toArray(beside.own), SharedRows.marksOf),
+        ...Array.flatMap(Option.toArray(beside.own), SharedRows.marksOf),
       ];
       const touched = yield* applyPull(response, windows, beside.own);
       // The totals go in before the pull counts as applied, so a window the
@@ -498,7 +504,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
           collections: touched.collections,
           rows: touched.rows,
         },
-        Arr.flatMap(parked, (mutation) =>
+        Array.flatMap(parked, (mutation) =>
           mutation.clientId === mine && isCoveredBy(response.lastMutationIds, mutation)
             ? [mutation.mutationId]
             : []
@@ -550,7 +556,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
       const started = yield* emitEngineEventSeq({ _tag: "PullStarted" });
       // The shared subscriptions keep the totals their last shared pull reported.
       const conversations = (yield* Ref.get(membership)).conversations;
-      const sharedTotals = Arr.filter(yield* Ref.get(totals), (entry) =>
+      const sharedTotals = Array.filter(yield* Ref.get(totals), (entry) =>
         HashMap.has(conversations, Subset.hash(entry.subset))
       );
       const patch = yield* sessionPatch(streamed.response.patch);
@@ -559,6 +565,7 @@ export const make = Effect.fnUntraced(function* (deps: PullLoopDeps) {
         windows: [],
         own: Option.none(),
       }).pipe(ActivityLog.causedBy(started));
+
       return true;
     }).pipe(
       gate.exclusively,

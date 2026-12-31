@@ -40,10 +40,10 @@ import type { ClientEngine } from "@thomasfosterau/legation/internal";
 import { PushPoke as Marker } from "@thomasfosterau/legation/internal";
 import type * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as BackgroundSync from "./BackgroundSync.js";
@@ -125,7 +125,7 @@ export interface ServeOptions {
 /** Whether a push is the library's poke; a push whose data cannot be read as text is not. */
 const isLibraryPoke = (event: PushEvent): boolean => {
   const data = event.data;
-  if (!P.hasProperty(data, "text") || !P.isFunction(data.text)) return false;
+  if (!Predicate.hasProperty(data, "text") || !Predicate.isFunction(data.text)) return false;
   const text = data.text;
   return Result.match(
     Result.try(() => String(text.call(data))),
@@ -183,7 +183,7 @@ export const listen = (options: ListenOptions): Listener => {
     );
     const isOwn = yield* same;
     // The sync flushes the other accounts, whoever is signed in.
-    const isForOthers = options.action !== "pull" && Arr.isReadonlyArrayNonEmpty(others);
+    const isForOthers = options.action !== "pull" && Array.isReadonlyArrayNonEmpty(others);
     if (!isOwn && !isForOthers) {
       yield* Effect.logDebug(
         "Push-poke skipped: the replica is not stamped for the current identity"

@@ -8,14 +8,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Authorization from "../Authorization.js";
 import type { Backend, SyncContext } from "../Backend.js";
 import { AuthorizationError, BackendError } from "../Errors.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import { ClientGroupId, MutationId, RowId } from "../Protocol.js";
 
 interface Seed {
@@ -63,6 +63,7 @@ const makeBackend = Effect.fn("makeBackend")(function* () {
       createdAt: 0,
     }))
   );
+
   let reads = 0;
   const backend: Backend = {
     ...memory,
@@ -79,8 +80,8 @@ const followingOver = (backend: Backend): Authorization.NamedSet =>
   Authorization.namedSet(backend, {
     source: "follows",
     where: (context) =>
-      Option.map(Option.liftPredicate(context.identity, P.isString), (user) =>
-        Predicate.eq("follower", user)
+      Option.map(Option.liftPredicate(context.identity, Predicate.isString), (user) =>
+        RowPredicate.eq("follower", user)
       ),
     member: "followee",
     maxAge: "1 hour",

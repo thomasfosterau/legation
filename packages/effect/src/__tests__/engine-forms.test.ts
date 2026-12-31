@@ -47,13 +47,15 @@ const setup = Effect.fn("setup")(function* (options: { readonly parkFails: boole
   const reserved = yield* Ref.make(0);
   const changes = yield* Ref.make<ReadonlyArray<ViewChange["_tag"]>>([]);
   const pulls = yield* Ref.make(0);
+
   const forms = EngineForms.make({
     store,
     overlay,
-    reserveChunk: (n) => Ref.update(reserved, (r) => r + n).pipe(Effect.as(n)),
-    releaseChunk: (n) => Ref.update(reserved, (r) => r - n),
+    reserveChunk: (count) =>
+      Ref.update(reserved, (result) => result + count).pipe(Effect.as(count)),
+    releaseChunk: (count) => Ref.update(reserved, (result) => result - count),
     publishChange: (change) => Ref.update(changes, (all) => [...all, change._tag]),
-    signalPull: Ref.update(pulls, (n) => n + 1),
+    signalPull: Ref.update(pulls, (count) => count + 1),
   });
   return { overlay, forms, reserved, changes, pulls };
 });
@@ -69,7 +71,9 @@ describe("Forms", () => {
       yield* submission.settle({ phase: "acknowledged" });
       yield* submission.settle({ phase: "acknowledged" });
       expect(yield* Ref.get(overlay.state.formsInFlight)).toEqual([]);
-      expect((yield* Ref.get(overlay.state.unpulled)).map((m) => m.clientId)).toEqual(["form-1"]);
+      expect((yield* Ref.get(overlay.state.unpulled)).map((match) => match.clientId)).toEqual([
+        "form-1",
+      ]);
       expect(yield* Ref.get(reserved)).toBe(0);
       expect((yield* Ref.get(changes)).at(-1)).toBe("Rebuild");
       expect(yield* Ref.get(pulls)).toBe(1);

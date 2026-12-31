@@ -4,11 +4,11 @@
  * by a client, returns what `Query.run` returns over every row.
  */
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { pipe } from "effect/Function";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Random from "effect/Random";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -18,7 +18,7 @@ import {
   MemoryBackend,
   Mutation,
   type Node,
-  Predicate,
+  Predicate as RowPredicate,
   Query as LegationQuery,
   Reads,
   Server,
@@ -71,6 +71,7 @@ const filter = (depth: number): Effect.Effect<Query.Filter<TaskRow>> =>
     const filters = yield* Effect.replicateEffect(filter(depth - 1), yield* pick([0, 1, 2, 3]), {
       concurrency: 1,
     });
+
     return kind === "and"
       ? ({ _tag: "And", filters } as const)
       : ({ _tag: "Or", filters } as const);
@@ -87,10 +88,10 @@ describe("readResult", () => {
     Effect.gen(function* () {
       const rows = yield* makeTasks(60);
       const filters = yield* Effect.replicateEffect(filter(3), 400, { concurrency: 1 });
-      const disagreements = Arr.filter(filters, (candidate) => {
+      const disagreements = Array.filter(filters, (candidate) => {
         const { where } = Reads.read(Task, Query.where(tasks, candidate));
         const matches = Query.toPredicate(candidate);
-        return Arr.some(rows, (row) => Predicate.test(where, row) !== matches(row));
+        return Array.some(rows, (row) => RowPredicate.test(where, row) !== matches(row));
       });
       expect(disagreements).toEqual([]);
     }).pipe(Random.withSeed("linq filters"))
@@ -98,7 +99,7 @@ describe("readResult", () => {
 
   it("keeps a plain comparison plain, so coverage and topics still read it", () => {
     expect(Reads.read(Task, Query.where(tasks, task.eq("due", "2026-01-01"))).where).toEqual(
-      Predicate.eq("due", "2026-01-01")
+      RowPredicate.eq("due", "2026-01-01")
     );
   });
 
@@ -120,7 +121,7 @@ describe("readResult", () => {
       { _tag: "Present", field: "either" },
       Query.exists("list", Query.all),
     ];
-    expect(Arr.filter(candidates, (candidate) => !refused(candidate))).toEqual([]);
+    expect(Array.filter(candidates, (candidate) => !refused(candidate))).toEqual([]);
   });
 });
 
@@ -136,7 +137,7 @@ class Put extends Mutation.Service<Put>()("row/put", { args: PutArgs }) {
   );
 }
 
-const lists: ReadonlyArray<ListRow> = Arr.map(["l1", "l2", "l3", "l4"], (id) => ({
+const lists: ReadonlyArray<ListRow> = Array.map(["l1", "l2", "l3", "l4"], (id) => ({
   id: List.Id.make(id),
   name: `List ${id}`,
 }));
@@ -201,12 +202,13 @@ const makeWorld = Effect.fnUntraced(function* (
   yield* Effect.forEach(labelled, put("labelled"), { concurrency: 1, discard: true });
   yield* Effect.forEach(rows, put("tasks"), { concurrency: 1, discard: true });
   yield* writer.engine.push;
+
   return { backend, connect };
 });
 
 const linkRow = (id: string, listId: string | null) => ({ id, listId });
 
-const idsOf = (rows: ReadonlyArray<{ readonly id: string }>) => Arr.map(rows, (row) => row.id);
+const idsOf = (rows: ReadonlyArray<{ readonly id: string }>) => Array.map(rows, (row) => row.id);
 
 layer(Put.layer)("over a server", (provided) => {
   provided.effect(
@@ -234,14 +236,14 @@ layer(Put.layer)("over a server", (provided) => {
 
   provided.effect("a named query's Exists crosses each edge kind as Query's resolver does", () =>
     Effect.gen(function* () {
-      const rows = Arr.filter(yield* makeTasks(6), (row) => row.listId !== listIds[2]);
+      const rows = Array.filter(yield* makeTasks(6), (row) => row.listId !== listIds[2]);
       const resolve: Query.Resolver = (relationship, record) => {
-        const id = P.hasProperty(record, "id") ? record.id : undefined;
-        const own = Arr.filter(rows, (row) => row.listId === id);
+        const id = Predicate.hasProperty(record, "id") ? record.id : undefined;
+        const own = Array.filter(rows, (row) => row.listId === id);
         if (relationship === "tasks") return own;
-        if (relationship === "open") return Arr.filter(own, (row) => !row.done);
-        return Arr.filter(labels, (label) =>
-          Arr.some(labelled, (link) => link.listId === id && link.labelId === label.id)
+        if (relationship === "open") return Array.filter(own, (row) => !row.done);
+        return Array.filter(labels, (label) =>
+          Array.some(labelled, (link) => link.listId === id && link.labelId === label.id)
         );
       };
       const text = Query.fields<Node.StoredOf<typeof Label>>();
@@ -256,27 +258,28 @@ layer(Put.layer)("over a server", (provided) => {
           Query.not(Query.exists("labels", text.eq("text", "red")))
         ),
       ];
-      const queries = Arr.map(filters, (candidate) =>
+      const queries = Array.map(filters, (candidate) =>
         Query.where(Query.make<ListRow>(), candidate)
       );
       const { backend, connect } = yield* makeWorld(rows, queries);
-      const expected = Arr.map(queries, (query) => idsOf(Query.run(query, lists, { resolve })));
+      const expected = Array.map(queries, (query) => idsOf(Query.run(query, lists, { resolve })));
       const onServer = yield* Effect.forEach(
         queries,
         (query) =>
           Effect.map(backend.evaluate(context, Reads.subset(nodes, List, query)), (entries) =>
-            Arr.sort(idsOf(entries), Order.String)
+            Array.sort(idsOf(entries), Order.String)
           ),
         { concurrency: 1 }
       );
       expect(onServer).toEqual(expected);
-      expect(new Set(Arr.map(expected, (ids) => ids.join())).size).toBeGreaterThan(2);
+      expect(new Set(Array.map(expected, (ids) => ids.join())).size).toBeGreaterThan(2);
       const onClient = yield* Effect.forEach(
-        Arr.makeBy(queries.length, (index) => index),
+        Array.makeBy(queries.length, (index) => index),
         Effect.fnUntraced(function* (index) {
           const reader = yield* connect(`reader-${index}`);
           yield* reader.engine.subscribeQuery("lists", { index });
           yield* reader.engine.pull;
+
           return idsOf(yield* reader.engine.queryNamed("lists", { index }));
         }),
         { concurrency: 1 }
@@ -293,11 +296,11 @@ layer(Put.layer)("over a server", (provided) => {
         Filter.predicateResult(Reads.sourceOf(nodes, Task), candidate).pipe(
           Effect.fromResult,
           Effect.flatMap((where) =>
-            Predicate.resolveExists(where, (node) =>
-              Effect.succeed(Predicate.existsValues(node, lists))
+            RowPredicate.resolveExists(where, (node) =>
+              Effect.succeed(RowPredicate.existsValues(node, lists))
             )
           ),
-          Effect.map((where) => idsOf(Arr.filter(rows, (each) => Predicate.test(where, each))))
+          Effect.map((where) => idsOf(Array.filter(rows, (each) => RowPredicate.test(where, each))))
         );
       expect(yield* admitted(inList)).toEqual(["t1"]);
       expect(yield* admitted(Query.not(inList))).toEqual(["t2", "t3"]);

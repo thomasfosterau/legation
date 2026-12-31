@@ -7,14 +7,14 @@
  * (`ReadThroughCache`) and the browser's page cache key pages by the snapped
  * size, so both sides agree on which pages exist.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import type * as Query from "./Query.js";
 
 /** A validated ladder of page sizes: distinct positive integers, ascending. */
 export interface Ladder {
-  readonly sizes: Arr.NonEmptyReadonlyArray<number>;
+  readonly sizes: Array.NonEmptyReadonlyArray<number>;
 }
 
 /** What to read for a requested limit: the snapped page size to fetch, and how many of its rows to keep. */
@@ -26,22 +26,22 @@ export interface Snapped {
 }
 
 /** The ladder used when none is given: 10, 25, 50 and 100. */
-export const defaultSizes: Arr.NonEmptyReadonlyArray<number> = [10, 25, 50, 100];
+export const defaultSizes: Array.NonEmptyReadonlyArray<number> = [10, 25, 50, 100];
 
 /**
  * A ladder over `sizes`, sorted and deduplicated. Sizes that are not positive
  * integers are dropped; if none is left, the ladder is {@link defaultSizes}.
  */
 export const make = (sizes: ReadonlyArray<number> = defaultSizes): Ladder => {
-  const valid = Arr.sort(
-    Arr.dedupe(sizes.filter((size) => Number.isSafeInteger(size) && size > 0)),
+  const valid = Array.sort(
+    Array.dedupe(sizes.filter((size) => Number.isSafeInteger(size) && size > 0)),
     Order.Number
   );
-  return { sizes: Arr.isReadonlyArrayNonEmpty(valid) ? valid : defaultSizes };
+  return { sizes: Array.isReadonlyArrayNonEmpty(valid) ? valid : defaultSizes };
 };
 
 /** The largest page the ladder serves: a request for more is clamped to it. */
-export const max = (ladder: Ladder): number => Arr.lastNonEmpty(ladder.sizes);
+export const max = (ladder: Ladder): number => Array.lastNonEmpty(ladder.sizes);
 
 /**
  * Snap a requested limit up to the smallest ladder size that holds it. A

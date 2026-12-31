@@ -10,7 +10,7 @@
  * warm, which `bun run test:run` (unlike `bun run bench`) actually checks.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -31,7 +31,8 @@ const LIVE_QUERIES = 5;
 const mutators = Mutator.registry([
   {
     mutator: Mutator.make("todo/set", Schema.Unknown),
-    local: (a: { id: string }, w) => w.put("todos", RowId.make(a.id), a),
+    local: (value: { id: string }, localWriter) =>
+      localWriter.put("todos", RowId.make(value.id), value),
   },
 ]);
 
@@ -60,7 +61,9 @@ const makeCountedClient = (
     const store: ClientStore = {
       ...base,
       listRows: (collection) =>
-        Ref.update(listRowsCount, (n) => n + 1).pipe(Effect.andThen(base.listRows(collection))),
+        Ref.update(listRowsCount, (count) => count + 1).pipe(
+          Effect.andThen(base.listRows(collection))
+        ),
     };
     const transport = yield* makeInMemory(handler, ClientGroupId.make("scaling"));
     const engine = yield* ClientEngineModule.make({
@@ -71,6 +74,7 @@ const makeCountedClient = (
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store: base, listRowsCount };
   });
 
@@ -88,21 +92,23 @@ const scriptedHandler = Effect.fnUntraced(function* (
 ) {
   const pulls = yield* Ref.make(0);
   const lastMutationIds = yield* Ref.make<Readonly<Record<string, MutationId>>>({});
+
   const handler: ServerHandler = {
     ...noopHandler,
     handlePush: (request) =>
       Ref.updateAndGet(lastMutationIds, (ids) =>
-        Arr.reduce(request.mutations, ids, (next, { clientId, mutationId }) => ({
+        Array.reduce(request.mutations, ids, (next, { clientId, mutationId }) => ({
           ...next,
           [clientId]: mutationId,
         }))
       ).pipe(Effect.map((ids) => ({ lastMutationIds: ids }))),
     handlePull: () =>
       Effect.gen(function* () {
-        const n = yield* Ref.getAndUpdate(pulls, (count) => count + 1);
+        const andUpdate = yield* Ref.getAndUpdate(pulls, (count) => count + 1);
+
         return {
-          patch: patches[n] ?? [],
-          cookie: `c${n}`,
+          patch: patches[andUpdate] ?? [],
+          cookie: `c${andUpdate}`,
           lastMutationIds: yield* Ref.get(lastMutationIds),
         };
       }),
@@ -201,21 +207,22 @@ describe("overlay delta-maintenance scaling", () => {
       Effect.gen(function* () {
         const { engine, listRowsCount } = yield* makeCountedClient();
         yield* Effect.forEach(
-          Array.from({ length: ROWS }, (_, i) => i),
-          (i) => engine.mutate("todo/set", { id: `r${i}`, rank: i }),
+          globalThis.Array.from({ length: ROWS }, (_, index) => index),
+          (index) => engine.mutate("todo/set", { id: `r${index}`, rank: index }),
           { concurrency: 1, discard: true }
         );
         // Each observer completes its latch on its first emission, which it
         // can only make once it has materialized; awaiting them all means the
         // warm-up scans are done before the count is reset.
         const materialized = yield* Effect.forEach(
-          Array.from({ length: LIVE_QUERIES }),
+          globalThis.Array.from({ length: LIVE_QUERIES }),
           () =>
             Effect.gen(function* () {
               const first = yield* Deferred.make<void>();
               yield* Effect.forkScoped(
                 Stream.runForEach(engine.observe(top), () => Deferred.succeed(first, undefined))
               );
+
               return first;
             }),
           { concurrency: 1 }
@@ -225,8 +232,8 @@ describe("overlay delta-maintenance scaling", () => {
         yield* Ref.set(listRowsCount, 0); // measure only the burst below
 
         yield* Effect.forEach(
-          Array.from({ length: MUTATIONS }, (_, i) => i),
-          (i) => engine.mutate("todo/set", { id: `r${i}`, rank: i }),
+          globalThis.Array.from({ length: MUTATIONS }, (_, index) => index),
+          (index) => engine.mutate("todo/set", { id: `r${index}`, rank: index }),
           { concurrency: 1, discard: true }
         );
 

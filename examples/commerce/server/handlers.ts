@@ -169,6 +169,7 @@ export const makeHandlers = (sql: SqlClient): Readonly<Record<string, SqlBackend
       Effect.gen(function* () {
         const args = yield* decode(CartSetQtyArgs, raw);
         const userId = yield* requireUser(context, args.userId);
+
         return hints(yield* rule(setCartQty({ userId, id: args.id, qty: args.qty })));
       }).pipe(transient),
 
@@ -229,6 +230,7 @@ export const makeHandlers = (sql: SqlClient): Readonly<Record<string, SqlBackend
       Effect.gen(function* () {
         const args = yield* decode(ProfileUpdateArgs, raw);
         const userId = yield* requireUser(context, args.id);
+
         return hints(yield* rule(updateProfile({ userId, name: args.name })));
       }).pipe(transient),
   };

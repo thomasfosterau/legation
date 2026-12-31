@@ -15,13 +15,13 @@
  * This module is private.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Index from "../../CollectionIndex.js";
 import type { ClientStore } from "../../ClientStore.js";
@@ -67,12 +67,12 @@ const MAX_INDEX_BUILD_ATTEMPTS = 3;
 // (or top-level-`And`) `Compare`/`In` conjuncts' fields. Used only to
 // decide what `autoIndex` should index — never changes evaluation.
 const indexableFieldsOf = (where: PredicateModule.Predicate): ReadonlyArray<string> => {
-  const conjuncts = P.isTagged(where, "And") ? where.predicates : [where];
-  return Arr.flatMap(conjuncts, (conjunct) =>
+  const conjuncts = Predicate.isTagged(where, "And") ? where.predicates : [where];
+  return Array.flatMap(conjuncts, (conjunct) =>
     // Mirrors `CollectionIndex.conjunctIds`: `IS NOT NULL` never narrows.
-    P.isTagged(conjunct, "Compare") ||
-    P.isTagged(conjunct, "In") ||
-    (P.isTagged(conjunct, "IsNull") && conjunct.negated !== true)
+    Predicate.isTagged(conjunct, "Compare") ||
+    Predicate.isTagged(conjunct, "In") ||
+    (Predicate.isTagged(conjunct, "IsNull") && conjunct.negated !== true)
       ? [conjunct.field]
       : []
   );
@@ -113,7 +113,7 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
   // `generations` guard that rebuild against writes racing it.
   const indexFields = yield* Ref.make(
     HashMap.fromIterable(
-      R.toEntries(deps.indexes).map(
+      Record.toEntries(deps.indexes).map(
         ([collection, fields]) => [collection, HashSet.fromIterable(fields)] as const
       )
     )
@@ -130,7 +130,7 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
   const noteAutoIndexFields = (subset: Subset.Subset): Effect.Effect<void> => {
     if (!deps.autoIndex) return Effect.void;
     const discovered = indexableFieldsOf(subset.where);
-    if (Arr.isReadonlyArrayEmpty(discovered)) return Effect.void;
+    if (Array.isReadonlyArrayEmpty(discovered)) return Effect.void;
     return Ref.modify(indexFields, (map) => {
       const current = Option.getOrElse(HashMap.get(map, subset.collection), () =>
         HashSet.empty<string>()
@@ -227,8 +227,9 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
       const fields = HashMap.get(yield* Ref.get(indexFields), collection);
       if (Option.isNone(fields) || HashSet.size(fields.value) === 0) return undefined;
       const pending = yield* deps.journal;
-      if (Arr.isReadonlyArrayEmpty(pending)) return yield* ensureIndexBuilt(collection);
+      if (Array.isReadonlyArrayEmpty(pending)) return yield* ensureIndexBuilt(collection);
       const touched = yield* deps.collectionsTouchedByMutations(pending);
+
       return Option.exists(touched, (scoped) => !scoped.has(collection))
         ? yield* ensureIndexBuilt(collection)
         : undefined;
@@ -253,11 +254,11 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
   // `built` snapshot are one `Ref.modify`, so an install is ordered entirely
   // before or entirely after this write.
   const update = (ops: ReadonlyArray<PatchOp>): Effect.Effect<void> => {
-    if (Arr.isReadonlyArrayEmpty(ops)) return Effect.void;
+    if (Array.isReadonlyArrayEmpty(ops)) return Effect.void;
     return Ref.modify(indexState, (state) => {
       let clears = state.clears;
       const generations = new Map(state.generations);
-      Arr.forEach(ops, (op) => {
+      Array.forEach(ops, (op) => {
         if (isClear(op)) clears++;
         else generations.set(op.collection, (generations.get(op.collection) ?? 0) + 1);
       });
@@ -268,11 +269,11 @@ export const make = Effect.fnUntraced(function* (deps: IndexesDeps) {
     }).pipe(
       Effect.map((built) => {
         if (built.size === 0) return;
-        Arr.forEach(ops, (op) => {
+        Array.forEach(ops, (op) => {
           if (isClear(op)) return;
           const index = built.get(op.collection);
           if (index === undefined) return;
-          if (P.isTagged(op, "Put")) Index.upsertRow(index, op.id, op.value);
+          if (Predicate.isTagged(op, "Put")) Index.upsertRow(index, op.id, op.value);
           else Index.deleteRow(index, op.id);
         });
       })

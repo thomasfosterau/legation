@@ -22,7 +22,7 @@
  * this from `Subset.comparator`'s id tie-break.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 
 interface Node<T> {
   readonly value: T;
@@ -81,16 +81,16 @@ const balance = <T>(left: Tree<T>, value: T, right: Tree<T>): Node<T> => {
   if (ls + rs <= 1) return node(left, value, right);
   // `rs > DELTA * ls >= 0` means `right` is not empty, and likewise `left`.
   if (right !== undefined && rs > DELTA * ls) {
-    const r = right;
-    return sizeOf(r.left) < RATIO * sizeOf(r.right)
-      ? rotateSingleLeft(left, value, r)
-      : rotateDoubleLeft(left, value, r);
+    const currentRight = right;
+    return sizeOf(currentRight.left) < RATIO * sizeOf(currentRight.right)
+      ? rotateSingleLeft(left, value, currentRight)
+      : rotateDoubleLeft(left, value, currentRight);
   }
   if (left !== undefined && ls > DELTA * rs) {
-    const l = left;
-    return sizeOf(l.right) < RATIO * sizeOf(l.left)
-      ? rotateSingleRight(l, value, right)
-      : rotateDoubleRight(l, value, right);
+    const currentLeft = left;
+    return sizeOf(currentLeft.right) < RATIO * sizeOf(currentLeft.left)
+      ? rotateSingleRight(currentLeft, value, right)
+      : rotateDoubleRight(currentLeft, value, right);
   }
   return node(left, value, right);
 };
@@ -255,7 +255,7 @@ function* inorderFrom<T>(tree: Tree<T>, from: number): IterableIterator<T> {
       cursor = cursor.right;
     }
   }
-  while (Arr.isReadonlyArrayNonEmpty(stack)) {
+  while (Array.isReadonlyArrayNonEmpty(stack)) {
     const top = stack.pop();
     if (top === undefined) break;
     yield top.value;
@@ -290,7 +290,7 @@ export const fromSorted = <T>(sorted: ReadonlyArray<T>): Tree<T> => {
   const build = (lo: number, hi: number): Tree<T> => {
     if (lo >= hi) return undefined;
     const mid = (lo + hi) >>> 1;
-    return node(build(lo, mid), Arr.getUnsafe(sorted, mid), build(mid + 1, hi));
+    return node(build(lo, mid), Array.getUnsafe(sorted, mid), build(mid + 1, hi));
   };
   return build(0, sorted.length);
 };

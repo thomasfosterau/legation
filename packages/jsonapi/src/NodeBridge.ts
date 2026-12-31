@@ -82,10 +82,10 @@
 
 import { Resource } from "@thomasfosterau/effect-jsonapi";
 import { Edge, FilterPolicy, Node } from "@thomasfosterau/legation";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as HashSet from "effect/HashSet";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -317,7 +317,7 @@ const declaredEdge = (edge: DeclaredEdge): ReferenceEdge => {
  * scans, so declared and relationship-derived edges resolve identically.
  */
 const oneEdgesOf = (resource: Resource.Any, options: BridgeOptions) => {
-  const related = R.filterMap(resource.relationships, (descriptor, name) => {
+  const related = Record.filterMap(resource.relationships, (descriptor, name) => {
     if (descriptor.kind !== "one" && descriptor.kind !== "optional") return Result.failVoid;
     const target = descriptor.ref();
     // An explicit override wins, then the relationship's declared storage key.
@@ -333,7 +333,7 @@ const oneEdgesOf = (resource: Resource.Any, options: BridgeOptions) => {
         : Edge.one(target.type, { via, optional })
     );
   });
-  const declared = R.map(options.edges, declaredEdge);
+  const declared = Record.map(options.edges, declaredEdge);
   return { ...related, ...declared };
 };
 
@@ -347,7 +347,7 @@ const discoverInverse = (
   target: string,
   targetOneEdges: Record<string, ReferenceEdge>
 ): string => {
-  const candidates = R.toEntries(targetOneEdges).filter(([, edge]) =>
+  const candidates = Record.toEntries(targetOneEdges).filter(([, edge]) =>
     Edge.targetsOf(edge).includes(source)
   );
   const only = candidates[0];
@@ -355,7 +355,7 @@ const discoverInverse = (
   return fail(
     source,
     name,
-    Arr.isReadonlyArrayEmpty(candidates)
+    Array.isReadonlyArrayEmpty(candidates)
       ? `no inverse found: "${target}" bridges no one-edge back to "${source}" — declare one (a relationship, or options.edges over its key attribute), or name it in options.inverses`
       : `ambiguous inverse: "${target}" bridges ${candidates.length} one-edges back to "${source}" (${candidates
           .map(([candidate]) => `"${candidate}"`)
@@ -440,7 +440,7 @@ const edgesOf = (
   options: BridgeOptions,
   oneEdgesOfTarget: (target: Resource.Any) => Record<string, ReferenceEdge>
 ) => {
-  const collections = R.filterMap(resource.relationships, (descriptor, name) =>
+  const collections = Record.filterMap(resource.relationships, (descriptor, name) =>
     descriptor.kind === "many" || descriptor.kind === "paginated"
       ? Result.succeed(collectionEdge(resource, name, descriptor, options, oneEdgesOfTarget))
       : Result.failVoid
@@ -457,8 +457,8 @@ const attributesOf = (
   resource: BridgeableResource,
   edges: Record<string, Edge.Edge>
 ): Node.ServiceFreeFields => {
-  const keys = HashSet.fromIterable(R.values(edges).flatMap(Edge.fieldsOf));
-  return R.filter(resource.fields.attributes.fields, (_, field) => !HashSet.has(keys, field));
+  const keys = HashSet.fromIterable(Record.values(edges).flatMap(Edge.fieldsOf));
+  return Record.filter(resource.fields.attributes.fields, (_, field) => !HashSet.has(keys, field));
 };
 
 /** One entry of `Resource.filterable`, as the bridge reads it. */
@@ -479,7 +479,7 @@ const isTextOperator = (operator: string): operator is FilterPolicy.TextOperator
   FilterPolicy.textOperators.some((text) => text === operator);
 
 const isReference = (edge?: Edge.Edge): edge is ReferenceEdge =>
-  P.isTagged(edge, "one") || P.isTagged(edge, "oneOf");
+  Predicate.isTagged(edge, "one") || Predicate.isTagged(edge, "oneOf");
 
 /**
  * The filterable set the resource declares, keyed by **row field**: an
@@ -493,7 +493,7 @@ const declaredFilterable = (resource: Resource.Any, edges: Record<string, Edge.E
   const declared: Record<string, FilterPolicy.FilterableInput> = {};
   const attributes = resource.fields.attributes.fields;
   const filterable: Readonly<Record<string, DeclaredField>> = Resource.filterable(resource);
-  const entries = R.toEntries(filterable);
+  const entries = Record.toEntries(filterable);
   entries.forEach(([key, entry]) => {
     const edge = edges[key];
     const viaRelationship = attributes[key] === undefined && isReference(edge);
@@ -508,7 +508,7 @@ const declaredFilterable = (resource: Resource.Any, edges: Record<string, Edge.E
     const split = splitOperators(entry.operators);
     declared[field] = viaRelationship
       ? { operators: split.operators, kind: "text" }
-      : Arr.isReadonlyArrayEmpty(split.text)
+      : Array.isReadonlyArrayEmpty(split.text)
         ? split.operators
         : split;
   });
@@ -525,7 +525,7 @@ const withKinds = (
   resource: Resource.Any,
   declared: Record<string, FilterPolicy.FilterableInput>
 ): Record<string, FilterPolicy.FilterableInput> =>
-  R.reduce(
+  Record.reduce(
     Option.getOrElse(annotationOf(resource, KindsAnnotation, Kinds), () => ({})),
     declared,
     (current, kind, field) => {

@@ -6,7 +6,7 @@
 import { describe, expect, layer } from "@effect/vitest";
 import { PreparedStatement, type QueryDatabaseClient } from "@alchemy.run/cloudflare/D1";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -101,6 +101,7 @@ const backendOver = Effect.fn("backendOver")(function* (db: D1Database) {
   const executor = yield* D1Executor.make(clientOver(db)).pipe(
     Effect.provideService(RuntimeContext, runtimeContext)
   );
+
   return SqlBackend.make({
     executor,
     dialect: Sql.d1,
@@ -168,7 +169,7 @@ describe("D1Executor on Miniflare's D1", () => {
           db,
           `INSERT INTO todos (id, title) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) SELECT 'many-' || i, 'title' FROM n`
         );
-        const ids = Arr.makeBy(250, (i) => Protocol.RowId.make(`many-${i + 1}`));
+        const ids = Array.makeBy(250, (index) => Protocol.RowId.make(`many-${index + 1}`));
         const rows = yield* backend.getRows(context, "todos", ids);
         expect(rows).toHaveLength(250);
 

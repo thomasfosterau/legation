@@ -8,7 +8,7 @@
  * It is looked up on every request, so an expired or revoked session stops
  * working at once; an open poke stream checks again within `pokeIdentityTtl`.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { Cookies } from "effect/http";
@@ -20,7 +20,7 @@ const cookieNames = ["__Secure-better-auth.session_token", "better-auth.session_
 
 const sessionCookieOf = (header: string) => {
   const cookies = Cookies.parseHeader(header);
-  return Arr.findFirst(cookieNames, (name) =>
+  return Array.findFirst(cookieNames, (name) =>
     Option.map(Option.fromUndefinedOr(cookies[name]), (value) => ({ name, value }))
   );
 };
@@ -59,8 +59,9 @@ export const publicName = (
     if (!(yield* hasTable("user"))) return Option.none();
     const users = yield* sql<{ name: string; email: string }>`
       SELECT name, email FROM "user" WHERE id = ${userId}`;
+
     return Option.some(
-      Option.match(Arr.head(users), {
+      Option.match(Array.head(users), {
         onNone: () => "Customer",
         onSome: ({ name, email }) => (name.trim() === "" || name === email ? "Customer" : name),
       })
@@ -80,6 +81,7 @@ export const sessionUser = (
         const sessions = yield* sql<{ userId: string }>`
           SELECT userId FROM session
           WHERE token = ${tokenOf(value)} AND expiresAt > ${new Date().toISOString()}`;
+
         return sessions[0]?.userId;
       }),
   });

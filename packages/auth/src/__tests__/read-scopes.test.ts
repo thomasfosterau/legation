@@ -8,10 +8,10 @@
  * scope is stable while a named set's members move.
  */
 import { assert, describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -23,7 +23,7 @@ import {
   BackendError,
   MemoryBackend,
   Mutation,
-  Predicate,
+  Predicate as RowPredicate,
   Problems,
 } from "@thomasfosterau/legation";
 import {
@@ -233,11 +233,17 @@ describe("ReadScopes.translate", () => {
     );
     expect(translated).toEqual(
       Authorization.filter(
-        Predicate.or(
-          Predicate.and(Predicate.isNotNull("ownerId"), Predicate.eq("ownerId", "user-alice")),
-          Predicate.not(Predicate.isNull("score")),
-          Predicate.and(Predicate.isNotNull("ownerId"), Predicate.inSet("ownerId", "following")),
-          Predicate.and(Predicate.isNotNull("score"), Predicate.gte("score", 3))
+        RowPredicate.or(
+          RowPredicate.and(
+            RowPredicate.isNotNull("ownerId"),
+            RowPredicate.eq("ownerId", "user-alice")
+          ),
+          RowPredicate.not(RowPredicate.isNull("score")),
+          RowPredicate.and(
+            RowPredicate.isNotNull("ownerId"),
+            RowPredicate.inSet("ownerId", "following")
+          ),
+          RowPredicate.and(RowPredicate.isNotNull("score"), RowPredicate.gte("score", 3))
         ),
         { following }
       )
@@ -258,10 +264,10 @@ describe("ReadScopes.translate", () => {
         map
       )
     );
-    const predicate = P.isTagged(scope, "Filter") ? scope.predicate : Predicate.always;
-    expect(Predicate.test(predicate, { visibility: null })).toBe(true);
-    expect(Predicate.test(predicate, {})).toBe(true);
-    expect(Predicate.test(predicate, { visibility: "private" })).toBe(false);
+    const predicate = Predicate.isTagged(scope, "Filter") ? scope.predicate : RowPredicate.always;
+    expect(RowPredicate.test(predicate, { visibility: null })).toBe(true);
+    expect(RowPredicate.test(predicate, {})).toBe(true);
+    expect(RowPredicate.test(predicate, { visibility: "private" })).toBe(false);
   });
 });
 
@@ -327,7 +333,7 @@ const authorizeWith = (
   );
 
 /** Whether a subset's `where` admits no row: the `Deny` form `authorize` writes. */
-const isDeny = (subset: Subset.Subset) => expect(subset.where).toEqual(Predicate.isIn("id", []));
+const isDeny = (subset: Subset.Subset) => expect(subset.where).toEqual(RowPredicate.isIn("id", []));
 
 const fixed =
   (compiled: AuthScope.Compiled): ReadScopes.Compile =>
@@ -426,14 +432,18 @@ describe("ReadScopes.toAuthFilter: failures narrow to Deny, never widen", () => 
         ReadScopes.toAuthFilter(compile, checked({ following: broken }))
       );
       const admits = (row: Readonly<Record<string, string>>) =>
-        Predicate.test(authorized.where, row);
+        RowPredicate.test(authorized.where, row);
       expect(admits({ id: "p1", ownerId: "user-bob", visibility: "followers" })).toBe(false);
       expect(admits({ id: "p2", ownerId: "user-bob", visibility: "public" })).toBe(true);
       expect(admits({ id: "p3", ownerId: "user-alice", visibility: "private" })).toBe(true);
       // With the set resolved, the followers branch admits bob's post.
       const resolved = yield* authorizeWith(ReadScopes.toAuthFilter(compile, checked()));
       expect(
-        Predicate.test(resolved.where, { id: "p1", ownerId: "user-bob", visibility: "followers" })
+        RowPredicate.test(resolved.where, {
+          id: "p1",
+          ownerId: "user-bob",
+          visibility: "followers",
+        })
       ).toBe(true);
     })
   );
@@ -448,7 +458,7 @@ describe("ReadScopes.toAuthFilter: failures narrow to Deny, never widen", () => 
       const authorized = yield* authorizeWith(
         ReadScopes.toAuthFilter(fixed({ _tag: "Exact", scope }), checked())
       );
-      expect(Predicate.test(authorized.where, { id: "p", ownerId: "user-bob" })).toBe(false);
+      expect(RowPredicate.test(authorized.where, { id: "p", ownerId: "user-bob" })).toBe(false);
     })
   );
 });
@@ -460,7 +470,7 @@ describe("ReadScopes: roles and undeclared collections", () => {
       expect(yield* filter(contextOf(principalOf("user-mod")))).toEqual(Authorization.AllowAll);
       const subset = Subset.make({
         collection: "posts",
-        where: Predicate.eq("visibility", "public"),
+        where: RowPredicate.eq("visibility", "public"),
       });
       const authorized = yield* Authorization.authorize(
         Authorization.policy({ posts: filter }, { collections: Authorization.filtersUnchecked }),
@@ -498,8 +508,12 @@ describe("ReadScopes: roles and undeclared collections", () => {
         ReadScopes.toAuthFilter(compile, checked()),
         Principal.anonymous
       );
-      expect(Predicate.test(authorized.where, { visibility: "public", ownerId: "x" })).toBe(true);
-      expect(Predicate.test(authorized.where, { visibility: "private", ownerId: "x" })).toBe(false);
+      expect(RowPredicate.test(authorized.where, { visibility: "public", ownerId: "x" })).toBe(
+        true
+      );
+      expect(RowPredicate.test(authorized.where, { visibility: "private", ownerId: "x" })).toBe(
+        false
+      );
     })
   );
 
@@ -509,14 +523,14 @@ describe("ReadScopes: roles and undeclared collections", () => {
         ReadScopes.toAuthFilter(compile, checked()),
         Principal.anonymous
       );
-      const anonymousAdmits = (row: PostRow) => Predicate.test(anonymous.where, row);
+      const anonymousAdmits = (row: PostRow) => RowPredicate.test(anonymous.where, row);
       expect(anonymousAdmits({ visibility: "private", ownerId: "" })).toBe(false);
       expect(anonymousAdmits({ visibility: "followers", ownerId: "" })).toBe(false);
       expect(anonymousAdmits({ visibility: "public", ownerId: "" })).toBe(true);
       expect(anonymousAdmits({ visibility: "public", ownerId: "user-alice" })).toBe(true);
       // A signed-in owner still reads their own rows, and nobody else's.
       const alice = yield* authorizeWith(ReadScopes.toAuthFilter(compile, checked()));
-      const aliceAdmits = (row: PostRow) => Predicate.test(alice.where, row);
+      const aliceAdmits = (row: PostRow) => RowPredicate.test(alice.where, row);
       expect(aliceAdmits({ visibility: "private", ownerId: "user-alice" })).toBe(true);
       expect(aliceAdmits({ visibility: "private", ownerId: "" })).toBe(false);
       expect(aliceAdmits({ visibility: "public", ownerId: "" })).toBe(true);
@@ -534,7 +548,9 @@ const PutArgs = Schema.Struct({
 const putPost = Mutation.make("post/put", PutArgs);
 
 const putIds = (patch: ReadonlyArray<{ readonly _tag: string }>) =>
-  patch.flatMap((op) => (P.isTagged(op, "Put") && P.hasProperty(op, "id") ? [op.id] : []));
+  patch.flatMap((op) =>
+    Predicate.isTagged(op, "Put") && Predicate.hasProperty(op, "id") ? [op.id] : []
+  );
 
 describe("ReadScopes behind SyncServer", () => {
   it.effect("keeps the subscription's authored scope while a named set's members change", () =>
@@ -615,7 +631,7 @@ describe("ReadScopes behind SyncServer", () => {
       expect(before).toBeDefined();
       expect(after).toEqual(before);
       expect(mentions(after, "user-bob")).toBe(false);
-      expect(Arr.length(yield* Ref.get(scopes))).toBeGreaterThanOrEqual(2);
+      expect(Array.length(yield* Ref.get(scopes))).toBeGreaterThanOrEqual(2);
     }).pipe(Effect.scoped)
   );
 });
@@ -648,6 +664,7 @@ const followsBackend = Effect.fn("followsBackend")(function* () {
     }))
   );
   const evaluations = yield* Ref.make(0);
+
   const backend: Backend.Backend = {
     ...memory,
     evaluate: (context, subset) =>
@@ -661,7 +678,7 @@ const followsBackend = Effect.fn("followsBackend")(function* () {
 const followingIn = (backend: Backend.Backend) =>
   ReadScopes.userSet(backend, {
     source: "follows",
-    where: (userId) => Predicate.eq("followerId", userId),
+    where: (userId) => RowPredicate.eq("followerId", userId),
     member: "followeeId",
     maxAge: "1 hour",
   });

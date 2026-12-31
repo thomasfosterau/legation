@@ -71,6 +71,7 @@ export const makeWorld = (people: ReadonlyArray<typeof alice> = users) =>
     const audience = yield* makeServer(people);
     const sessions = new Map<string, Session>();
     for (const user of people) sessions.set(user.id, yield* audience.signIn(user));
+
     const world: World = {
       audience,
       sessions,
@@ -87,6 +88,7 @@ export const makeWorld = (people: ReadonlyArray<typeof alice> = users) =>
 export const makeSeededWorld = Effect.gen(function* () {
   const world = yield* makeWorld();
   yield* seed(world, corpus, follows);
+
   return world;
 });
 

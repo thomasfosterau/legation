@@ -8,7 +8,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { AgentControl } from "@thomasfosterau/legation-devtools/internal";
 import * as DevtoolsServer from "./DevtoolsServer.js";
 
@@ -48,7 +48,7 @@ export interface Plugin {
 
 /** Why the server could not start: the listener's own error message, when the failure carries one. */
 const reasonOf = (error: unknown): string =>
-  P.hasProperty(error, "cause") && P.hasProperty(error.cause, "message")
+  Predicate.hasProperty(error, "cause") && Predicate.hasProperty(error.cause, "message")
     ? String(error.cause.message)
     : String(error);
 

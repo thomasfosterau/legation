@@ -21,7 +21,7 @@ import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import { ClientStore, StoreError } from "@thomasfosterau/legation";
 import { ClientEngine, Subset, Protocol } from "@thomasfosterau/legation/internal";
 import * as Convention from "../Convention.js";
@@ -79,7 +79,7 @@ const makeServer = (forbidCreate?: (id: string) => boolean) => {
 
   const client = HttpClient.make((request, url) =>
     Effect.sync(() => {
-      const segments = url.pathname.split("/").filter((s) => Str.isNonEmpty(s));
+      const segments = url.pathname.split("/").filter((part) => String.isNonEmpty(part));
       const id = segments.length > 1 ? segments[1] : undefined;
       const response: Response = Match.value(request.method).pipe(
         Match.withReturnType<Response>(),
@@ -171,7 +171,7 @@ describeWrapped("JsonApiSync.inspect", (it) => {
   it("discovers the resource, collection, and CRUD mutators", () => {
     const { resources, collections, registry, operations } = JsonApiSync.inspect(api);
     expect([...resources.keys()]).toEqual(["todos"]);
-    expect(collections.map((c) => c.name)).toEqual(["todos"]);
+    expect(collections.map((collection) => collection.name)).toEqual(["todos"]);
     expect([...registry.mutators.keys()].toSorted()).toEqual([
       "todos/create",
       "todos/delete",
@@ -321,7 +321,9 @@ describeWrapped("JsonApiSync.layer store option", (it) => {
           }).pipe(Layer.provide(server.layer))
         )
       );
-      expect((yield* appStore.pendingMutations).map((m) => m.mutator)).toEqual(["todos/create"]);
+      expect(
+        (yield* appStore.pendingMutations).map((pendingMutation) => pendingMutation.mutator)
+      ).toEqual(["todos/create"]);
     }).pipe(Effect.scoped);
   });
 

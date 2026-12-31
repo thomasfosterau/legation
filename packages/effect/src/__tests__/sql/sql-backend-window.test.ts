@@ -5,7 +5,7 @@
  * the same entries and total as the in-memory window over every row.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -353,12 +353,13 @@ describe("windows pushed down", () => {
           yield* defined(pushed.evaluateCounted)(context, [
             Subset.make({
               collection: "users",
-              orderBy: Arr.makeBy(repeats, () => ({ field: "rank", direction: "asc" as const })),
+              orderBy: Array.makeBy(repeats, () => ({ field: "rank", direction: "asc" as const })),
               limit: 2,
-              after: { id: "u6", values: Arr.makeBy(repeats, () => 2) },
+              after: { id: "u6", values: Array.makeBy(repeats, () => 2) },
             }),
           ]);
           const statements = yield* Ref.get(log);
+
           const page = defined(statements.find((statement) => statement.includes(" ORDER BY ")));
           return page.slice(0, page.indexOf(" ORDER BY ")).length;
         });

@@ -7,9 +7,9 @@
  * changes the rows it depends on. Live reads stay engine streams (ADR-0007).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -31,12 +31,12 @@ export const keysOf = (
   change: ClientEngine.RevealedChange,
   everything: ReadonlyArray<string> = []
 ) => ({
-  ...R.fromEntries(
-    Arr.map(change.collections ?? everything, (collection) => [collection, noIds] as const)
+  ...Record.fromEntries(
+    Array.map(change.collections ?? everything, (collection) => [collection, noIds] as const)
   ),
-  ...R.map(
-    Arr.groupBy(change.rows, (row) => row.collection),
-    (rows): ReadonlyArray<string> => Arr.map(rows, (row) => row.id)
+  ...Record.map(
+    Array.groupBy(change.rows, (row) => row.collection),
+    (rows): ReadonlyArray<string> => Array.map(rows, (row) => row.id)
   ),
 });
 
@@ -69,7 +69,7 @@ export const publish: (
         : engine.activeSubscriptions.pipe(
             Effect.flatMap((subsets) =>
               reactivity.invalidate(
-                keysOf(change, Arr.dedupe(Arr.map(subsets, (subset) => subset.collection)))
+                keysOf(change, Array.dedupe(Array.map(subsets, (subset) => subset.collection)))
               )
             )
           )

@@ -3,14 +3,14 @@
  * answers, computed from its `DevtoolsCore`. The server sends them over
  * `/control`; WebMCP answers them in the page itself.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { Collection, Mutation } from "@thomasfosterau/legation";
@@ -63,7 +63,8 @@ export interface Page {
 type Failure = string | { readonly message: string };
 
 /** A failure's message, for the agent. */
-const errorMessage = (error: Failure): string => (P.isString(error) ? error : error.message);
+const errorMessage = (error: Failure): string =>
+  Predicate.isString(error) ? error : error.message;
 
 const byId = Order.mapInput(Order.Number, (state: MutationState.MutationState) => state.mutationId);
 
@@ -86,12 +87,15 @@ const mutations = (page: Page, phase: Option.Option<MutationState.MutationPhase>
   Effect.map(Stream.runHead(page.core.mutationStates), (states) =>
     Option.getOrElse(states, () => HashMap.empty<number, MutationState.MutationState>()).pipe(
       HashMap.toValues,
-      Arr.filter((state) =>
-        Option.match(phase, { onNone: () => true, onSome: (p) => state.phase === p })
+      Array.filter((state) =>
+        Option.match(phase, {
+          onNone: () => true,
+          onSome: (mutationPhase) => state.phase === mutationPhase,
+        })
       ),
-      (values) => Arr.sort(values, byId),
+      (values) => Array.sort(values, byId),
       // `toJson` leaves out the fields that are `undefined`.
-      Arr.map((state) => ({
+      Array.map((state) => ({
         mutationId: state.mutationId,
         mutator: state.mutator,
         phase: state.phase,
@@ -109,7 +113,7 @@ const reads = (page: Page) =>
       cookie: page.core.cookie,
       subscriptions: Effect.map(
         page.core.subscriptions,
-        Arr.map((subset) => maskSubset(page.collections, subset))
+        Array.map((subset) => maskSubset(page.collections, subset))
       ),
       collections: page.core.collections,
     },
@@ -132,14 +136,15 @@ const rows = Effect.fnUntraced(function* (
   }
   const decode = Schema.decodeUnknownOption(collection.value.schema);
   const stored = yield* page.core.storedRows(request.collection);
+
   const ids = Option.fromNullishOr(request.ids);
   const wanted = Option.match(ids, {
     onNone: () => stored,
-    onSome: (only) => Arr.filter(stored, (row) => only.includes(row.id)),
+    onSome: (only) => Array.filter(stored, (row) => only.includes(row.id)),
   });
   return {
     total: wanted.length,
-    rows: Arr.map(Arr.take(wanted, request.limit), (row) => ({
+    rows: Array.map(Array.take(wanted, request.limit), (row) => ({
       id: row.id,
       version: row.version,
       value: Option.match(decode(row.value), { onNone: () => undecodable, onSome: toJson }),
@@ -151,7 +156,7 @@ const done = Effect.as({ ok: true });
 
 const pending = (page: Page) =>
   Effect.map(mutations(page, Option.some("pending")), (states) => ({
-    pending: Arr.map(states, (state) => state.mutationId),
+    pending: Array.map(states, (state) => state.mutationId),
   }));
 
 /** Answer one request from the page's core, as JSON, or fail with a message. */

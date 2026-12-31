@@ -135,6 +135,7 @@ const seedRows = Effect.gen(function* () {
     const values = yield* sql.unsafe<{ id: string }>(`SELECT * FROM ${mapping.table}`);
     for (const value of values) rows.push({ collection, value });
   }
+
   return rows;
 });
 
@@ -187,6 +188,7 @@ const makeRest = Effect.gen(function* () {
       return { status: response.status, body: (await response.json()) as Json };
     });
   const rows = yield* seedRows.pipe(Effect.provideService(SqlClient, sql));
+
   return { fetch, rows };
 });
 
@@ -261,12 +263,14 @@ const makeReplica = (rows: ReadonlyArray<{ readonly collection: string; readonly
     // tests below see one settled cookie and coverage instead of racing that
     // fiber, whose timing depends on scheduling.
     yield* settle(engine);
+
     return { view, client, store };
   });
 
 const makeWorlds = Effect.gen(function* () {
   const rest = yield* makeRest;
   const replica = yield* makeReplica(rest.rows);
+
   const docs = ReplicaDocuments.make({
     nodes,
     resources,
@@ -291,6 +295,7 @@ const metaOver = (view: ClientView.Reader, read: Query.Read) =>
 const metaOfUrl = (view: ClientView.Reader, url: string) =>
   Effect.gen(function* () {
     const parsed = yield* JsonApiQuery.parseRead(nodes, url);
+
     return Option.isNone(parsed.id) ? yield* metaOver(view, parsed.read) : undefined;
   });
 

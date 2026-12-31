@@ -43,7 +43,7 @@
  * reverse order, a single `redo` replays each member's `execute` in order.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -149,7 +149,7 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
     step: Step,
     direction: "undo" | "redo"
   ): Effect.fn.Return<void, E> {
-    const ordered = direction === "undo" ? Arr.reverse(step) : step;
+    const ordered = direction === "undo" ? Array.reverse(step) : step;
     yield* Effect.forEach(
       ordered,
       (entry) => runIntent(direction === "undo" ? entry.undo : entry.execute),
@@ -202,7 +202,7 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
     const take = (from: "undo" | "redo"): Effect.Effect<Option.Option<Step>> =>
       SubscriptionRef.modify(history, (h): readonly [Option.Option<Step>, History] => {
         const stack = h[from];
-        const top = Arr.last(stack);
+        const top = Array.last(stack);
         return Option.isNone(top) ? [top, h] : [top, { ...h, [from]: stack.slice(0, -1) }];
       });
 
@@ -222,10 +222,10 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
       );
 
     const canUndo = Effect.andThen(current, SubscriptionRef.get(history)).pipe(
-      Effect.map((h) => Arr.isReadonlyArrayNonEmpty(h.undo))
+      Effect.map((h) => Array.isReadonlyArrayNonEmpty(h.undo))
     );
     const canRedo = Effect.andThen(current, SubscriptionRef.get(history)).pipe(
-      Effect.map((h) => Arr.isReadonlyArrayNonEmpty(h.redo))
+      Effect.map((h) => Array.isReadonlyArrayNonEmpty(h.redo))
     );
 
     const observe = (project: (h: History) => boolean): Stream.Stream<boolean> =>
@@ -234,7 +234,7 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
     // Flush the open group as one step (nothing to push for an empty group).
     const flushGroup: Effect.Effect<void> = Ref.get(groupBuffer).pipe(
       Effect.flatMap((buffer) =>
-        Option.isSome(buffer) && Arr.isReadonlyArrayNonEmpty(buffer.value)
+        Option.isSome(buffer) && Array.isReadonlyArrayNonEmpty(buffer.value)
           ? pushStep(buffer.value)
           : Effect.void
       )
@@ -261,8 +261,8 @@ export const make = <E>(handle: MutateHandle<E>): Effect.Effect<UndoManager<E>> 
       clear,
       canUndo,
       canRedo,
-      canUndoChanges: observe((h) => Arr.isReadonlyArrayNonEmpty(h.undo)),
-      canRedoChanges: observe((h) => Arr.isReadonlyArrayNonEmpty(h.redo)),
+      canUndoChanges: observe((h) => Array.isReadonlyArrayNonEmpty(h.undo)),
+      canRedoChanges: observe((h) => Array.isReadonlyArrayNonEmpty(h.redo)),
       group,
     } satisfies UndoManager<E>;
   });

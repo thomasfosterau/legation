@@ -3,7 +3,7 @@
  * `Overlay` in an iframe of its own. Its data arrives through Subscriptions
  * over a {@link Devtools.DevtoolsCore}, and its actions run as one Command.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -14,13 +14,13 @@ import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import * as Command from "effect/ui/Command";
 import * as Component from "effect/ui/Component";
 import * as Subscription from "effect/ui/Subscription";
@@ -83,7 +83,7 @@ const failureTags: ReadonlyArray<string> = [
 
 /** The kind an entry belongs to, besides `all`. */
 export const kindOf = (entry: Entry): Kind => {
-  if (Arr.contains(failureTags, entry._tag)) return "problems";
+  if (Array.contains(failureTags, entry._tag)) return "problems";
   if (entry._tag.startsWith("Mutation")) return "mutations";
   if (entry._tag.startsWith("Read")) return "reads";
   return "sync";
@@ -93,13 +93,13 @@ export const kindOf = (entry: Entry): Kind => {
 export const collectionsOf = (entry: Entry): ReadonlyArray<string> => {
   if ("collection" in entry) return [entry.collection];
   if ("collections" in entry && entry.collections !== undefined) return entry.collections;
-  if ("rows" in entry) return Arr.dedupe(Arr.map(entry.rows, (row) => row.collection));
+  if ("rows" in entry) return Array.dedupe(Array.map(entry.rows, (row) => row.collection));
   return [];
 };
 
 /** Whether `rule` stops `entry` being shown. */
 const excludes = (rule: string | Exclusion, entry: Entry): boolean =>
-  P.isString(rule)
+  Predicate.isString(rule)
     ? entry._tag === rule
     : (rule.tag === undefined || rule.tag === entry._tag) &&
       (rule.collection === undefined || collectionsOf(entry).includes(rule.collection)) &&
@@ -107,7 +107,7 @@ const excludes = (rule: string | Exclusion, entry: Entry): boolean =>
 
 /** Whether `entry` is shown under `exclude`. */
 export const shown = (exclude: ReadonlyArray<string | Exclusion>, entry: Entry): boolean =>
-  !Arr.some(exclude, (rule) => excludes(rule, entry));
+  !Array.some(exclude, (rule) => excludes(rule, entry));
 
 /** A value as JSON, or none when it holds something JSON can't carry. */
 const toJson = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -311,7 +311,7 @@ export const endedBy =
           onFailure(
             Option.match(Cause.findErrorOption(cause), {
               onSome: (error) => error.message,
-              onNone: () => Str.split(Cause.pretty(cause), "\n")[0] ?? "unexpected error",
+              onNone: () => String.split(Cause.pretty(cause), "\n")[0] ?? "unexpected error",
             })
           )
         ),
@@ -414,7 +414,7 @@ const snapshotOf = (core: Devtools.DevtoolsCore): Effect.Effect<Snapshot> =>
  */
 const capturesOf = (core: Devtools.DevtoolsCore, entry: Entry): Stream.Stream<OverlayMessage> =>
   Option.isSome(measureOf(entry)) && "rows" in entry
-    ? Stream.fromEffect(Effect.option(core.rowsAt(Arr.take(entry.rows, KEPT_ROWS)))).pipe(
+    ? Stream.fromEffect(Effect.option(core.rowsAt(Array.take(entry.rows, KEPT_ROWS)))).pipe(
         Stream.flatMap(
           Option.match({
             onNone: () => Stream.empty,
@@ -426,11 +426,11 @@ const capturesOf = (core: Devtools.DevtoolsCore, entry: Entry): Stream.Stream<Ov
 
 const journalOf = (core: Devtools.DevtoolsCore): Stream.Stream<ReadonlyArray<JournalRow>> =>
   Stream.map(core.mutationStates, (states) =>
-    Arr.map(
-      Arr.sort(
+    Array.map(
+      Array.sort(
         [...HashMap.values(states)],
-        (a: { mutationId: number }, b: { mutationId: number }) =>
-          a.mutationId > b.mutationId ? -1 : a.mutationId < b.mutationId ? 1 : 0
+        (left: { mutationId: number }, right: { mutationId: number }) =>
+          left.mutationId > right.mutationId ? -1 : left.mutationId < right.mutationId ? 1 : 0
       ),
       (state): JournalRow => ({
         mutationId: state.mutationId,
@@ -445,11 +445,12 @@ const journalOf = (core: Devtools.DevtoolsCore): Stream.Stream<ReadonlyArray<Jou
 
 const Props = Schema.Struct({
   core: Schema.declare(
-    (u: unknown): u is Devtools.DevtoolsCore =>
-      P.hasProperty(u, "activity") && P.hasProperty(u, "mutationStates")
+    (input: unknown): input is Devtools.DevtoolsCore =>
+      Predicate.hasProperty(input, "activity") && Predicate.hasProperty(input, "mutationStates")
   ),
   settings: Schema.declare(
-    (u: unknown): u is Settings => P.hasProperty(u, "size") && P.hasProperty(u, "exclude")
+    (input: unknown): input is Settings =>
+      Predicate.hasProperty(input, "size") && Predicate.hasProperty(input, "exclude")
   ),
 });
 type Props = typeof Props.Type;
@@ -465,13 +466,13 @@ const corners: ReadonlyArray<readonly [Position, string]> = [
 
 /** The entries the timeline shows under the model's filters, newest first. */
 const visible = (model: Model): ReadonlyArray<Entry> =>
-  Arr.reverse(
-    Arr.filter(
+  Array.reverse(
+    Array.filter(
       model.entries,
       (entry) =>
         (model.kind === "all" || kindOf(entry) === model.kind) &&
         (model.collection === "" ||
-          Arr.some(collectionsOf(entry), (name) => name.includes(model.collection)))
+          Array.some(collectionsOf(entry), (name) => name.includes(model.collection)))
     )
   );
 
@@ -486,12 +487,11 @@ const Launcher = (h: H, model: Model) =>
         .attr("aria-label", "Open the Legation devtools")
         .on("click", OverlayMessage.ClickedOpen())
         .children("Legation"),
-      model.unseenFailures <= 0
-        ? null
-        : h.span
-            .class("alert")
-            .attr("title", `${model.unseenFailures} failures since the panel was closed`)
-            .children(String(model.unseenFailures))
+      model.unseenFailures > 0 &&
+        h.span
+          .class("alert")
+          .attr("title", `${model.unseenFailures} failures since the panel was closed`)
+          .children(globalThis.String(model.unseenFailures))
     );
 
 const EntryRow = (h: H, model: Model, entry: Entry) =>
@@ -509,10 +509,10 @@ const EntryRow = (h: H, model: Model, entry: Entry) =>
 
 /** The rows an entry names, each opening the Rows tab on it. */
 const EntryRows = (h: H, entry: Entry) =>
-  "rows" in entry && Arr.isReadonlyArrayNonEmpty(entry.rows)
+  "rows" in entry && Array.isReadonlyArrayNonEmpty(entry.rows)
     ? h.p.children(
         "Rows: ",
-        ...Arr.map(entry.rows, (row) =>
+        ...Array.map(entry.rows, (row) =>
           h.button
             .class("link")
             .on("click", OverlayMessage.OpenedRow({ collection: row.collection, id: row.id }))
@@ -529,32 +529,30 @@ const EntryDetail = (h: H, model: Model, entry: Entry) => {
     .children(
       h.h3.children(`#${entry.seq} ${entry._tag}`),
       h.p.children(`At ${time(entry.at)}`),
-      entry.cause === undefined
-        ? null
-        : h.p.children(
-            "From ",
-            h.button
-              .class("link")
-              .on("click", OverlayMessage.SelectedEntry({ seq: entry.cause }))
-              .children(`#${entry.cause}`)
-          ),
-      chain.length <= 1
-        ? null
-        : h.ol
-            .class("chain")
-            .attr("aria-label", "Chain")
-            .children(
-              ...Arr.map(chain, (other) =>
-                h.li.children(
-                  other.seq === entry.seq
-                    ? h.strong.attr("aria-current", "true").children(`#${other.seq} ${other._tag}`)
-                    : h.button
-                        .class("link")
-                        .on("click", OverlayMessage.SelectedEntry({ seq: other.seq }))
-                        .children(`#${other.seq} ${other._tag}`)
-                )
+      entry.cause !== undefined &&
+        h.p.children(
+          "From ",
+          h.button
+            .class("link")
+            .on("click", OverlayMessage.SelectedEntry({ seq: entry.cause }))
+            .children(`#${entry.cause}`)
+        ),
+      chain.length > 1 &&
+        h.ol
+          .class("chain")
+          .attr("aria-label", "Chain")
+          .children(
+            ...Array.map(chain, (other) =>
+              h.li.children(
+                other.seq === entry.seq
+                  ? h.strong.attr("aria-current", "true").children(`#${other.seq} ${other._tag}`)
+                  : h.button
+                      .class("link")
+                      .on("click", OverlayMessage.SelectedEntry({ seq: other.seq }))
+                      .children(`#${other.seq} ${other._tag}`)
               )
-            ),
+            )
+          ),
       EntryRows(h, entry),
       EntryValues(h, model, entry),
       h.pre.children(Option.getOrElse(toJson(entry), () => ""))
@@ -563,7 +561,7 @@ const EntryDetail = (h: H, model: Model, entry: Entry) => {
 
 const Timeline = (h: H, model: Model) => {
   const rows = visible(model);
-  const selected = Arr.findFirst(model.entries, (entry) => entry.seq === model.selected);
+  const selected = Array.findFirst(model.entries, (entry) => entry.seq === model.selected);
   return h.div.class("timeline").children(
     h.div.class("filters").children(
       h.select
@@ -573,7 +571,7 @@ const Timeline = (h: H, model: Model) => {
           Schema.is(Kind)(value) ? OverlayMessage.ChoseKind({ kind: value }) : undefined
         )
         .children(
-          ...Arr.map(kindLabels, ([kind, label]) => h.option.attr("value", kind).children(label))
+          ...Array.map(kindLabels, ([kind, label]) => h.option.attr("value", kind).children(label))
         ),
       h.input
         .attr("type", "search")
@@ -587,13 +585,13 @@ const Timeline = (h: H, model: Model) => {
         .children("Follow latest"),
       h.button.on("click", OverlayMessage.ClickedClear()).children("Clear")
     ),
-    Arr.isReadonlyArrayEmpty(rows)
+    Array.isReadonlyArrayEmpty(rows)
       ? h.p.class("note").children("No activity yet.")
       : h.ol
           .class("rows")
           .attr("aria-label", "Activity")
-          .children(...Arr.map(rows, (entry) => EntryRow(h, model, entry))),
-    Option.isSome(selected) ? EntryDetail(h, model, selected.value) : null
+          .children(...Array.map(rows, (entry) => EntryRow(h, model, entry))),
+    Option.isSome(selected) && EntryDetail(h, model, selected.value)
   );
 };
 
@@ -602,7 +600,7 @@ const rowsCollectionOf = (model: Model): string =>
   model.rows.collection !== ""
     ? model.rows.collection
     : Option.getOrElse(
-        Option.map(Arr.head(model.snapshot.collections), (collection) => collection.name),
+        Option.map(Array.head(model.snapshot.collections), (collection) => collection.name),
         () => ""
       );
 
@@ -616,7 +614,10 @@ const settledBy = (entries: ReadonlyArray<Entry>, entry: Entry): ReadonlyArray<n
     Match.tag("PullCompleted", (pull) => pull.confirmed ?? []),
     // An acknowledgement in a pull confirms at once: the pull carried its effects.
     Match.tag("MutationAcknowledged", (ack) =>
-      Arr.some(entries, (other) => other.seq === ack.cause && P.isTagged(other, "PullStarted"))
+      Array.some(
+        entries,
+        (other) => other.seq === ack.cause && Predicate.isTagged(other, "PullStarted")
+      )
         ? [ack.mutationId]
         : []
     ),
@@ -625,9 +626,9 @@ const settledBy = (entries: ReadonlyArray<Entry>, entry: Entry): ReadonlyArray<n
 
 /** The rows a mutation's journal entry revealed, keyed for {@link pendingByRow}. */
 const touchesOf = (entries: ReadonlyArray<Entry>, journaled: Entry, id: number) =>
-  Arr.flatMap(entries, (other): ReadonlyArray<Touch> =>
-    "rows" in other && P.isTagged(other, "RowsRevealed") && other.cause === journaled.seq
-      ? Arr.map(other.rows, (row) => ({ key: rowKey(row.collection, row.id), id }))
+  Array.flatMap(entries, (other): ReadonlyArray<Touch> =>
+    "rows" in other && Predicate.isTagged(other, "RowsRevealed") && other.cause === journaled.seq
+      ? Array.map(other.rows, (row) => ({ key: rowKey(row.collection, row.id), id }))
       : []
   );
 
@@ -645,17 +646,19 @@ interface Touch {
 const pendingByRow = (
   entries: ReadonlyArray<Entry>
 ): Readonly<Record<string, ReadonlyArray<number>>> => {
-  const settled = HashSet.fromIterable(Arr.flatMap(entries, (entry) => settledBy(entries, entry)));
-  const touched = Arr.flatMap(entries, (entry): ReadonlyArray<Touch> =>
+  const settled = HashSet.fromIterable(
+    Array.flatMap(entries, (entry) => settledBy(entries, entry))
+  );
+  const touched = Array.flatMap(entries, (entry): ReadonlyArray<Touch> =>
     "mutationId" in entry &&
-    P.isTagged(entry, "MutationJournaled") &&
+    Predicate.isTagged(entry, "MutationJournaled") &&
     !HashSet.has(settled, entry.mutationId)
       ? touchesOf(entries, entry, entry.mutationId)
       : []
   );
-  return R.map(
-    Arr.groupBy(touched, (touch) => touch.key),
-    (touches) => Arr.map(touches, (touch) => touch.id)
+  return Record.map(
+    Array.groupBy(touched, (touch) => touch.key),
+    (touches) => Array.map(touches, (touch) => touch.id)
   );
 };
 
@@ -669,19 +672,19 @@ type Measure = "confirmed" | "current";
 
 /** The entries whose rows the overlay keeps values for, and which value each shows. */
 const measureOf = (entry: Entry): Option.Option<Measure> =>
-  "rows" in entry && Arr.isReadonlyArrayNonEmpty(entry.rows)
-    ? P.isTagged(entry, "PullCompleted")
+  "rows" in entry && Array.isReadonlyArrayNonEmpty(entry.rows)
+    ? Predicate.isTagged(entry, "PullCompleted")
       ? Option.some("confirmed")
-      : P.isTagged(entry, "RowsRevealed")
+      : Predicate.isTagged(entry, "RowsRevealed")
         ? Option.some("current")
         : Option.none()
     : Option.none();
 
 const keptAt = (model: Model, seq: number): Option.Option<Kept> =>
-  Arr.findFirst(model.kept, (kept) => kept.seq === seq);
+  Array.findFirst(model.kept, (kept) => kept.seq === seq);
 
-const sameRow = (a: RowAt, b: { readonly collection: string; readonly id: string }) =>
-  a.collection === b.collection && a.id === b.id;
+const sameRow = (first: RowAt, second: { readonly collection: string; readonly id: string }) =>
+  first.collection === second.collection && first.id === second.id;
 
 /** A row's value at the latest kept entry before `seq` that shows the same measure. */
 const previousOf = (
@@ -690,17 +693,17 @@ const previousOf = (
   row: RowAt,
   measure: Measure
 ): Option.Option<{ readonly seq: number; readonly value: Option.Option<string> }> =>
-  Arr.findLast(model.kept, (kept) => {
-    const entry = Arr.findFirst(model.entries, (other) => other.seq === kept.seq);
+  Array.findLast(model.kept, (kept) => {
+    const entry = Array.findFirst(model.entries, (other) => other.seq === kept.seq);
     return (
       kept.seq < seq &&
       Option.contains(Option.flatMap(entry, measureOf), measure) &&
-      Arr.some(kept.rows, (other) => sameRow(other, row))
+      Array.some(kept.rows, (other) => sameRow(other, row))
     );
   }).pipe(
     Option.flatMap((kept) =>
       Option.map(
-        Arr.findFirst(kept.rows, (other) => sameRow(other, row)),
+        Array.findFirst(kept.rows, (other) => sameRow(other, row)),
         (other) => ({ seq: kept.seq, value: other[measure] })
       )
     )
@@ -715,11 +718,11 @@ export const changesOf = (before: string, after: string): ReadonlyArray<string> 
   Option.match(Option.all([asFields(before), asFields(after)]), {
     onNone: () => (before === after ? [] : [`${before} → ${after}`]),
     onSome: ([was, now]) =>
-      Arr.filterMap(
-        Arr.sort(Arr.dedupe([...R.keys(was), ...R.keys(now)]), Order.String),
+      Array.filterMap(
+        Array.sort(Array.dedupe([...Record.keys(was), ...Record.keys(now)]), Order.String),
         (field) => {
-          const from = Option.flatMap(R.get(was, field), toJson);
-          const to = Option.flatMap(R.get(now, field), toJson);
+          const from = Option.flatMap(Record.get(was, field), toJson);
+          const to = Option.flatMap(Record.get(now, field), toJson);
           return sameValue(from, to)
             ? Result.failVoid
             : Result.succeed(
@@ -743,13 +746,13 @@ const ChangeNote = (
       if (Option.isNone(before.value)) return h.p.class("note").children(`New since ${since}.`);
       if (Option.isNone(value)) return h.p.class("note").children(`Removed since ${since}.`);
       const changes = changesOf(before.value.value, value.value);
-      return Arr.isReadonlyArrayEmpty(changes)
+      return Array.isReadonlyArrayEmpty(changes)
         ? h.p.class("note").children(`Unchanged since ${since}.`)
         : h.div.children(
             h.p.class("note").children(`Changed since ${since}:`),
             h.ul
               .class("plain changes")
-              .children(...Arr.map(changes, (change) => h.li.children(change)))
+              .children(...Array.map(changes, (change) => h.li.children(change)))
           );
     },
   });
@@ -764,7 +767,7 @@ const EntryValues = (h: H, model: Model, entry: Entry) =>
           measure === "confirmed" ? "Confirmed values at this entry" : "Values reads saw here"
         ),
         h.ul.class("plain").children(
-          ...Arr.map(kept.rows, (row) =>
+          ...Array.map(kept.rows, (row) =>
             h.li
               .class("row-value")
               .attr("aria-label", `${row.collection}/${row.id} at #${entry.seq}`)
@@ -791,11 +794,11 @@ const historyOf = (
   readonly tag: string;
   readonly value: Option.Option<string>;
 }> =>
-  Arr.filterMap(model.kept, (kept) =>
+  Array.filterMap(model.kept, (kept) =>
     Option.match(
       Option.all([
-        Arr.findFirst(model.entries, (entry) => entry.seq === kept.seq),
-        Arr.findFirst(kept.rows, (other) => sameRow(other, row)),
+        Array.findFirst(model.entries, (entry) => entry.seq === kept.seq),
+        Array.findFirst(kept.rows, (other) => sameRow(other, row)),
       ]),
       {
         onNone: () => Result.failVoid,
@@ -811,8 +814,8 @@ const historyOf = (
 
 const RowsTab = (h: H, model: Model) => {
   const pending = pendingByRow(model.entries);
-  const names = Arr.dedupe([
-    ...Arr.map(model.snapshot.collections, (collection) => collection.name),
+  const names = Array.dedupe([
+    ...Array.map(model.snapshot.collections, (collection) => collection.name),
     ...(model.rows.collection === "" ? [] : [model.rows.collection]),
   ]);
   return h.div.class("rows-tab").children(
@@ -821,24 +824,26 @@ const RowsTab = (h: H, model: Model) => {
         .attr("aria-label", "Rows of")
         .value(model.rows.collection)
         .on("change", ({ value }) => OverlayMessage.ChoseRowsCollection({ collection: value }))
-        .children(...Arr.map(names, (name) => h.option.attr("value", name).children(name))),
+        .children(...Array.map(names, (name) => h.option.attr("value", name).children(name))),
       h.button.on("click", OverlayMessage.ClickedReloadRows()).children("Reload")
     ),
-    model.rows.error === null
-      ? null
-      : h.p.attr("role", "alert").children(`Could not read the rows: ${model.rows.error}`),
-    Arr.isReadonlyArrayEmpty(model.rows.rows)
+    model.rows.error !== null &&
+      h.p.attr("role", "alert").children(`Could not read the rows: ${model.rows.error}`),
+    Array.isReadonlyArrayEmpty(model.rows.rows)
       ? h.p.class("note").children("No rows.")
       : h.ul
           .class("plain")
           .attr("aria-label", "Rows")
           .children(
-            ...Arr.map(model.rows.rows, (row) =>
+            ...Array.map(model.rows.rows, (row) =>
               RowItem(
                 h,
                 row,
                 model.rows.focus === row.id,
-                Option.getOrElse(R.get(pending, rowKey(model.rows.collection, row.id)), () => []),
+                Option.getOrElse(
+                  Record.get(pending, rowKey(model.rows.collection, row.id)),
+                  () => []
+                ),
                 model.rows.focus === row.id
                   ? historyOf(model, { collection: model.rows.collection, id: row.id })
                   : []
@@ -848,7 +853,7 @@ const RowsTab = (h: H, model: Model) => {
   );
 };
 
-const sameValue = Option.makeEquivalence(Str.Equivalence);
+const sameValue = Option.makeEquivalence(String.Equivalence);
 
 const RowItem = (
   h: H,
@@ -871,48 +876,45 @@ const RowItem = (
         onNone: () => h.em.children("deleted locally"),
         onSome: (value) => h.span.class("value").children(value),
       }),
-      sameValue(row.confirmed, row.current)
-        ? null
-        : h.p.class("note").children(
-            Option.match(row.confirmed, {
-              onNone: () => "Not on the server yet",
-              onSome: (value) => `Server: ${value}`,
-            })
-          ),
-      Arr.isReadonlyArrayEmpty(pending)
-        ? null
-        : h.p.class("note").children(`Pending: ${Arr.map(pending, (id) => `#${id}`).join(", ")}`),
-      Arr.isReadonlyArrayEmpty(history)
-        ? null
-        : h.ol
-            .class("plain")
-            .attr("aria-label", "History")
-            .children(
-              ...Arr.map(history, (at) =>
-                h.li.children(
-                  h.button
-                    .class("link")
-                    .on("click", OverlayMessage.OpenedEntry({ seq: at.seq }))
-                    .children(`#${at.seq} ${at.tag}`),
-                  " ",
-                  Option.getOrElse(at.value, () => "absent")
-                )
+      !sameValue(row.confirmed, row.current) &&
+        h.p.class("note").children(
+          Option.match(row.confirmed, {
+            onNone: () => "Not on the server yet",
+            onSome: (value) => `Server: ${value}`,
+          })
+        ),
+      !Array.isReadonlyArrayEmpty(pending) &&
+        h.p.class("note").children(`Pending: ${Array.map(pending, (id) => `#${id}`).join(", ")}`),
+      !Array.isReadonlyArrayEmpty(history) &&
+        h.ol
+          .class("plain")
+          .attr("aria-label", "History")
+          .children(
+            ...Array.map(history, (at) =>
+              h.li.children(
+                h.button
+                  .class("link")
+                  .on("click", OverlayMessage.OpenedEntry({ seq: at.seq }))
+                  .children(`#${at.seq} ${at.tag}`),
+                " ",
+                Option.getOrElse(at.value, () => "absent")
               )
             )
+          )
     );
 
 const Journal = (h: H, model: Model) =>
-  Arr.isReadonlyArrayEmpty(model.journal)
+  Array.isReadonlyArrayEmpty(model.journal)
     ? h.p.class("note").children("The journal is empty.")
     : h.ol
         .class("plain")
         .attr("aria-label", "Journal")
         .children(
-          ...Arr.map(model.journal, (row) =>
+          ...Array.map(model.journal, (row) =>
             h.li.children(
               h.strong.children(row.phase),
               ` #${row.mutationId} ${row.mutator}`,
-              row.reason === null ? null : ` (${row.reason})`
+              row.reason !== null && ` (${row.reason})`
             )
           )
         );
@@ -920,19 +922,19 @@ const Journal = (h: H, model: Model) =>
 const describeSubset = (subset: Subset.Subset): string =>
   [
     subset.collection,
-    P.isTagged(subset.where, "True")
+    Predicate.isTagged(subset.where, "True")
       ? ""
       : `where ${Option.getOrElse(toJson(subset.where), () => "?")}`,
     subset.limit === undefined ? "" : `limit ${subset.limit}`,
   ]
-    .filter(Str.isNonEmpty)
+    .filter(String.isNonEmpty)
     .join(" ");
 
 /** A read as the Reads tab lists it: its window, with what it includes. */
 const describeRead = (entry: Client.LedgerEntry): string =>
-  Arr.isReadonlyArrayEmpty(entry.edges)
+  Array.isReadonlyArrayEmpty(entry.edges)
     ? describeSubset(entry.root)
-    : `${describeSubset(entry.root)} include ${Arr.map(entry.edges, (edge) => edge.name).join(", ")}`;
+    : `${describeSubset(entry.root)} include ${Array.map(entry.edges, (edge) => edge.name).join(", ")}`;
 
 /** A ledger entry as the Reads tab keeps it. */
 const readRowOf = (entry: Client.LedgerEntry): ReadRow => ({
@@ -966,7 +968,7 @@ const statusOf = (read: ReadRow, reads: ReadonlyArray<ReadRow>): string =>
             onSome: (key) =>
               `Covered by ${Option.getOrElse(
                 Option.map(
-                  Arr.findFirst(reads, (other) => other.key === key),
+                  Array.findFirst(reads, (other) => other.key === key),
                   (other) => other.description
                 ),
                 () => key
@@ -979,17 +981,17 @@ const readGroups = (
   model: Model,
   reads: ReadonlyArray<ReadRow>
 ): ReadonlyArray<readonly [string, ReadonlyArray<ReadRow>]> => {
-  const query = Str.toLowerCase(model.reads.query);
-  const kept = Arr.filter(
+  const query = String.toLowerCase(model.reads.query);
+  const kept = Array.filter(
     reads,
     (read) =>
       (!model.reads.isActiveOnly || isActive(read)) &&
       (query === "" ||
-        Str.includes(query)(Str.toLowerCase(read.description)) ||
-        Option.exists(read.url, (url) => Str.includes(query)(Str.toLowerCase(url))))
+        String.includes(query)(String.toLowerCase(read.description)) ||
+        Option.exists(read.url, (url) => String.includes(query)(String.toLowerCase(url))))
   );
-  return Arr.sort(
-    R.toEntries(Arr.groupBy(kept, (read) => read.collection)),
+  return Array.sort(
+    Record.toEntries(Array.groupBy(kept, (read) => read.collection)),
     Order.mapInput(Order.String, ([collection]: readonly [string, unknown]) => collection)
   );
 };
@@ -997,7 +999,7 @@ const readGroups = (
 /** A read's lifecycle in the activity log: its registrations, holds and releases. */
 const lifecycleOf = (model: Model, ledgerKey: string): ReadonlyArray<Entry> => {
   const key = ActivityLog.readKey(ledgerKey);
-  return Arr.filter(model.entries, (entry) => "key" in entry && entry.key === key);
+  return Array.filter(model.entries, (entry) => "key" in entry && entry.key === key);
 };
 
 const ReadItem = (h: H, model: Model, reads: ReadonlyArray<ReadRow>, read: ReadRow) => {
@@ -1018,14 +1020,14 @@ const ReadItem = (h: H, model: Model, reads: ReadonlyArray<ReadRow>, read: ReadR
       onNone: () => null,
       onSome: (url) => h.p.class("note").children(url),
     }),
-    isOpen
-      ? Arr.isReadonlyArrayEmpty(lifecycle)
+    isOpen &&
+      (Array.isReadonlyArrayEmpty(lifecycle)
         ? h.p.class("note").children("Nothing about this read in the activity log.")
         : h.ol
             .class("plain")
             .attr("aria-label", "Lifecycle")
             .children(
-              ...Arr.map(lifecycle, (entry) =>
+              ...Array.map(lifecycle, (entry) =>
                 h.li.children(
                   h.button
                     .on("click", OverlayMessage.OpenedEntry({ seq: entry.seq }))
@@ -1033,8 +1035,7 @@ const ReadItem = (h: H, model: Model, reads: ReadonlyArray<ReadRow>, read: ReadR
                   ` ${time(entry.at)}`
                 )
               )
-            )
-      : null
+            ))
   );
 };
 
@@ -1059,14 +1060,14 @@ const ClientReads = (h: H, model: Model) =>
             .on("click", OverlayMessage.ClickedActiveOnly())
             .children("Show active")
         ),
-        Arr.isReadonlyArrayEmpty(groups)
+        Array.isReadonlyArrayEmpty(groups)
           ? h.p
               .class("note")
-              .children(Arr.isReadonlyArrayEmpty(reads) ? "No live reads." : "No read matches.")
+              .children(Array.isReadonlyArrayEmpty(reads) ? "No live reads." : "No read matches.")
           : h.div.children(
-              ...Arr.map(groups, ([collection, rows]) => {
-                const loading = Arr.filter(rows, isLoading).length;
-                const held = Arr.filter(rows, (read) => Option.isSome(read.heldUntil)).length;
+              ...Array.map(groups, ([collection, rows]) => {
+                const loading = Array.filter(rows, isLoading).length;
+                const held = Array.filter(rows, (read) => Option.isSome(read.heldUntil)).length;
                 return h.section
                   .attr("aria-label", collection)
                   .children(
@@ -1081,13 +1082,13 @@ const ClientReads = (h: H, model: Model) =>
                             loading > 0 ? `${loading} loading` : "",
                             held > 0 ? `${held} held` : "",
                           ]
-                            .filter(Str.isNonEmpty)
+                            .filter(String.isNonEmpty)
                             .join(" · ")
                         )
                     ),
                     h.ul
                       .class("plain")
-                      .children(...Arr.map(rows, (read) => ReadItem(h, model, reads, read)))
+                      .children(...Array.map(rows, (read) => ReadItem(h, model, reads, read)))
                   );
               })
             )
@@ -1100,10 +1101,10 @@ const ReadsTab = (h: H, model: Model) =>
     ClientReads(h, model),
     h.h3.children("Engine subscriptions"),
     h.p.class("note").children(`Cookie: ${model.snapshot.cookie ?? "none yet"}`),
-    Arr.isReadonlyArrayEmpty(model.snapshot.subscriptions)
+    Array.isReadonlyArrayEmpty(model.snapshot.subscriptions)
       ? h.p.class("note").children("None.")
       : h.ul.class("plain").children(
-          ...Arr.map(model.snapshot.subscriptions, (subset) =>
+          ...Array.map(model.snapshot.subscriptions, (subset) =>
             h.li.children(
               describeSubset(subset),
               " ",
@@ -1119,12 +1120,12 @@ const ReadsTab = (h: H, model: Model) =>
           )
         ),
     h.h3.children("Collections"),
-    Arr.isReadonlyArrayEmpty(model.snapshot.collections)
+    Array.isReadonlyArrayEmpty(model.snapshot.collections)
       ? h.p.class("note").children("None synced yet.")
       : h.ul
           .class("plain")
           .children(
-            ...Arr.map(model.snapshot.collections, (collection) =>
+            ...Array.map(model.snapshot.collections, (collection) =>
               h.li.children(
                 `${collection.name}: ${collection.rowCount} rows${collection.local === true ? " (local only)" : ""}`
               )
@@ -1140,16 +1141,15 @@ const Actions = (h: H, model: Model) =>
     h.button
       .on("click", OverlayMessage.ClickedAction({ action: { _tag: "ForcePush" } }))
       .children("Push now"),
-    model.snapshot.offline === null
-      ? null
-      : h.button
-          .on(
-            "click",
-            OverlayMessage.ClickedAction({
-              action: { _tag: "SetOffline", offline: !model.snapshot.offline },
-            })
-          )
-          .children(model.snapshot.offline ? "Go online" : "Simulate offline"),
+    model.snapshot.offline !== null &&
+      h.button
+        .on(
+          "click",
+          OverlayMessage.ClickedAction({
+            action: { _tag: "SetOffline", offline: !model.snapshot.offline },
+          })
+        )
+        .children(model.snapshot.offline ? "Go online" : "Simulate offline"),
     model.isConfirmingClear
       ? h.span.class("confirm").children(
           "Clear every confirmed row? ",
@@ -1160,7 +1160,7 @@ const Actions = (h: H, model: Model) =>
           h.button.on("click", OverlayMessage.CancelledClearStore()).children("Cancel")
         )
       : h.button.on("click", OverlayMessage.ClickedClearStore()).children("Clear the store…"),
-    model.status === null ? null : h.p.attr("role", "status").children(model.status)
+    model.status !== null && h.p.attr("role", "status").children(model.status)
   );
 
 const Panel = (h: H, model: Model) =>
@@ -1172,7 +1172,7 @@ const Panel = (h: H, model: Model) =>
       h.header.children(
         h.h2.children("Legation"),
         h.nav.attr("aria-label", "Sections").children(
-          ...Arr.map(tabLabels, ([tab, label]) =>
+          ...Array.map(tabLabels, ([tab, label]) =>
             h.button
               .class(model.tab === tab ? "tab current" : "tab")
               .attr("aria-current", model.tab === tab ? "page" : "false")
@@ -1189,7 +1189,7 @@ const Panel = (h: H, model: Model) =>
               : undefined
           )
           .children(
-            ...Arr.map(corners, ([position, label]) =>
+            ...Array.map(corners, ([position, label]) =>
               h.option.attr("value", position).children(label)
             )
           ),
@@ -1246,75 +1246,101 @@ export const Overlay = HtmlComponent.component({
         const next = $.evolve({ isOpen: true, unseenFailures: 0 });
         return next.run(save(next.model));
       },
+
       ClickedClose: ($) => {
         const next = $.evolve({ isOpen: false, unseenFailures: 0 });
         return next.run(save(next.model));
       },
+
       ChosePosition: ($, { position }) => {
         const next = $.evolve({ position });
         return next.run(save(next.model));
       },
+
       ChoseTab: ($, { tab }) => {
         const collection = rowsCollectionOf($.model);
         const next = $.evolve({ tab, rows: (rows) => ({ ...rows, collection }) });
         return tab === "rows" && collection !== "" ? next.run(LoadRows.make({ collection })) : next;
       },
+
       ChoseKind: ($, { kind }) => $.evolve({ kind }),
+
       TypedCollection: ($, { text }) => $.evolve({ collection: text }),
+
       SelectedEntry: ($, { seq }) => $.evolve({ selected: seq }),
+
       ClickedFollow: ($) => $.evolve({ selected: null }),
+
       ClickedClear: ($) => $.evolve({ entries: [], selected: null, kept: [] }),
+
       Recorded: ($, { entry }) => {
         if (!shown($.props.settings.exclude, entry)) return $.model;
-        const entries = Arr.takeRight([...$.model.entries, entry], $.props.settings.size);
+        const entries = Array.takeRight([...$.model.entries, entry], $.props.settings.size);
         const oldest = Option.getOrElse(
-          Option.map(Arr.head(entries), (first) => first.seq),
+          Option.map(Array.head(entries), (first) => first.seq),
           () => entry.seq
         );
         return $.evolve({
           entries,
           // Values go with their entry once it leaves the buffer.
-          kept: (kept) => Arr.filter(kept, (at) => at.seq >= oldest),
-          unseenFailures: (n) => (!$.model.isOpen && kindOf(entry) === "problems" ? n + 1 : n),
+          kept: (kept) => Array.filter(kept, (at) => at.seq >= oldest),
+          unseenFailures: (count) =>
+            !$.model.isOpen && kindOf(entry) === "problems" ? count + 1 : count,
         });
       },
+
       Captured: ($, { seq, rows }) =>
-        Arr.some($.model.entries, (entry) => entry.seq === seq)
+        Array.some($.model.entries, (entry) => entry.seq === seq)
           ? $.evolve({ kept: (kept) => [...kept, { seq, rows }] })
           : $.model,
+
       Refreshed: ($, { snapshot }) => $.evolve({ snapshot }),
+
       JournalChanged: ($, { journal }) => $.evolve({ journal }),
+
       ClickedAction: ($, { action }) =>
         $.evolve({ isConfirmingClear: false, status: null }).run(RunAction.make({ action })),
+
       ClickedClearStore: ($) => $.evolve({ isConfirmingClear: true }),
+
       CancelledClearStore: ($) => $.evolve({ isConfirmingClear: false }),
+
       ActionEnded: ($, { status }) => $.evolve({ status }),
+
       ChoseRowsCollection: ($, { collection }) =>
         $.evolve({ rows: { collection, rows: [], focus: null, error: null } }).run(
           LoadRows.make({ collection })
         ),
+
       OpenedRow: ($, { collection, id }) =>
         $.evolve({ tab: "rows", rows: { collection, rows: [], focus: id, error: null } }).run(
           LoadRows.make({ collection })
         ),
+
       ClickedReloadRows: ($) =>
         $.evolve({ rows: (rows) => ({ ...rows, error: null }) }).run(
           LoadRows.make({ collection: $.model.rows.collection })
         ),
+
       RowsLoaded: ($, { collection, rows }) =>
         collection === $.model.rows.collection
           ? $.evolve({ rows: (current) => ({ ...current, rows, error: null }) })
           : $.model,
+
       RowsFailed: ($, { collection, message }) =>
         collection === $.model.rows.collection
           ? $.evolve({ rows: (current) => ({ ...current, error: message }) })
           : $.model,
+
       ReadsChanged: ($, { reads }) =>
         $.evolve({ reads: (current) => ({ ...current, rows: Option.some(reads) }) }),
+
       TypedReadQuery: ($, { text }) =>
         $.evolve({ reads: (current) => ({ ...current, query: text }) }),
+
       ClickedActiveOnly: ($) =>
         $.evolve({ reads: (current) => ({ ...current, isActiveOnly: !current.isActiveOnly }) }),
+
       OpenedRead: ($, { key }) =>
         $.evolve({
           reads: (current) => ({
@@ -1322,6 +1348,7 @@ export const Overlay = HtmlComponent.component({
             open: Option.contains(current.open, key) ? Option.none() : Option.some(key),
           }),
         }),
+
       OpenedEntry: ($, { seq }) => $.evolve({ tab: "timeline", selected: seq }),
     },
     subscriptions: ({ props }) => [
@@ -1341,7 +1368,7 @@ export const Overlay = HtmlComponent.component({
         "legation/reads",
         props.core.reads.pipe(
           Stream.map((entries) =>
-            OverlayMessage.ReadsChanged({ reads: Arr.map(entries, readRowOf) })
+            OverlayMessage.ReadsChanged({ reads: Array.map(entries, readRowOf) })
           )
         )
       ),

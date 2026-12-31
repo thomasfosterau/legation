@@ -55,6 +55,7 @@ const hydrated = (
           // A hydration failure is a boot-integrity defect, not a recoverable
           // runtime error — surface it as such.
           yield* Hydration.hydrateIfEmpty(built, snapshot, options).pipe(Effect.orDie);
+
           return built;
         })
       ).pipe(Layer.provide(store));
@@ -76,6 +77,7 @@ export const clientRuntime = (options: ClientRuntimeOptions): ClientRuntime => {
             discard: true,
           }).pipe(Effect.orDie);
         }
+
         return built;
       })
     ).pipe(

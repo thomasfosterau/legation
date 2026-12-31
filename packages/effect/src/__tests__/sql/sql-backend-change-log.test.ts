@@ -4,13 +4,13 @@
  * the log cannot vouch for (garbage, or from before the table was recreated) answers none.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import * as Migrator from "effect/sql/Migrator";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -90,7 +90,7 @@ const push = (backend: Backend.Backend, id: number, mutator: string, collection:
       clientId: "c",
       mutationId: MutationId.make(id),
       mutator,
-      args: { collection, id: String(id) },
+      args: { collection, id: globalThis.String(id) },
       createdAt: 0,
     },
   ]);
@@ -99,7 +99,7 @@ const changed = (backend: Backend.Backend, position: string) =>
   Effect.flatMap(Effect.fromNullishOr(backend.changeLog), (log) =>
     Effect.map(
       log.changedSince(context, position),
-      Option.map((set) => Arr.sort(Arr.fromIterable(set), Str.Order))
+      Option.map((set) => Array.sort(Array.fromIterable(set), String.Order))
     )
   );
 
@@ -171,7 +171,7 @@ describe("SqlBackend change log", () => {
         // A count one server wrote before it was spread is part of the sum.
         yield* sql`INSERT INTO log (collection, version) VALUES ('a', 5)`;
         const before = yield* changeLog.position(context);
-        yield* Effect.forEach(Arr.range(1, 40), () => record(["a"]), {
+        yield* Effect.forEach(Array.range(1, 40), () => record(["a"]), {
           concurrency: 1,
           discard: true,
         });
@@ -179,7 +179,7 @@ describe("SqlBackend change log", () => {
         expect(position).toBe('sql1:{"a":"45"}');
         expect((yield* sql`SELECT * FROM log`).length).toBeGreaterThan(2);
 
-        const sorted = Option.map((set: Iterable<string>) => Arr.sort(set, Str.Order));
+        const sorted = Option.map((set: Iterable<string>) => Array.sort(set, String.Order));
         expect(sorted(yield* changeLog.changedSince(context, before))).toEqual(Option.some(["a"]));
         yield* record(["b"]);
         expect(sorted(yield* changeLog.changedSince(context, position))).toEqual(

@@ -23,7 +23,7 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Order from "effect/Order";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
@@ -102,7 +102,7 @@ export const adopt = (
 ): readonly [adopted: ReadonlyArray<Mutation>, map: MutationStateMap] => {
   let next = map;
   const adopted: Array<Mutation> = [];
-  Arr.forEach(pending, (mutation) => {
+  Array.forEach(pending, (mutation) => {
     if (HashMap.has(next, mutation.mutationId)) return;
     next = journaled(next, {
       mutationId: mutation.mutationId,
@@ -146,14 +146,14 @@ const bySettledAt = Order.mapInput(Order.Number, (state: MutationState) => state
 
 const evictTerminal = (map: MutationStateMap, options?: RetentionOptions): MutationStateMap => {
   const maxTerminal = options?.maxTerminal ?? DEFAULT_MAX_TERMINAL;
-  const terminal = Arr.sort(
-    Arr.filter(HashMap.values(map), (state) => state.phase !== "pending"),
+  const terminal = Array.sort(
+    Array.filter(HashMap.values(map), (state) => state.phase !== "pending"),
     bySettledAt
   );
   const excess = terminal.length - maxTerminal;
   if (excess <= 0) return map;
   let next = map;
-  Arr.forEach(terminal.slice(0, excess), (entry) => {
+  Array.forEach(terminal.slice(0, excess), (entry) => {
     next = HashMap.remove(next, entry.mutationId);
   });
   return next;
@@ -242,7 +242,7 @@ export const droppedMany = (
   options?: RetentionOptions
 ): MutationStateMap => {
   let next = map;
-  Arr.forEach(mutationIds, (mutationId) => {
+  Array.forEach(mutationIds, (mutationId) => {
     next = transition(next, mutationId, "dropped", settledAt, undefined);
   });
   return evictTerminal(next, options);
@@ -267,17 +267,17 @@ export const compacted = (
   options?: RetentionOptions
 ): MutationStateMap => {
   let next = map;
-  Arr.forEach(compaction.dropped, (mutationId) => {
+  Array.forEach(compaction.dropped, (mutationId) => {
     next = transition(next, mutationId, "dropped", settledAt, undefined);
   });
   const moved: Array<MutationState> = [];
-  Arr.forEach(compaction.renumbered, ({ from, to }) => {
+  Array.forEach(compaction.renumbered, ({ from, to }) => {
     const current = HashMap.get(next, from);
     if (Option.isNone(current)) return;
     moved.push({ ...current.value, mutationId: to });
     next = HashMap.remove(next, from);
   });
-  Arr.forEach(moved, (state) => {
+  Array.forEach(moved, (state) => {
     next = HashMap.set(next, state.mutationId, state);
   });
   return evictTerminal(next, options);
@@ -298,7 +298,7 @@ export const acknowledgedMany = (
   options?: RetentionOptions
 ): MutationStateMap => {
   let next = map;
-  Arr.forEach(mutationIds, (mutationId) => {
+  Array.forEach(mutationIds, (mutationId) => {
     next = transition(next, mutationId, "acknowledged", settledAt, undefined);
   });
   return evictTerminal(next, options);

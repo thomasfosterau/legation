@@ -98,6 +98,7 @@ const commerceSync: Effect.Effect<CommerceSync, never, SqlClient | Scope.Scope> 
       },
       bus,
     });
+
     return { server, bus, backend };
   });
 

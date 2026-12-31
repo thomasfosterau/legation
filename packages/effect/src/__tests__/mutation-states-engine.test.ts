@@ -5,9 +5,9 @@
  * `mutateWithAck` (the state map must reflect every journaled mutation), and
  * bounded under a mutation storm.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -220,10 +220,10 @@ describe("ClientEngine.mutationStates", () => {
       // 50 mutations, each journaled and immediately pushed+acknowledged: a
       // storm of terminal settlements.
       yield* Effect.forEach(
-        Arr.range(1, 50),
-        (i) =>
+        Array.range(1, 50),
+        (index) =>
           Effect.andThen(
-            engine.mutate("todo/set", { id: `t${i}`, title: `t${i}`, done: false }),
+            engine.mutate("todo/set", { id: `t${index}`, title: `t${index}`, done: false }),
             engine.push
           ),
         { concurrency: 1, discard: true }
@@ -232,8 +232,12 @@ describe("ClientEngine.mutationStates", () => {
       yield* engine.mutate("todo/set", { id: "last", title: "still pending", done: false });
 
       const states = yield* snapshot(engine);
-      const terminal = [...HashMap.values(states)].filter((s) => s.phase !== "pending");
-      const pending = [...HashMap.values(states)].filter((s) => s.phase === "pending");
+      const terminal = [...HashMap.values(states)].filter(
+        (mutationState) => mutationState.phase !== "pending"
+      );
+      const pending = [...HashMap.values(states)].filter(
+        (mutationState) => mutationState.phase === "pending"
+      );
       expect(terminal.length).toBeLessThanOrEqual(5);
       expect(pending).toHaveLength(1);
       expect(pending[0]?.mutationId).toBe(51);
@@ -255,7 +259,7 @@ describe("ClientEngine.mutationStates", () => {
 
       // The journal no longer has it...
       const pending = yield* store.pendingMutations;
-      expect(pending.find((m) => m.mutationId === 1)).toBeUndefined();
+      expect(pending.find((match) => match.mutationId === 1)).toBeUndefined();
 
       // ...and the state map must not leave it stranded on "pending" forever
       // (the bug this test guards): it settles to "dropped" like any other
@@ -338,7 +342,9 @@ const openEvents = (engine: ClientEngineModule.ClientEngine) =>
     const pull = yield* Stream.toPull(engine.engineEvents);
     const seen = yield* Ref.make<ReadonlyArray<ClientEngineModule.EngineEvent>>([]);
     const pullsSeen = Ref.get(seen).pipe(
-      Effect.map((events) => events.filter((event) => P.isTagged(event, "PullCompleted")).length)
+      Effect.map(
+        (events) => events.filter((event) => Predicate.isTagged(event, "PullCompleted")).length
+      )
     );
     yield* Effect.forkScoped(
       Effect.forever(
@@ -349,6 +355,7 @@ const openEvents = (engine: ClientEngineModule.ClientEngine) =>
       Effect.map(pullsSeen, (count) => count !== 0),
       Effect.andThen(engine.pull, Effect.yieldNow)
     );
+
     return {
       read: Effect.gen(function* () {
         const before = yield* pullsSeen;
@@ -440,7 +447,7 @@ describe("hydrated journal entries in a running engine", () => {
         yield* engine.push;
 
         const seen = yield* events.read;
-        expect(seen.filter((event) => P.isTagged(event, "MutationRejected"))).toEqual([
+        expect(seen.filter((event) => Predicate.isTagged(event, "MutationRejected"))).toEqual([
           {
             _tag: "MutationRejected",
             clientId: "client-a",
@@ -541,12 +548,13 @@ describe("hydrated journal entries in a running engine", () => {
         ...memory,
         pendingMutations: Effect.gen(function* () {
           if (!(yield* Ref.get(armed))) return yield* memory.pendingMutations;
-          const read = yield* Ref.updateAndGet(reads, (n) => n + 1);
+          const read = yield* Ref.updateAndGet(reads, (count) => count + 1);
           const pending = yield* memory.pendingMutations;
           if (read === 2) {
             yield* Deferred.succeed(readStarted, undefined);
             yield* Deferred.await(releaseRead);
           }
+
           return pending;
         }),
         acknowledge: (clientId, upTo) =>
@@ -557,7 +565,7 @@ describe("hydrated journal entries in a running engine", () => {
       // lastMutationIds["client-a"] = 5 and a pull of `engine` trims every journal entry up to 5.
       const peer = yield* makeEngine(handler, yield* ClientStoreModule.makeMemory);
       yield* Effect.forEach(
-        Arr.range(1, 5),
+        Array.range(1, 5),
         (id) => peer.mutate("todo/set", { id: String(id), title: "peer", done: false }),
         { concurrency: 1, discard: true }
       );
@@ -576,7 +584,7 @@ describe("hydrated journal entries in a running engine", () => {
       yield* Deferred.await(readStarted);
 
       const pull = yield* Effect.forkChild(engine.pull);
-      yield* Effect.forEach(Arr.range(1, 300), () => Effect.yieldNow, {
+      yield* Effect.forEach(Array.range(1, 300), () => Effect.yieldNow, {
         concurrency: 1,
         discard: true,
       });
@@ -591,7 +599,9 @@ describe("hydrated journal entries in a running engine", () => {
       expect(yield* memory.pendingMutations).toEqual([]);
       const states = yield* snapshot(engine);
       expect(get(states, 5)?.phase).toBe("acknowledged");
-      expect([...HashMap.values(states)].filter((s) => s.phase === "pending")).toEqual([]);
+      expect(
+        [...HashMap.values(states)].filter((mutationState) => mutationState.phase === "pending")
+      ).toEqual([]);
       expect(eventsFor(yield* events.read, 5)).toEqual([
         "MutationJournaled",
         "MutationAcknowledged",

@@ -12,7 +12,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -47,8 +47,9 @@ const makeBackendSeeing = (seen: Ref.Ref<ReadonlyArray<unknown>>) =>
         Effect.gen(function* () {
           yield* Ref.update(seen, (all) => [...all, context.identity]);
           const current = yield* writer.get("counters", RowId.make(args.id));
-          const n = P.hasProperty(current, "n") && P.isNumber(current.n) ? current.n : 0;
-          yield* writer.put("counters", RowId.make(args.id), { id: args.id, n: n + 1 });
+          const currentN =
+            Predicate.hasProperty(current, "n") && Predicate.isNumber(current.n) ? current.n : 0;
+          yield* writer.put("counters", RowId.make(args.id), { id: args.id, n: currentN + 1 });
         })
       ),
       MemoryBackend.handler(refuse, (args, writer) =>
@@ -210,7 +211,9 @@ describe("Server.mutate", () => {
             onPush: (_context, request) =>
               Ref.update(pushes, (all) => [
                 ...all,
-                ...request.mutations.map((m) => `${m.clientId}#${m.mutationId}:${m.mutator}`),
+                ...request.mutations.map(
+                  (mutation) => `${mutation.clientId}#${mutation.mutationId}:${mutation.mutator}`
+                ),
               ]).pipe(Effect.as(request)),
           },
         });

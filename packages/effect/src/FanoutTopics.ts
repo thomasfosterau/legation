@@ -16,13 +16,13 @@
  * path); under-poking is impossible.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type { ChangeHint } from "./Backend.js";
 import { fieldValue } from "./internal/EncodedField.js";
 import * as Node from "./Node.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import type * as Subset from "./Subset.js";
 
 /** A fan-out topic: `collection` (coarse) or `collection/field=value` (fine). */
@@ -43,10 +43,10 @@ export const collectionOf = (topic: Topic): string => {
 
 /** The derivable set of every node in a registry, keyed by collection. */
 export const derivableSets = (nodes: Node.NodeRegistry): ReadonlyMap<string, ReadonlySet<string>> =>
-  new Map(Arr.map([...nodes.nodes], ([type, node]) => [type, Node.derivableSet(node)]));
+  new Map(Array.map([...nodes.nodes], ([type, node]) => [type, Node.derivableSet(node)]));
 
 const isLiteral = (value: unknown): value is string | number | boolean =>
-  P.isString(value) || P.isNumber(value) || P.isBoolean(value);
+  Predicate.isString(value) || Predicate.isNumber(value) || Predicate.isBoolean(value);
 
 /**
  * The finest topic a window's predicate legally allows: an equality
@@ -61,8 +61,8 @@ export const topicForSubset = (
   subset: Subset.Subset,
   derivable: ReadonlySet<string> | undefined
 ): Option.Option<Topic> => {
-  if (Predicate.admitsNone(subset.where)) return Option.none();
-  const conjunct = Predicate.equalities(subset.where).find(
+  if (RowPredicate.admitsNone(subset.where)) return Option.none();
+  const conjunct = RowPredicate.equalities(subset.where).find(
     (candidate) => derivable?.has(candidate.field) === true
   );
   return Option.some(
@@ -85,9 +85,9 @@ export const topicsForWrite = (
 ): ReadonlySet<Topic> => {
   const topics = new Set<Topic>([coarse(collection)]);
   if (derivable === undefined) return topics;
-  Arr.forEach([values.oldValue, values.newValue], (value) => {
-    if (!P.isObjectOrArray(value)) return;
-    Arr.forEach(derivable, (field) => {
+  Array.forEach([values.oldValue, values.newValue], (value) => {
+    if (!Predicate.isObjectOrArray(value)) return;
+    Array.forEach(derivable, (field) => {
       const literal = fieldValue(value, field);
       if (isLiteral(literal)) topics.add(fine(collection, field, literal));
     });
@@ -107,13 +107,13 @@ export const topicsForHints = (
   derivable: ReadonlyMap<string, ReadonlySet<string>>
 ): ReadonlySet<Topic> => {
   const topics = new Set<Topic>();
-  Arr.forEach(hints, (hint) => {
+  Array.forEach(hints, (hint) => {
     const values = new Map(hint.values?.map(({ id, value }) => [id, value]) ?? []);
     const olds = new Map(hint.oldValues?.map(({ id, value }) => [id, value]) ?? []);
     topics.add(coarse(hint.collection));
-    const ids = Arr.isReadonlyArrayNonEmpty(hint.ids) ? hint.ids : [...values.keys()];
-    Arr.forEach(ids, (id) => {
-      Arr.forEach(
+    const ids = Array.isReadonlyArrayNonEmpty(hint.ids) ? hint.ids : [...values.keys()];
+    Array.forEach(ids, (id) => {
+      Array.forEach(
         topicsForWrite(hint.collection, derivable.get(hint.collection), {
           oldValue: olds.get(id),
           newValue: values.get(id),
@@ -149,8 +149,8 @@ export const topicsForEntities = (
   derivable: ReadonlyMap<string, ReadonlySet<string>>
 ): ReadonlySet<Topic> => {
   const topics = new Set<Topic>();
-  Arr.forEach(entities, (entity) =>
-    Arr.forEach(
+  Array.forEach(entities, (entity) =>
+    Array.forEach(
       topicsForWrite(entity.collection, derivable.get(entity.collection), {
         newValue: entity.keys ?? {},
       }),

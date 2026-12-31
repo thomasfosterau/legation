@@ -41,6 +41,7 @@ const makeMirrorRuntime = (): ClientRuntime =>
         // Mirror satisfies ClientView structurally — this is the type-level
         // proof that a Client can be built over one.
         const mirror = yield* Mirror.make({ channel: pair.mirror, mutators });
+
         return Client.fromView(nodes, mirror);
       })
     ).pipe(Layer.provide(engineLayer))
@@ -90,6 +91,7 @@ describe("bindings over a tab mirror (ADR-0021)", () => {
           const pair = yield* MirrorChannel.makeLoopbackPair;
           yield* EngineHost.run({ channel: pair.host, engine, registry: collections });
           const mirror = yield* Mirror.make({ channel: pair.mirror, mutators });
+
           return Client.fromView(nodes, mirror);
         })
       ).pipe(Layer.provide(engineLayer))

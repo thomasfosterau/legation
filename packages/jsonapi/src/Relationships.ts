@@ -18,11 +18,11 @@
  * generic pipeline is shared.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ClientEngine, type ClientView, Related, Subset } from "@thomasfosterau/legation/internal";
@@ -50,7 +50,7 @@ const refOf = (value: JsonApiRow, name: string): RelationshipRef =>
   value.relationships?.[name] ?? null;
 
 const isLink = <A>(value: A): value is A & { readonly type: string; readonly id: string } =>
-  P.isObjectOrArray(value) && "type" in value && "id" in value;
+  Predicate.isObjectOrArray(value) && "type" in value && "id" in value;
 
 /** The `{ type, id }` links a row's named relationship points at. */
 const linksOf = (
@@ -59,14 +59,14 @@ const linksOf = (
 ): ReadonlyArray<{ readonly type: string; readonly id: string }> => {
   const ref = refOf(value, name);
   if (ref === null || ref === undefined) return [];
-  return (Array.isArray(ref) ? ref : [ref]).filter(isLink);
+  return (globalThis.Array.isArray(ref) ? ref : [ref]).filter(isLink);
 };
 
 /** Resolve one relationship of a row against a lookup (linkage → value[s]). */
 export const resolve = (lookup: Lookup, value: JsonApiRow, name: string): RelatedValue => {
   const ref = refOf(value, name);
   if (ref === null || ref === undefined) return ref;
-  if (Array.isArray(ref)) {
+  if (globalThis.Array.isArray(ref)) {
     return ref.flatMap((link) => Option.toArray(lookup(link.type, link.id)));
   }
   return isLink(ref) ? Option.getOrUndefined(lookup(ref.type, ref.id)) : undefined;
@@ -78,7 +78,7 @@ export const hydrate = (
   value: JsonApiRow,
   names: ReadonlyArray<string>
 ): Record<string, RelatedValue> => {
-  return R.fromIterableWith(names, (name): [string, RelatedValue] => [
+  return Record.fromIterableWith(names, (name): [string, RelatedValue] => [
     name,
     resolve(lookup, value, name),
   ]);
@@ -105,7 +105,7 @@ const linkageStrategy = (names: ReadonlyArray<string>): Related.Strategy => ({
       names.flatMap((name) => linksOf(row.value as JsonApiRow, name))
     );
     return Related.targetsOf(
-      R.toEntries(Arr.groupBy(links, (link) => link.type)).map(([collection, linked]) => ({
+      Record.toEntries(Array.groupBy(links, (link) => link.type)).map(([collection, linked]) => ({
         collection,
         field: "id",
         ids: new Set(linked.map((link) => link.id)),

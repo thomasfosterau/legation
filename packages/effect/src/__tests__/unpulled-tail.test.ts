@@ -7,7 +7,7 @@
  */
 import * as Defined from "../Defined.js";
 import { describeWrapped, expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -135,7 +135,9 @@ const counterValue = (engine: ClientEngineModule.ClientEngine) =>
 
 /** The tail's entries as `client#id`, in tail order. */
 const tailOf = (store: ClientStore) =>
-  store.unpulled.pipe(Effect.map((entries) => entries.map((m) => `${m.clientId}#${m.mutationId}`)));
+  store.unpulled.pipe(
+    Effect.map((entries) => entries.map((entry) => `${entry.clientId}#${entry.mutationId}`))
+  );
 
 const mutation = (clientId: string, mutationId: number): Mutation => ({
   clientId,
@@ -176,6 +178,7 @@ const nextRefusal = (refused: Ref.Ref<Refusal>, key: string) =>
 const flakyKeyValue = (refused: Ref.Ref<Refusal>, removals: Ref.Ref<Refusal>) =>
   Effect.gen(function* () {
     const kv = yield* KeyValueStore.KeyValueStore;
+
     return {
       ...kv,
       set: (key: string, value: string | Uint8Array) =>
@@ -220,11 +223,12 @@ const gatedKeyValue = (
   Effect.gen(function* () {
     const kv = yield* KeyValueStore.KeyValueStore;
     const gate = yield* Ref.make(true);
+
     return {
       ...kv,
-      set: (k: string, value: string | Uint8Array) =>
-        k !== key
-          ? kv.set(k, value)
+      set: (text: string, value: string | Uint8Array) =>
+        text !== key
+          ? kv.set(text, value)
           : Ref.getAndSet(gate, false).pipe(
               Effect.flatMap((first) =>
                 first
@@ -235,12 +239,12 @@ const gatedKeyValue = (
                           new KeyValueStore.KeyValueStoreError({
                             message: "refused",
                             method: "set",
-                            key: k,
+                            key: text,
                           })
                         )
                       )
                     )
-                  : kv.set(k, value)
+                  : kv.set(text, value)
               )
             ),
     } satisfies KeyValueStore.KeyValueStore;
@@ -250,8 +254,8 @@ const gatedKeyValue = (
 const rowCount = (store: ClientStore, id: string) =>
   store.getRow("counters", RowId.make(id)).pipe(Effect.map((row) => optionalCountOf(row?.value)));
 
-const putCounter = (store: ClientStore, id: string, n: number) =>
-  store.putRow("counters", { id: RowId.make(id), version: 1, value: { id, n } });
+const putCounter = (store: ClientStore, id: string, count: number) =>
+  store.putRow("counters", { id: RowId.make(id), version: 1, value: { id, n: count } });
 
 const rowKeyOf = (id: string) => `legation/row/counters/${id}`;
 
@@ -279,6 +283,7 @@ const counterSetUp = (ids: ReadonlyArray<string>, unpulledLimit?: number) =>
       discard: true,
     });
     yield* engine.push;
+
     return { server, refused, removals, store, engine, pullsRefused };
   });
 
@@ -289,12 +294,13 @@ const spyKeyValue = (key: string) =>
     const kv = yield* KeyValueStore.KeyValueStore;
     const reads = yield* Ref.make(0);
     const failNext = yield* Ref.make(false);
+
     const spy = {
       ...kv,
-      get: (k: string) =>
-        k !== key
-          ? kv.get(k)
-          : Ref.update(reads, (n) => n + 1).pipe(
+      get: (text: string) =>
+        text !== key
+          ? kv.get(text)
+          : Ref.update(reads, (count) => count + 1).pipe(
               Effect.andThen(Ref.getAndSet(failNext, false)),
               Effect.flatMap((fail) =>
                 fail
@@ -302,10 +308,10 @@ const spyKeyValue = (key: string) =>
                       new KeyValueStore.KeyValueStoreError({
                         message: "refused",
                         method: "get",
-                        key: k,
+                        key: text,
                       })
                     )
-                  : kv.get(k)
+                  : kv.get(text)
               )
             ),
     } satisfies KeyValueStore.KeyValueStore;
@@ -318,6 +324,7 @@ const failRecordRead = (base: KeyValueStore.KeyValueStore) =>
   Effect.gen(function* () {
     // `None` is disarmed; otherwise the reads that still pass before the next one fails.
     const passes = yield* Ref.make(Option.none<number>());
+
     const kv: KeyValueStore.KeyValueStore = {
       ...base,
       get: (key: string) =>
@@ -326,7 +333,8 @@ const failRecordRead = (base: KeyValueStore.KeyValueStore) =>
           : Ref.modify(passes, (armed): readonly [boolean, Option.Option<number>] =>
               Option.match(armed, {
                 onNone: () => [false, Option.none()],
-                onSome: (n) => (n === 0 ? [true, Option.none()] : [false, Option.some(n - 1)]),
+                onSome: (count) =>
+                  count === 0 ? [true, Option.none()] : [false, Option.some(count - 1)],
               })
             ).pipe(
               Effect.flatMap((fail) =>
@@ -342,7 +350,7 @@ const failRecordRead = (base: KeyValueStore.KeyValueStore) =>
               )
             ),
     } satisfies KeyValueStore.KeyValueStore;
-    return { kv, arm: (n: number) => Ref.set(passes, Option.some(n)) };
+    return { kv, arm: (count: number) => Ref.set(passes, Option.some(count)) };
   });
 
 // The same contract over both implementations: the memory store and the
@@ -353,7 +361,7 @@ const stores = [
 ] as const;
 
 describe("ClientStore's unpulled tail", () => {
-  Arr.forEach(stores, ([name, open]) => {
+  Array.forEach(stores, ([name, open]) => {
     layer(KeyValueStore.layerMemory)((scoped) => {
       scoped.effect(`${name}: parked entries leave the journal and stay readable in order`, () =>
         Effect.gen(function* () {
@@ -363,7 +371,9 @@ describe("ClientStore's unpulled tail", () => {
           yield* store.parkUnpulled([mutation("c1", 1)]);
           yield* store.acknowledge("c1", 1);
           expect(yield* tailOf(store)).toEqual(["c1#1"]);
-          expect((yield* store.pendingMutations).map((m) => m.mutationId)).toEqual([2]);
+          expect(
+            (yield* store.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+          ).toEqual([2]);
         })
       );
     });
@@ -465,7 +475,9 @@ describe("ClientStore's unpulled tail", () => {
 
         const second = yield* ClientStoreModule.makeKeyValue();
         expect(yield* second.unpulled).toEqual([]);
-        expect((yield* second.pendingMutations).map((m) => m.mutationId)).toEqual([1]);
+        expect(
+          (yield* second.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+        ).toEqual([1]);
       })
     );
   });
@@ -484,7 +496,9 @@ describe("ClientStore's unpulled tail", () => {
           const second = yield* ClientStoreModule.makeKeyValue();
           expect(yield* tailOf(second)).toEqual(["c1#1"]);
           // Entry 1 is in the tail alone: it is not pushed again, and not replayed twice.
-          expect((yield* second.pendingMutations).map((m) => m.mutationId)).toEqual([2]);
+          expect(
+            (yield* second.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+          ).toEqual([2]);
         })
     );
   });
@@ -554,7 +568,7 @@ describe("ClientStore's unpulled tail", () => {
 });
 
 describe("the tail in an engine", () => {
-  Arr.forEach([0, -1, 1.5, Number.NaN], (limit) => {
+  Array.forEach([0, -1, 1.5, Number.NaN], (limit) => {
     layer(KeyValueStore.layerMemory)((scoped) => {
       scoped.effect(
         `an unpulledLimit that is not a positive integer is a defect when the engine is made (${limit})`,
@@ -721,7 +735,9 @@ describe("the tail in an engine", () => {
           yield* Ref.set(crashNext, true);
           expect(Exit.isFailure(yield* Effect.exit(engine.push))).toBe(true);
           // Nothing was trimmed: the entry is still pending, and nothing is parked.
-          expect((yield* inner.pendingMutations).map((m) => m.mutationId)).toEqual([1]);
+          expect(
+            (yield* inner.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+          ).toEqual([1]);
           expect(yield* tailOf(inner)).toEqual([]);
 
           const reopened = yield* ClientStoreModule.makeKeyValue();
@@ -1201,18 +1217,21 @@ const releaseScenario = (store: ClientStore) =>
       ],
     });
     yield* store.finishRelease;
+
     return {
       row: yield* rowCount(store, "c"),
       cookie: yield* store.getCookie,
       tail: yield* tailOf(store),
-      pending: (yield* store.pendingMutations).map((m) => `${m.clientId}#${m.mutationId}`),
+      pending: (yield* store.pendingMutations).map(
+        (pendingMutation) => `${pendingMutation.clientId}#${pendingMutation.mutationId}`
+      ),
     };
   });
 
 // The release record's review follow-up: the store-level guarantees, over both implementations
 // where both can exhibit them.
 describe("a release record's guarantees across both stores", () => {
-  Arr.forEach(stores, ([name, open]) => {
+  Array.forEach(stores, ([name, open]) => {
     layer(KeyValueStore.layerMemory)((scoped) => {
       scoped.effect(`${name}: clearUnpulled also ends a release in progress`, () =>
         Effect.gen(function* () {
@@ -1237,7 +1256,9 @@ describe("a release record's guarantees across both stores", () => {
             // Parked, but its journal copy was not trimmed (a push whose acknowledgement stopped short).
             yield* store.parkUnpulled([mutation("c1", 1)]);
             yield* store.finishRelease;
-            expect((yield* store.pendingMutations).map((m) => m.mutationId)).toEqual([2]);
+            expect(
+              (yield* store.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+            ).toEqual([2]);
             expect(yield* tailOf(store)).toEqual(["c1#1"]);
           })
       );
@@ -1495,9 +1516,13 @@ describe("a release record's guarantees across both stores", () => {
           yield* store.finishRelease;
 
           // The in-process finish leaves what an open would leave.
-          expect((yield* store.pendingMutations).map((m) => m.mutationId)).toEqual([2]);
+          expect(
+            (yield* store.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+          ).toEqual([2]);
           const reopened = yield* ClientStoreModule.makeKeyValue();
-          expect((yield* reopened.pendingMutations).map((m) => m.mutationId)).toEqual([2]);
+          expect(
+            (yield* reopened.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+          ).toEqual([2]);
           expect(yield* tailOf(reopened)).toEqual(["c1#1"]);
         })
     );
@@ -1513,14 +1538,16 @@ const stateOf = (store: ClientStore) =>
       row: yield* rowCount(store, "c"),
       cookie: yield* store.getCookie,
       tail: yield* tailOf(store),
-      pending: (yield* store.pendingMutations).map((m) => `${m.clientId}#${m.mutationId}`),
+      pending: (yield* store.pendingMutations).map(
+        (pendingMutation) => `${pendingMutation.clientId}#${pendingMutation.mutationId}`
+      ),
     };
   });
 
 const appendFour = (store: ClientStore) =>
   Effect.forEach(
     [mutation("c1", 1), mutation("c1", 2), mutation("c1", 3), mutation("c2", 1)],
-    (m) => store.appendMutation(m),
+    (match) => store.appendMutation(match),
     { concurrency: 1, discard: true }
   );
 
@@ -1544,6 +1571,7 @@ const batchMembersScenario = (store: ClientStore) =>
         },
       ],
     });
+
     return {
       afterAck,
       afterRelease,
@@ -1575,6 +1603,7 @@ const recordMembersScenario = (store: ClientStore) =>
       ],
     });
     yield* store.finishRelease;
+
     return {
       afterAck,
       afterRelease,
@@ -1959,10 +1988,14 @@ describe("the in-process finish reads the record, and seals only after it writes
         yield* store.beginRelease({ lastMutationIds: {}, patch: [] });
         yield* putCounter(store, "c", 1);
         yield* Ref.set(reads, 0);
-        yield* Effect.forEach(Arr.range(0, 19), (i) => putCounter(store, `r${i}`, i), {
-          concurrency: 1,
-          discard: true,
-        });
+        yield* Effect.forEach(
+          Array.range(0, 19),
+          (index) => putCounter(store, `r${index}`, index),
+          {
+            concurrency: 1,
+            discard: true,
+          }
+        );
         yield* store.delRow("counters", RowId.make("r0"));
         expect(yield* Ref.get(reads)).toBe(0);
       })
@@ -2043,10 +2076,11 @@ const probedTransport = (inner: ClientTransport) =>
     const failed = yield* Ref.make(0);
     const failing = yield* Ref.make(false);
     const gate = yield* Ref.make(Option.none<Deferred.Deferred<void>>());
+
     const transport: ClientTransport = {
       ...inner,
       pull: (request) =>
-        Ref.update(pulls, (n) => n + 1).pipe(
+        Ref.update(pulls, (count) => count + 1).pipe(
           Effect.andThen(Ref.get(gate)),
           Effect.flatMap((held) =>
             Option.isNone(held) ? Effect.void : Deferred.await(held.value)
@@ -2054,7 +2088,7 @@ const probedTransport = (inner: ClientTransport) =>
           Effect.andThen(Ref.get(failing)),
           Effect.flatMap((down) =>
             down
-              ? Ref.update(failed, (n) => n + 1).pipe(
+              ? Ref.update(failed, (count) => count + 1).pipe(
                   Effect.andThen(Effect.fail(new TransportError({ message: "connection dropped" })))
                 )
               : inner.pull(request)
@@ -2134,7 +2168,7 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
 
           let widest = 0;
           yield* Effect.forEach(
-            Arr.range(1, 3 * SMALL_LIMIT),
+            Array.range(1, 3 * SMALL_LIMIT),
             () =>
               Effect.gen(function* () {
                 yield* engine.mutate("counter/inc", { id: "c" });
@@ -2145,7 +2179,7 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
                 // sees the pull's effect; without the trigger the wait gives up and the tail reaches the bound.
                 if (depth >= pullAheadAt) {
                   yield* settles(
-                    store.unpulled.pipe(Effect.map((tail) => Arr.isReadonlyArrayEmpty(tail)))
+                    store.unpulled.pipe(Effect.map((tail) => Array.isReadonlyArrayEmpty(tail)))
                   );
                 }
               }),
@@ -2178,7 +2212,7 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
           yield* Ref.set(probe.gate, Option.some(release));
           const burst = 40;
           yield* Effect.forEach(
-            Arr.range(0, burst - 1),
+            Array.range(0, burst - 1),
             () =>
               Effect.gen(function* () {
                 yield* engine.mutate("counter/inc", { id: "c" });
@@ -2189,7 +2223,7 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
           expect((yield* store.unpulled).length).toBe(burst);
 
           expect(
-            yield* settles(Ref.get(probe.pulls).pipe(Effect.map((n) => n === 1))),
+            yield* settles(Ref.get(probe.pulls).pipe(Effect.map((count) => count === 1))),
             "the pull the burst starts"
           ).toBe(true);
           // Give any second pull the burst might start its chance to run: none may, while one is held.
@@ -2201,7 +2235,7 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
           yield* Deferred.succeed(release, undefined);
           expect(
             yield* settles(
-              store.unpulled.pipe(Effect.map((tail) => Arr.isReadonlyArrayEmpty(tail)))
+              store.unpulled.pipe(Effect.map((tail) => Array.isReadonlyArrayEmpty(tail)))
             ),
             "the held pull to release the tail"
           ).toBe(true);
@@ -2238,12 +2272,12 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
         // Crossing the threshold starts a pull, and it fails.
         yield* Effect.replicateEffect(pushOne(), BURST_LIMIT / 2, { discard: true });
         expect(
-          yield* settles(Ref.get(probe.failed).pipe(Effect.map((n) => n >= 1))),
+          yield* settles(Ref.get(probe.failed).pipe(Effect.map((count) => count >= 1))),
           "the pull ahead to fail"
         ).toBe(true);
         // Pushes carry on while the pull is down: each is acknowledged and the journal drains.
         yield* Effect.forEach(
-          Arr.range(0, 7),
+          Array.range(0, 7),
           () =>
             Effect.gen(function* () {
               yield* pushOne();
@@ -2257,7 +2291,9 @@ describeWrapped("a push that takes the tail to half the bound pulls ahead of it"
         // gives the pull it may have started time to land, and the pushes run on until a pull releases
         // the tail: at the latest the next crossing of the threshold starts one.
         yield* Ref.set(probe.failing, false);
-        const tailEmpty = store.unpulled.pipe(Effect.map((tail) => Arr.isReadonlyArrayEmpty(tail)));
+        const tailEmpty = store.unpulled.pipe(
+          Effect.map((tail) => Array.isReadonlyArrayEmpty(tail))
+        );
         const pushUntilReleased = (
           pushesLeft: number
         ): Effect.Effect<void, Effect.Error<ReturnType<typeof pushOne>> | StoreError> =>
@@ -2449,18 +2485,18 @@ describeWrapped("a memory snapshot is one pull's state", (it) => {
       const seen = MutableHashSet.empty<number | undefined>();
       const pulls = Effect.fn("pulls")(function* () {
         yield* Effect.forEach(
-          Arr.range(1, rounds),
-          (k) =>
+          Array.range(1, rounds),
+          (position) =>
             defined(store.commitPull)({
               lastMutationIds: {},
-              cookie: `c${k}`,
+              cookie: `c${position}`,
               patch: [
                 {
                   _tag: "Put",
                   collection: "counters",
                   id: RowId.make("a"),
-                  version: k,
-                  value: { n: k },
+                  version: position,
+                  value: { n: position },
                 },
               ],
             }),
@@ -2469,14 +2505,18 @@ describeWrapped("a memory snapshot is one pull's state", (it) => {
       });
       const reads = Effect.fn("reads")(function* () {
         yield* Effect.forEach(
-          Arr.range(0, rounds * 2 - 1),
+          Array.range(0, rounds * 2 - 1),
           () =>
             Effect.gen(function* () {
               const state = yield* defined(store.snapshot);
               const row = state.rows.find((entry) => entry.row.id === "a")?.row;
-              const n = row === undefined ? undefined : countOf(row.value);
-              MutableHashSet.add(seen, n);
-              if (state.cookie !== (n === undefined ? undefined : `c${n}`)) torn++;
+              const currentUndefined = row === undefined ? undefined : countOf(row.value);
+              MutableHashSet.add(seen, currentUndefined);
+              if (
+                state.cookie !==
+                (currentUndefined === undefined ? undefined : `c${currentUndefined}`)
+              )
+                torn++;
             }),
           { concurrency: 1, discard: true }
         );

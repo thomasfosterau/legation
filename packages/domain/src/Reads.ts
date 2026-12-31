@@ -24,14 +24,14 @@
  * ({@link named}), since a client predicate may not carry one.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { identity } from "effect/Function";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { Predicate, Query } from "@thomasfosterau/legation";
+import { Predicate as RowPredicate, Query } from "@thomasfosterau/legation";
 import { QueryFilter as Filter, type Subset } from "@thomasfosterau/legation/internal";
 import type { Read, Type } from "@thomasfosterau/effect-domain";
 import type * as DomainQuery from "@thomasfosterau/effect-ext/Query";
@@ -73,8 +73,8 @@ const literalOf = (
   schema: Schema.Codec<unknown>,
   value: unknown,
   use: Filter.Use
-): Result.Result<Predicate.Literal, string> => {
-  if (use === "order" && P.isBigInt(value)) {
+): Result.Result<RowPredicate.Literal, string> => {
+  if (use === "order" && Predicate.isBigInt(value)) {
     return Result.fail("is a bigint, whose JSON form does not order as it does");
   }
   // An `Option` field's row codec encodes an `Option`; `Query` compares its inner value.
@@ -84,7 +84,7 @@ const literalOf = (
   return Result.match(encoded, {
     onFailure: () => Result.fail(`cannot hold ${String(value)}`),
     onSuccess: (literal) =>
-      P.isString(literal) || P.isNumber(literal) || P.isBoolean(literal)
+      Predicate.isString(literal) || Predicate.isNumber(literal) || Predicate.isBoolean(literal)
         ? Result.succeed(literal)
         : Result.fail("has no scalar JSON form"),
   });
@@ -105,20 +105,20 @@ const relationOf = (
     localField,
     target: sourceOf(collections, to),
     join: (where) =>
-      Predicate.exists({
+      RowPredicate.exists({
         collection: collections.collectionOf(to),
         localField,
         foreignField,
         where,
       }),
   });
-  const forward = Arr.findFirst(ontology.relationships(type), (each) => each.name === name);
+  const forward = Array.findFirst(ontology.relationships(type), (each) => each.name === name);
   if (Option.isSome(forward)) {
     return forward.value.cardinality === "many"
       ? Result.fail(`${name} is to-many, which no predicate joins`)
       : Result.succeed(relation(name, "id", forward.value.range));
   }
-  const backward = Arr.findFirst(ontology.inverses(type), (each) => each.name === name);
+  const backward = Array.findFirst(ontology.inverses(type), (each) => each.name === name);
   if (Option.isSome(backward)) {
     const { of } = backward.value;
     return of.cardinality === "many"
@@ -144,7 +144,7 @@ export const predicateResult = (
   read: string,
   type: Type.Any,
   filter: DomainQuery.Expr
-): Result.Result<Predicate.Predicate, Untranslatable> =>
+): Result.Result<RowPredicate.Predicate, Untranslatable> =>
   inRead(read, Filter.predicateResult(sourceOf(collections, type), filter));
 
 /**
@@ -168,12 +168,13 @@ export const subsetResult = <Rd extends Read.Any>(
     read.name,
     Result.gen(function* () {
       const each = yield* Result.all(
-        Arr.map(filters, (filter) => Filter.predicateResult(source, filter))
+        Array.map(filters, (filter) => Filter.predicateResult(source, filter))
       );
       const orderBy = yield* Filter.orderResult(source, query?.sort ?? []);
+
       return {
         collection: collections.collectionOf(read.type),
-        where: Predicate.and(...each),
+        where: RowPredicate.and(...each),
         orderBy,
         limit: query === undefined ? undefined : Option.getOrUndefined(Filter.windowEnd(query)),
         cursor: undefined,

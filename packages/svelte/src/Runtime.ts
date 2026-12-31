@@ -190,6 +190,7 @@ const connectRuntime = (
             discard: true,
           }).pipe(Effect.orDie);
         }
+
         return client;
       })
     )

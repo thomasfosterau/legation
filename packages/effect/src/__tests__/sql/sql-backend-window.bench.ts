@@ -11,7 +11,7 @@
  */
 import { describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -43,12 +43,12 @@ const Items = Collection.make({
 
 const countedExecutor = (sql: SqlClient, statements: Ref.Ref<number>): SqlBackend.SqlExecutor => ({
   query: (fragment) =>
-    Ref.update(statements, (n) => n + 1).pipe(
+    Ref.update(statements, (count) => count + 1).pipe(
       Effect.andThen(sql.unsafe<SqlBackend.SqlRow>(fragment.text, fragment.params)),
       Effect.mapError((cause) => new BackendError({ message: fragment.text, cause }))
     ),
   run: (fragment) =>
-    Ref.update(statements, (n) => n + 1).pipe(
+    Ref.update(statements, (count) => count + 1).pipe(
       Effect.andThen(sql.unsafe(fragment.text, fragment.params)),
       Effect.asVoid,
       Effect.mapError((cause) => new BackendError({ message: fragment.text, cause }))
@@ -71,13 +71,16 @@ const withBackend = <A, E>(
       // Seed in batches of 500 with a single multi-row INSERT each.
       const batchSize = 500;
       yield* Effect.forEach(
-        Arr.range(0, Math.ceil(ROWS / batchSize) - 1).map((batch) => batch * batchSize),
+        Array.range(0, Math.ceil(ROWS / batchSize) - 1).map((batch) => batch * batchSize),
         (start) =>
           Effect.gen(function* () {
-            const values = Array.from({ length: Math.min(batchSize, ROWS - start) }, (_, i) => {
-              const n = start + i;
-              return `('item-${n}', ${n % 100}, 'bucket-${n % 10}')`;
-            }).join(", ");
+            const values = globalThis.Array.from(
+              { length: Math.min(batchSize, ROWS - start) },
+              (_, index) => {
+                const sum = start + index;
+                return `('item-${sum}', ${sum % 100}, 'bucket-${sum % 10}')`;
+              }
+            ).join(", ");
             yield* sql.unsafe(`INSERT INTO items (id, rank, bucket) VALUES ${values}`).unprepared;
           }),
         { concurrency: 1, discard: true }

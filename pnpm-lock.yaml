@@ -216,8 +216,8 @@ catalogs:
       specifier: ^0.6.0
       version: 0.6.0
     '@enfect/oxlint':
-      specifier: 0.10.0
-      version: 0.10.0
+      specifier: 0.15.0
+      version: 0.15.0
     '@journeyapps/wa-sqlite':
       specifier: ^2.0.11
       version: 2.0.11
@@ -371,7 +371,7 @@ importers:
         version: 0.6.0
       '@enfect/oxlint':
         specifier: 'catalog:'
-        version: 0.10.0
+        version: 0.15.0
       '@sveltejs/vite-plugin-svelte':
         specifier: 'catalog:'
         version: 7.3.2(@voidzero-dev/vite-plus-core@8.4.5000(@arethetypeswrong/core@0.18.5)(@types/node@26.6.11)(@typescript/typescript6@6.0.2)(esbuild@0.28.2)(publint@0.3.25)(tsx@4.23.15)(yaml@2.9.1))(svelte@5.59.2(@typescript-eslint/types@8.76.0))
@@ -1521,8 +1521,8 @@ packages:
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
 
-  '@enfect/oxlint@0.10.0':
-    resolution: {integrity: sha512-A5VEkq8tV8FDRnvK0/AAQePX5iszZ6FlBIwWOsnb6EJFUDURwUIxpJvv3R5sXINId2zkYk1DIjOhpP4W0YsbHg==}
+  '@enfect/oxlint@0.15.0':
+    resolution: {integrity: sha512-DsKjAdO+QMCU+eJkbMO1GJtF7v6z8yYgIDgg359OiSRMQr/c/KlII9RyFvzKNbjQ7Om9X/6I0Io5GYPoA77KDQ==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -2255,10 +2255,6 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [win32]
-
-  '@oxlint/plugins@1.89.0':
-    resolution: {integrity: sha512-TJBBNl4KIxbxrSk7gsqlz6iM1kxidfyTizEzfWqXvijF2Ou8/Da58GvjemBVmCmaUamwRij+JwsVc0kpBFuqfg==}
-    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
 
   '@oxlint/plugins@1.99.0':
     resolution: {integrity: sha512-CjStYF1dca8eRftFH/oCDUCYSBOngmO191mve1OuDX4uPQKiHOHaG9zIeip1DTedkzXDyPfrQT5YuqLU0aalZw==}
@@ -3399,8 +3395,8 @@ packages:
   dom-accessibility-api@0.5.16:
     resolution: {integrity: sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg==}
 
-  effect-oxlint@0.4.0:
-    resolution: {integrity: sha512-IA3ihFKGK0JoZVSPPgPP58988jj4PZ5/asFOhaSYHwDyRRRbkBJn7FX8RiPi++MFpXQvb+3fQpKdPzOvUK9xPQ==}
+  effect-oxlint@0.5.1:
+    resolution: {integrity: sha512-c7ugoMbQhgadXx8ZdQBZlGXqk9BSF2hIMMHCvwBrT+p+yDGl+L92ZonZlPytXMLCpmID2d+2LUg6ceVLwCMOsQ==}
     peerDependencies:
       effect: 4.2.0
 
@@ -5260,11 +5256,11 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@enfect/oxlint@0.10.0':
+  '@enfect/oxlint@0.15.0':
     dependencies:
-      '@oxlint/plugins': 1.89.0
+      '@oxlint/plugins': 1.99.0
       effect: 4.2.0
-      effect-oxlint: 0.4.0(effect@4.2.0)
+      effect-oxlint: 0.5.1(effect@4.2.0)
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
@@ -5702,8 +5698,6 @@ snapshots:
 
   '@oxlint/binding-win32-x64-msvc@1.99.0':
     optional: true
-
-  '@oxlint/plugins@1.89.0': {}
 
   '@oxlint/plugins@1.99.0': {}
 
@@ -6560,9 +6554,9 @@ snapshots:
 
   dom-accessibility-api@0.5.16: {}
 
-  effect-oxlint@0.4.0(effect@4.2.0):
+  effect-oxlint@0.5.1(effect@4.2.0):
     dependencies:
-      '@oxlint/plugins': 1.89.0
+      '@oxlint/plugins': 1.99.0
       effect: 4.2.0
 
   effect@4.2.0: {}

@@ -8,7 +8,7 @@
  * usable by indexes, coverage and fan-out topics.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -118,6 +118,7 @@ const compare = (source: Source, node: Query.Compare, definite: boolean): Transl
     const atom = Predicate.compare(node.op, path, literal);
     if (node.op !== "ne" || !field.nullable) return guard(path, field, definite, atom);
     yield* distinctNull(source, path, field);
+
     return Predicate.or(Predicate.isNull(path), atom);
   });
 
@@ -126,12 +127,13 @@ const isIn = (source: Source, node: Query.In, definite: boolean): Translated =>
     const path = node.field;
     const field = yield* fieldOf(source, path);
     const literals = yield* Result.all(
-      Arr.map(node.values, (value) => literalOf(source, path, field, value, "equality"))
+      Array.map(node.values, (value) => literalOf(source, path, field, value, "equality"))
     );
-    const values = Arr.filter(literals, (literal) => literal !== null);
+    const values = Array.filter(literals, (literal) => literal !== null);
     const atom = guard(path, field, definite, Predicate.isIn(path, values));
     if (values.length === literals.length) return atom;
     yield* distinctNull(source, path, field);
+
     return Predicate.or(Predicate.isNull(path), atom);
   });
 
@@ -139,6 +141,7 @@ const present = (source: Source, path: string): Translated =>
   Result.gen(function* () {
     const field = yield* fieldOf(source, path);
     yield* distinctNull(source, path, field);
+
     return field.optional ? Predicate.isNotNull(path) : Predicate.always;
   });
 
@@ -150,12 +153,13 @@ const exists = (source: Source, node: Query.Exists, definite: boolean): Translat
     );
     // The related rows are chosen by a `WHERE` of their own, so the guard starts afresh.
     const joined = relation.join(yield* go(relation.target, node.filter, false));
+
     return definite ? Predicate.and(Predicate.isNotNull(relation.localField), joined) : joined;
   });
 
 const go = (source: Source, expr: Query.Expr, definite: boolean): Translated => {
   const all = (filters: ReadonlyArray<Query.Expr>) =>
-    Result.all(Arr.map(filters, (filter) => go(source, filter, definite)));
+    Result.all(Array.map(filters, (filter) => go(source, filter, definite)));
   return Match.value(expr).pipe(
     Match.tags({
       All: (): Translated => Result.succeed(Predicate.always),
@@ -170,7 +174,7 @@ const go = (source: Source, expr: Query.Expr, definite: boolean): Translated => 
       And: (node) => Result.map(all(node.filters), (each) => Predicate.and(...each)),
       // An empty `Or` matches nothing.
       Or: (node) =>
-        Arr.isReadonlyArrayNonEmpty(node.filters)
+        Array.isReadonlyArrayNonEmpty(node.filters)
           ? Result.map(all(node.filters), (each) => Predicate.or(...each))
           : Result.succeed(never),
       Not: (node) => Result.map(go(source, node.filter, true), Predicate.not),
@@ -208,7 +212,7 @@ export const orderResult = (
   sort: ReadonlyArray<OrderBy>
 ): Result.Result<ReadonlyArray<OrderBy>, Untranslatable> =>
   Result.all(
-    Arr.map(sort, ({ direction, field }) =>
+    Array.map(sort, ({ direction, field }) =>
       Result.map(fieldOf(source, field), () => ({ field, direction }))
     )
   );

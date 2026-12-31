@@ -9,38 +9,38 @@ import * as Result from "effect/Result";
 import { expect, it as base, layer } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
 import * as Match from "effect/Match";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as FilterCorpus from "../FilterCorpus.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import { defined } from "./defined.js";
 import { TestFailure } from "./test-failure.js";
 import * as Json from "../internal/Json.js";
 import { RowId } from "../Protocol.js";
 
-const kindOf = (literal: Predicate.Literal, column: FilterCorpus.Column): boolean =>
+const kindOf = (literal: RowPredicate.Literal, column: FilterCorpus.Column): boolean =>
   Match.value(column.kind).pipe(
-    Match.whenOr("text", "instant", () => P.isString(literal)),
-    Match.when("integer", () => P.isNumber(literal) && Number.isInteger(literal)),
-    Match.when("double", () => P.isNumber(literal) && Number.isFinite(literal)),
-    Match.when("boolean", () => P.isBoolean(literal)),
+    Match.whenOr("text", "instant", () => Predicate.isString(literal)),
+    Match.when("integer", () => Predicate.isNumber(literal) && Number.isInteger(literal)),
+    Match.when("double", () => Predicate.isNumber(literal) && Number.isFinite(literal)),
+    Match.when("boolean", () => Predicate.isBoolean(literal)),
     Match.exhaustive
   );
 
 /** Every (field, literal) pair at the leaves of a predicate. */
 const leaves = (
-  predicate: Predicate.Predicate
-): ReadonlyArray<{ readonly field: string; readonly literal: Predicate.Literal }> =>
+  predicate: RowPredicate.Predicate
+): ReadonlyArray<{ readonly field: string; readonly literal: RowPredicate.Literal }> =>
   Match.value(predicate).pipe(
     Match.withReturnType<
-      ReadonlyArray<{ readonly field: string; readonly literal: Predicate.Literal }>
+      ReadonlyArray<{ readonly field: string; readonly literal: RowPredicate.Literal }>
     >(),
     Match.tag("Compare", (node) => [{ field: node.field, literal: node.value }]),
     Match.tag("In", "NotIn", (node) =>
@@ -89,7 +89,7 @@ class DefaultCorpus extends Context.Service<DefaultCorpus, FilterCorpus.Corpus>(
 const disagrees = (candidate: FilterCorpus.Case) =>
   Effect.sync(() => {
     const hasNe =
-      Arr.isReadonlyArrayNonEmpty(leaves(candidate.predicate)) &&
+      Array.isReadonlyArrayNonEmpty(leaves(candidate.predicate)) &&
       Json.show(candidate.predicate).includes('"op":"ne"');
     return hasNe && candidate.rows.some((row) => row.value.s === null);
   });
@@ -148,14 +148,14 @@ base.describe("FilterCorpus over generated seeds", () => {
     ([seed]) =>
       Effect.gen(function* () {
         const restricted = yield* small(seed, { nulls: false, astral: false });
-        Arr.forEach(restricted.rows, (row) => {
-          Arr.forEach(restricted.columns, (column) => {
+        Array.forEach(restricted.rows, (row) => {
+          Array.forEach(restricted.columns, (column) => {
             expect(row.value[column.name]).not.toBeNull();
             expect(row.value[column.name]).not.toBeUndefined();
           });
         });
         const astral = restricted.rows.filter(
-          (row) => P.isString(row.value.s) && /[\u{10000}-\u{10FFFF}]/u.test(row.value.s)
+          (row) => Predicate.isString(row.value.s) && /[\u{10000}-\u{10FFFF}]/u.test(row.value.s)
         );
         expect(astral).toEqual([]);
         // `isnull` over rows with no NULL/absent field is a constant predicate,
@@ -171,10 +171,10 @@ base.describe("FilterCorpus over generated seeds", () => {
     ([seed]) =>
       Effect.gen(function* () {
         const corpus = yield* small(seed);
-        Arr.forEach(corpus.orderBys, (orderBy) => {
+        Array.forEach(corpus.orderBys, (orderBy) => {
           expect(orderBy.length).toBeGreaterThanOrEqual(1);
           expect(orderBy.length).toBeLessThanOrEqual(2);
-          expect(Arr.dedupe(orderBy.map((term) => term.field)).length).toBe(orderBy.length);
+          expect(Array.dedupe(orderBy.map((term) => term.field)).length).toBe(orderBy.length);
         });
       }),
     seedRuns
@@ -198,9 +198,9 @@ base.describe("FilterCorpus over generated seeds", () => {
             predicate,
             rows: minimal.rows,
           })),
-          ...minimal.rows.map((_, i) => ({
+          ...minimal.rows.map((_, index) => ({
             predicate: minimal.predicate,
-            rows: minimal.rows.filter((__, j) => j !== i),
+            rows: minimal.rows.filter((__, innerIndex) => innerIndex !== index),
           })),
         ];
         const reproducing = yield* Effect.filter(further, disagrees);
@@ -239,7 +239,7 @@ layer(DefaultCorpus.layer)("FilterCorpus", (it) => {
   it.effect("covers every operator at the default seed", () =>
     Effect.gen(function* () {
       const corpus = yield* DefaultCorpus;
-      const names = R.keys(FilterCorpus.emptyCoverage());
+      const names = Record.keys(FilterCorpus.emptyCoverage());
       // `true` is deliberately rare; everything else must recur.
       const thin = names.filter((name) => corpus.coverage[name] < (name === "true" ? 1 : 10));
       expect(thin).toEqual([]);
@@ -250,27 +250,27 @@ layer(DefaultCorpus.layer)("FilterCorpus", (it) => {
     Effect.gen(function* () {
       const corpus = yield* DefaultCorpus;
       const seen = MutableHashSet.empty<string>();
-      Arr.forEach(corpus.rows, (row) => {
-        Arr.forEach(corpus.columns, (column) => {
+      Array.forEach(corpus.rows, (row) => {
+        Array.forEach(corpus.columns, (column) => {
           if (!(column.name in row.value)) MutableHashSet.add(seen, `${column.name}:absent`);
           else if (row.value[column.name] === null) MutableHashSet.add(seen, `${column.name}:null`);
           else MutableHashSet.add(seen, `${column.name}:${column.kind}`);
         });
       });
-      Arr.forEach(corpus.columns, (column) => {
+      Array.forEach(corpus.columns, (column) => {
         expect([...seen]).toContain(`${column.name}:absent`);
         expect([...seen]).toContain(`${column.name}:null`);
         expect([...seen]).toContain(`${column.name}:${column.kind}`);
       });
-      const strings = corpus.rows.map((row) => row.value.s).filter(P.isString);
+      const strings = corpus.rows.map((row) => row.value.s).filter(Predicate.isString);
       expect(strings).toContain("");
-      expect(strings.some((s) => /[\u{10000}-\u{10FFFF}]/u.test(s))).toBe(true);
-      expect(strings.some((s) => /^[-￿]+$/u.test(s))).toBe(true);
-      const ints = corpus.rows.map((row) => row.value.i).filter(P.isNumber);
+      expect(strings.some((text) => /[\u{10000}-\u{10FFFF}]/u.test(text))).toBe(true);
+      expect(strings.some((text) => /^[-￿]+$/u.test(text))).toBe(true);
+      const ints = corpus.rows.map((row) => row.value.i).filter(Predicate.isNumber);
       expect(ints).toContain(2147483647);
       expect(ints).toContain(-2147483648);
-      const doubles = corpus.rows.map((row) => row.value.d).filter(P.isNumber);
-      expect(doubles.some((d) => d >= 2 ** 53 - 1)).toBe(true);
+      const doubles = corpus.rows.map((row) => row.value.d).filter(Predicate.isNumber);
+      expect(doubles.some((double) => double >= 2 ** 53 - 1)).toBe(true);
       expect(doubles.every(Number.isFinite)).toBe(true);
     })
   );
@@ -305,7 +305,7 @@ layer(DefaultCorpus.layer)("FilterCorpus", (it) => {
     const report = FilterCorpus.formatDisagreement({
       seed: 1,
       subject: "js disagrees with postgres",
-      predicate: Predicate.eq("d", -0),
+      predicate: RowPredicate.eq("d", -0),
       rows: [{ id: RowId.make("r0"), value: { d: -0 } }],
       results: { postgres: ["r0"], js: [] },
     });
@@ -316,9 +316,9 @@ layer(DefaultCorpus.layer)("FilterCorpus", (it) => {
   it.effect("minimises a disagreement to the smallest reproducing predicate and rows", () =>
     Effect.gen(function* () {
       const failing: FilterCorpus.Case = {
-        predicate: Predicate.and(
-          Predicate.or(Predicate.ne("s", "a"), Predicate.gt("i", 3)),
-          Predicate.not(Predicate.isIn("t", ["x", "y"]))
+        predicate: RowPredicate.and(
+          RowPredicate.or(RowPredicate.ne("s", "a"), RowPredicate.gt("i", 3)),
+          RowPredicate.not(RowPredicate.isIn("t", ["x", "y"]))
         ),
         rows: [
           { id: RowId.make("r0"), value: { s: "a" } },
@@ -327,7 +327,7 @@ layer(DefaultCorpus.layer)("FilterCorpus", (it) => {
         ],
       };
       const minimal = yield* FilterCorpus.minimise(failing, disagrees);
-      expect(minimal.predicate).toEqual(Predicate.ne("s", "a"));
+      expect(minimal.predicate).toEqual(RowPredicate.ne("s", "a"));
       expect(minimal.rows).toEqual([{ id: "r1", value: { s: null } }]);
     })
   );

@@ -74,6 +74,7 @@ const setup = Effect.fn("setup")(function* (options: {
     sampleJournalDepth: Effect.void,
     publishChange: (change: ViewChange) => note(`publish:${change._tag}`),
   });
+
   return { store, overlay, reset, log };
 });
 

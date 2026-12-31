@@ -136,6 +136,7 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
     yield* deps.switchClient(next);
     yield* Ref.set(sealed, false);
     yield* reveal();
+
     return {
       transition: from.transition,
       ...Defined.fields({
@@ -176,6 +177,7 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
             yield* deps.forgetSession;
             // Before the stamp, so no view holds the superseded identity's rows after it.
             yield* deps.overlay.invalidate;
+
             return count;
           })
         : 0;
@@ -197,6 +199,7 @@ export const make = (deps: ResetDeps): ClientEngine["reset"] => {
       return { transition, quarantined: 0, released: 0 };
     }
     yield* reveal();
+
     return {
       transition,
       ...Defined.fields({ quarantinedUnder: transition === "Reset" ? current : undefined }),

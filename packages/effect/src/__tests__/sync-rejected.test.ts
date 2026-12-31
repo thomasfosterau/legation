@@ -175,7 +175,7 @@ const refusing = (error: TransportError | SyncRejectedError) =>
     transport: {
       ...Transport.offline,
       push: () => Effect.succeed({ lastMutationIds: {} }),
-      pull: () => Ref.update(calls, (n) => n + 1).pipe(Effect.andThen(Effect.fail(error))),
+      pull: () => Ref.update(calls, (count) => count + 1).pipe(Effect.andThen(Effect.fail(error))),
       status: Effect.succeed("connected" as const),
       statusChanges: Stream.succeed("connected" as const),
     } satisfies Transport.ClientTransport,
@@ -202,7 +202,11 @@ const firstFailure = Effect.fn("firstFailure")(function* (
   yield* engine.runSync;
   yield* TestClock.adjust(Duration.millis(200));
   const surfaced = yield* Fiber.join(failure);
-  return { calls: yield* Ref.get(calls), surfaced: Option.map(surfaced, (f) => f.error) };
+
+  return {
+    calls: yield* Ref.get(calls),
+    surfaced: Option.map(surfaced, (syncFailure) => syncFailure.error),
+  };
 });
 
 describe("the sync loop", () => {

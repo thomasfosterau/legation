@@ -2,10 +2,10 @@
  * End-to-end engine tests: client mutates optimistically → journal → push →
  * memory backend applies authoritatively → CVR diff → pull patch → rebase.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
-import * as R from "effect/Record";
+import * as Array from "effect/Array";
+import * as Record from "effect/Record";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import { eventually } from "./wait.js";
@@ -25,7 +25,7 @@ import { MutationRejected } from "../Errors.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
@@ -121,6 +121,7 @@ const makeClient = (handler: ServerHandler, name: string) =>
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store };
   });
 
@@ -159,16 +160,16 @@ describe("ClientEngine ↔ SyncServer end to end", () => {
   it.effect("a second client group pulls the first group's committed writes", () =>
     Effect.gen(function* () {
       const handler = yield* makeServer();
-      const a = yield* makeClient(handler, "a");
-      const b = yield* makeClient(handler, "b");
-      yield* a.engine.subscribe(allTodos);
-      yield* b.engine.subscribe(allTodos);
+      const firstClient = yield* makeClient(handler, "a");
+      const secondClient = yield* makeClient(handler, "b");
+      yield* firstClient.engine.subscribe(allTodos);
+      yield* secondClient.engine.subscribe(allTodos);
 
-      yield* a.engine.mutate("todo/set", { id: "1", title: "shared", done: false });
-      yield* a.engine.push;
+      yield* firstClient.engine.mutate("todo/set", { id: "1", title: "shared", done: false });
+      yield* firstClient.engine.push;
 
-      yield* b.engine.pull;
-      const seen = yield* b.engine.query(allTodos);
+      yield* secondClient.engine.pull;
+      const seen = yield* secondClient.engine.query(allTodos);
       expect(seen.map((row) => titleOfValue(row.value))).toEqual(["shared"]);
     })
   );
@@ -177,7 +178,7 @@ describe("ClientEngine ↔ SyncServer end to end", () => {
     Effect.gen(function* () {
       const handler = yield* makeServer();
       const { engine, store } = yield* makeClient(handler, "a");
-      const openOnly = Subset.make({ collection: "todos", where: Predicate.eq("done", false) });
+      const openOnly = Subset.make({ collection: "todos", where: RowPredicate.eq("done", false) });
       yield* engine.subscribe(openOnly);
 
       yield* engine.mutate("todo/set", { id: "1", title: "open", done: false });
@@ -197,18 +198,18 @@ describe("ClientEngine ↔ SyncServer end to end", () => {
   it.effect("rebase: pending local mutations stay visible over pulled state", () =>
     Effect.gen(function* () {
       const handler = yield* makeServer();
-      const a = yield* makeClient(handler, "a");
-      yield* a.engine.subscribe(allTodos);
-      yield* a.engine.mutate("todo/set", { id: "1", title: "v1", done: false });
-      yield* a.engine.push;
+      const client = yield* makeClient(handler, "a");
+      yield* client.engine.subscribe(allTodos);
+      yield* client.engine.mutate("todo/set", { id: "1", title: "v1", done: false });
+      yield* client.engine.push;
 
       // A second pending (unpushed) mutation must survive the pull (rebase).
-      yield* a.engine.mutate("todo/set", { id: "2", title: "pending", done: false });
-      yield* a.engine.pull;
+      yield* client.engine.mutate("todo/set", { id: "2", title: "pending", done: false });
+      yield* client.engine.pull;
 
-      const view = yield* a.engine.query(allTodos);
+      const view = yield* client.engine.query(allTodos);
       expect(view.map((row) => row.id).toSorted()).toEqual(["1", "2"]);
-      expect(yield* a.store.pendingMutations).toHaveLength(1);
+      expect(yield* client.store.pendingMutations).toHaveLength(1);
     })
   );
 
@@ -255,6 +256,7 @@ describe("mutator args validation", () => {
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store };
   });
 
@@ -284,7 +286,9 @@ describe("mutator args validation", () => {
 
       // The journal holds the wire/persistence form (Date encoded to string).
       const pending = yield* store.pendingMutations;
-      expect(pending.map((m) => decodeDue(m.args).due)).toEqual(["2026-06-12T00:00:00.000Z"]);
+      expect(pending.map((match) => decodeDue(match.args).due)).toEqual([
+        "2026-06-12T00:00:00.000Z",
+      ]);
 
       // Replay decoded the args back to a Date for the handler.
       const view = yield* engine.query(allTodos);
@@ -329,7 +333,7 @@ describe("a push acknowledgement keeps the overlay until a pull reports it", () 
           )
         )
       );
-      yield* eventually(Ref.get(seen), Arr.isReadonlyArrayNonEmpty);
+      yield* eventually(Ref.get(seen), Array.isReadonlyArrayNonEmpty);
       expect((yield* Ref.get(seen)).at(-1)).toBe("first");
 
       yield* engine.mutate("todo/set", { id: "1", title: "edited", done: false });
@@ -360,21 +364,21 @@ describe("a push acknowledgement keeps the overlay until a pull reports it", () 
   it.effect("once a pull reports a push, a later write by another client shows through", () =>
     Effect.gen(function* () {
       const handler = yield* makeServer();
-      const a = yield* makeClient(handler, "a");
-      const b = yield* makeClient(handler, "b");
-      yield* a.engine.subscribe(allTodos);
-      yield* b.engine.subscribe(allTodos);
+      const firstClient = yield* makeClient(handler, "a");
+      const secondClient = yield* makeClient(handler, "b");
+      yield* firstClient.engine.subscribe(allTodos);
+      yield* secondClient.engine.subscribe(allTodos);
 
-      yield* a.engine.mutate("todo/set", { id: "1", title: "a's", done: false });
-      yield* a.engine.push;
-      yield* a.engine.pull;
+      yield* firstClient.engine.mutate("todo/set", { id: "1", title: "a's", done: false });
+      yield* firstClient.engine.push;
+      yield* firstClient.engine.pull;
 
       // The server now holds B's later write to the same row. A's acknowledged
       // mutation must not be replayed over it: the tail is released by A's pull.
-      yield* b.engine.mutate("todo/set", { id: "1", title: "b's", done: false });
-      yield* b.engine.push;
-      yield* a.engine.pull;
-      expect(titleOf(yield* a.engine.query(allTodos), "1")).toBe("b's");
+      yield* secondClient.engine.mutate("todo/set", { id: "1", title: "b's", done: false });
+      yield* secondClient.engine.push;
+      yield* firstClient.engine.pull;
+      expect(titleOf(yield* firstClient.engine.query(allTodos), "1")).toBe("b's");
     })
   );
 
@@ -414,8 +418,9 @@ describe("a push acknowledgement keeps the overlay until a pull reports it", () 
         const { engine, store } = yield* makeClient(handler, "a");
         yield* engine.subscribe(allTodos);
         yield* Effect.forEach(
-          Arr.range(0, count - 1),
-          (i) => engine.mutate("todo/set", { id: String(i), title: `t${i}`, done: false }),
+          Array.range(0, count - 1),
+          (index) =>
+            engine.mutate("todo/set", { id: String(index), title: `t${index}`, done: false }),
           { concurrency: 1, discard: true }
         );
 
@@ -496,6 +501,7 @@ const makeParking = Effect.fn("makeParking")(function* () {
     reached: yield* Deferred.make<void>(),
     release: yield* Deferred.make<void>(),
   };
+
   return parking;
 });
 
@@ -546,6 +552,7 @@ const runUntilFinishedOrStalled = <A, E>(fiber: Fiber.Fiber<A, E>) =>
         turn += 1;
       },
     });
+
     return fiber.pollUnsafe();
   });
 
@@ -553,7 +560,7 @@ describe("a push that commits during a pull never double-counts", () => {
   // The pull's watermark and rows must be one snapshot. A push that commits
   // between them would be in the rows but not the watermark, so the client would
   // keep its entry in the tail and replay it over rows that already hold it.
-  Arr.forEach(["watermark", "evaluate", "rows"] as const, (at) => {
+  Array.forEach(["watermark", "evaluate", "rows"] as const, (at) => {
     it.effect(`a push committed during the pull's ${at} read is counted once`, () =>
       Effect.gen(function* () {
         const parking = yield* makeParking();
@@ -674,7 +681,7 @@ describe("a pull's watermark and rows are one snapshot", () => {
       const landings = yield* Ref.make(0);
       // client-a's push lands just after every watermark read, so each pass is
       // disturbed and the pull stops retrying at its bound.
-      const landAfterRead = Ref.updateAndGet(landings, (n) => n + 1).pipe(
+      const landAfterRead = Ref.updateAndGet(landings, (count) => count + 1).pipe(
         Effect.flatMap((mutationId) =>
           inner.applyMutations({ clientGroupId: ClientGroupId.make("group-a") }, [
             {
@@ -698,7 +705,7 @@ describe("a pull's watermark and rows are one snapshot", () => {
             .lastMutationIds(context)
             .pipe(
               Effect.tap(() =>
-                Ref.update(watermarkReads, (n) => n + 1).pipe(Effect.andThen(landAfterRead))
+                Ref.update(watermarkReads, (count) => count + 1).pipe(Effect.andThen(landAfterRead))
               )
             ),
       };
@@ -709,14 +716,14 @@ describe("a pull's watermark and rows are one snapshot", () => {
         clientGroupId: ClientGroupId.make("group-a"),
         subscriptions: [countersSubset],
       });
-      const reported = R.values(response.lastMutationIds).reduce((sum, upTo) => sum + upTo, 0);
+      const reported = Record.values(response.lastMutationIds).reduce((sum, upTo) => sum + upTo, 0);
       const counted = response.patch.flatMap((op) =>
-        P.isTagged(op, "Put") && op.collection === "counters" ? [countOf(op.value)] : []
+        Predicate.isTagged(op, "Put") && op.collection === "counters" ? [countOf(op.value)] : []
       );
       // The rows may trail the watermark (a transient revert until the next pull),
       // but never carry a push it does not report: that would double-apply.
       expect(counted).toHaveLength(1);
-      expect(counted.every((n) => n <= reported)).toBe(true);
+      expect(counted.every((count) => count <= reported)).toBe(true);
       // Three passes, two watermark reads each: the retry bound holds.
       expect(yield* Ref.get(watermarkReads)).toBe(6);
     })
@@ -728,7 +735,7 @@ describe("a pull's watermark and rows are one snapshot", () => {
   // `rows` lands just before the patch's rows are fetched; `rows-returned` lands
   // just after, before the closing watermark read (the revert direction: a
   // watermark read only after the rows would report a push they lack).
-  Arr.forEach(["watermark", "evaluate", "rows", "rows-returned"] as const, (at) => {
+  Array.forEach(["watermark", "evaluate", "rows", "rows-returned"] as const, (at) => {
     it.effect(
       `a push landing during the pull's ${at} read is in the patch iff the watermark reports it`,
       () =>
@@ -781,9 +788,12 @@ describe("a pull's watermark and rows are one snapshot", () => {
             subscriptions: [countersSubset],
           });
           expect(yield* Ref.get(landed)).toBe(true);
-          const reported = R.values(response.lastMutationIds).reduce((sum, upTo) => sum + upTo, 0);
+          const reported = Record.values(response.lastMutationIds).reduce(
+            (sum, upTo) => sum + upTo,
+            0
+          );
           const counted = response.patch.flatMap((op) =>
-            P.isTagged(op, "Put") && op.collection === "counters" ? [countOf(op.value)] : []
+            Predicate.isTagged(op, "Put") && op.collection === "counters" ? [countOf(op.value)] : []
           );
           expect(counted).toEqual([reported]);
         })

@@ -11,9 +11,9 @@
  */
 import * as Cause from "effect/Cause";
 import { assert, describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
@@ -131,7 +131,7 @@ const makeRest = (prefix?: string) =>
         return writer.put(collection, Protocol.RowId.make(decodeIdentified(value).id), value);
       },
     });
-    const puts = R.toEntries(seed).flatMap(([collection, rows]) =>
+    const puts = Record.toEntries(seed).flatMap(([collection, rows]) =>
       rows.map((value) => ({ collection, value }))
     );
     yield* backend.applyMutations(
@@ -144,11 +144,12 @@ const makeRest = (prefix?: string) =>
         createdAt: 0,
       }))
     );
+
     return RestHandlers.make({
       nodes,
       backend,
       policy: Authorization.policy(
-        R.fromEntries([...nodes.nodes.keys()].map((name) => [name, Authorization.allowAll])),
+        Record.fromEntries([...nodes.nodes.keys()].map((name) => [name, Authorization.allowAll])),
         { collections: nodes.collections }
       ),
       context: () => Effect.succeed({ clientGroupId: Protocol.ClientGroupId.make("http") }),
@@ -185,6 +186,7 @@ const bytes = (document: unknown) => encodeJson(document);
 const localTotal = (url: string) =>
   Effect.gen(function* () {
     const parsed = yield* JsonApiQuery.parseRead(nodes, url);
+
     if (Option.isSome(parsed.id)) return undefined;
     const root = Query.plan(nodes, parsed.read).root;
     return { total: (yield* view.query(Subset.unwindowed(root))).length };
@@ -450,7 +452,7 @@ describe("ReplicaDocuments over the replica", () => {
         expect(missing.data).toBeNull();
         // A listing filtered to one id stays a collection document.
         const listed = yield* docs.fromUrl(view, "/products?filter[id]=p-2");
-        expect(Array.isArray(listed.data)).toBe(true);
+        expect(globalThis.Array.isArray(listed.data)).toBe(true);
       })
   );
 
@@ -579,16 +581,16 @@ describe("ReplicaDocuments over the replica", () => {
             })
           ),
         ];
-        Arr.forEach(failures, (failure) => {
+        Array.forEach(failures, (failure) => {
           expect(failure).toBeInstanceOf(QueryError);
           expect(failure.message).toMatch(/No resource declares "reviews"/);
           expect(failure.query).toBe("reviews");
         });
         // Nothing died: the failures were typed, so a façade can route the request on.
         const exit = yield* Effect.exit(docs.fromUrl(view, "/reviews"));
-        expect(Exit.isFailure(exit) && exit.cause.reasons.every((r) => Cause.isFailReason(r))).toBe(
-          true
-        );
+        expect(
+          Exit.isFailure(exit) && exit.cause.reasons.every((reason) => Cause.isFailReason(reason))
+        ).toBe(true);
       })
   );
 });

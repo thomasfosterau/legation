@@ -90,6 +90,7 @@ const viaCache = (event: FetchEvent): Effect.Effect<Response, unknown> =>
     const store = yield* CacheApiHttpCache.open(CACHE_NAME);
     const handle = CacheApiHttpCache.fetchHandler({ store, policy });
     const result = yield* handle(event.request);
+
     if (Option.isSome(result.revalidate)) {
       event.waitUntil(Effect.runPromise(Effect.ignore(result.revalidate.value)));
     }

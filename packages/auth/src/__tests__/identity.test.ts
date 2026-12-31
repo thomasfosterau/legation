@@ -6,13 +6,13 @@
  * defect — fails closed to anonymous without failing the request.
  */
 import { expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
@@ -22,7 +22,7 @@ import {
   Backend,
   MemoryBackend,
   Mutation,
-  Predicate,
+  Predicate as RowPredicate,
 } from "@thomasfosterau/legation";
 import {
   Cvr,
@@ -93,7 +93,7 @@ describe("Resolver: the session plane", () => {
           activeOrganizationId: "org-1",
         });
         const principal = yield* resolveWith(withCookie(token));
-        expect(P.isTagged(principal, "Session")).toBe(true);
+        expect(Predicate.isTagged(principal, "Session")).toBe(true);
         const typed = asPrincipal(principal);
         expect(Principal.userId(typed)).toEqual(Option.some(alice.id));
         expect(typed).toMatchObject({
@@ -139,7 +139,7 @@ describe("Resolver: the session plane", () => {
           clientGroupId: Protocol.ClientGroupId.make("g"),
           credentials,
         });
-        expect(P.isTagged(principal, "Session")).toBe(true);
+        expect(Predicate.isTagged(principal, "Session")).toBe(true);
         // The default name is not read under another naming.
         const other = yield* resolver.resolve({
           clientGroupId: Protocol.ClientGroupId.make("g"),
@@ -157,7 +157,7 @@ describe("Resolver: the session plane", () => {
         Effect.gen(function* () {
           const sessions = yield* SessionService;
           const { token } = yield* sessions.createSession(alice.id);
-          expect(P.isTagged(yield* resolveWith(withCookie(token)), "Session")).toBe(true);
+          expect(Predicate.isTagged(yield* resolveWith(withCookie(token)), "Session")).toBe(true);
           yield* sessions.invalidateSession(token);
           expect(yield* resolveWith(withCookie(token))).toEqual(Principal.anonymous);
         })
@@ -237,7 +237,9 @@ describe("Resolver: the API key plane", () => {
       Effect.gen(function* () {
         const apiKeys = yield* ApiKeyService;
         const created = yield* apiKeys.create(alice.id);
-        expect(P.isTagged(yield* resolveWith(withApiKey(created.key)), "ApiKey")).toBe(true);
+        expect(Predicate.isTagged(yield* resolveWith(withApiKey(created.key)), "ApiKey")).toBe(
+          true
+        );
         yield* apiKeys.delete(alice.id, created.apiKey.id);
         expect(yield* resolveWith(withApiKey(created.key))).toEqual(Principal.anonymous);
       })
@@ -270,7 +272,7 @@ describe("Resolver: the API key plane", () => {
     );
   });
 
-  Arr.forEach(["fault", "defect"] as const, (mode) => {
+  Array.forEach(["fault", "defect"] as const, (mode) => {
     layer(resolverLayer({ apiKeys: mode }))((faulty) => {
       faulty.effect(`fails closed to anonymous on an API-key-store ${mode}`, () =>
         Effect.gen(function* () {
@@ -346,7 +348,7 @@ const ownPosts: Authorization.AuthFilter = (context) =>
   Effect.succeed(
     Option.match(Principal.userId(Principal.fromContext(context)), {
       onNone: () => Authorization.Deny,
-      onSome: (user) => Authorization.filter(Predicate.eq("ownerId", user)),
+      onSome: (user) => Authorization.filter(RowPredicate.eq("ownerId", user)),
     })
   );
 
@@ -415,9 +417,9 @@ describe("Resolver behind SyncServer", () => {
             { credentials: Option.some(credentials) }
           );
         const signedIn = yield* pull(withCookie(token));
-        expect(signedIn.patch.flatMap((op) => (P.isTagged(op, "Put") ? [op.id] : []))).toEqual([
-          "a1",
-        ]);
+        expect(
+          signedIn.patch.flatMap((op) => (Predicate.isTagged(op, "Put") ? [op.id] : []))
+        ).toEqual(["a1"]);
         // The same user's replica, once that session is gone.
         const expired = server.handlePull(
           {
@@ -429,7 +431,9 @@ describe("Resolver behind SyncServer", () => {
         );
         expect(yield* Effect.flip(expired)).toMatchObject({ reason: "Unauthorized" });
         const forged = yield* pull(withCookie("forged"));
-        expect(forged.patch.flatMap((op) => (P.isTagged(op, "Put") ? [op.id] : []))).toEqual([]);
+        expect(
+          forged.patch.flatMap((op) => (Predicate.isTagged(op, "Put") ? [op.id] : []))
+        ).toEqual([]);
         const identities = yield* Ref.get(seen);
         expect(identities.map((identity) => asPrincipal(identity)._tag)).toEqual([
           "Session",

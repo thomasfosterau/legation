@@ -28,13 +28,13 @@
 
 import type * as Workers from "@alchemy.run/cloudflare/Workers";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 import type { Backend, Node } from "@thomasfosterau/legation";
@@ -170,16 +170,16 @@ export const make: (
             ).pipe(Effect.map((rooms) => ({ topic, rooms }))),
           { concurrency: CONCURRENCY }
         );
-        const matched = Arr.groupBy(
-          Arr.flatMap(answers, ({ topic, rooms }) =>
-            Arr.map(rooms, (roomId) => ({ roomId, topic }))
+        const matched = Array.groupBy(
+          Array.flatMap(answers, ({ topic, rooms }) =>
+            Array.map(rooms, (roomId) => ({ roomId, topic }))
           ),
           ({ roomId }) => roomId
         );
         yield* Effect.forEach(
-          R.toEntries(matched),
+          Record.toEntries(matched),
           ([roomId, matches]) => {
-            const roomTopics = Arr.map(matches, ({ topic }) => topic);
+            const roomTopics = Array.map(matches, ({ topic }) => topic);
             return call(
               `poke of room "${roomId}"`,
               hints === undefined

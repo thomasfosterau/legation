@@ -27,7 +27,7 @@
 import type { Cookies } from "@sveltejs/kit";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import {
   type Authorization,
   Client,
@@ -68,7 +68,10 @@ export const mintFormClient = (generate: () => string = () => crypto.randomUUID(
 export const formClientOf = (data: FormData): FormClient | undefined => {
   const clientId = data.get(FORM_CLIENT_FIELD);
   const mutationId = Number(data.get(FORM_MUTATION_FIELD));
-  return P.isString(clientId) && clientId !== "" && Number.isInteger(mutationId) && mutationId >= 1
+  return Predicate.isString(clientId) &&
+    clientId !== "" &&
+    Number.isInteger(mutationId) &&
+    mutationId >= 1
     ? { clientId, mutationId: Client.MutationId.make(mutationId) }
     : undefined;
 };
@@ -160,11 +163,11 @@ export const receiptOf = (result: FormActionResult): Server.Receipt | undefined 
   if (result.type !== "success" && result.type !== "failure") return undefined;
   const receipt: unknown = result.data?.[RECEIPT_KEY];
   if (
-    !P.hasProperty(receipt, "clientId") ||
-    !P.hasProperty(receipt, "mutationId") ||
-    !P.hasProperty(receipt, "phase") ||
-    !P.isString(receipt.clientId) ||
-    !P.isNumber(receipt.mutationId) ||
+    !Predicate.hasProperty(receipt, "clientId") ||
+    !Predicate.hasProperty(receipt, "mutationId") ||
+    !Predicate.hasProperty(receipt, "phase") ||
+    !Predicate.isString(receipt.clientId) ||
+    !Predicate.isNumber(receipt.mutationId) ||
     (receipt.phase !== "acknowledged" && receipt.phase !== "rejected")
   ) {
     return undefined;
@@ -173,7 +176,9 @@ export const receiptOf = (result: FormActionResult): Server.Receipt | undefined 
     return { clientId: receipt.clientId, mutationId: receipt.mutationId, phase: "acknowledged" };
   }
   const reason =
-    P.hasProperty(receipt, "reason") && P.isString(receipt.reason) ? receipt.reason : "";
+    Predicate.hasProperty(receipt, "reason") && Predicate.isString(receipt.reason)
+      ? receipt.reason
+      : "";
   return { clientId: receipt.clientId, mutationId: receipt.mutationId, phase: "rejected", reason };
 };
 

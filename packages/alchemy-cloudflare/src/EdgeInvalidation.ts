@@ -36,7 +36,7 @@
  * The cache's TTL is the backstop for a lost eviction.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -88,7 +88,7 @@ export const kv = (
   return {
     invalidate: (touched) =>
       Effect.forEach(
-        Arr.dedupe(touched.rows.map((row) => keyFor(row.collection, row.id))),
+        Array.dedupe(touched.rows.map((row) => keyFor(row.collection, row.id))),
         (key) =>
           Effect.tryPromise({
             try: () => namespace.delete(key),
@@ -126,7 +126,7 @@ export const cachePurge = (
   return {
     invalidate: (touched) =>
       Effect.forEach(
-        Arr.chunksOf(HttpCache.evictionTags(touched, options), size),
+        Array.chunksOf(HttpCache.evictionTags(touched, options), size),
         (tags) =>
           Effect.tryPromise({
             try: () => cache.purge({ tags: [...tags] }),

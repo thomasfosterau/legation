@@ -62,10 +62,16 @@ import { Defined } from "@thomasfosterau/legation/internal";
 import { type Filter, Handlers } from "@thomasfosterau/effect-jsonapi";
 import * as Formatter from "effect/Formatter";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
-import { Collection, type Edge, type Node, Predicate, Query } from "@thomasfosterau/legation";
+import {
+  Collection,
+  type Edge,
+  type Node,
+  Predicate as RowPredicate,
+  Query,
+} from "@thomasfosterau/legation";
 import type { Related } from "@thomasfosterau/legation/internal";
 import type * as JsonApiWire from "./internal/JsonApiWire.js";
 import * as JsonApiQuery from "./JsonApiQuery.js";
@@ -180,7 +186,7 @@ export interface Input {
 // ─── Row helpers (shared with the linkage derivation) ────────────────────────
 
 /** The row id a row value carries (node rows carry `id` in the value). */
-export const idOf = (value: unknown): string => String(Predicate.fieldValue(value, "id"));
+export const idOf = (value: unknown): string => String(RowPredicate.fieldValue(value, "id"));
 
 /** A resolved edge's value as its rows: a list as it is, a single row alone, `null` / `undefined` as none. */
 const relatedValuesOf = (value: Related.RelatedValue): ReadonlyArray<unknown> =>
@@ -194,7 +200,10 @@ export interface TypedRow {
 }
 
 const isLinked = (row: unknown): row is Related.Linked =>
-  P.isObject(row) && P.isString(row["type"]) && P.isString(row["id"]) && "value" in row;
+  Predicate.isObject(row) &&
+  Predicate.isString(row["type"]) &&
+  Predicate.isString(row["id"]) &&
+  "value" in row;
 
 /**
  * The rows an edge resolved for one parent, each with its type: the edge's
@@ -230,8 +239,8 @@ const envOf = (input: Input): Env => ({
 
 /** The node's declared attributes off the row value, in declaration order; absent ones are left out. */
 const attributesOf = (node: Node.AnyNode, value: unknown) => {
-  return R.filterMap(node.attributes, (_, field) => {
-    const attribute = Predicate.fieldValue(value, field);
+  return Record.filterMap(node.attributes, (_, field) => {
+    const attribute = RowPredicate.fieldValue(value, field);
     return attribute === undefined ? Result.failVoid : Result.succeed(attribute);
   });
 };
@@ -273,9 +282,13 @@ const linksOf = (
 
 /** A `one` edge's linkage: its key off the row's `via` field, or `null`. */
 const keyLinkageOf = (edge: Edge.One, row: Row): RelationshipValue => {
-  const key = Predicate.fieldValue(row.value, edge.via);
-  if (P.isNullish(key)) return { data: null };
-  const id = P.isString(key) ? key : P.isBigInt(key) ? key.toString() : Formatter.format(key);
+  const key = RowPredicate.fieldValue(row.value, edge.via);
+  if (Predicate.isNullish(key)) return { data: null };
+  const id = Predicate.isString(key)
+    ? key
+    : Predicate.isBigInt(key)
+      ? key.toString()
+      : Formatter.format(key);
   return { data: { type: edge.target, id } };
 };
 
@@ -293,15 +306,15 @@ const relationshipOf = (
 ): Option.Option<RelationshipValue> => {
   const edge = node.edges[name];
   if (edge === undefined) return Option.none();
-  if (P.isTagged(edge, "one")) return Option.some(keyLinkageOf(edge, row));
-  if (P.isTagged(edge, "oneOf") || P.isTagged(edge, "links")) {
+  if (Predicate.isTagged(edge, "one")) return Option.some(keyLinkageOf(edge, row));
+  if (Predicate.isTagged(edge, "oneOf") || Predicate.isTagged(edge, "links")) {
     const links = linksOf(env, node, row, name);
-    return Option.some({ data: P.isTagged(edge, "links") ? links : (links[0] ?? null) });
+    return Option.some({ data: Predicate.isTagged(edge, "links") ? links : (links[0] ?? null) });
   }
   const data = Option.map(collectionRowsOf(env, node, row, name), (rows) => ({
     data: rows.map((value) => ({ type: edge.target, id: idOf(value) })),
   }));
-  if (P.isTagged(edge, "many") || P.isTagged(edge, "through")) return data;
+  if (Predicate.isTagged(edge, "many") || Predicate.isTagged(edge, "through")) return data;
   return Option.some({
     links: {
       self: `${env.prefix}${Handlers.relationshipLink(node.type, row.id, name)}`,
@@ -313,7 +326,7 @@ const relationshipOf = (
 
 /** The resource object of one row of a node. */
 const resourceOf = (env: Env, node: Node.AnyNode, row: Row): ResourceValue => {
-  const relationships = R.filterMap(node.edges, (_, name) =>
+  const relationships = Record.filterMap(node.edges, (_, name) =>
     Option.match(relationshipOf(env, node, row, name), {
       onNone: () => Result.failVoid,
       onSome: (relationship) => Result.succeed(relationship),
@@ -324,7 +337,7 @@ const resourceOf = (env: Env, node: Node.AnyNode, row: Row): ResourceValue => {
     id: row.id,
     attributes: attributesOf(node, row.value),
     ...Defined.fields({
-      relationships: R.isEmptyReadonlyRecord(relationships) ? undefined : relationships,
+      relationships: Record.isEmptyReadonlyRecord(relationships) ? undefined : relationships,
     }),
   };
 };
@@ -357,7 +370,7 @@ const project = (
 ): ResourceValue => {
   const names = Option.getOrUndefined(fields)?.[resource.type];
   if (names === undefined) return resource;
-  const attributes = R.filter(resource.attributes, (_, field) => names.includes(field));
+  const attributes = Record.filter(resource.attributes, (_, field) => names.includes(field));
   return { ...resource, attributes };
 };
 
@@ -387,8 +400,8 @@ const assemble = (input: Input, node: Node.AnyNode) => {
   const included =
     include === undefined
       ? undefined
-      : R.keys(include)
-          .toSorted(Predicate.compareText)
+      : Record.keys(include)
+          .toSorted(RowPredicate.compareText)
           .flatMap((name) => includedOf(env, node, input.rows, name))
           .map((resource) => project(resource, env.fields));
   return { data, included };

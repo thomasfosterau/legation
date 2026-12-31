@@ -5,13 +5,13 @@
  * mutation-id ledger.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import {
@@ -64,7 +64,7 @@ const readSeeded = (
 ): ReadonlyArray<SqlBackend.SqlRow> => {
   if (fragment.text.includes("pragma_table_xinfo")) {
     const rows = Option.getOrElse(MutableHashMap.get(tables, String(fragment.params[0])), () => []);
-    return Arr.dedupe(rows.flatMap((row) => R.keys(row))).map((name) => ({ name }));
+    return Array.dedupe(rows.flatMap((row) => Record.keys(row))).map((name) => ({ name }));
   }
   if (fragment.text.includes(`AS "subset"`)) {
     return fragment.text.split(" UNION ALL ").flatMap((arm) => {
@@ -73,7 +73,7 @@ const readSeeded = (
       const table = Option.getOrElse(tableOf(arm.replace(/^.*? FROM /, "FROM ")), () => "");
       const rows = Option.getOrElse(MutableHashMap.get(tables, table), () => []);
       return rows.map((row) =>
-        R.fromEntries([
+        Record.fromEntries([
           ["subset", subset],
           ...projected.map(([, name = "", column = ""]) => [column, row[name]] as const),
         ])
@@ -347,7 +347,7 @@ describe("SqlBackend evaluate / getRows", () => {
 
     return Effect.gen(function* () {
       const entries = yield* backend.evaluate({ clientGroupId: ClientGroupId.make("g") }, visible);
-      expect(entries.map((e) => e.id)).toEqual(["i1", "i3"]);
+      expect(entries.map((entry) => entry.id)).toEqual(["i1", "i3"]);
       // The correlated subquery was issued with the inner predicate's params.
       expect(mock.queries[0]).toEqual({
         text: `SELECT DISTINCT "projectId" FROM "memberships" WHERE "userId" = ?`,
@@ -382,15 +382,17 @@ describe("SqlBackend evaluate / getRows", () => {
         { clientGroupId: ClientGroupId.make("g") },
         Subset.make({ collection: "issues", where: Predicate.not(membership(Predicate.always)) })
       );
-      expect(hidden.map((e) => e.id)).toEqual(["i2"]);
+      expect(hidden.map((subsetEntry) => subsetEntry.id)).toEqual(["i2"]);
       // The subquery took the foreign table's kinds: its text field collates.
-      const subquery = defined(mock.queries.find((q) => q.text.startsWith("SELECT DISTINCT")));
+      const subquery = defined(
+        mock.queries.find((query) => query.text.startsWith("SELECT DISTINCT"))
+      );
       expect(subquery.text).toBe(`SELECT DISTINCT "projectId" FROM "memberships" WHERE 1 = 1`);
       const named = yield* backend.evaluate(
         { clientGroupId: ClientGroupId.make("g") },
         Subset.make({ collection: "issues", where: membership(Predicate.eq("userId", "alice")) })
       );
-      expect(named.map((e) => e.id)).toEqual(["i1"]);
+      expect(named.map((subsetEntry) => subsetEntry.id)).toEqual(["i1"]);
       expect(defined(mock.queries.at(-2)).text).toBe(
         `SELECT DISTINCT "projectId" FROM "memberships" WHERE "userId" COLLATE BINARY = ?`
       );
@@ -408,7 +410,7 @@ describe("SqlBackend evaluate / getRows", () => {
           }),
         })
       );
-      expect(flagged.map((e) => e.id)).toEqual(["i1"]);
+      expect(flagged.map((subsetEntry) => subsetEntry.id)).toEqual(["i1"]);
     });
   });
 
@@ -442,7 +444,7 @@ const makeBackend = (mock: Mock, ran: Ref.Ref<number>) =>
     mutators: new Map([[setTodo.name, setTodo]]),
     handlers: {
       "todo/set": () =>
-        Ref.update(ran, (n) => n + 1).pipe(
+        Ref.update(ran, (count) => count + 1).pipe(
           Effect.as<ReadonlyArray<Backend.ChangeHint>>([
             { collection: "todos", ids: [RowId.make("1")] },
           ])
@@ -818,6 +820,7 @@ const makeParkable = (mock: Mock) =>
     const parks = yield* Ref.make(0);
     const written = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
+
     const backend = SqlBackend.make({
       executor: mock.executor,
       tables,
@@ -827,15 +830,18 @@ const makeParkable = (mock: Mock) =>
       ]),
       handlers: {
         "todo/set": () =>
-          Ref.update(ran, (n) => n + 1).pipe(Effect.as<ReadonlyArray<Backend.ChangeHint>>([])),
+          Ref.update(ran, (count) => count + 1).pipe(
+            Effect.as<ReadonlyArray<Backend.ChangeHint>>([])
+          ),
         "todo/park": () =>
           Effect.gen(function* () {
-            yield* Ref.update(ran, (n) => n + 1);
-            if ((yield* Ref.getAndUpdate(parks, (n) => n + 1)) === 0) {
+            yield* Ref.update(ran, (count) => count + 1);
+            if ((yield* Ref.getAndUpdate(parks, (count) => count + 1)) === 0) {
               yield* Deferred.succeed(written, undefined);
               yield* Deferred.await(release);
             }
-            return Arr.empty<Backend.ChangeHint>();
+
+            return Array.empty<Backend.ChangeHint>();
           }),
       },
     });
@@ -929,6 +935,7 @@ const observeOrder = (transactional: boolean) =>
     const result = yield* backend.applyMutations({ clientGroupId: ClientGroupId.make("g") }, [
       setMutation(1),
     ]);
+
     return {
       seen: yield* Ref.get(seen),
       watermark: result.lastMutationIds,
@@ -1034,7 +1041,7 @@ const applyOnce = (
   return backend
     .applyMutations(
       { clientGroupId: ClientGroupId.make("g") },
-      Arr.makeBy(count, (index) => ({
+      Array.makeBy(count, (index) => ({
         clientId: "c1",
         mutationId: MutationId.make(index + 1),
         mutator: "todo/set",
@@ -1153,7 +1160,7 @@ describe("SqlBackend rejection memory over the mock ledger", () => {
       },
     });
 
-  Arr.forEach([true, false], (transactional) => {
+  Array.forEach([true, false], (transactional) => {
     const order = transactional ? "with transactions" : "without transactions";
 
     it.effect(`a replayed copy of a committed rejection reports its reason, ${order}`, () => {

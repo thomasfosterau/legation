@@ -26,7 +26,7 @@
 import { useLiveStream } from "@thomasfosterau/effect-svelte";
 import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -35,7 +35,7 @@ import * as HashMap from "effect/HashMap";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { AsyncResult } from "effect/reactivity";
@@ -215,7 +215,7 @@ const live = <A, E>(
       // the boundary's `pending` snippet but renders awaited plain values
       // synchronously — so seeded pages fully server-render, and unseeded
       // ones legitimately show `pending`.
-      if (P.isUndefined(globalThis.document) && options?.initial !== undefined) {
+      if (Predicate.isUndefined(globalThis.document) && options?.initial !== undefined) {
         // SAFETY: deliberately the plain value (see above): awaiting it yields
         // the value itself, as awaiting the promise would.
         return options.initial as Promise<A>;
@@ -266,7 +266,7 @@ export function useQuery<const R extends Query.Read>(
 export function useQuery(...hookInput: ReadHookInput<any>): Live<any, ReadError> {
   const [first, second, third] = hookInput;
   if (Query.isInfiniteService(first)) {
-    return useInfinite(first, P.isFunction(second) ? second : () => undefined, third);
+    return useInfinite(first, Predicate.isFunction(second) ? second : () => undefined, third);
   }
   return liveRead(hookInput, (client, input, args) =>
     Query.isService(input) ? client.observe(input, args) : client.observe(input)
@@ -297,7 +297,7 @@ const liveRead = <A>(
   ) => Stream.Stream<A, ReadError>
 ): Live<A, ReadError> => {
   if (Query.isService(first)) {
-    const args = P.isFunction(second) ? second : () => undefined;
+    const args = Predicate.isFunction(second) ? second : () => undefined;
     return live(
       getClientRuntime(),
       () => {
@@ -315,7 +315,7 @@ const liveRead = <A>(
       if (read === undefined) return undefined;
       return (client) => observe(client, read, undefined);
     },
-    P.isFunction(second) ? undefined : second
+    Predicate.isFunction(second) ? undefined : second
   );
 };
 
@@ -493,16 +493,16 @@ export const useQueryMany = <S extends Query.AnyService>(
     results.delete(key);
   };
   $effect(() => {
-    const unique = Arr.dedupeWith(
+    const unique = Array.dedupeWith(
       args().map((value) => ({ key: keyOf(value), args: value })),
-      (a, b) => a.key === b.key
+      (left, right) => left.key === right.key
     );
     untrack(() => {
-      Arr.forEach(
+      Array.forEach(
         [...fibers.keys()].filter((key) => !unique.some((entry) => entry.key === key)),
         stop
       );
-      Arr.forEach(
+      Array.forEach(
         unique.filter((entry) => !fibers.has(entry.key)),
         (entry) => {
           fibers.set(entry.key, Option.none());
@@ -516,7 +516,7 @@ export const useQueryMany = <S extends Query.AnyService>(
     });
   });
   $effect(() => () => {
-    Arr.forEach([...fibers.keys()], stop);
+    Array.forEach([...fibers.keys()], stop);
   });
   const current = $derived.by((): KeyedResults<S> => {
     const entries = listed.map((entry): KeyedEntry<S> => ({
@@ -526,7 +526,7 @@ export const useQueryMany = <S extends Query.AnyService>(
     return Object.assign(entries, {
       get: (value: Query.ArgsOf<S>) => {
         const key = keyOf(value);
-        return Arr.findFirst(entries, (_, i) => listed[i]?.key === key);
+        return Array.findFirst(entries, (_, index) => listed[index]?.key === key);
       },
     });
   });
@@ -947,7 +947,7 @@ export const useMutationState = (
           Stream.map((states) =>
             [...HashMap.values(states)]
               .filter((state) => scope === undefined || state.mutator === scope)
-              .toSorted((a, b) => a.mutationId - b.mutationId)
+              .toSorted((left, right) => left.mutationId - right.mutationId)
           )
         );
     },

@@ -110,15 +110,15 @@
  * naturally idempotent) and retries are safe.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -132,7 +132,7 @@ import {
   BackendError,
   Collection,
   MutationRejected,
-  Predicate,
+  Predicate as RowPredicate,
 } from "@thomasfosterau/legation";
 import {
   Hash,
@@ -293,7 +293,7 @@ const documentRequest = (request: HttpClientRequest.HttpClientRequest, body: unk
 /** An atomic operations request asks for the extension media type its body carries. */
 const atomicHeaders = { Accept: Atomic.MEDIA_TYPE } as const;
 
-const trimSlashes = (s: string): string => s.replace(/\/+$/, "");
+const trimSlashes = (text: string): string => text.replace(/\/+$/, "");
 
 /** Whether a row id can name a resource in a URL path (see {@link pathSegment}). */
 const isPathSafe = (id: string): boolean => Option.isSome(pathSegment(id));
@@ -308,13 +308,13 @@ const urlFor = (
   path: string,
   id?: string
 ): Effect.Effect<string, BackendError> => {
-  const params = Array.from(path.matchAll(/:([^/]+)/g), (match) => match[1] ?? "");
+  const params = globalThis.Array.from(path.matchAll(/:([^/]+)/g), (match) => match[1] ?? "");
   const idParam = params.length === 1 ? params[0] : "id";
   if (params.some((param) => param !== idParam))
     return Effect.fail(
       new BackendError({ message: `Route "${path}" has a parameter other than the row id` })
     );
-  if (Arr.isReadonlyArrayEmpty(params)) return Effect.succeed(trimSlashes(baseUrl) + path);
+  if (Array.isReadonlyArrayEmpty(params)) return Effect.succeed(trimSlashes(baseUrl) + path);
   return Option.match(pathSegment(id ?? ""), {
     onNone: () =>
       Effect.fail(
@@ -345,7 +345,7 @@ const appendQuery = (query: string, extra: string): string =>
  * `None` if it isn't id-pinned. Used to recognize auto-subscribed
  * relationship subsets that the include fast-path can answer.
  */
-const pinnedIds = (predicate: Predicate.Predicate): Option.Option<HashSet.HashSet<string>> =>
+const pinnedIds = (predicate: RowPredicate.Predicate): Option.Option<HashSet.HashSet<string>> =>
   Match.value(predicate).pipe(
     Match.withReturnType<Option.Option<HashSet.HashSet<string>>>(),
     Match.tag("In", (node) =>
@@ -358,7 +358,7 @@ const pinnedIds = (predicate: Predicate.Predicate): Option.Option<HashSet.HashSe
         ? Option.some(HashSet.make(String(node.value)))
         : Option.none()
     ),
-    Match.tag("And", (node) => Arr.findFirst(node.predicates, pinnedIds)),
+    Match.tag("And", (node) => Array.findFirst(node.predicates, pinnedIds)),
     Match.orElse(() => Option.none())
   );
 
@@ -377,7 +377,7 @@ const recordEffect = (
   id: Collection.RowId,
   effect: WriteEffect
 ): void => {
-  if (P.isTagged(effect, "put")) {
+  if (Predicate.isTagged(effect, "put")) {
     puts.set(
       collection,
       (puts.get(collection) ?? new Map<Collection.RowId, unknown>()).set(id, effect.value)
@@ -534,7 +534,9 @@ const linkageOf = (write: Write): Record<string, RelationshipRef> =>
   resourceToRow({
     type: write.type,
     id: write.id,
-    relationships: R.filterMap(write.relationships ?? {}, (value) => decodeRelationship(value)),
+    relationships: Record.filterMap(write.relationships ?? {}, (value) =>
+      decodeRelationship(value)
+    ),
   }).value.relationships;
 
 /**
@@ -577,7 +579,7 @@ const writeOf = (operation: OperationInfo, args: unknown): Effect.Effect<Write, 
     Match.when("create", () => {
       // SAFETY: `operation` names a derived CRUD mutator, whose args schema
       // (`Derive.CreateArgs` here, and likewise below) decoded `args`.
-      const a = args as {
+      const currentArgs = args as {
         id: Collection.RowId;
         attributes: WriteAttributes;
         relationships?: WriteRelationships;
@@ -585,25 +587,25 @@ const writeOf = (operation: OperationInfo, args: unknown): Effect.Effect<Write, 
       return Effect.succeed({
         operation: "create",
         type: operation.type,
-        id: a.id,
-        attributes: a.attributes,
-        ...Defined.fields({ relationships: a.relationships }),
+        id: currentArgs.id,
+        attributes: currentArgs.attributes,
+        ...Defined.fields({ relationships: currentArgs.relationships }),
       });
     }),
     Match.when("update", () => {
       // SAFETY: decoded by `Derive.UpdateArgs` (see `create`).
-      const a = args as { id: Collection.RowId; attributes: WriteAttributes };
+      const currentArgs = args as { id: Collection.RowId; attributes: WriteAttributes };
       return Effect.succeed({
         operation: "update",
         type: operation.type,
-        id: a.id,
-        attributes: a.attributes,
+        id: currentArgs.id,
+        attributes: currentArgs.attributes,
       });
     }),
     Match.when("delete", () => {
       // SAFETY: decoded by `Derive.DeleteArgs` (see `create`).
-      const a = args as { id: Collection.RowId };
-      return Effect.succeed({ operation: "delete", type: operation.type, id: a.id });
+      const currentArgs = args as { id: Collection.RowId };
+      return Effect.succeed({ operation: "delete", type: operation.type, id: currentArgs.id });
     }),
     Match.orElse((op) =>
       Effect.fail(new BackendError({ message: `Operation "${op}" is not a write` }))
@@ -660,7 +662,7 @@ const rejectionsOf = (
   // and `title` are passed on as the server sent them, which JSON:API's error
   // object types as strings.
   const errors =
-    P.isObject(body) && Array.isArray(body.errors)
+    Predicate.isObject(body) && globalThis.Array.isArray(body.errors)
       ? (body.errors as ReadonlyArray<{
           readonly title?: string;
           readonly detail?: string;
@@ -670,7 +672,7 @@ const rejectionsOf = (
   const byIndex = MutableHashMap.empty<number, string>();
   errors.forEach((error) => {
     const pointer = error?.source?.pointer;
-    if (!P.isString(pointer)) return;
+    if (!Predicate.isString(pointer)) return;
     const index = operationIndex(pointer, count);
     if (Option.isNone(index) || MutableHashMap.has(byIndex, index.value)) return;
     MutableHashMap.set(byIndex, index.value, error.detail ?? error.title ?? fallbackReason);
@@ -686,7 +688,7 @@ interface BatchEntry {
 
 /** The row an `atomic:results` entry carries, if it returned a resource. */
 const resultRow = (result: unknown): Option.Option<JsonApiRow> => {
-  const data = P.isObject(result) ? result.data : undefined;
+  const data = Predicate.isObject(result) ? result.data : undefined;
   return Option.map(Schema.decodeUnknownOption(ResourceObject)(data), (resource) =>
     toRow(resourceToRow(resource).value)
   );
@@ -748,7 +750,7 @@ const groupOf = (ledger: Ledger.GroupLedger): Group => {
     rejections.set(entry.clientId, ids);
   });
   return {
-    acknowledged: new Map(R.toEntries(ledger.lastMutationIds)),
+    acknowledged: new Map(Record.toEntries(ledger.lastMutationIds)),
     rejections,
     owners: ledger.owners ?? {},
   };
@@ -756,19 +758,19 @@ const groupOf = (ledger: Ledger.GroupLedger): Group => {
 
 /** A group as the store holds it. */
 const ledgerOf = (group: Group): Ledger.GroupLedger => ({
-  lastMutationIds: R.fromEntries(group.acknowledged),
+  lastMutationIds: Record.fromEntries(group.acknowledged),
   rejections: [...group.rejections].flatMap(([clientId, ids]) =>
     [...ids].map(([mutationId, reason]) => ({ clientId, mutationId, reason }))
   ),
   ...Defined.fields({
-    owners: R.isEmptyReadonlyRecord(group.owners) ? undefined : group.owners,
+    owners: Record.isEmptyReadonlyRecord(group.owners) ? undefined : group.owners,
   }),
 });
 
 /** A listing's own `meta.total`, when it reports a non-negative integer. */
 const reportedTotal = (document: JsonApiDocument): Option.Option<number> => {
-  const total = P.hasProperty(document.meta, "total") ? document.meta.total : undefined;
-  return P.isNumber(total) && Number.isInteger(total) && total >= 0
+  const total = Predicate.hasProperty(document.meta, "total") ? document.meta.total : undefined;
+  return Predicate.isNumber(total) && Number.isInteger(total) && total >= 0
     ? Option.some(total)
     : Option.none();
 };
@@ -776,7 +778,7 @@ const reportedTotal = (document: JsonApiDocument): Option.Option<number> => {
 /** The `links.next` a page names: `None` on the last page. */
 const nextLink = (document: JsonApiDocument): Option.Option<string> => {
   const next = document.links?.["next"];
-  const href = P.hasProperty(next, "href") ? next.href : next;
+  const href = Predicate.hasProperty(next, "href") ? next.href : next;
   return Option.map(Option.fromNullishOr(href), String);
 };
 
@@ -986,6 +988,7 @@ export const make: (
       return yield* new MutationRejected({
         reason: `JSON:API read of ${type}/${id} returned no resource`,
       });
+
     return toRow(resource);
   });
 
@@ -1051,7 +1054,7 @@ export const make: (
       refused.filter((entry) => entry.write.operation === "create"),
       (create) => {
         const { type, id } = create.write;
-        const later = Arr.takeWhile(
+        const later = Array.takeWhile(
           remaining.filter(
             (entry) =>
               entry.index > create.index && entry.write.type === type && entry.write.id === id
@@ -1060,7 +1063,7 @@ export const make: (
         );
         const entry = entryOf(acc, type, id);
         if (
-          Arr.isReadonlyArrayEmpty(later) ||
+          Array.isReadonlyArrayEmpty(later) ||
           Option.exists(entry, (known) => Option.isSome(known.before))
         )
           return Effect.void;
@@ -1125,7 +1128,10 @@ export const make: (
     const isFull = () =>
       limit !== undefined &&
       Subset.applyCounted(
-        Arr.map([...values.values()], (value) => ({ id: Collection.RowId.make(value.id), value })),
+        Array.map([...values.values()], (value) => ({
+          id: Collection.RowId.make(value.id),
+          value,
+        })),
         subset
       ).rows.length >= limit;
     const visit = Effect.fnUntraced(function* (
@@ -1164,6 +1170,7 @@ export const make: (
       return yield* visit(next.value, HashSet.add(seen, next.value));
     });
     const total = yield* visit(first, HashSet.make(first));
+
     return { values: [...values.values()], total };
   });
 
@@ -1176,7 +1183,7 @@ export const make: (
     // Correlated Exists is a relational join this REST backend can't resolve;
     // fail closed rather than silently skip the filter (denormalize, or use a
     // backend that resolves Exists).
-    if (Predicate.hasExists(subset.where)) {
+    if (RowPredicate.hasExists(subset.where)) {
       return yield* new BackendError({
         message: `JSON:API backend does not support Exists predicates on "${subset.collection}"`,
       });
@@ -1208,6 +1215,7 @@ export const make: (
     );
     const url = (yield* urlFor(config.baseUrl, list.value.path)) + query;
     const { values, total } = yield* listAll(subset, url, served.included);
+
     return countedFrom(values, subset, total, served);
   });
 
@@ -1239,6 +1247,7 @@ export const make: (
                     Effect.mapError(backendError(`Invalid JSON:API resource ${collection}/${id}`))
                   )
           );
+
           if (Option.isNone(document)) return [];
           const resource = documentToRows(document.value).rows[0]?.value;
           if (resource === undefined) return [];
@@ -1247,6 +1256,7 @@ export const make: (
         }),
       { concurrency: 1 }
     );
+
     return found.flat();
   });
 
@@ -1279,6 +1289,7 @@ export const make: (
         write.id,
         `row id "${write.id}" cannot name a resource in a URL`
       );
+
     return write;
   });
 
@@ -1400,7 +1411,7 @@ export const make: (
     const { owners } = yield* readGroup(context.clientGroupId);
     yield* Effect.forEach(
       claims,
-      ({ clientId }) => ClientOwner.check(context, clientId, R.get(owners, clientId)),
+      ({ clientId }) => ClientOwner.check(context, clientId, Record.get(owners, clientId)),
       { concurrency: 1, discard: true }
     );
   });
@@ -1410,17 +1421,17 @@ export const make: (
    * records the push's principal as the owner of each client that has none.
    */
   const bumpLedger = (context: Backend.SyncContext, mutations: ReadonlyArray<PushedMutation>) =>
-    Arr.isReadonlyArrayEmpty(mutations)
+    Array.isReadonlyArrayEmpty(mutations)
       ? Effect.void
       : updateGroup(context.clientGroupId, (group) => {
           const acknowledged = new Map(group.acknowledged);
           mutations.forEach((mutation) => acknowledged.set(mutation.clientId, mutation.mutationId));
           const claimed = ClientOwner.claimsOf(context, mutations).flatMap(
             ({ clientId, principal }) =>
-              Arr.map(Arr.fromOption(principal), (owner) => [clientId, owner] as const)
+              Array.map(Array.fromOption(principal), (owner) => [clientId, owner] as const)
           );
           // An owner already recorded wins.
-          const owners = { ...R.fromEntries(claimed), ...group.owners };
+          const owners = { ...Record.fromEntries(claimed), ...group.owners };
           return { ...group, acknowledged, owners };
         });
 
@@ -1429,7 +1440,7 @@ export const make: (
     context: Backend.SyncContext,
     rejected: ReadonlyArray<Backend.RejectedMutation>
   ) =>
-    Arr.isReadonlyArrayEmpty(rejected)
+    Array.isReadonlyArrayEmpty(rejected)
       ? Effect.void
       : updateGroup(context.clientGroupId, (group) => {
           const rejections = new Map(group.rejections);
@@ -1438,7 +1449,7 @@ export const make: (
             ids.set(entry.mutationId, entry.reason);
             rejections.set(entry.clientId, ids);
           });
-          Arr.forEach(Arr.dedupe(rejected.map((entry) => entry.clientId)), (clientId) => {
+          Array.forEach(Array.dedupe(rejected.map((entry) => entry.clientId)), (clientId) => {
             const ids = rejections.get(clientId);
             if (ids !== undefined) rejections.set(clientId, RejectionMemory.newest(ids));
           });
@@ -1470,6 +1481,7 @@ export const make: (
     mutations: ReadonlyArray<PushedMutation>
   ): Effect.fn.Return<Array<Backend.RejectedMutation>, BackendError> {
     const group = yield* readGroup(context.clientGroupId);
+
     return mutations.flatMap((mutation): Array<Backend.RejectedMutation> => {
       if (mutation.mutationId > (group.acknowledged.get(mutation.clientId) ?? 0)) return [];
       const reason = group.rejections.get(mutation.clientId)?.get(mutation.mutationId);
@@ -1483,10 +1495,10 @@ export const make: (
   const ledgerFor = (context: Backend.SyncContext): Effect.Effect<Backend.Ledger, BackendError> =>
     Effect.map(readGroup(context.clientGroupId), (group) => {
       const visible = (clientId: string) =>
-        ClientOwner.isVisible(context, R.get(group.owners, clientId));
+        ClientOwner.isVisible(context, Record.get(group.owners, clientId));
       const { lastMutationIds, rejections } = ledgerOf(group);
       return {
-        lastMutationIds: R.filter(lastMutationIds, (_, clientId) => visible(clientId)),
+        lastMutationIds: Record.filter(lastMutationIds, (_, clientId) => visible(clientId)),
         rejections: rejections.filter(({ clientId }) => visible(clientId)),
       };
     });
@@ -1529,6 +1541,7 @@ export const make: (
       },
       { concurrency: 1, discard: true }
     );
+
     return batch;
   });
 
@@ -1562,6 +1575,7 @@ export const make: (
       },
       { concurrency: 1, discard: true }
     );
+
     return pending;
   });
 
@@ -1614,6 +1628,7 @@ export const make: (
       }),
       { concurrency: 1, discard: true }
     );
+
     return [...denied.values()];
   });
 
@@ -1642,6 +1657,7 @@ export const make: (
         Effect.gen(function* () {
           const write = yield* writeFor(mutation).pipe(Effect.option);
           if (Option.isSome(write)) yield* checkReadable(write.value);
+
           return { mutation, write };
         }),
       { concurrency: 1 }
@@ -1662,6 +1678,7 @@ export const make: (
           const send = Effect.gen(function* () {
             yield* enterRow(acc, write);
             const allowed = yield* isAllowed(context, write, currentOf(acc, write));
+
             return allowed
               ? yield* applyOne(write)
               : yield* new MutationRejected({ reason: NOT_ALLOWED });
@@ -1672,7 +1689,7 @@ export const make: (
               Effect.succeed({ _tag: "rejected", reason: error.reason } as const)
             )
           );
-          if (P.isTagged(outcome, "applied")) {
+          if (Predicate.isTagged(outcome, "applied")) {
             recordApplied(acc, write, outcome.document);
             yield* cacheApplied(acc, write);
           } else {
@@ -1696,7 +1713,7 @@ export const make: (
       lastMutationIds: yield* lastMutationIdsOf(context),
       hints: Backend.buildChangeHints(acc.touched, acc.puts, oldsOf(acc)),
       ...Defined.fields({
-        rejected: Arr.isReadonlyArrayNonEmpty(rejected) ? rejected : undefined,
+        rejected: Array.isReadonlyArrayNonEmpty(rejected) ? rejected : undefined,
       }),
     };
   });
@@ -1724,12 +1741,16 @@ export const make: (
     );
     const message = `JSON:API atomic:operations returned HTTP ${status}`;
     if (status >= 200 && status < 300) {
-      const results = P.isObject(body) ? body["atomic:results"] : undefined;
-      return { _tag: "applied", results: Array.isArray(results) ? results : [] } as const;
+      const results = Predicate.isObject(body) ? body["atomic:results"] : undefined;
+      return {
+        _tag: "applied",
+        results: globalThis.Array.isArray(results) ? results : [],
+      } as const;
     }
     if (isPermanentStatus(status)) {
       const rejections = rejectionsOf(body, operations.length, message);
-      if (Arr.isReadonlyArrayNonEmpty(rejections)) return { _tag: "rejected", rejections } as const;
+      if (Array.isReadonlyArrayNonEmpty(rejections))
+        return { _tag: "rejected", rejections } as const;
     }
     // 5xx, 408/429, transport, or a 4xx naming no operation: transient.
     return yield* new BackendError({ message });
@@ -1794,10 +1815,10 @@ export const make: (
       Option.Option<{ readonly pending: Pending; readonly results: ReadonlyArray<unknown> }>,
       BackendError
     > {
-      if (Arr.isReadonlyArrayEmpty(pending)) return Option.some({ pending, results: [] });
+      if (Array.isReadonlyArrayEmpty(pending)) return Option.some({ pending, results: [] });
       // Checked before every send: a refused write changes the row a later one finds.
       const denied = yield* deniedOf(context, acc, pending);
-      if (Arr.isReadonlyArrayNonEmpty(denied)) {
+      if (Array.isReadonlyArrayNonEmpty(denied)) {
         denied.forEach((entry) => reject(entry, NOT_ALLOWED));
         yield* readRefusedCreates(acc, denied, unrefused(indexed), reject);
         return yield* round(unrefused(pending), rounds);
@@ -1807,7 +1828,7 @@ export const make: (
         atomic.path,
         pending.map((entry) => operationOf(entry.write))
       );
-      if (P.isTagged(outcome, "applied")) {
+      if (Predicate.isTagged(outcome, "applied")) {
         return Option.some({ pending, results: outcome.results });
       }
       const refused = outcome.rejections.flatMap(({ index }) => {
@@ -1826,7 +1847,7 @@ export const make: (
 
     const rejectionsIn = (entries: Pending): ReadonlyArray<Backend.RejectedMutation> =>
       entries.flatMap(({ index, mutation }) =>
-        Arr.map(Arr.fromOption(MutableHashMap.get(rejectedAt, index)), (reason) => ({
+        Array.map(Array.fromOption(MutableHashMap.get(rejectedAt, index)), (reason) => ({
           clientId: mutation.clientId,
           mutationId: mutation.mutationId,
           reason,
@@ -1862,11 +1883,12 @@ export const make: (
       const outcome = yield* round(unrefused(part), rounds);
       if (Option.isNone(outcome)) return false;
       yield* settled(part, outcome.value.pending, outcome.value.results);
+
       return true;
     });
     if (!(yield* settle(indexed, MAX_ATOMIC_ROUNDS))) {
       yield* Effect.forEach(
-        Arr.chunksOf(indexed, ATOMIC_PART),
+        Array.chunksOf(indexed, ATOMIC_PART),
         (part) =>
           Effect.filterOrFail(
             settle(part, part.length),
@@ -1885,7 +1907,7 @@ export const make: (
       lastMutationIds: yield* lastMutationIdsOf(context),
       hints: Backend.buildChangeHints(acc.touched, acc.puts, oldsOf(acc)),
       ...Defined.fields({
-        rejected: Arr.isReadonlyArrayNonEmpty(reported) ? reported : undefined,
+        rejected: Array.isReadonlyArrayNonEmpty(reported) ? reported : undefined,
       }),
     };
   });
@@ -1896,6 +1918,7 @@ export const make: (
     yield* checkOwners(context, mutations);
     // The rejections this push has moved past are forgotten first.
     yield* forgetRejections(context, mutations);
+
     return Option.isNone(atomicEndpoint)
       ? yield* applyEach(context, mutations)
       : yield* applyAtomic(context, mutations, atomicEndpoint.value);

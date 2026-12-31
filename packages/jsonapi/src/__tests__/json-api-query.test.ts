@@ -5,10 +5,10 @@
  * parameter, and the canonical string round trip over generated reads.
  */
 import { assert, describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Match from "effect/Match";
@@ -86,7 +86,7 @@ const corpus = Node.make("corpus", {
     b: Schema.Boolean,
     t: Schema.String,
   },
-  filterable: R.fromEntries(
+  filterable: Record.fromEntries(
     FilterCorpus.corpusColumns.map((column) => [
       column.name,
       { operators: FilterPolicy.operators, kind: column.kind },
@@ -175,7 +175,7 @@ describe("JsonApiQuery.fromFilterAst / toFilterAst", () => {
         3
       ).pipe(Effect.replicateEffect(300), Random.withSeed(161));
       let representable = 0;
-      Arr.forEach(predicates, (predicate) => {
+      Array.forEach(predicates, (predicate) => {
         const ast = JsonApiQuery.toFilterAst(predicate);
         // Only an empty list has no grammar form; the corpus never emits
         // null literals or Exists.
@@ -259,7 +259,7 @@ describe("JsonApiQuery.fromFilterAst / toFilterAst", () => {
 
 const hasEmptyList = (predicate: Predicate.Predicate): boolean =>
   Match.value(predicate).pipe(
-    Match.tag("In", "NotIn", (node) => Arr.isReadonlyArrayEmpty(node.values)),
+    Match.tag("In", "NotIn", (node) => Array.isReadonlyArrayEmpty(node.values)),
     Match.tag("And", "Or", (node) => node.predicates.some(hasEmptyList)),
     Match.tag("Not", (node) => hasEmptyList(node.predicate)),
     Match.orElse(() => false)
@@ -405,9 +405,9 @@ describe("JsonApiQuery.defaultEncoder", () => {
 
   it("encodes a shape again after more shapes than the codec memo holds have evicted it", () => {
     const first = JsonApiQuery.flatFilter(Filter.eq("field0", "x"));
-    Arr.forEach(Arr.range(1, 300), (n) => {
-      expect(JsonApiQuery.flatFilter(Filter.eq(`field${n}`, n))).toEqual({
-        [`filter[field${n}]`]: String(n),
+    Array.forEach(Array.range(1, 300), (count) => {
+      expect(JsonApiQuery.flatFilter(Filter.eq(`field${count}`, count))).toEqual({
+        [`filter[field${count}]`]: String(count),
       });
     });
     expect(JsonApiQuery.flatFilter(Filter.eq("field0", "x"))).toEqual(first);
@@ -508,14 +508,14 @@ interface Stored {
 
 /** Server honouring the grammar's shorthand (`filter[f]=v`, `filter[f]=a,b`, `filter[f][eq|in]`), recording URLs. */
 const makeServer = (seed: ReadonlyArray<Stored>) => {
-  const store = MutableHashMap.fromIterable(seed.map((r) => [r.id, r] as const));
+  const store = MutableHashMap.fromIterable(seed.map((stored) => [stored.id, stored] as const));
   const requests: Array<string> = [];
   const headers = { "Content-Type": "application/vnd.api+json" };
   const client = HttpClient.make((request, url) =>
     Effect.sync(() => {
       requests.push(url.pathname + url.search);
       let rows = [...MutableHashMap.values(store)];
-      Arr.forEach(url.searchParams, ([key, value]) => {
+      Array.forEach(url.searchParams, ([key, value]) => {
         const match = key.match(/^filter\[([^\]]+)\](?:\[(eq|in)\])?$/);
         if (match === null) return;
         const field = defined(match[1]);
@@ -554,7 +554,7 @@ describe("server-side narrowing", () => {
           yield* engine.subscribe(none);
           yield* engine.pull;
 
-          expect((yield* engine.query(open)).map((r) => r.id)).toEqual(["1"]);
+          expect((yield* engine.query(open)).map((localRow) => localRow.id)).toEqual(["1"]);
           expect(yield* engine.query(none)).toEqual([]);
           // The narrowing reached the server, not just the local Subset.apply;
           // the empty allow-set never became a request.
@@ -1083,7 +1083,7 @@ describe("JsonApiQuery.canonical", () => {
         { concurrency: 1 }
       ).pipe(Random.withSeed(161));
       const reads: Array<Query.Read> = [];
-      Arr.forEach(generated.predicates.entries(), ([index, where]) => {
+      Array.forEach(generated.predicates.entries(), ([index, where]) => {
         const read: Query.Read = { collection: "corpus", where };
         const first = generated.firsts[index];
         const orderBy = defined(generated.orderBys[index]);
@@ -1249,7 +1249,7 @@ describe("JsonApiQuery.resourcesOf", () => {
       "variants",
     ]);
     expect(JsonApiQuery.resourcesOf(nodes)).toBe(resources);
-    expect(R.keys(defined(resources.get("products")).relationships).toSorted()).toEqual([
+    expect(Record.keys(defined(resources.get("products")).relationships).toSorted()).toEqual([
       "category",
       "reviews",
       "variants",

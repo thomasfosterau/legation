@@ -7,12 +7,12 @@
  * `read` degrades to the local answer.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -24,7 +24,7 @@ import {
   MemoryBackend,
   Mutation,
   Node,
-  Predicate,
+  Predicate as RowPredicate,
   Server,
   Transport,
 } from "../index.js";
@@ -103,6 +103,7 @@ const makeServer = (policy?: Authorization.AuthPolicy) =>
           ),
       },
     });
+
     return { backend, server };
   });
 
@@ -118,6 +119,7 @@ const makeEngine = (handler: Transport.ServerHandler, group: string) =>
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
+
     return engine;
   });
 
@@ -152,7 +154,7 @@ describe("the server tier", () => {
         // No subscriptions anywhere: the read falls through.
         const rows = yield* client.query({ collection: "products" });
         expect(
-          Arr.sort(
+          Array.sort(
             rows.map((row) => nameOf(row.value)),
             Order.String
           )
@@ -227,7 +229,7 @@ describe("the server tier", () => {
           Authorization.policy(
             {
               products: Authorization.allowAll,
-              reviews: () => Effect.succeed(Predicate.eq("body", "r-2")),
+              reviews: () => Effect.succeed(RowPredicate.eq("body", "r-2")),
             },
             { collections: Authorization.filtersUnchecked }
           )
@@ -335,6 +337,7 @@ const makeReader = (handler: Transport.ServerHandler, group: string) =>
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, gate.transport)
     );
+
     const client = Client.fromView(nodes, ClientView.fromEngine(engine));
     return { engine, client, setOffline: gate.setOffline };
   });
@@ -361,7 +364,7 @@ describe("answer completeness", () => {
     read: typeof withReviews
   ) =>
     eventually(engine.pull.pipe(Effect.orDie, Effect.andThen(client.coverageOf(read))), (verdict) =>
-      P.isTagged(verdict, "Covered")
+      Predicate.isTagged(verdict, "Covered")
     );
 
   it.effect("offline, an uncovered query is partial; back online it is complete", () =>
@@ -455,7 +458,7 @@ describe("answer completeness", () => {
         const latest = (ref: Ref.Ref<Option.Option<Client.Answer>>, until: typeof partial) =>
           eventually(Ref.get(ref), (answer) => Option.exists(answer, until)).pipe(
             Effect.map((answer) =>
-              Option.match(answer, { onNone: () => [], onSome: (a) => a.rows })
+              Option.match(answer, { onNone: () => [], onSome: (value) => value.rows })
             )
           );
         // Registered offline: nothing is pulled, so the empty replica answers partially.
@@ -506,6 +509,7 @@ const holdingRows = (view: ClientView.ClientView, pass: number) =>
   Effect.gen(function* () {
     const gate = yield* Deferred.make<void>();
     const seen = yield* Ref.make(0);
+
     const held: ClientView.ClientView = {
       ...view,
       observe: (subset) =>
@@ -513,9 +517,9 @@ const holdingRows = (view: ClientView.ClientView, pass: number) =>
           .observe(subset)
           .pipe(
             Stream.mapEffect((rows) =>
-              Ref.getAndUpdate(seen, (n) => n + 1).pipe(
-                Effect.flatMap((n) =>
-                  n < pass ? Effect.succeed(rows) : Deferred.await(gate).pipe(Effect.as(rows))
+              Ref.getAndUpdate(seen, (count) => count + 1).pipe(
+                Effect.flatMap((count) =>
+                  count < pass ? Effect.succeed(rows) : Deferred.await(gate).pipe(Effect.as(rows))
                 )
               )
             )
@@ -531,6 +535,7 @@ const recording = (stream: Stream.Stream<Client.Answer, ClientView.ClientViewErr
     yield* Effect.forkScoped(
       Stream.runForEach(stream, (answer) => Ref.update(log, (all) => [...all, answer]))
     );
+
     return log;
   });
 
@@ -541,6 +546,7 @@ const setup = (group: string, pass: number) =>
     yield* seed(server.handler);
     const engine = yield* makeEngine(server.handler, group);
     const { view, open } = yield* holdingRows(ClientView.fromEngine(engine), pass);
+
     return { engine, client: Client.fromView(nodes, view), open };
   });
 
@@ -559,7 +565,7 @@ describe("completeness is judged against the rows it marks", () => {
         // The pull applies and ticks; its rows are held back.
         yield* engine.pull.pipe(Effect.orDie);
         const first = yield* eventually(
-          Ref.get(log).pipe(Effect.map((all) => Arr.findFirst(all, complete))),
+          Ref.get(log).pipe(Effect.map((all) => Array.findFirst(all, complete))),
           Option.isSome
         );
         expect(Option.map(first, (answer) => answer.rows.length)).toEqual(Option.some(2));
@@ -567,7 +573,7 @@ describe("completeness is judged against the rows it marks", () => {
         yield* open;
         yield* eventually(Ref.get(log), (all) => all.length >= 3);
         expect(
-          Arr.filter(yield* Ref.get(log), complete).map((answer) => answer.rows.length)
+          Array.filter(yield* Ref.get(log), complete).map((answer) => answer.rows.length)
         ).not.toContain(0);
       })
     )
@@ -584,12 +590,12 @@ describe("completeness is judged against the rows it marks", () => {
         yield* open;
 
         const first = yield* eventually(
-          Ref.get(log).pipe(Effect.map((all) => Arr.findFirst(all, complete))),
+          Ref.get(log).pipe(Effect.map((all) => Array.findFirst(all, complete))),
           Option.isSome
         );
         expect(Option.map(first, (answer) => answer.rows.length)).toEqual(Option.some(2));
         expect(
-          Arr.filter(yield* Ref.get(log), complete).map((answer) => answer.rows.length)
+          Array.filter(yield* Ref.get(log), complete).map((answer) => answer.rows.length)
         ).not.toContain(0);
       })
     )
@@ -623,9 +629,9 @@ describe("answer completeness over a hosted engine", () => {
         yield* eventually(engine.activeSubscriptions, (subs) => subs.length === 1);
         const answer = yield* eventually(
           engine.pull.pipe(Effect.orDie, Effect.andThen(Ref.get(latest))),
-          (last) => Option.exists(last, (a) => a.completeness === "complete")
+          (last) => Option.exists(last, (value) => value.completeness === "complete")
         );
-        expect(Option.map(answer, (a) => a.rows.length)).toEqual(Option.some(2));
+        expect(Option.map(answer, (value) => value.rows.length)).toEqual(Option.some(2));
       })
     )
   );

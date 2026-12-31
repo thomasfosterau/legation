@@ -6,18 +6,18 @@
  * module is private.
  */
 
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as Hash from "effect/Hash";
 import { Atom } from "effect/reactivity";
 
 /** A family argument whose identity is its key alone. */
-class Keyed<A> implements Eq.Equal {
+class Keyed<A> implements Equal.Equal {
   constructor(
     readonly key: string,
     readonly value: A
   ) {}
 
-  [Eq.symbol](that: Eq.Equal): boolean {
+  [Equal.symbol](that: Equal.Equal): boolean {
     return that instanceof Keyed && that.key === this.key;
   }
 

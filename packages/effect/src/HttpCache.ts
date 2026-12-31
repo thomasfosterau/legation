@@ -17,7 +17,7 @@
  * Cache API store land with the browser host.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Duration from "effect/Duration";
@@ -142,7 +142,7 @@ export const evictionTags = (
 ): ReadonlyArray<string> => {
   const coarse = options.tagFor ?? tagFor;
   const fine = options.fineTagFor ?? fineTagFor;
-  return Arr.dedupe([
+  return Array.dedupe([
     ...touched.collections.map((collection) => coarse(collection)),
     ...touched.rows.map((row) => fine(row.collection, row.id)),
   ]);

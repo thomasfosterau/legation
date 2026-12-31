@@ -15,7 +15,7 @@
 
 import type { DurableObjectStorage } from "@alchemy.run/cloudflare/Workers";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -98,13 +98,13 @@ export const make = (
     );
     const removeAll = Effect.fnUntraced(function* (cookies: ReadonlyArray<string>) {
       const used = yield* loaded;
-      Arr.forEach(cookies, (cookie) => MutableHashMap.remove(used, cookie));
+      Array.forEach(cookies, (cookie) => MutableHashMap.remove(used, cookie));
       const keys = cookies.flatMap((cookie) => [
         `${KEY_PREFIX}${cookie}`,
         `${USED_PREFIX}${cookie}`,
       ]);
       yield* Effect.forEach(
-        Arr.chunksOf(keys, DELETE_BATCH),
+        Array.chunksOf(keys, DELETE_BATCH),
         (batch) => execute("delete", storage.delete(batch)),
         { concurrency: 1, discard: true }
       );
@@ -115,7 +115,7 @@ export const make = (
       const used = yield* loaded;
       if (MutableHashMap.size(used) <= max && now - sweptAt < SWEEP_EVERY_MILLIS) return;
       sweptAt = now;
-      const oldest = [...used].toSorted(([, a], [, b]) => a - b);
+      const oldest = [...used].toSorted(([, first], [, second]) => first - second);
       const excess =
         MutableHashMap.size(used) > max ? MutableHashMap.size(used) - Math.floor(max * 0.9) : 0;
       yield* removeAll(

@@ -106,6 +106,7 @@ const transportLayer = (options: {
         origin: options.syncOrigin,
       });
       const connected = yield* BrowserConnectivity.withBrowserConnectivity(transport);
+
       const { onSignal } = options;
       if (onSignal === undefined) return connected;
       // Each answered pull, as `legation:pull-answered`: what the request
@@ -162,6 +163,7 @@ const pacedEngineLayer = (
     Effect.gen(function* () {
       const engine = yield* ClientEngine.ClientEngine;
       const paced = yield* Paced.debounce(engine, "cart/setQty", "300 millis");
+
       return withPacedCartQty(engine, paced);
     })
   ).pipe(
@@ -303,6 +305,7 @@ export const bootElected = (
           (read) => elected.client.subscribe(read),
           { discard: true }
         ).pipe(Effect.orDie);
+
         return elected.client;
       })
     )

@@ -11,13 +11,13 @@
  * transport and read through a `Client`, as in `json-api-facade.test.ts`.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -85,7 +85,7 @@ const SeedPut = Schema.Struct({
 });
 
 /** The server's handlers: the same derived mutations, applied authoritatively. */
-const serverHandlers = R.fromEntries([
+const serverHandlers = Record.fromEntries([
   [
     "seed/put",
     (args: unknown, writer: MemoryBackend.BackendWriter) =>
@@ -93,7 +93,7 @@ const serverHandlers = R.fromEntries([
         writer.put(seed.collection, Protocol.RowId.make(seed.value.id), seed.value)
       ),
   ],
-  ...Arr.map(
+  ...Array.map(
     crud,
     (entry) =>
       [
@@ -166,6 +166,7 @@ const makeFixture = (
     yield* client.subscribe("/jsonapi/categories");
     yield* client.subscribe("/jsonapi/notes");
     yield* engine.pull;
+
     const online = { current: true };
     const pulls = { count: 0 };
     const handler = JsonApiFacade.fetchHandler({
@@ -262,9 +263,9 @@ const answer = (handler: JsonApiFacade.FetchHandler, request: Request): Effect.E
     })
   );
 
-/** Run `f` over each item in order. */
-const each = <A>(items: ReadonlyArray<A>, f: (item: A) => Effect.Effect<unknown>) =>
-  Effect.forEach(items, f, { concurrency: 1, discard: true });
+/** Run `transform` over each item in order. */
+const each = <A>(items: ReadonlyArray<A>, transform: (item: A) => Effect.Effect<unknown>) =>
+  Effect.forEach(items, transform, { concurrency: 1, discard: true });
 
 /** The note ids a covered `GET /jsonapi/notes` lists now. */
 const listed = (handler: JsonApiFacade.FetchHandler) =>
@@ -272,9 +273,10 @@ const listed = (handler: JsonApiFacade.FetchHandler) =>
     const response = yield* answer(handler, read("/jsonapi/notes"));
     expect(response.status).toBe(200);
     const document = yield* body(response);
+
     const resources = decodeCollection(document).data;
-    return Arr.sort(
-      Arr.map(resources, (resource) => resource.id),
+    return Array.sort(
+      Array.map(resources, (resource) => resource.id),
       Order.String
     );
   });
@@ -297,14 +299,15 @@ const receipt = (handler: JsonApiFacade.FetchHandler, request: Request) =>
   Effect.gen(function* () {
     const response = yield* answer(handler, request);
     const document = yield* body(response);
+
     expectReceipt(response, document);
     return { response, document };
   });
 
 /** The mutators of the tracked mutations, sorted. */
 const mutatorsOf = (map: MutationState.MutationStateMap) =>
-  Arr.sort(
-    Arr.map([...HashMap.values(map)], (state) => state.mutator),
+  Array.sort(
+    Array.map([...HashMap.values(map)], (state) => state.mutator),
     Order.String
   );
 
@@ -377,7 +380,7 @@ describe("JsonApiFacade writes: the 202 receipt", () => {
         const { handler, online } = yield* makeFixture();
         online.current = false;
         const { document } = yield* receipt(handler, deleteNote());
-        expect(R.keys(document)).toEqual(["meta"]);
+        expect(Record.keys(document)).toEqual(["meta"]);
         expect(yield* listed(handler)).toEqual([]);
       })
     )
@@ -426,8 +429,8 @@ describe("JsonApiFacade writes: the 202 receipt", () => {
             "notes",
             [Protocol.RowId.make("n-1"), Protocol.RowId.make("n-2")]
           );
-          expect(Arr.map(rows, (row) => row.id)).toEqual(["n-2"]);
-          const phases = Arr.map([...HashMap.values(yield* states)], (state) => state.phase);
+          expect(Array.map(rows, (row) => row.id)).toEqual(["n-2"]);
+          const phases = Array.map([...HashMap.values(yield* states)], (state) => state.phase);
           expect(phases).toEqual(["acknowledged", "acknowledged", "acknowledged"]);
         })
       )
@@ -528,7 +531,7 @@ describe("JsonApiFacade writes: forwarded, journaling nothing", () => {
       Effect.gen(function* () {
         const { handler, states } = yield* makeFixture({
           // An intent mapping naming a mutation the engine does not register.
-          intentOf: (w) => Option.some({ mutator: `${w.type}/unknown`, args: {} }),
+          intentOf: (writer) => Option.some({ mutator: `${writer.type}/unknown`, args: {} }),
         });
         const prefer = { prefer: "respond-async" };
         const malformed = write("POST", "/jsonapi/notes", { data: [] }, prefer);
@@ -559,9 +562,9 @@ describe("JsonApiFacade writes: never a fabricated status", () => {
       Effect.gen(function* () {
         const { handler, online } = yield* makeFixture();
         const preferences = [{}, { prefer: "respond-async" }, { prefer: "handling=strict" }];
-        const cases = Arr.flatMap([false, true], (offline) =>
-          Arr.flatMap(preferences, (prefer) =>
-            Arr.map(
+        const cases = Array.flatMap([false, true], (offline) =>
+          Array.flatMap(preferences, (prefer) =>
+            Array.map(
               [createNote, createNoteWithoutId, patchNote, deleteNote],
               (make) => [offline, make(prefer)] as const
             )
@@ -575,6 +578,7 @@ describe("JsonApiFacade writes: never a fabricated status", () => {
               const clone = request.clone();
               const handled = yield* handler.handle(request);
               const synthesised = yield* handler.offline(clone);
+
               return Option.match(handled, {
                 onNone: () => [synthesised.status],
                 onSome: (response) => [response.status, synthesised.status],
@@ -582,9 +586,9 @@ describe("JsonApiFacade writes: never a fabricated status", () => {
             }),
           { concurrency: 1 }
         );
-        const flat = Arr.flatten(statuses);
-        expect(Arr.isReadonlyArrayNonEmpty(flat)).toBe(true);
-        expect(Arr.filter(flat, (status) => [200, 201, 204].includes(status))).toEqual([]);
+        const flat = Array.flatten(statuses);
+        expect(Array.isReadonlyArrayNonEmpty(flat)).toBe(true);
+        expect(Array.filter(flat, (status) => [200, 201, 204].includes(status))).toEqual([]);
       })
     )
   );

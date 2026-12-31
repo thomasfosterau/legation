@@ -4,7 +4,7 @@
  * outlives the app, whose every stored byte the tests can read.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -66,8 +66,8 @@ const unlockWith = [quick, Unlock.recoveryCode, Unlock.passphrase] as const;
 
 /** The text of each row. */
 const texts = (rows: ReadonlyArray<{ readonly value: unknown }>) =>
-  Arr.sort(
-    Arr.map(rows, ({ value }) => Schema.decodeUnknownSync(Args)(value).text),
+  Array.sort(
+    Array.map(rows, ({ value }) => Schema.decodeUnknownSync(Args)(value).text),
     Order.String
   );
 
@@ -105,6 +105,7 @@ const start = Effect.fnUntraced(function* (options: StartOptions) {
     sync: false,
     attachments: { queue, interval: "1 hour" },
   });
+
   return {
     accounts,
     client,
@@ -116,7 +117,7 @@ const start = Effect.fnUntraced(function* (options: StartOptions) {
     draft: (id: string, text = id) => client.mutate("draft/set", { id, text: `${SECRET} ${text}` }),
     attach: queue.put(File, FILE),
     pending: Effect.map(store.pendingMutations, (pending) =>
-      Arr.map(pending, ({ args }) => Schema.decodeUnknownSync(Args)(args).id)
+      Array.map(pending, ({ args }) => Schema.decodeUnknownSync(Args)(args).id)
     ),
     drafts: Effect.map(store.listLocalRows("drafts"), texts),
   };
@@ -128,6 +129,7 @@ const atWork = Effect.fnUntraced(function* (options?: Partial<StartOptions>) {
   yield* app.write("a1");
   yield* app.draft("d1");
   const file = yield* app.attach;
+
   return { ...app, file };
 });
 
@@ -201,8 +203,8 @@ describe("a lock", () => {
       yield* app.draft("d1", "newer");
       yield* app.accounts.unlock(quick, "one");
       const pending = yield* app.store.pendingMutations;
-      expect(Arr.map(pending, ({ mutationId }) => mutationId)).toEqual([1, 1]);
-      expect(Arr.dedupe(Arr.map(pending, ({ clientId }) => clientId))).toHaveLength(2);
+      expect(Array.map(pending, ({ mutationId }) => mutationId)).toEqual([1, 1]);
+      expect(Array.dedupe(Array.map(pending, ({ clientId }) => clientId))).toHaveLength(2);
       expect(yield* app.drafts).toEqual([`${SECRET} newer`]);
     }).pipe(Effect.scoped, onDevice)
   );
@@ -220,7 +222,7 @@ describe("a lock", () => {
       expect(yield* app.accounts.unlock(quick, "second")).toMatchObject({ isPartly: true });
       expect(yield* app.pending).toEqual(["a2"]);
       expect(yield* app.accounts.unlock(quick, "one")).toMatchObject({ isPartly: false });
-      expect(Arr.sort(yield* app.pending, Order.String)).toEqual(["a1", "a2"]);
+      expect(Array.sort(yield* app.pending, Order.String)).toEqual(["a1", "a2"]);
     }).pipe(Effect.scoped, onDevice)
   );
 
@@ -280,9 +282,13 @@ describe("a lock", () => {
         ...Transport.offline,
         push: Effect.fnUntraced(function* ({ mutations: sent }) {
           if (yield* Ref.get(isStuck)) return yield* Effect.never;
-          const ids = Arr.map(sent, ({ args }) => Schema.decodeUnknownSync(Args)(args).id);
-          yield* Ref.update(pushed, Arr.appendAll(ids));
-          const last = Arr.map(sent, ({ clientId, mutationId }) => [clientId, mutationId] as const);
+          const ids = Array.map(sent, ({ args }) => Schema.decodeUnknownSync(Args)(args).id);
+          yield* Ref.update(pushed, Array.appendAll(ids));
+
+          const last = Array.map(
+            sent,
+            ({ clientId, mutationId }) => [clientId, mutationId] as const
+          );
           return { lastMutationIds: Object.fromEntries(last) };
         }),
       };
@@ -390,8 +396,8 @@ describe("a method", () => {
         ...quick,
         open: () =>
           Effect.map(
-            Ref.getAndUpdate(calls, (n) => n + 1),
-            (n) => Redacted.make(new Uint8Array(32).fill(n))
+            Ref.getAndUpdate(calls, (count) => count + 1),
+            (count) => Redacted.make(new Uint8Array(32).fill(count))
           ),
       };
       expect(yield* Effect.flip(app.accounts.addMethod(broken, "secret"))).toMatchObject({
@@ -435,10 +441,14 @@ describe("a sealed record", () => {
     yield* app.accounts.switchTo(ALICE, { last: "lock" });
     const kv = yield* KeyValueStore.KeyValueStore;
     const keys = yield* kv.keys;
+
     const at = (identity: string, record: string) =>
       Effect.orDie(
         Effect.fromOption(
-          Arr.findFirst(keys, (key) => key.includes(`sealed/${identity}/`) && key.endsWith(record))
+          Array.findFirst(
+            keys,
+            (key) => key.includes(`sealed/${identity}/`) && key.endsWith(record)
+          )
         )
       );
     return { app, kv, at };
@@ -484,23 +494,24 @@ const atEachWrite = <E, R>(
   ) => Effect.Effect<void, E, R>
 ) =>
   Effect.gen(function* () {
-    const writes = Arr.range(0, 80);
+    const writes = Array.range(0, 80);
     const failed = yield* Effect.forEach(
       writes,
-      Effect.fnUntraced(function* (n) {
+      Effect.fnUntraced(function* (total) {
         const device = yield* failing(hasBatches);
         const app = yield* device.on(atWork());
         yield* app.accounts.addMethod(quick, "one");
-        yield* device.failAfter(n);
+        yield* device.failAfter(total);
         const exit = yield* Effect.exit(app.accounts.signOut);
         yield* device.failAfter(Number.POSITIVE_INFINITY);
         if (Exit.isSuccess(exit)) return 0;
         yield* check(app, device);
+
         return 1;
       }, onDevice),
       { concurrency: 1 }
     );
-    const count = failed.filter((n) => n === 1).length;
+    const count = failed.filter((total) => total === 1).length;
     expect(count).toBeGreaterThan(5);
     expect(count).toBeLessThan(writes.length);
   });
@@ -530,7 +541,7 @@ describe("a lock cut short", () => {
       atEachWrite(
         hasBatches,
         Effect.fnUntraced(function* (app) {
-          const isDone = Arr.some(yield* app.accounts.list, ({ state }) => state === "locked");
+          const isDone = Array.some(yield* app.accounts.list, ({ state }) => state === "locked");
           yield* app.accounts.switchTo(ALICE, { last: "keep" });
           // What failed was for the signed-out replica.
           if (isDone) yield* app.accounts.unlock(quick, "one");

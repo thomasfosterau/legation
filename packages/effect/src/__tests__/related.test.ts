@@ -5,9 +5,9 @@
  * untouched, `related`'s auto-subscription + scope teardown, and client-side
  * `Predicate.exists` rendering.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -16,7 +16,7 @@ import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -33,7 +33,7 @@ import { DuplicateNameError, StoreError, UnknownCollectionError } from "../Error
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Related from "../Related.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
@@ -164,6 +164,7 @@ const makeClient = (handler: ServerHandler, name: string) =>
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store };
   });
 
@@ -193,7 +194,7 @@ const decodeAuthor = Schema.decodeUnknownSync(Person);
 const decodeOptionalAuthor = Schema.decodeUnknownSync(Schema.NullOr(Person));
 
 const commentBodies = (row: Related.RelatedRow): ReadonlyArray<string> =>
-  decodeComments(row.related.comments).map((c) => c.body);
+  decodeComments(row.related.comments).map((decodeComment) => decodeComment.body);
 
 /**
  * Waits on an observer's recorded emissions (not on wall-clock time) until
@@ -231,7 +232,7 @@ describe("Collection.registry relationship validation", () => {
     const bad = Collection.make({
       name: "a",
       schema: Person,
-      id: (r) => RowId.make(r.id),
+      id: (person) => RowId.make(person.id),
       relationships: [
         { name: "dup", kind: "one", collection: "a", localField: "id", foreignField: "id" },
         { name: "dup", kind: "one", collection: "a", localField: "id", foreignField: "id" },
@@ -244,7 +245,7 @@ describe("Collection.registry relationship validation", () => {
     const bad = Collection.make({
       name: "a",
       schema: Person,
-      id: (r) => RowId.make(r.id),
+      id: (person) => RowId.make(person.id),
       relationships: [
         { name: "ghost", kind: "one", collection: "nope", localField: "id", foreignField: "id" },
       ],
@@ -262,11 +263,11 @@ describe("Related.query / observe", () => {
       yield* syncAll(engine);
 
       const rows = yield* Related.query(engine, registry, "issues", issues, ["author", "comments"]);
-      const i1 = defined(rows.find((r) => r.id === "i1"));
+      const i1 = defined(rows.find((row) => row.id === "i1"));
       expect(decodeAuthor(i1.related.author).name).toBe("Ada");
       expect(commentBodies(i1)).toEqual(["first", "second"]);
       // The comment-less issue resolves to an empty list, not undefined.
-      expect(commentBodies(defined(rows.find((r) => r.id === "i2")))).toEqual([]);
+      expect(commentBodies(defined(rows.find((row) => row.id === "i2")))).toEqual([]);
     })
   );
 
@@ -287,7 +288,7 @@ describe("Related.query / observe", () => {
             ReadonlyArray<ReadonlyArray<Related.RelatedRow>>
           >([]);
           const i1Bodies = (rows: ReadonlyArray<Related.RelatedRow>) =>
-            commentBodies(defined(rows.find((r) => r.id === "i1"))).toSorted();
+            commentBodies(defined(rows.find((row) => row.id === "i1"))).toSorted();
           const emitted = (
             until: (emissions: ReadonlyArray<ReadonlyArray<Related.RelatedRow>>) => boolean,
             failure: string
@@ -304,7 +305,7 @@ describe("Related.query / observe", () => {
           // The first emission is recorded before the write, so it holds the
           // pre-write rows.
           yield* emitted(
-            (emissions) => Arr.isReadonlyArrayNonEmpty(emissions),
+            (emissions) => Array.isReadonlyArrayNonEmpty(emissions),
             "the join never emitted"
           );
 
@@ -326,9 +327,11 @@ describe("Related.query / observe", () => {
               Json.show(i1Bodies(defined(acc[acc.length - 1]))) === Json.show(settled),
             "the join never re-emitted the pulled edit"
           );
-          const firstI1 = defined(defined(emissions[0]).find((r) => r.id === "i1"));
+          const firstI1 = defined(
+            defined(emissions[0]).find((relatedRow) => relatedRow.id === "i1")
+          );
           const lastI1 = defined(
-            defined(emissions[emissions.length - 1]).find((r) => r.id === "i1")
+            defined(emissions[emissions.length - 1]).find((relatedRow) => relatedRow.id === "i1")
           );
           // `many` order follows the foreign collection's row order (a write can
           // reorder it), so compare as sets.
@@ -371,7 +374,7 @@ describe("Related.query / observe", () => {
                     ...acc,
                     names,
                   ]);
-                  if (Arr.isReadonlyArrayEmpty(priors)) {
+                  if (Array.isReadonlyArrayEmpty(priors)) {
                     yield* engine.mutate("person/set", { id: "p1", name: "Grace" });
                   }
                 })
@@ -409,7 +412,7 @@ const failingPeople = (
 
 describe("Related edges with a where", () => {
   // `issues.firstComments`: the issue's comments whose body is "first".
-  const firstOnly = Predicate.eq("body", "first");
+  const firstOnly = RowPredicate.eq("body", "first");
   const conditioned = Collection.registry([
     Collection.make({
       name: "issues",
@@ -438,8 +441,10 @@ describe("Related edges with a where", () => {
       yield* syncAll(engine);
 
       const rows = yield* Related.query(engine, conditioned, "issues", issues, ["firstComments"]);
-      const i1 = defined(rows.find((r) => r.id === "i1"));
-      expect(decodeComments(i1.related.firstComments).map((c) => c.body)).toEqual(["first"]);
+      const i1 = defined(rows.find((row) => row.id === "i1"));
+      expect(
+        decodeComments(i1.related.firstComments).map((decodeComment) => decodeComment.body)
+      ).toEqual(["first"]);
     })
   );
 
@@ -456,7 +461,7 @@ describe("Related edges with a where", () => {
       expect(windows).toEqual([
         Subset.make({
           collection: "comments",
-          where: Predicate.and(Predicate.isIn("issueId", ["i1"]), firstOnly),
+          where: RowPredicate.and(RowPredicate.isIn("issueId", ["i1"]), firstOnly),
         }),
       ]);
     })
@@ -512,10 +517,14 @@ describe("Related.related", () => {
       const unsubscribed: Array<Subset.Subset> = [];
       const spy: ClientEngineModule.ClientEngine = {
         ...engine,
-        subscribe: (s) =>
-          Effect.sync(() => void subscribed.push(s)).pipe(Effect.andThen(engine.subscribe(s))),
-        unsubscribe: (s) =>
-          Effect.sync(() => void unsubscribed.push(s)).pipe(Effect.andThen(engine.unsubscribe(s))),
+        subscribe: (state) =>
+          Effect.sync(() => void subscribed.push(state)).pipe(
+            Effect.andThen(engine.subscribe(state))
+          ),
+        unsubscribe: (state) =>
+          Effect.sync(() => void unsubscribed.push(state)).pipe(
+            Effect.andThen(engine.unsubscribe(state))
+          ),
       };
 
       const scope = yield* Scope.make();
@@ -524,7 +533,9 @@ describe("Related.related", () => {
         "comments",
       ]).pipe(Effect.provideService(Scope.Scope, scope));
       const head = yield* Stream.runHead(stream);
-      const i1 = defined((Option.isSome(head) ? head.value : []).find((r) => r.id === "i1"));
+      const i1 = defined(
+        (Option.isSome(head) ? head.value : []).find((relatedRow) => relatedRow.id === "i1")
+      );
       expect(decodeAuthor(i1.related.author).name).toBe("Ada");
       expect(commentBodies(i1)).toEqual(["first", "second"]);
 
@@ -532,14 +543,17 @@ describe("Related.related", () => {
       // subset of people were subscribed, alongside the base issues subset.
       const narrowed = (collection: string, field: string) =>
         subscribed.some(
-          (s) => s.collection === collection && s.where._tag === "In" && s.where.field === field
+          (state) =>
+            state.collection === collection &&
+            state.where._tag === "In" &&
+            state.where.field === field
         );
       expect(narrowed("comments", "issueId")).toBe(true);
       expect(narrowed("people", "id")).toBe(true);
 
       // Closing the scope unsubscribes everything the read had subscribed.
       yield* Scope.close(scope, Exit.void);
-      const unsubCollections = HashSet.fromIterable(unsubscribed.map((s) => s.collection));
+      const unsubCollections = HashSet.fromIterable(unsubscribed.map((state) => state.collection));
       expect(HashSet.has(unsubCollections, "issues")).toBe(true);
       expect(HashSet.has(unsubCollections, "comments")).toBe(true);
       expect(HashSet.has(unsubCollections, "people")).toBe(true);
@@ -556,14 +570,14 @@ describe("Related.resolveExistsLocally", () => {
       yield* syncAll(engine);
 
       // Issues that have at least one comment: i1 (c1, c2) yes, i2 no.
-      const predicate = Predicate.exists({
+      const predicate = RowPredicate.exists({
         collection: "comments",
         localField: "id",
         foreignField: "issueId",
       });
       const resolved = yield* Related.resolveExistsLocally(engine, predicate);
       const rows = yield* engine.query(Subset.make({ collection: "issues", where: resolved }));
-      expect(rows.map((r) => r.id)).toEqual(["i1"]);
+      expect(rows.map((row) => row.id)).toEqual(["i1"]);
     })
   );
 });
@@ -587,10 +601,11 @@ const mulberry32 = (rngSeed: number) => {
   let state = rngSeed >>> 0;
   return (): number => {
     state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    let currentState = state;
+    currentState = Math.imul(currentState ^ (currentState >>> 15), currentState | 1);
+    currentState ^=
+      currentState + Math.imul(currentState ^ (currentState >>> 7), currentState | 61);
+    return ((currentState ^ (currentState >>> 14)) >>> 0) / 4294967296;
   };
 };
 
@@ -735,19 +750,19 @@ const applyOp = (truth: GroundTruth, op: Op): void =>
   );
 
 const idsOf = (values: ReadonlyArray<unknown>) =>
-  Arr.sort(
-    values.map((v) => idOf(v)),
+  Array.sort(
+    values.map((value) => idOf(value)),
     Order.String
   );
 
 /** `many`/`paginated` order isn't a contract (a write can reorder a bucket —
  * see the `re-hydrates on a related-row write` test above), so compare those
  * as sets; `one` and the base row compare directly. */
-const relatedValuesEqual = (a: Related.RelatedValue, b: Related.RelatedValue): boolean => {
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return Json.show(idsOf(a)) === Json.show(idsOf(b));
+const relatedValuesEqual = (left: Related.RelatedValue, right: Related.RelatedValue): boolean => {
+  if (globalThis.Array.isArray(left) && globalThis.Array.isArray(right)) {
+    return Json.show(idsOf(left)) === Json.show(idsOf(right));
   }
-  return a === b;
+  return left === right;
 };
 
 const sameJoinUnordered = (
@@ -755,12 +770,12 @@ const sameJoinUnordered = (
   expected: ReadonlyArray<Related.RelatedRow>
 ): boolean =>
   actual.length === expected.length &&
-  actual.every((row, i) => {
-    const other = defined(expected[i]);
+  actual.every((row, index) => {
+    const other = defined(expected[index]);
     if (row.id !== other.id || row.value !== other.value) return false;
-    const names = R.keys(row.related);
+    const names = Record.keys(row.related);
     return (
-      names.length === R.keys(other.related).length &&
+      names.length === Record.keys(other.related).length &&
       names.every((name) => relatedValuesEqual(row.related[name], other.related[name]))
     );
   });
@@ -775,19 +790,19 @@ describe("Related delta-maintenance", () => {
     let lastResult: ReadonlyArray<Related.RelatedRow> = [];
 
     const primeAdded = (targets: ReadonlyArray<Related.ObservedTarget>) => {
-      Arr.forEach(targets, ({ collection, key }) => {
+      Array.forEach(targets, ({ collection, key }) => {
         const rows = [...MutableHashMap.values(truth[decodeForeign(collection)])];
         const { result } = engine.applyForeign(key, rows);
         if (result !== undefined) lastResult = result;
       });
     };
 
-    Arr.forEach(Arr.range(0, 399), (step) => {
+    Array.forEach(Array.range(0, 399), (step) => {
       const op = randomOp(rng, truth);
       applyOp(truth, op);
 
       let removedTargets: ReadonlyArray<string> = [];
-      if (P.isTagged(op, "putIssue") || P.isTagged(op, "deleteIssue")) {
+      if (Predicate.isTagged(op, "putIssue") || Predicate.isTagged(op, "deleteIssue")) {
         const { added, removed, result } = engine.applyBase([
           ...MutableHashMap.values(truth.issues),
         ]);

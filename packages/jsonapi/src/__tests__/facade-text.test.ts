@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -20,7 +20,7 @@ import type { Filter } from "@thomasfosterau/effect-jsonapi";
 import {
   FilterDeclarationError,
   Node,
-  Predicate,
+  Predicate as RowPredicate,
   Query,
   QueryError,
 } from "@thomasfosterau/legation";
@@ -98,7 +98,10 @@ const facade = (subscribed: Query.Read) => {
   });
 };
 
-const teaSubscription: Query.Read = { collection: "items", where: Predicate.eq("category", "tea") };
+const teaSubscription: Query.Read = {
+  collection: "items",
+  where: RowPredicate.eq("category", "tea"),
+};
 
 const get = (handler: JsonApiFacade.FetchHandler, url: string) =>
   handler.handle(
@@ -184,7 +187,7 @@ describe("JsonApiQuery text conjuncts", () => {
         nodes,
         "/items?filter[category]=tea&filter[name][contains]=green&filter[name][startsWith]=G"
       );
-      expect(parsed.read.where).toEqual(Predicate.eq("category", "tea"));
+      expect(parsed.read.where).toEqual(RowPredicate.eq("category", "tea"));
       expect(parsed.residual).toEqual([text("contains", "green"), text("startsWith", "G")]);
       // A subscription cannot carry one: the URL seam refuses it.
       const refused = yield* Effect.flip(
@@ -209,7 +212,7 @@ describe("JsonApiQuery text conjuncts", () => {
       const matched = rows
         .filter(
           (row) =>
-            P.hasProperty(row.value, "category") &&
+            Predicate.hasProperty(row.value, "category") &&
             row.value.category === "tea" &&
             JsonApiQuery.meetsResidual(residual, row)
         )

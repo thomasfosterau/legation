@@ -11,7 +11,7 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -107,15 +107,15 @@ export const make = (options: {
   // The batches are written in order and deleted from the last, so what is there has no gap, and
   // the first one missing is the end. The manifest goes first: without it, none of them counts.
   const erase: ReplicaSeal["erase"] = Effect.fnUntraced(function* (identity, lock) {
-    const countFrom = (n: number): Effect.Effect<number, StoreError> =>
-      Effect.flatMap(has(at(identity, lock, String(n))), (isThere) =>
-        isThere ? countFrom(n + 1) : Effect.succeed(n)
+    const countFrom = (total: number): Effect.Effect<number, StoreError> =>
+      Effect.flatMap(has(at(identity, lock, String(total))), (isThere) =>
+        isThere ? countFrom(total + 1) : Effect.succeed(total)
       );
     yield* Effect.mapError(device.remove(at(identity, lock, "manifest")), failed);
     const count = yield* countFrom(0);
     yield* Effect.forEach(
-      Arr.reverse(Arr.makeBy(count, String)),
-      (n) => Effect.mapError(device.remove(at(identity, lock, n)), failed),
+      Array.reverse(Array.makeBy(count, String)),
+      (name) => Effect.mapError(device.remove(at(identity, lock, name)), failed),
       { concurrency: 1, discard: true }
     );
   });
@@ -131,11 +131,12 @@ export const make = (options: {
       yield* store.listCollections,
       (collection) =>
         Effect.map(RowIndex.readIds(read, collection), (ids = []) =>
-          Arr.map(Arr.chunksOf(ids, BATCH_ROWS), (batch) => ({ collection, ids: batch }))
+          Array.map(Array.chunksOf(ids, BATCH_ROWS), (batch) => ({ collection, ids: batch }))
         ),
       { concurrency: 1 }
     );
-    return Arr.flatten(collections);
+
+    return Array.flatten(collections);
   });
 
   const copy = Effect.fnUntraced(function* (kept: Kept, sealing: Sealing) {
@@ -148,16 +149,16 @@ export const make = (options: {
     const batches = yield* batchesOf(kept, store);
     yield* Effect.forEach(
       batches,
-      Effect.fnUntraced(function* ({ collection, ids }, n) {
+      Effect.fnUntraced(function* ({ collection, ids }, count) {
         const read = yield* Effect.forEach(ids, (id) => store.getRow(collection, id), {
           concurrency: READS,
         });
-        const rows = Arr.filter(read, (row) => row !== undefined);
+        const rows = Array.filter(read, (row) => row !== undefined);
         const text = yield* Effect.mapError(
           Schema.encodeEffect(BatchFromJson)({ collection, rows }),
           failed
         );
-        yield* put(by, at(identity, sealing, String(n)), text);
+        yield* put(by, at(identity, sealing, String(count)), text);
       }),
       { concurrency: 1, discard: true }
     );
@@ -175,6 +176,7 @@ export const make = (options: {
       failed
     );
     yield* put(by, at(identity, sealing, "manifest"), manifest);
+
     return true;
   });
 
@@ -187,10 +189,10 @@ export const make = (options: {
     yield* store.clearRows;
     yield* store.clearUnpulled;
     yield* Effect.forEach(
-      Arr.makeBy(manifest.batches, String),
-      Effect.fnUntraced(function* (n) {
-        const { collection, rows } = yield* take(by, at(identity, sealing, n), BatchFromJson);
-        const patch = Arr.map(rows, ({ id, version, value }): PatchOp => ({
+      Array.makeBy(manifest.batches, String),
+      Effect.fnUntraced(function* (name) {
+        const { collection, rows } = yield* take(by, at(identity, sealing, name), BatchFromJson);
+        const patch = Array.map(rows, ({ id, version, value }): PatchOp => ({
           _tag: "Put",
           collection,
           id,

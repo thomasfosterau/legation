@@ -43,18 +43,18 @@ const ZERO = DIGITS.charAt(0);
 const digitValue = (char: string): number => DIGITS.indexOf(char);
 const digitChar = (value: number): string => DIGITS.charAt(value);
 
-/** The digit of `key` at position `i`; a position past its end reads as 0. */
-const digitAt = (key: string, i: number): number =>
-  i < key.length ? digitValue(key.charAt(i)) : 0;
+/** The digit of `key` at position `index`; a position past its end reads as 0. */
+const digitAt = (key: string, index: number): number =>
+  index < key.length ? digitValue(key.charAt(index)) : 0;
 
 /**
  * Compare two keys by the fraction they encode (zero-padding the shorter
  * one), not by raw string order — see the module doc for why that matters.
  */
-export const compare = (a: string, b: string): number => {
-  const length = Math.max(a.length, b.length);
-  const pa = a.padEnd(length, ZERO);
-  const pb = b.padEnd(length, ZERO);
+export const compare = (left: string, right: string): number => {
+  const length = Math.max(left.length, right.length);
+  const pa = left.padEnd(length, ZERO);
+  const pb = right.padEnd(length, ZERO);
   return pa < pb ? -1 : pa > pb ? 1 : 0;
 };
 
@@ -76,9 +76,9 @@ const checkBounds = (
 const between = (lo?: string, hi?: string): string => {
   const digits: Array<number> = [];
   let unbounded = hi === undefined;
-  for (let i = 0; ; i++) {
-    const loDigit = lo === undefined ? 0 : digitAt(lo, i);
-    const hiDigit = unbounded || hi === undefined ? BASE : digitAt(hi, i);
+  for (let index = 0; ; index++) {
+    const loDigit = lo === undefined ? 0 : digitAt(lo, index);
+    const hiDigit = unbounded || hi === undefined ? BASE : digitAt(hi, index);
     const gap = hiDigit - loDigit;
     if (gap >= 2) {
       digits.push(loDigit + Math.floor(gap / 2));

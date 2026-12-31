@@ -70,11 +70,11 @@
  * kinds through.
  */
 
-import type { Predicate } from "../index.js";
-import * as Arr from "effect/Array";
+import type { Predicate as RowPredicate } from "../index.js";
+import * as Array from "effect/Array";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 /** A SQL fragment plus its ordered bind parameters. */
@@ -159,7 +159,7 @@ export interface JsonList {
  */
 export interface ExistsRelation {
   readonly table: string;
-  readonly tombstone?: Predicate.Predicate | undefined;
+  readonly tombstone?: RowPredicate.Predicate | undefined;
 }
 
 /**
@@ -192,7 +192,7 @@ export type UnionRows =
     };
 
 /** Field → literal kind, for the collation clause and typed binds. */
-export type Kinds = Readonly<Record<string, Predicate.LiteralKind>>;
+export type Kinds = Readonly<Record<string, RowPredicate.LiteralKind>>;
 
 /** Options shared by {@link compileWhere} and {@link compileSelect}. */
 export interface CompileOptions {
@@ -276,7 +276,7 @@ export const d1: Dialect = {
   },
 };
 
-const comparators: Record<Predicate.Comparison, string> = {
+const comparators: Record<RowPredicate.Comparison, string> = {
   eq: "=",
   ne: "<>",
   gt: ">",
@@ -305,20 +305,23 @@ interface Compilation {
 }
 
 /** The declared kind of `field` in this compilation, when it has one. */
-const kindOf = (compilation: Compilation, field: string): Option.Option<Predicate.LiteralKind> =>
+const kindOf = (compilation: Compilation, field: string): Option.Option<RowPredicate.LiteralKind> =>
   Option.flatMapNullishOr(compilation.kinds, (kinds) => kinds[field]);
 
 /** The JS type check a literal of each kind passes. */
-const hasJsTypeOf: Record<Predicate.LiteralKind, (value: Predicate.Literal) => boolean> = {
-  text: P.isString,
-  instant: P.isString,
-  integer: P.isNumber,
-  double: P.isNumber,
-  boolean: P.isBoolean,
+const hasJsTypeOf: Record<RowPredicate.LiteralKind, (value: RowPredicate.Literal) => boolean> = {
+  text: Predicate.isString,
+  instant: Predicate.isString,
+  integer: Predicate.isNumber,
+  double: Predicate.isNumber,
+  boolean: Predicate.isBoolean,
 };
 
 /** Whether a literal can bind as the declared kind: `null` always, else by JS type. */
-const conforms = (kind: Option.Option<Predicate.LiteralKind>, value: Predicate.Literal): boolean =>
+const conforms = (
+  kind: Option.Option<RowPredicate.LiteralKind>,
+  value: RowPredicate.Literal
+): boolean =>
   value === null ||
   Option.match(kind, { onNone: () => true, onSome: (declared) => hasJsTypeOf[declared](value) });
 
@@ -335,14 +338,18 @@ const operand = (compilation: Compilation, field: string): string => {
  * itself (booleans as the dialect stores them), a cross-type literal as
  * `NULL` (unknown, rule (d)).
  */
-const bindLiteral = (compilation: Compilation, field: string, value: Predicate.Literal): string =>
+const bindLiteral = (
+  compilation: Compilation,
+  field: string,
+  value: RowPredicate.Literal
+): string =>
   compilation.params.bind(
     conforms(kindOf(compilation, field), value) ? stored(compilation.dialect, value) : null
   );
 
 /** A literal as the dialect stores it. */
-const stored = (dialect: Dialect, value: Predicate.Literal) =>
-  P.isBoolean(value) ? dialect.boolean(value) : value;
+const stored = (dialect: Dialect, value: RowPredicate.Literal) =>
+  Predicate.isBoolean(value) ? dialect.boolean(value) : value;
 
 const encodeList = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -356,23 +363,24 @@ const encodeList = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const bindableList = (
   compilation: Compilation,
   field: string,
-  values: ReadonlyArray<Predicate.Literal>
-): ReadonlyArray<Predicate.Literal> => {
+  values: ReadonlyArray<RowPredicate.Literal>
+): ReadonlyArray<RowPredicate.Literal> => {
   const kind = kindOf(compilation, field);
   const kept = values.filter((value) => conforms(kind, value));
-  return Arr.isReadonlyArrayEmpty(kept) ? [null] : kept;
+  return Array.isReadonlyArrayEmpty(kept) ? [null] : kept;
 };
 
-type CompareNode = Extract<Predicate.Predicate, { readonly _tag: "Compare" }>;
-type ListNode = Extract<Predicate.Predicate, { readonly _tag: "In" | "NotIn" }>;
-type ExistsNode = Extract<Predicate.Predicate, { readonly _tag: "Exists" }>;
+type CompareNode = Extract<RowPredicate.Predicate, { readonly _tag: "Compare" }>;
+type ListNode = Extract<RowPredicate.Predicate, { readonly _tag: "In" | "NotIn" }>;
+type ExistsNode = Extract<RowPredicate.Predicate, { readonly _tag: "Exists" }>;
 
 const compileCompare = (node: CompareNode, compilation: Compilation): string =>
   `${operand(compilation, node.field)} ${comparators[node.op]} ${bindLiteral(compilation, node.field, node.value)}`;
 
 /** `In` / `NotIn`: an empty list is the constant `FALSE` / `TRUE` (ADR-0028 §3). */
 const compileList = (node: ListNode, compilation: Compilation): string => {
-  if (Arr.isReadonlyArrayEmpty(node.values)) return P.isTagged(node, "In") ? "1 = 0" : "1 = 1";
+  if (Array.isReadonlyArrayEmpty(node.values))
+    return Predicate.isTagged(node, "In") ? "1 = 0" : "1 = 1";
   const { dialect, params } = compilation;
   const values = bindableList(compilation, node.field, node.values);
   const list = Option.match(
@@ -386,7 +394,7 @@ const compileList = (node: ListNode, compilation: Compilation): string => {
         jsonList.values(params.bind(encodeList(values.map((value) => stored(dialect, value))))),
     }
   );
-  return `${operand(compilation, node.field)} ${P.isTagged(node, "In") ? "IN" : "NOT IN"} (${list})`;
+  return `${operand(compilation, node.field)} ${Predicate.isTagged(node, "In") ? "IN" : "NOT IN"} (${list})`;
 };
 
 /**
@@ -425,37 +433,36 @@ const compileExists = (node: ExistsNode, compilation: Compilation): string => {
   return `${operand(compilation, node.localField)} IN (SELECT ${foreign} FROM ${quote(table)} WHERE ${foreign} IS NOT NULL AND ${inner}${live})`;
 };
 
-const compileNode: (predicate: Predicate.Predicate, compilation: Compilation) => string = Match.fn(
-  (predicate: Predicate.Predicate, _compilation: Compilation) => predicate
-).pipe(
-  Match.withReturnType<string>(),
-  Match.tag("True", () => "1 = 1"),
-  Match.tag("Compare", (predicate, _, compilation) => compileCompare(predicate, compilation)),
-  Match.tag("In", "NotIn", (predicate, _, compilation) => compileList(predicate, compilation)),
-  Match.tag(
-    "IsNull",
-    (predicate, _, compilation) =>
-      `${compilation.dialect.quote(predicate.field)} IS ${predicate.negated === true ? "NOT " : ""}NULL`
-  ),
-  Match.tag("And", (predicate, _, compilation) => {
-    if (Arr.isReadonlyArrayEmpty(predicate.predicates)) return "1 = 1";
-    return predicate.predicates.map((inner) => compileNode(inner, compilation)).join(" AND ");
-  }),
-  Match.tag("Or", (predicate, _, compilation) => {
-    if (Arr.isReadonlyArrayEmpty(predicate.predicates)) return "1 = 0";
-    return `(${predicate.predicates.map((inner) => compileNode(inner, compilation)).join(" OR ")})`;
-  }),
-  Match.tag(
-    "Not",
-    (predicate, _, compilation) => `NOT (${compileNode(predicate.predicate, compilation)})`
-  ),
-  Match.tag("Exists", (predicate, _, compilation) => compileExists(predicate, compilation)),
-  // An unbound named set is the empty set: the sync server binds
-  // every `InSet` before a subset reaches a backend, so this is the
-  // fail-closed fallback, like `IN ()`.
-  Match.tag("InSet", () => "1 = 0"),
-  Match.exhaustive
-);
+const compileNode: (predicate: RowPredicate.Predicate, compilation: Compilation) => string =
+  Match.fn((predicate: RowPredicate.Predicate, _compilation: Compilation) => predicate).pipe(
+    Match.withReturnType<string>(),
+    Match.tag("True", () => "1 = 1"),
+    Match.tag("Compare", (predicate, _, compilation) => compileCompare(predicate, compilation)),
+    Match.tag("In", "NotIn", (predicate, _, compilation) => compileList(predicate, compilation)),
+    Match.tag(
+      "IsNull",
+      (predicate, _, compilation) =>
+        `${compilation.dialect.quote(predicate.field)} IS ${predicate.negated === true ? "NOT " : ""}NULL`
+    ),
+    Match.tag("And", (predicate, _, compilation) => {
+      if (Array.isReadonlyArrayEmpty(predicate.predicates)) return "1 = 1";
+      return predicate.predicates.map((inner) => compileNode(inner, compilation)).join(" AND ");
+    }),
+    Match.tag("Or", (predicate, _, compilation) => {
+      if (Array.isReadonlyArrayEmpty(predicate.predicates)) return "1 = 0";
+      return `(${predicate.predicates.map((inner) => compileNode(inner, compilation)).join(" OR ")})`;
+    }),
+    Match.tag(
+      "Not",
+      (predicate, _, compilation) => `NOT (${compileNode(predicate.predicate, compilation)})`
+    ),
+    Match.tag("Exists", (predicate, _, compilation) => compileExists(predicate, compilation)),
+    // An unbound named set is the empty set: the sync server binds
+    // every `InSet` before a subset reaches a backend, so this is the
+    // fail-closed fallback, like `IN ()`.
+    Match.tag("InSet", () => "1 = 0"),
+    Match.exhaustive
+  );
 
 /**
  * Compile a predicate into a `WHERE`-ready fragment for a dialect. Pass
@@ -465,7 +472,7 @@ const compileNode: (predicate: Predicate.Predicate, compilation: Compilation) =>
  * module doc).
  */
 export const compileWhere = (
-  predicate: Predicate.Predicate,
+  predicate: RowPredicate.Predicate,
   dialect: Dialect = sqlite,
   options: CompileOptions = {}
 ): SqlFragment => {
@@ -531,7 +538,7 @@ export const compileOrderBy = (
 export const compileSelect = (
   options: {
     readonly table: string;
-    readonly where: Predicate.Predicate;
+    readonly where: RowPredicate.Predicate;
     readonly dialect?: Dialect;
     readonly columns?: ReadonlyArray<string>;
   } & CompileOptions

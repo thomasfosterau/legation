@@ -12,10 +12,10 @@
  * It is for public reads only: entries are shared by every caller and carry no
  * viewer, so never cache a read whose result depends on who asks.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import * as Schema from "effect/Schema";
 import type { Touched } from "./HttpCache.js";
@@ -92,7 +92,7 @@ const entryCodec = <A, I>(schema: Schema.Codec<A, I>) =>
 
 /** Whether an entry's recorded tokens are the current ones: every current token recorded, and equal. */
 const sameTokens = (stored: Tokens, current: Tokens): boolean =>
-  R.keys(current).every((key) => Object.hasOwn(stored, key) && stored[key] === current[key]);
+  Record.keys(current).every((key) => Object.hasOwn(stored, key) && stored[key] === current[key]);
 
 /** The marker in a token key: `{namespace}:{version}:t:…`. */
 const tokenMarker = ":t:";
@@ -127,7 +127,7 @@ export const make = (
         concurrency: "unbounded",
       }
     ).pipe(
-      Effect.map((pairs) => Option.some(R.fromEntries(pairs))),
+      Effect.map((pairs) => Option.some(Record.fromEntries(pairs))),
       Effect.catch((error) =>
         Effect.as(
           Effect.logWarning("ReadThroughCache: reading tokens failed", error),
@@ -175,6 +175,7 @@ export const make = (
       }
       const value = yield* load;
       if (Option.isSome(tokens) && cacheable(value)) yield* write(tokens.value, value);
+
       return value;
     });
   };
@@ -205,14 +206,14 @@ export const make = (
     page: (collection, key, schema, load, pageOptions = {}) =>
       through(
         pageEntry(collection, key),
-        Arr.dedupe([collection, ...(pageOptions.dependsOn ?? [])]).map(collectionToken),
+        Array.dedupe([collection, ...(pageOptions.dependsOn ?? [])]).map(collectionToken),
         schema,
         load,
         () => true
       ),
     invalidate: (touched) =>
       Effect.forEach(
-        Arr.dedupe([
+        Array.dedupe([
           ...touched.collections.map(collectionToken),
           ...(touched.anyRowOf ?? []).map(allRowsToken),
           ...touched.rows.map((row) => rowToken(row.collection, row.id)),

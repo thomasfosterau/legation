@@ -56,6 +56,7 @@ const startHost = Effect.fn("startHost")(function* (
   );
   const pair = yield* MirrorChannel.makeLoopbackPair;
   yield* EngineHost.run({ channel: pair.host, engine, store, ...options });
+
   return pair.mirror;
 });
 
@@ -146,8 +147,8 @@ describe("problems reported by the sync server", () => {
         const backend: Backend = {
           ...inner,
           lastMutationIds: () =>
-            Ref.updateAndGet(reads, (n) => n + 1).pipe(
-              Effect.map((n) => ({ other: MutationId.make(n) }))
+            Ref.updateAndGet(reads, (count) => count + 1).pipe(
+              Effect.map((count) => ({ other: MutationId.make(count) }))
             ),
         };
         const server = yield* SyncServer.make.pipe(

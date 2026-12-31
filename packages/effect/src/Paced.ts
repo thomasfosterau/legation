@@ -72,7 +72,7 @@
  * a single undo step too, matching what the user actually experiences as one
  * edit.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as HashMap from "effect/HashMap";
@@ -139,17 +139,17 @@ const compact = (engine: ClientEngine, previous: number): Effect.Effect<void, St
   Effect.uninterruptible(
     Effect.gen(function* () {
       const { renumbered } = yield* engine.dropIfPending([previous]);
-      if (Arr.isReadonlyArrayEmpty(renumbered)) return;
+      if (Array.isReadonlyArrayEmpty(renumbered)) return;
       const moves = HashMap.fromIterable(renumbered.map(({ from, to }) => [from, to] as const));
       const all = trackersByEngine.get(engine);
       if (all === undefined) return;
-      Arr.forEach(all, (ref) => {
+      Array.forEach(all, (ref) => {
         const tracker = ref.deref();
         if (tracker === undefined) {
           all.delete(ref);
           return;
         }
-        Arr.forEach(tracker, ([key, id]) => {
+        Array.forEach(tracker, ([key, id]) => {
           const moved = HashMap.get(moves, id);
           if (Option.isSome(moved)) MutableHashMap.set(tracker, key, moved.value);
         });
@@ -172,6 +172,7 @@ interface Entry {
 const stepsOf = Effect.fnUntraced(function* (engine: ClientEngine, lastIdByKey: Tracker) {
   const lock = yield* Semaphore.make(1);
   const seen = yield* Effect.flatMap(engine.identityEpoch, Ref.make);
+
   const step = Effect.fnUntraced(function* <A, E>(run: Effect.Effect<A, E>) {
     const asked = yield* engine.identityEpoch;
     return yield* Semaphore.withPermit(
@@ -227,6 +228,7 @@ const journal = Effect.fnUntraced(function* (
   return yield* Effect.uninterruptible(
     Effect.gen(function* () {
       const handle = yield* engine.mutateWithAck(mutator, args);
+
       const before = MutableHashMap.get(lastIdByKey, key);
       MutableHashMap.set(lastIdByKey, key, handle.mutationId);
       return before;
@@ -278,7 +280,7 @@ const settleHeld = Effect.fnUntraced(function* (
 ): Effect.fn.Return<Ref.Ref<boolean>, never, Scope.Scope> {
   const closed = yield* Ref.make(false);
   const settle = Effect.suspend(() => {
-    const held = Arr.fromIterable(entries);
+    const held = Array.fromIterable(entries);
     MutableHashMap.clear(entries);
     return Effect.forEach(
       held,
@@ -299,6 +301,7 @@ const settleHeld = Effect.fnUntraced(function* (
       Effect.andThen(Ref.set(closed, true))
     )
   );
+
   return closed;
 });
 
@@ -317,6 +320,7 @@ export const coalesce: (engine: ClientEngine, mutator: string) => Effect.Effect<
   Effect.fn("legation/Paced.coalesce")(function* (engine, mutator) {
     const lastIdByKey = MutableHashMap.empty<string, number>();
     const { step } = yield* stepsOf(engine, lastIdByKey);
+
     const call: PacedMutation["call"] = (key, args) =>
       step(flush(engine, mutator, lastIdByKey, key, args));
     return { call };
@@ -427,6 +431,7 @@ export const throttle: (
               }
               entry.dirty = false;
               yield* flushBackground(engine, mutator, lastIdByKey, key, entry.latestArgs);
+
               return true;
             }),
             false

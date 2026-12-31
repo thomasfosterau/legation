@@ -4,9 +4,9 @@
  * pulls for the reads the replica was last pulled for (`ClientStore.getReads`).
  */
 import { describe, expect, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import { KeyValueStore } from "effect/persistence";
 import { Client, Predicate, Query, Transport } from "../index.js";
 import * as ClientStore from "../ClientStore.js";
@@ -46,6 +46,7 @@ const start = Effect.fnUntraced(function* (
     sync: false,
     ...options,
   });
+
   return {
     ...app,
     write: (id: string) => app.client.mutate("note/set", { id, owner: ALICE }),
@@ -82,7 +83,7 @@ const devices = {
 };
 
 describe("an engine with nothing subscribed", () => {
-  Arr.forEach(R.toEntries(devices), ([name, device]) => {
+  Array.forEach(Record.toEntries(devices), ([name, device]) => {
     layer(KeyValueStore.layerMemory)(name, (scoped) => {
       scoped.effect("keeps the last session's rows, and brings them up to date", () =>
         Effect.gen(function* () {
@@ -221,8 +222,8 @@ describe("an engine with nothing subscribed", () => {
         );
         yield* engine.push;
         yield* engine.pull;
-        const kinds = Arr.map(yield* server.seen, ({ kind }) => kind);
-        expect(Arr.filter(kinds, (kind) => kind === "push").length).toBeGreaterThan(1);
+        const kinds = Array.map(yield* server.seen, ({ kind }) => kind);
+        expect(Array.filter(kinds, (kind) => kind === "push").length).toBeGreaterThan(1);
         expect(sortedIds(yield* store.listRows("notes"))).toEqual([
           "a1",
           "b1",

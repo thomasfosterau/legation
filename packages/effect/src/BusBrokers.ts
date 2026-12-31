@@ -15,7 +15,7 @@
  *   It re-dials a dropped relay and fails with a typed error when it gives up.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -23,7 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Latch from "effect/Latch";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
@@ -96,11 +96,11 @@ const PAYLOAD_FIELD = "p";
 
 /** Pull the payload value out of an entry's flattened field/value pairs. */
 const payloadOf = (fields: ReadonlyArray<string>): Option.Option<string> => {
-  const at = Arr.findFirstIndex(
+  const at = Array.findFirstIndex(
     fields,
-    (field, i) => i % 2 === 0 && i + 1 < fields.length && field === PAYLOAD_FIELD
+    (field, index) => index % 2 === 0 && index + 1 < fields.length && field === PAYLOAD_FIELD
   );
-  return Option.flatMap(at, (i) => Arr.get(fields, i + 1));
+  return Option.flatMap(at, (index) => Array.get(fields, index + 1));
 };
 
 /**
@@ -420,7 +420,7 @@ export const makeWebSocketBroker: (
   const readUntilDropped = (reader: Socket.Reader) =>
     reader.pull.pipe(
       Effect.flatMap((frames) =>
-        Effect.forEach(Arr.filter(frames, P.isString), hub.publish, {
+        Effect.forEach(Array.filter(frames, Predicate.isString), hub.publish, {
           concurrency: 1,
           discard: true,
         })
@@ -480,6 +480,7 @@ export const makeWebSocketBroker: (
       yield* Effect.raceFirst(connected.await, Effect.ignore(Deferred.await(gaveUp))).pipe(
         Effect.timeoutOption(RELAY_OPEN_BOUND)
       );
+
       return Stream.fromSubscription(subscription).pipe(
         Stream.interruptWhen(Deferred.await(gaveUp))
       );
@@ -519,12 +520,13 @@ export const makeBroadcastChannelBroker: (
   // This broker's subscribers, fed by both the channel and its own publishes.
   const hub = yield* DroppingHub.make<string>(options?.capacity);
   const listener = (event: { readonly data: unknown }) => {
-    if (P.isString(event.data)) hub.publishUnsafe(event.data);
+    if (Predicate.isString(event.data)) hub.publishUnsafe(event.data);
   };
   yield* Effect.acquireRelease(
     Effect.sync(() => channel.addEventListener("message", listener)),
     () => Effect.sync(() => channel.removeEventListener("message", listener))
   );
+
   return {
     // This context's own subscribers, then the others'.
     publish: (payload) =>

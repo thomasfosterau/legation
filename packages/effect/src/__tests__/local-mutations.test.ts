@@ -81,6 +81,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(ClientTransport, transport)
   );
+
   return { engine, store };
 });
 

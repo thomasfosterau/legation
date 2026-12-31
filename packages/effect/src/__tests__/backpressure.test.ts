@@ -13,7 +13,7 @@
  * tab-mirror suites; the bus-drop case is deterministic and uses `it.effect`.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Metric from "effect/Metric";
@@ -118,14 +118,16 @@ describe("backpressure — poke hub", () => {
       // a full sliding(1) buffer and collapses to a single queued survivor.
       yield* Effect.forkScoped(
         Stream.runForEach(hub.subscribe(ClientGroupId.make("group-a")), (poke) =>
-          Ref.update(received, (a) => [...a, poke]).pipe(Effect.andThen(Deferred.await(release)))
+          Ref.update(received, (lower) => [...lower, poke]).pipe(
+            Effect.andThen(Deferred.await(release))
+          )
         )
       );
       yield* sleepReal(30); // let the subscription establish (pull pending)
       // Storm: 50 pokes in a tick. The first is taken (in-flight), the rest
       // slide over one another — one survivor remains queued.
       yield* Effect.forEach(
-        Array.from({ length: 50 }),
+        globalThis.Array.from({ length: 50 }),
         () => hub.publish(ClientGroupId.make("group-a"), {}),
         {
           concurrency: 1,
@@ -144,7 +146,7 @@ describe("backpressure — poke hub", () => {
     Effect.gen(function* () {
       const hub = yield* PokeHub.make(() => Effect.succeed(true));
       yield* Effect.forEach(
-        Array.from({ length: 50 }),
+        globalThis.Array.from({ length: 50 }),
         () => hub.publish(ClientGroupId.make("group-a"), {}),
         {
           concurrency: 1,
@@ -167,8 +169,8 @@ describe("backpressure — invalidation bus", () => {
       yield* Effect.asVoid(bus.subscribe);
       const before = (yield* Metric.value(Telemetry.hintsDroppedTotal)).count;
       yield* Effect.forEach(
-        Array.from({ length: 20 }),
-        (_, i) => bus.publish([{ collection: "todos", ids: [RowId.make(`r${i}`)] }]),
+        globalThis.Array.from({ length: 20 }),
+        (_, index) => bus.publish([{ collection: "todos", ids: [RowId.make(`r${index}`)] }]),
         { concurrency: 1 }
       );
       const after = (yield* Metric.value(Telemetry.hintsDroppedTotal)).count;
@@ -192,8 +194,10 @@ describe("backpressure — cross-context brokers", () => {
       const stalled = yield* broker.subscribe;
       const before = (yield* Metric.value(Telemetry.hintsDroppedTotal)).count;
       // Another context floods the channel.
-      Arr.forEach(Arr.range(1, 20), (n) =>
-        Arr.forEach(Arr.fromIterable(listeners), (listener) => listener({ data: `hint-${n}` }))
+      Array.forEach(Array.range(1, 20), (count) =>
+        Array.forEach(Array.fromIterable(listeners), (listener) =>
+          listener({ data: `hint-${count}` })
+        )
       );
       expect((yield* Metric.value(Telemetry.hintsDroppedTotal)).count).toBe(before + 18);
       expect(yield* Stream.runCollect(Stream.take(stalled, 2))).toEqual(["hint-1", "hint-2"]);
@@ -213,25 +217,25 @@ describe("backpressure — engine change hub", () => {
       yield* Effect.forkScoped(
         Stream.runForEach(engine.observe(todos), (rows) =>
           Effect.gen(function* () {
-            const n = yield* Ref.updateAndGet(seen, (x) => x + 1);
-            yield* Ref.update(pages, (a) => [...a, rows.map((r) => idOf(r.value))]);
+            const count = yield* Ref.updateAndGet(seen, (xValue) => xValue + 1);
+            yield* Ref.update(pages, (lower) => [...lower, rows.map((row) => idOf(row.value))]);
             // Block after the first LIVE change (n === 2) so the subscription is
             // established, then stall while the storm overruns the bound.
-            if (n === 2) yield* Deferred.await(release);
+            if (count === 2) yield* Deferred.await(release);
           })
         )
       );
-      yield* eventually(Ref.get(seen), (n) => n === 1); // initial empty page
+      yield* eventually(Ref.get(seen), (count) => count === 1); // initial empty page
       yield* sleepReal(30); // subscription to the change hub established
 
       yield* engine.mutate("todo/set", { id: "m0" }); // first live change
-      yield* eventually(Ref.get(seen), (n) => n === 2); // observer now stalled
+      yield* eventually(Ref.get(seen), (count) => count === 2); // observer now stalled
 
       const before = (yield* Metric.value(Telemetry.changeCollapsesTotal)).count;
       // Storm: far more changes than the bound of 4 → the hub drops the surplus.
       yield* Effect.forEach(
-        Array.from({ length: 30 }),
-        (_, i) => engine.mutate("todo/set", { id: `s${i}` }),
+        globalThis.Array.from({ length: 30 }),
+        (_, index) => engine.mutate("todo/set", { id: `s${index}` }),
         { concurrency: 1 }
       );
       yield* Deferred.succeed(release, undefined);
@@ -243,14 +247,14 @@ describe("backpressure — engine change hub", () => {
       yield* eventually(
         Ref.get(pages),
         (all) =>
-          Arr.isReadonlyArrayNonEmpty(all) &&
+          Array.isReadonlyArrayNonEmpty(all) &&
           defined(all[all.length - 1]).length === expected.length
       );
       const last = defined((yield* Ref.get(pages)).at(-1));
       // The resumed view equals a fresh query — no dropped Patch was lost.
-      expect(Arr.sort(last, Order.String)).toEqual(
-        Arr.sort(
-          expected.map((r) => idOf(r.value)),
+      expect(Array.sort(last, Order.String)).toEqual(
+        Array.sort(
+          expected.map((localRow) => idOf(localRow.value)),
           Order.String
         )
       );

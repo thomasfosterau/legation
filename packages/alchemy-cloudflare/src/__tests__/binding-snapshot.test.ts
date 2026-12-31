@@ -16,7 +16,7 @@
  * bottom drops the inbound cookie and shows the rows arriving exactly as
  * before while the conversation is lost.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -158,6 +158,7 @@ const makeApi = Effect.fn("makeApi")(function* (): Effect.fn.Return<Api, never, 
         Effect.provideService(Cvr.CvrStore, cvrStore),
         Effect.provideService(InvalidationBus.InvalidationBus, bus)
       );
+
       MutableHashMap.set(handlers, room, handler);
       return handler;
     }).pipe(Scope.provide(scope));
@@ -264,18 +265,19 @@ const makeEngine = (
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
+
     return { store, engine };
   });
 
 const putsIn = (patches: ReadonlyArray<ReadonlyArray<Protocol.PatchOp>>): ReadonlyArray<string> =>
   patches
     .flat()
-    .filter((op): op is Extract<Protocol.PatchOp, { _tag: "Put" }> => P.isTagged(op, "Put"))
+    .filter((op): op is Extract<Protocol.PatchOp, { _tag: "Put" }> => Predicate.isTagged(op, "Put"))
     .map((op) => op.id)
     .toSorted();
 
 const hasClear = (patches: ReadonlyArray<ReadonlyArray<Protocol.PatchOp>>): boolean =>
-  patches.flat().some((op) => P.isTagged(op, "Clear"));
+  patches.flat().some((op) => Predicate.isTagged(op, "Clear"));
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 

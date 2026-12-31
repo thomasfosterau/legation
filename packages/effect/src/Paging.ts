@@ -4,7 +4,7 @@
  * `Query.InfiniteService` and the framework hooks' connections.
  */
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
@@ -117,7 +117,7 @@ export const observe = <A>(
   const windowOf = (pages: number): Query.Read => ({ ...base, first: pages * options.pageSize });
   const observeWindow = client.view.observeWindow;
   const held =
-    observeWindow !== undefined && R.isEmptyReadonlyRecord(base.include ?? {})
+    observeWindow !== undefined && Record.isEmptyReadonlyRecord(base.include ?? {})
       ? retargeted(client, paging, options, windowOf, observeWindow)
       : resubscribed(client, paging, options, windowOf);
   return Stream.zipLatest(held, SubscriptionRef.changes(paging.state)).pipe(
@@ -135,6 +135,7 @@ const withTotal =
       // The total covers the read's `where` whatever its window, so the
       // first page's subset asks for it.
       const total = yield* client.totalOf(options.root);
+
       return { rows: decoded, pages: yield* pages, total };
     });
 
@@ -184,6 +185,7 @@ const retargeted = <A>(
           Effect.ignore
         )
       );
+
       const resize = Effect.fnUntraced(function* (pages: number) {
         if (pages === (yield* Ref.get(asked))) return;
         yield* Ref.set(asked, pages);

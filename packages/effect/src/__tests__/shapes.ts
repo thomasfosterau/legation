@@ -3,7 +3,7 @@
  * backend handler's args, a row value and a related row are `unknown` there.
  * Each read throws, failing the test, on a value of another shape.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import { flow } from "effect/Function";
 import * as Schema from "effect/Schema";
 
@@ -16,7 +16,7 @@ export const idOf = flow(Schema.decodeUnknownSync(Identified), (row) => row.id);
 
 /** The `id` of each row in a list the engine hands back untyped. */
 export const idsOf = flow(Schema.decodeUnknownSync(Schema.Array(Identified)), (rows) =>
-  Arr.map(rows, (row) => row.id)
+  Array.map(rows, (row) => row.id)
 );
 
 /** A reader for the string field `key` of a row value or mutator args the engine hands back untyped. */

@@ -9,11 +9,11 @@
  * it from anyone else, and reports its ledger to no one else.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type { SyncContext } from "./Backend.js";
 import { BackendError } from "./Errors.js";
 import * as Identity from "./Identity.js";
@@ -35,7 +35,8 @@ export const make = (clientId: string): BackendError =>
   });
 
 /** True when `error` is a `BackendError` built by {@link make}. */
-export const isError = (error: BackendError): boolean => P.isTagged(error.cause, "ForeignClient");
+export const isError = (error: BackendError): boolean =>
+  Predicate.isTagged(error.cause, "ForeignClient");
 
 // The client id an engine derives for `Identity.anonymous`. A sign-in may push
 // the writes it left pending, and it is back in use after the sign-out, so no
@@ -53,7 +54,7 @@ export const claimsOf = (
   context: SyncContext,
   mutations: ReadonlyArray<Mutation>
 ): ReadonlyArray<Claim> =>
-  Arr.dedupe(
+  Array.dedupe(
     mutations.filter((mutation) => mutation.mutationId > 0).map((mutation) => mutation.clientId)
   ).map((clientId) => ({
     clientId,
@@ -106,13 +107,15 @@ export const checkAll = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const owner = yield* bind(clientId, Option.none());
         yield* check(context, clientId, owner);
+
         return Option.isSome(owner)
           ? []
-          : Arr.map(Arr.fromOption(principal), (claimed) => [clientId, claimed] as const);
+          : Array.map(Array.fromOption(principal), (claimed) => [clientId, claimed] as const);
       }),
     { concurrency: 1 }
   );
-  return HashMap.fromIterable(Arr.flatten(open));
+
+  return HashMap.fromIterable(Array.flatten(open));
 });
 
 /** Record a claim {@link checkAll} left open, once a mutation of the client has committed. */

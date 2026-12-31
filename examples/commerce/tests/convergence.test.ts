@@ -28,6 +28,7 @@ const server = Effect.gen(function* () {
   const sql = Context.get(context, SqlClient);
   yield* Effect.orDie(migrate.pipe(Effect.provideService(SqlClient, sql)));
   yield* Effect.orDie(seedSessions(sql, ["u1", "u2"]));
+
   return Context.get(context, CommerceSync).server;
 });
 

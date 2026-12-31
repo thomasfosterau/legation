@@ -45,6 +45,7 @@ const makeWorld = Effect.fnUntraced(function* () {
   const sql = Context.get(context, SqlClient);
   yield* migrate.pipe(Effect.provideService(SqlClient, sql));
   yield* seedSessions(sql, ["u1", "u2"]);
+
   return { sql, handler: Context.get(context, Transport.ServerHandler) };
 });
 
@@ -64,6 +65,7 @@ const makeClient = (
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
+
     // The Client speaks the domain's declarative reads; the engine handle
     // stays for the tests' explicit push/pull.
     return { engine, store, client: Client.fromView(nodes, ClientView.fromEngine(engine)) };
@@ -116,6 +118,7 @@ describe("public/private auth split", () => {
             const { engine, client } = yield* makeClient(handler, clientId, "group-u1", signedInAs);
             yield* client.subscribe(myCartItems("u1"));
             yield* engine.pull;
+
             return (yield* client.query(myCartItems("u1"))).map((row) => row.id);
           });
         expect(yield* cartOf("c-u1", "u1")).toEqual(["ci-1"]);

@@ -11,14 +11,14 @@
  * `GET` on a reflected route is not the façade's business.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import { awaitPromise } from "./await-promise.js";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -202,7 +202,7 @@ const GROUP = "group-a";
  */
 /** Every node's collection readable by anyone: the server's and the REST handler's policy alike. */
 const allowEverything = Authorization.policy(
-  R.fromEntries([...nodes.nodes.keys()].map((name) => [name, Authorization.allowAll])),
+  Record.fromEntries([...nodes.nodes.keys()].map((name) => [name, Authorization.allowAll])),
   { collections: nodes.collections }
 );
 
@@ -213,7 +213,7 @@ const makeReplica = Effect.fn("makeReplica")(function* () {
       return writer.put(collection, Protocol.RowId.make(decodeSeedRow(value).id), value);
     },
   });
-  const puts = R.toEntries(seed).flatMap(([collection, rows]) =>
+  const puts = Record.toEntries(seed).flatMap(([collection, rows]) =>
     rows.map((value) => ({ collection, value }))
   );
   yield* backend.applyMutations(
@@ -251,6 +251,7 @@ const makeReplica = Effect.fn("makeReplica")(function* () {
     Option.none<{ readonly race: Effect.Effect<void>; readonly seen: number }>()
   );
   const rootReads = yield* Ref.make(0);
+
   const view: ClientView.ClientView = {
     ...base,
     query: (subset) =>
@@ -276,7 +277,7 @@ const makeReplica = Effect.fn("makeReplica")(function* () {
           clientId: "seed",
           // The next id in the seed's contiguous run (the backend refuses a gap).
           mutationId: Protocol.MutationId.make(
-            R.values(seed).reduce((count, rows) => count + rows.length, 0) + 1
+            Record.values(seed).reduce((count, rows) => count + rows.length, 0) + 1
           ),
           mutator: "seed/put",
           args: { collection, value },
@@ -334,7 +335,7 @@ const makeFacade = (
             Effect.andThen(Effect.yieldNow),
             Effect.andThen(client.coverageOf(variantsOfProducts)),
             Effect.flatMap((coverage) =>
-              P.isTagged(coverage, "Covered") ? Effect.void : pullUntilCovered(attempt + 1)
+              Predicate.isTagged(coverage, "Covered") ? Effect.void : pullUntilCovered(attempt + 1)
             )
           );
     yield* pullUntilCovered(0);
@@ -343,6 +344,7 @@ const makeFacade = (
     const relationalCoverage = pins.includes(RELATIONAL_PIN)
       ? (yield* client.coverageOf(variantsOfProducts))._tag
       : "Covered";
+
     expect(relationalCoverage).toBe("Covered");
     const online = { current: true };
     const handler = JsonApiFacade.fetchHandler({
@@ -459,7 +461,7 @@ describe("JsonApiFacade", () => {
           expect(defined(response).status).toBe(200);
           const document = decodeCollection(yield* body(defined(response)));
           expect(
-            Arr.sort(
+            Array.sort(
               document.data.map((row) => row.id),
               Order.String
             )
@@ -1041,7 +1043,7 @@ describe("JsonApiFacade", () => {
         const response = Option.getOrUndefined(yield* handler.handle(jsonApi("/jsonapi/products")));
         expect(defined(response).status).toBe(200);
         const document = decodeVariantLinkage(yield* body(defined(response)));
-        const linkage = R.fromEntries(
+        const linkage = Record.fromEntries(
           document.data.map((product) => [product.id, product.relationships.variants.data.length])
         );
         expect(linkage["p-1"]).toBe(2);

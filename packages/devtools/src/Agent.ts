@@ -3,11 +3,11 @@
  * server's live requests over `/control`, and registers the same tools in
  * the page over WebMCP when the browser offers `document.modelContext`.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
@@ -62,9 +62,9 @@ const pageOf = (core: Devtools.DevtoolsCore, options: Options | undefined): Live
 
 /** The client ids the engines recorded in `entries` started with. */
 const clientIdsOf = (entries: ReadonlyArray<ActivityLog.Entry>): ReadonlyArray<string> =>
-  Arr.dedupe(
-    Arr.flatMap(entries, (entry): ReadonlyArray<string> =>
-      P.isTagged(entry, "EngineStarted") ? [entry.clientId] : []
+  Array.dedupe(
+    Array.flatMap(entries, (entry): ReadonlyArray<string> =>
+      Predicate.isTagged(entry, "EngineStarted") ? [entry.clientId] : []
     )
   );
 
@@ -77,7 +77,7 @@ const follow = Effect.fnUntraced(function* (core: Devtools.DevtoolsCore, size: n
       Effect.suspend(() => {
         held.push(entry);
         if (held.length > size) held = held.slice(-size);
-        return SubscriptionRef.update(revision, (n) => n + 1);
+        return SubscriptionRef.update(revision, (count) => count + 1);
       })
     ),
     Effect.catchCause((cause) =>
@@ -85,6 +85,7 @@ const follow = Effect.fnUntraced(function* (core: Devtools.DevtoolsCore, size: n
     ),
     Effect.forkScoped
   );
+
   return { entries: Effect.sync((): ReadonlyArray<ActivityLog.Entry> => held.slice()), revision };
 });
 
@@ -142,7 +143,7 @@ export const connect: (
                       _tag: "Reply",
                       id,
                       ok: false,
-                      value: P.isString(failure)
+                      value: Predicate.isString(failure)
                         ? failure
                         : `The page could not send its answer: ${String(failure)}`,
                     })
@@ -178,6 +179,7 @@ const pageBackend = Effect.fnUntraced(function* (
 ) {
   const page = pageOf(core, options);
   const log = yield* follow(core, options?.size ?? 1000);
+
   const session = options?.session ?? "page";
   return {
     actions: page.actions,
@@ -187,10 +189,13 @@ const pageBackend = Effect.fnUntraced(function* (
         host: "browser",
         connected: true,
         entries: entries.length,
-        newestSeq: Option.match(Arr.last(entries), { onNone: () => 0, onSome: (last) => last.seq }),
+        newestSeq: Option.match(Array.last(entries), {
+          onNone: () => 0,
+          onSome: (last) => last.seq,
+        }),
       };
       return [
-        Option.match(Arr.head(clientIdsOf(entries)), {
+        Option.match(Array.head(clientIdsOf(entries)), {
           onNone: () => info,
           onSome: (clientId) => ({ ...info, clientId }),
         }),
@@ -207,7 +212,7 @@ const pageBackend = Effect.fnUntraced(function* (
     revision: SubscriptionRef.get(log.revision),
     changedSince: (after) =>
       SubscriptionRef.changes(log.revision).pipe(
-        Stream.filter((n) => n > after),
+        Stream.filter((count) => count > after),
         Stream.runHead,
         Effect.asVoid
       ),

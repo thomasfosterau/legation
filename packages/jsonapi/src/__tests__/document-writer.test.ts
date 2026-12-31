@@ -8,7 +8,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Edge, Node, Predicate, type Query } from "@thomasfosterau/legation";
@@ -121,7 +121,7 @@ describe("DocumentWriter.collection", () => {
       read: { collection: "products" },
       rows: [row(desk)],
     });
-    expect(R.keys(defined(defined(partial.data[0]).relationships))).toEqual([
+    expect(Record.keys(defined(defined(partial.data[0]).relationships))).toEqual([
       "category",
       "reviews",
     ]);

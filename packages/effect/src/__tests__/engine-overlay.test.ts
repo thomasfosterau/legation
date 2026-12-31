@@ -4,7 +4,7 @@
  * application, and push acknowledgement — each over an in-memory `ClientStore`.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -64,11 +64,11 @@ const makeOverlay = (
         }),
       { concurrency: 1, discard: true }
     );
-    yield* Effect.forEach(pending, (m) => store.appendMutation(m), {
+    yield* Effect.forEach(pending, (match) => store.appendMutation(match), {
       concurrency: 1,
       discard: true,
     });
-    if (Arr.isReadonlyArrayNonEmpty(unpulled)) {
+    if (Array.isReadonlyArrayNonEmpty(unpulled)) {
       yield* store.parkUnpulled(unpulled);
     }
     const subscriptions = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
@@ -80,12 +80,13 @@ const makeOverlay = (
       namedSubsets: Effect.succeed([]),
       sampleJournalDepth: Effect.void,
       settleOwnApplied: () => () => Effect.void,
-      isCoveredBy: (lastMutationIds, m) =>
+      isCoveredBy: (lastMutationIds, match) =>
         Option.exists(
-          Option.fromUndefinedOr(lastMutationIds[m.clientId]),
-          (upTo) => m.mutationId <= upTo
+          Option.fromUndefinedOr(lastMutationIds[match.clientId]),
+          (upTo) => match.mutationId <= upTo
         ),
     });
+
     return { store, overlay };
   });
 
@@ -134,18 +135,18 @@ describe("Overlay", () => {
       const pending = mutation(2);
       const { overlay } = yield* makeOverlay([], [pending], [tail]);
       const journal = yield* overlay.journal;
-      expect(journal.map((m) => m.mutationId)).toEqual([1, 2]);
+      expect(journal.map((match) => match.mutationId)).toEqual([1, 2]);
     })
   );
 
   it.effect("tail reads the unpulled copy; stale flag triggers a store re-read", () =>
     Effect.gen(function* () {
       const { store, overlay } = yield* makeOverlay([], [], [mutation(1)]);
-      expect((yield* overlay.tail).map((m) => m.mutationId)).toEqual([1]);
+      expect((yield* overlay.tail).map((match) => match.mutationId)).toEqual([1]);
       // Park another entry directly in the store, mark the copy stale, re-read.
       yield* store.parkUnpulled([mutation(2)]);
       yield* Ref.set(overlay.state.unpulledStale, true);
-      expect((yield* overlay.tail).map((m) => m.mutationId)).toEqual([1, 2]);
+      expect((yield* overlay.tail).map((match) => match.mutationId)).toEqual([1, 2]);
     })
   );
 
@@ -220,7 +221,7 @@ describe("Overlay", () => {
       expect(rejected).toEqual([]);
       // Journal is trimmed, tail holds the applied entries.
       expect(yield* store.pendingMutations).toEqual([]);
-      expect((yield* overlay.tail).map((m) => m.mutationId)).toEqual([1, 2]);
+      expect((yield* overlay.tail).map((match) => match.mutationId)).toEqual([1, 2]);
       // The cache was invalidated.
       expect(yield* Ref.get(overlay.state.cache)).toEqual(Option.none());
     })
@@ -234,9 +235,9 @@ describe("Overlay", () => {
         rejected: [{ clientId: "c1", mutationId: MutationId.make(2), reason: "no" }],
       };
       const rejected = yield* overlay.acknowledgePushed(response);
-      expect(rejected.map((m) => m.mutationId)).toEqual([2]);
+      expect(rejected.map((match) => match.mutationId)).toEqual([2]);
       // Only the applied entry is parked on the tail.
-      expect((yield* overlay.tail).map((m) => m.mutationId)).toEqual([1]);
+      expect((yield* overlay.tail).map((match) => match.mutationId)).toEqual([1]);
     })
   );
 
@@ -290,9 +291,10 @@ describe("Overlay", () => {
         Effect.gen(function* () {
           const journal = yield* overlay.journalLocked;
           const tail = yield* overlay.tailLocked;
+
           return {
-            journalIds: journal.map((m) => m.mutationId),
-            tailIds: tail.map((m) => m.mutationId),
+            journalIds: journal.map((match) => match.mutationId),
+            tailIds: tail.map((match) => match.mutationId),
           };
         })
       );
@@ -317,7 +319,9 @@ describe("Overlay", () => {
       const { store, overlay } = yield* makeOverlay([], [], [mutation(1)]);
       yield* store.parkUnpulled([mutation(2)]);
       yield* overlay.reloadTail;
-      expect((yield* Ref.get(overlay.state.unpulled)).map((m) => m.mutationId)).toEqual([1, 2]);
+      expect((yield* Ref.get(overlay.state.unpulled)).map((match) => match.mutationId)).toEqual([
+        1, 2,
+      ]);
       expect(yield* Ref.get(overlay.state.unpulledStale)).toBe(false);
     })
   );
@@ -331,7 +335,7 @@ describe("Overlay", () => {
       const view = yield* overlay.materialize;
       const writes = overlay.writesOf(view);
       // The replay wrote row "b" (the pending mutation's put).
-      expect([...writes.values()].map((r) => r.id)).toEqual([RowId.make("b")]);
+      expect([...writes.values()].map((rowRef) => rowRef.id)).toEqual([RowId.make("b")]);
     })
   );
 });

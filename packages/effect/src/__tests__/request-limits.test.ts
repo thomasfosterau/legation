@@ -4,7 +4,7 @@
  * the groups, poke hubs and CVRs a caller leaves behind are bounded.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Result from "effect/Result";
@@ -70,6 +70,7 @@ const makeServer = Effect.fn("makeServer")(function* (options?: SyncServer.SyncS
     Effect.provideService(Cvr.CvrStore, cvrs),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
   );
+
   return { ...built, counts, cvrs };
 });
 
@@ -79,7 +80,7 @@ const reasonOf = <A, E>(effect: Effect.Effect<A, E>) =>
   );
 
 const where = (nodes: number) =>
-  Predicate.and(...Arr.makeBy(nodes - 1, (n) => Predicate.eq("id", String(n))));
+  Predicate.and(...Array.makeBy(nodes - 1, (index) => Predicate.eq("id", String(index))));
 const pullOf = (
   subscriptions: ReadonlyArray<Subset.Subset>,
   more: { readonly clientGroupId?: ClientGroupId; readonly cookie?: string } = {}
@@ -182,7 +183,7 @@ describe("request limits", () => {
   );
 
   it("measures a filter nested deeper than the stack", () => {
-    const deep = Arr.reduce(Arr.range(1, 20_000), Predicate.eq("id", "1"), (inner) => ({
+    const deep = Array.reduce(Array.range(1, 20_000), Predicate.eq("id", "1"), (inner) => ({
       _tag: "Not" as const,
       predicate: inner,
     }));
@@ -203,12 +204,12 @@ describe("what a caller leaves behind", () => {
       yield* Effect.yieldNow;
       yield* handler.handlePull({ clientGroupId: group, subscriptions: [todos] });
       yield* Effect.forEach(
-        Arr.range(1, 40),
-        (n) =>
+        Array.range(1, 40),
+        (count) =>
           TestClock.adjust("1 second").pipe(
             Effect.andThen(
               handler.handlePull({
-                clientGroupId: ClientGroupId.make(`idle-${n}`),
+                clientGroupId: ClientGroupId.make(`idle-${count}`),
                 subscriptions: [todos],
               })
             )
@@ -235,6 +236,7 @@ describe("what a caller leaves behind", () => {
         const again = yield* Effect.forkChild(Stream.runHead(hub.subscribe(clientGroupId)));
         yield* Effect.yieldNow;
         yield* Effect.yieldNow;
+
         return again.pollUnsafe() !== undefined;
       });
       expect(yield* replays(ClientGroupId.make("served"))).toBe(true);
@@ -257,7 +259,7 @@ describe("what a caller leaves behind", () => {
         const abandoned = yield* pull();
         // A page load: the server renders without a cookie, then the replica pulls with its own.
         yield* Effect.forEach(
-          Arr.range(1, 20),
+          Array.range(1, 20),
           () =>
             Effect.gen(function* () {
               yield* pull();
@@ -273,7 +275,9 @@ describe("what a caller leaves behind", () => {
 });
 
 const cvr = (rows: number): Cvr.Cvr => ({
-  rows: new Map([["todos", new Map(Arr.makeBy(rows, (n) => [RowId.make(String(n)), 1]))]]),
+  rows: new Map([
+    ["todos", new Map(Array.makeBy(rows, (index) => [RowId.make(String(index)), 1]))],
+  ]),
 });
 
 describe("Cvr.makeMemoryStoreWith", () => {

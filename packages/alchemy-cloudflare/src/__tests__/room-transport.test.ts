@@ -7,7 +7,7 @@
  * backoff runs on the `TestClock`.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
@@ -145,7 +145,10 @@ class FakeSocket implements Socket.WebSocketLike {
     this.listeners = [...this.listeners, [type, listener]];
   }
   removeEventListener(type: string, listener: Listener) {
-    this.listeners = Arr.filter(this.listeners, ([t, l]) => t !== type || l !== listener);
+    this.listeners = Array.filter(
+      this.listeners,
+      ([text, candidate]) => text !== type || candidate !== listener
+    );
   }
   readonly sent: Array<string> = [];
   send(data: string) {
@@ -167,8 +170,8 @@ class FakeSocket implements Socket.WebSocketLike {
     this.close(1006);
   }
   private emit(type: string, event: Socket.WebSocketEvent) {
-    Arr.forEach(this.listeners, ([t, listener]) => {
-      if (t === type) listener(event);
+    Array.forEach(this.listeners, ([text, listener]) => {
+      if (text === type) listener(event);
     });
   }
 }
@@ -190,18 +193,19 @@ const runPokes = (options: Partial<RoomTransport.MakeOptions> = {}) =>
     const room = RoomTransport.make({ url: "https://rooms.example.com/sync", ...options });
     const statuses = yield* Ref.make<ReadonlyArray<string>>([]);
     yield* room.socketStatusChanges.pipe(
-      Stream.runForEach((status) => Ref.update(statuses, Arr.append(status))),
+      Stream.runForEach((status) => Ref.update(statuses, Array.append(status))),
       Effect.forkChild
     );
     yield* settle;
     const fiber = yield* room.pokes.pipe(
       Stream.runForEach((poke) =>
-        Ref.update(poke.reason === "connect" ? connects : pokes, (n) => n + 1)
+        Ref.update(poke.reason === "connect" ? connects : pokes, (count) => count + 1)
       ),
       Effect.provideService(Socket.WebSocketConstructor, construct),
       Effect.forkChild
     );
     yield* settle;
+
     const last = () => defined(sockets.at(-1));
     return { sockets, pokes, connects, fiber, last, room, statuses };
   });
@@ -241,7 +245,7 @@ describe("RoomTransport poke socket", () => {
       });
       const seen = yield* Ref.make<ReadonlyArray<Protocol.Poke>>([]);
       const fiber = yield* room.pokes.pipe(
-        Stream.runForEach((poke) => Ref.update(seen, Arr.append(poke))),
+        Stream.runForEach((poke) => Ref.update(seen, Array.append(poke))),
         Effect.provideService(Socket.WebSocketConstructor, construct),
         Effect.forkChild
       );
@@ -337,7 +341,7 @@ describe("RoomTransport poke socket", () => {
       run.last().open();
       yield* settle;
       yield* Effect.forEach(
-        Arr.range(1, 30),
+        Array.range(1, 30),
         () =>
           Effect.andThen(
             advance(2000),
@@ -351,7 +355,7 @@ describe("RoomTransport poke socket", () => {
       expect(yield* Ref.get(run.pokes)).toBe(0);
       // Pokes still count as liveness.
       yield* Effect.forEach(
-        Arr.range(1, 5),
+        Array.range(1, 5),
         () =>
           Effect.andThen(
             advance(2000),
@@ -506,7 +510,7 @@ describe("RoomTransport status", () => {
       const run = yield* runPokes();
       const httpStatuses = yield* Ref.make<ReadonlyArray<string>>([]);
       yield* run.room.statusChanges.pipe(
-        Stream.runForEach((status) => Ref.update(httpStatuses, Arr.append(status))),
+        Stream.runForEach((status) => Ref.update(httpStatuses, Array.append(status))),
         Effect.forkChild
       );
       yield* settle;
@@ -572,7 +576,7 @@ describe("RoomTransport under the sync loop", () => {
             mutations: Schema.optional(Schema.Array(Schema.Struct({ mutationId: Schema.Finite }))),
           })
         )(await request.json());
-        Arr.forEach(body.mutations ?? [], ({ mutationId }) => {
+        Array.forEach(body.mutations ?? [], ({ mutationId }) => {
           acked = Math.max(acked, mutationId);
         });
         const lastMutationIds = acked === 0 ? {} : { c1: acked };
@@ -600,7 +604,7 @@ describe("RoomTransport under the sync loop", () => {
           return socket;
         })
       );
-      const drained = Effect.map(store.pendingMutations, Arr.isReadonlyArrayEmpty);
+      const drained = Effect.map(store.pendingMutations, Array.isReadonlyArrayEmpty);
       const done = yield* drained.pipe(
         Effect.repeat({
           until: (empty) => empty,

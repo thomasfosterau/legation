@@ -31,7 +31,7 @@
  * per-resource handler's own) and reports the rows it wrote, so each path
  * announces them its own way.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -97,7 +97,7 @@ const checkLengths = (
   fields: { readonly [K in keyof typeof maxLength]?: string }
 ): Effect.Effect<void, RuleRejected> =>
   Option.match(
-    Arr.findFirst(
+    Array.findFirst(
       ["id", "name", "body", "createdAt"] as const,
       (field) => (fields[field]?.length ?? 0) > maxLength[field]
     ),
@@ -169,6 +169,7 @@ export const writeReview = (input: Readonly<ReviewRow>): Rule<Written<ReviewRow>
     const createdAt = existing?.createdAt ?? writtenAt(input.createdAt);
     yield* sql`INSERT OR REPLACE INTO reviews (id, productId, userId, authorName, rating, body, createdAt)
       VALUES (${input.id}, ${input.productId}, ${input.userId}, ${authorName}, ${input.rating}, ${input.body}, ${createdAt})`;
+
     return {
       row: (yield* loadReview(input.id))!,
       touched: [{ collection: "reviews", ids: [input.id] }],
@@ -194,6 +195,7 @@ export const addCartItem = (input: {
     yield* ownedOrFree(input.userId, yield* loadCartItem(input.id), "cart item");
     yield* sql`INSERT OR REPLACE INTO cartItems (id, userId, variantId, qty)
       VALUES (${input.id}, ${input.userId}, ${input.variantId}, ${input.qty})`;
+
     return {
       row: (yield* loadCartItem(input.id))!,
       touched: [{ collection: "cartItems", ids: [input.id] }],
@@ -214,6 +216,7 @@ export const setCartQty = (input: {
     yield* checkQty(input.qty);
     yield* sql`UPDATE cartItems SET qty = ${input.qty}
       WHERE id = ${input.id} AND userId = ${input.userId}`;
+
     return [{ collection: "cartItems", ids: [input.id] }];
   });
 
@@ -226,6 +229,7 @@ export const updateProfile = (input: {
     const sql = yield* SqlClient;
     yield* checkLengths("Profile rejected", { name: input.name });
     yield* sql`INSERT OR REPLACE INTO profiles (id, name) VALUES (${input.userId}, ${input.name})`;
+
     return [{ collection: "profiles", ids: [input.userId] }];
   });
 
@@ -245,6 +249,7 @@ export const removeCartItem = (input: {
       return yield* reject(404, "Cart item not found", `no cart item ${input.id} of yours`);
     }
     yield* sql`DELETE FROM cartItems WHERE id = ${input.id} AND userId = ${input.userId}`;
+
     return [{ collection: "cartItems", ids: [input.id] }];
   });
 
@@ -297,6 +302,7 @@ export const placeOrder = (input: {
       { discard: true }
     );
     yield* sql`DELETE FROM cartItems WHERE userId = ${input.userId}`;
+
     return {
       row: (yield* loadOrder(input.id))!,
       touched: [

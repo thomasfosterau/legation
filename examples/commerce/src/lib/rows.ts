@@ -14,7 +14,7 @@
  * resource's id under the edge's key field. A resource that does not make a
  * row is a defect of the load, and fails here rather than in the markup.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { Collection, type Node } from "@thomasfosterau/legation";
 import {
@@ -67,8 +67,8 @@ const seeds =
         ...resource.attributes,
         ...Object.fromEntries(
           Object.entries(node.edges).flatMap(([name, edge]) => {
-            const id = P.isTagged(edge, "one") ? refId(resource, name) : undefined;
-            return P.isTagged(edge, "one") && id !== undefined ? [[edge.via, id]] : [];
+            const id = Predicate.isTagged(edge, "one") ? refId(resource, name) : undefined;
+            return Predicate.isTagged(edge, "one") && id !== undefined ? [[edge.via, id]] : [];
           })
         ),
       }),

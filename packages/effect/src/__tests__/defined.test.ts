@@ -9,8 +9,8 @@ interface Bag {
 
 describe("Defined.fields", () => {
   it("omits undefined members and keeps defined ones", () => {
-    const limit = [1].find((n) => n > 5);
-    const cursor = ["c1"].find((c) => c === "c1");
+    const limit = [1].find((count) => count > 5);
+    const cursor = ["c1"].find((character) => character === "c1");
     const bag: Bag = { collection: "todos", ...Defined.fields({ limit, cursor }) };
     expect(bag).toStrictEqual({ collection: "todos", cursor: "c1" });
     expect("limit" in bag).toBe(false);

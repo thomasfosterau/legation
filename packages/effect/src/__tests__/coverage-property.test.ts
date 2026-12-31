@@ -17,7 +17,7 @@ import { identity } from "effect/Function";
 import * as Result from "effect/Result";
 import * as Defined from "../Defined.js";
 import { describeWrapped, expect, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -38,7 +38,8 @@ const TRIALS = 500;
 
 const int = (max: number): Effect.Effect<number> =>
   Random.nextIntBetween(0, max, { halfOpen: true });
-const chance = (p: number): Effect.Effect<boolean> => Effect.map(Random.next, (roll) => roll < p);
+const chance = (position: number): Effect.Effect<boolean> =>
+  Effect.map(Random.next, (roll) => roll < position);
 
 interface Pair {
   readonly subscribed: Subset.Subset;
@@ -59,7 +60,7 @@ const conjunctKeys = (subset: Subset.Subset): ReadonlyArray<string> =>
 
 /** Whether `requested`'s conjunct set strictly contains `subscribed`'s. */
 const strictlyNarrower = (pair: Pair): boolean => {
-  const held = Arr.dedupe(conjunctKeys(pair.subscribed));
+  const held = Array.dedupe(conjunctKeys(pair.subscribed));
   const wanted = conjunctKeys(pair.requested);
   return wanted.length > held.length && held.every((key) => wanted.includes(key));
 };
@@ -87,6 +88,7 @@ const generateWindow = (rows: ReadonlyArray<FilterCorpus.CorpusRow>): Effect.Eff
     const row = withCursor ? yield* Random.choice(rows).pipe(Effect.orDie) : undefined;
     const captured = row === undefined ? Option.none() : Subset.afterOf(row, orderBy);
     const keyed = Option.isSome(captured) && (yield* chance(0.5));
+
     const after = keyed && Option.isSome(captured) ? captured.value : undefined;
     return {
       orderBy,
@@ -107,6 +109,7 @@ const requestedWindowFor = (
     if (roll === 0) return yield* generateWindow(rows);
     if (roll === 1) return { orderBy: [] };
     if (roll === 2) return { ...subscribed, limit: 1 + (yield* int(subscribed.limit ?? 24)) };
+
     return subscribed;
   });
 
@@ -137,6 +140,7 @@ const generatePair = (
       : yield* generateWindow(rows);
     const requestedWindow = yield* requestedWindowFor(subscribedWindow, rows);
     const shuffled = yield* Random.shuffle([...base, ...extra]);
+
     return {
       subscribed: Subset.make({
         collection: "corpus",
@@ -162,6 +166,7 @@ const generate: Effect.Effect<Generated, FilterCorpus.InvalidCorpusInput> = Effe
   return Effect.gen(function* () {
     const rows = yield* FilterCorpus.generateRows(ROWS);
     const pairs = yield* generatePair(rows, coverage).pipe(Effect.replicateEffect(TRIALS));
+
     return { rows, pairs, coverage };
   }).pipe(Random.withSeed(seed));
 });
@@ -239,7 +244,7 @@ layer(GeneratedPairs.layer)(
         );
         expect(keyed.length).toBeGreaterThan(0);
         expect(legacy.length).toBeGreaterThan(0);
-        Arr.forEach(keyed, ({ subscribed }) => {
+        Array.forEach(keyed, ({ subscribed }) => {
           const asLegacy: Subset.Subset = { ...subscribed, after: undefined };
           expect(Coverage.coversWindow(subscribed, subscribed)).toBe(true);
           expect(Coverage.coversWindow(subscribed, asLegacy)).toBe(false);
@@ -251,11 +256,11 @@ layer(GeneratedPairs.layer)(
     it.effect("the verdict is invariant under conjunct order", () =>
       Effect.gen(function* () {
         const { pairs } = yield* GeneratedPairs;
-        Arr.forEach(pairs, (pair) => {
+        Array.forEach(pairs, (pair) => {
           const members = Coverage.canonicalConjuncts(pair.requested.where).map(
             (conjunct) => conjunct.predicate
           );
-          const reversed = { ...pair.requested, where: Predicate.and(...Arr.reverse(members)) };
+          const reversed = { ...pair.requested, where: Predicate.and(...Array.reverse(members)) };
           expect(Coverage.covers(pair.subscribed, reversed)).toBe(
             Coverage.covers(pair.subscribed, pair.requested)
           );
@@ -297,7 +302,7 @@ layer(HarnessCorpus.layer)("the harness corpus as subscriptions", (it) => {
   it.effect("every corpus predicate, unwindowed, covers itself under every corpus window", () =>
     Effect.gen(function* () {
       const corpus = yield* HarnessCorpus;
-      Arr.forEach(corpus.predicates.entries(), ([index, where]) => {
+      Array.forEach(corpus.predicates.entries(), ([index, where]) => {
         const subscribed = Subset.make({ collection: "corpus", where });
         const orderBy = defined(corpus.orderBys[index % corpus.orderBys.length]);
         const requested = Subset.make({
@@ -315,7 +320,7 @@ layer(HarnessCorpus.layer)("the harness corpus as subscriptions", (it) => {
   it.effect("every corpus predicate, unwindowed, covers itself conjoined with its neighbour", () =>
     Effect.gen(function* () {
       const corpus = yield* HarnessCorpus;
-      Arr.forEach(corpus.predicates.entries(), ([index, where]) => {
+      Array.forEach(corpus.predicates.entries(), ([index, where]) => {
         const neighbour = defined(corpus.predicates[(index + 1) % corpus.predicates.length]);
         const subscribed = Subset.make({ collection: "corpus", where });
         const requested = Subset.make({

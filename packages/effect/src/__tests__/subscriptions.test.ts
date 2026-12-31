@@ -79,13 +79,14 @@ const makeClient = (handler: ServerHandler) =>
   });
 
 const allTodos = Subset.make({ collection: "todos" });
-const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id);
+const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id);
 
 const setup = Effect.fn("setup")(function* () {
   const engine = yield* makeClient(yield* makeServer());
   yield* engine.mutate("todo/set", { id: "1", title: "a" });
   yield* engine.push;
   const subs = yield* Subscriptions.make(engine, { ttl: Duration.minutes(5) });
+
   return { engine, subs };
 });
 

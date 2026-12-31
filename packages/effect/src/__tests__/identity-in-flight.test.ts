@@ -3,7 +3,7 @@
  * the identity that sent them, so none of it reaches the next one's replica.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -51,22 +51,24 @@ const harness = Effect.fn("harness")(function* (server: {
   const log = yield* Ref.make<ReadonlyArray<string>>([]);
   const pulls = yield* Ref.make<ReadonlyArray<PullRequest>>([]);
   const pushes = yield* Ref.make<ReadonlyArray<PushRequest>>([]);
-  const note = (entry: string) => Ref.update(log, Arr.append(entry));
+  const note = (entry: string) => Ref.update(log, Array.append(entry));
   const transport: Transport.ClientTransport = {
     ...Transport.offline,
     pull: (request) =>
-      Ref.updateAndGet(pulls, Arr.append(request)).pipe(
+      Ref.updateAndGet(pulls, Array.append(request)).pipe(
         Effect.tap(note("pull")),
         Effect.flatMap((seen) => server.pull(seen.length))
       ),
     push: (request) =>
-      Ref.updateAndGet(pushes, Arr.append(request)).pipe(
+      Ref.updateAndGet(pushes, Array.append(request)).pipe(
         Effect.tap(note("push")),
         Effect.flatMap((seen) => server.push?.(seen.length) ?? Effect.void),
         Effect.as({
           lastMutationIds: {
             c: MutationId.make(
-              Arr.reduce(request.mutations, 0, (n, m) => Math.max(n, m.mutationId))
+              Array.reduce(request.mutations, 0, (total, mutation) =>
+                Math.max(total, mutation.mutationId)
+              )
             ),
           },
         })
@@ -81,6 +83,7 @@ const harness = Effect.fn("harness")(function* (server: {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   return { store, engine, log, pulls, pushes };
 });
 
@@ -89,8 +92,8 @@ describe("a request in flight across a reset", () => {
     Effect.gen(function* () {
       const asked = yield* Deferred.make<void>();
       const { store, engine, pulls } = yield* harness({
-        pull: (n) =>
-          n === 1
+        pull: (count) =>
+          count === 1
             ? Deferred.succeed(asked, undefined).pipe(Effect.andThen(Effect.never))
             : Effect.succeed(answer("bobs")),
       });
@@ -149,13 +152,15 @@ describe("Transport.renewable", () => {
   const numbered = Effect.fn("numbered")(function* () {
     const built = yield* Ref.make(0);
     const closed = yield* Ref.make<ReadonlyArray<number>>([]);
+
     const build = Effect.fnUntraced(function* () {
-      const n = yield* Ref.updateAndGet(built, (count) => count + 1);
-      yield* Effect.addFinalizer(() => Ref.update(closed, Arr.append(n)));
+      const total = yield* Ref.updateAndGet(built, (count) => count + 1);
+      yield* Effect.addFinalizer(() => Ref.update(closed, Array.append(total)));
+
       return {
         ...Transport.offline,
-        pull: () => (n === 1 ? Effect.never : Effect.succeed(answer(`${n}`))),
-        pokes: Stream.concat(Stream.succeed({ reason: `${n}` }), Stream.never),
+        pull: () => (total === 1 ? Effect.never : Effect.succeed(answer(`${total}`))),
+        pokes: Stream.concat(Stream.succeed({ reason: `${total}` }), Stream.never),
       } satisfies Transport.ClientTransport;
     });
     return { transport: yield* Transport.renewable(build()), closed };

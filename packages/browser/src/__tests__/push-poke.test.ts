@@ -24,7 +24,7 @@ import {
   Protocol,
 } from "@thomasfosterau/legation/internal";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as Schema from "effect/Schema";
@@ -64,7 +64,7 @@ const fakeScope = () => {
         held.push(promise);
       },
     };
-    Arr.forEach(listeners, (listener) => {
+    Array.forEach(listeners, (listener) => {
       listener(event);
     });
     return held;
@@ -100,6 +100,7 @@ const makeEngine = (stamp: Identity.Fingerprint) =>
       Effect.provideService(Transport.ClientTransport, transport)
     );
     yield* engine.reset(stamp);
+
     return engine;
   });
 
@@ -149,7 +150,9 @@ describe("PushPoke.listen", () => {
       const before = yield* Effect.all([active.pullCounts, other.pullCounts], { concurrency: 1 });
       expect(yield* outcome(self.push(Marker.payload))).toBe("IdentityChanged");
       const after = yield* Effect.all([active.pullCounts, other.pullCounts], { concurrency: 1 });
-      expect(after.map(({ applied }, n) => applied - (before[n]?.applied ?? 0))).toEqual([0, 1]);
+      expect(after.map(({ applied }, index) => applied - (before[index]?.applied ?? 0))).toEqual([
+        0, 1,
+      ]);
     })
   );
 

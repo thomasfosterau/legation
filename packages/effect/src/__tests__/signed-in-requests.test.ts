@@ -4,11 +4,11 @@
  * replica keeps its rows.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import {
@@ -18,7 +18,7 @@ import {
   Identity,
   MemoryBackend,
   Mutation,
-  Predicate,
+  Predicate as RowPredicate,
   Transport,
 } from "../index.js";
 import { ClientEngine, Cvr, InvalidationBus, Subset, SyncServer } from "../internal.js";
@@ -46,7 +46,7 @@ const isNamed = Schema.is(Schema.Struct({ name: Schema.String }));
 
 /** The user a resolved identity names, in each shape these tests resolve one to. */
 const nameOf = (identity: unknown): Option.Option<string> => {
-  if (P.isString(identity) && identity !== "") return Option.some(identity);
+  if (Predicate.isString(identity) && identity !== "") return Option.some(identity);
   return isNamed(identity) && identity.name !== "guest"
     ? Option.some(identity.name)
     : Option.none();
@@ -92,7 +92,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (world: World) {
           notes: ({ identity }) =>
             Effect.succeed(
               Option.match(nameOf(identity), {
-                onNone: () => Predicate.eq("owner", "public"),
+                onNone: () => RowPredicate.eq("owner", "public"),
                 onSome: () => Authorization.AllowAll,
               })
             ),
@@ -109,7 +109,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (world: World) {
   });
   yield* handler.handlePush({
     clientGroupId: ClientGroupId.make("writer"),
-    mutations: Arr.map(["public", "alice"], (owner, index) => ({
+    mutations: Array.map(["public", "alice"], (owner, index) => ({
       clientId: "writer",
       mutationId: MutationId.make(index + 1),
       mutator: noteSet.name,
@@ -123,7 +123,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (world: World) {
   const record = <R extends Sent>(request: R) => {
     const { signedIn: _, ...older } = request;
     return Effect.as(
-      Ref.update(sent, Arr.append<Sent>(request)),
+      Ref.update(sent, Array.append<Sent>(request)),
       world.isOldServer === true ? older : request
     );
   };
@@ -145,16 +145,19 @@ const makeWorld = Effect.fn("makeWorld")(function* (world: World) {
     Effect.provideService(Transport.ClientTransport, transport)
   );
   yield* engine.subscribe(allNotes);
+
   return {
     engine,
     store,
     /** What every request so far said of its sender. */
-    said: Effect.map(Ref.get(sent), (all) => Arr.dedupe(Arr.map(all, ({ signedIn }) => signedIn))),
+    said: Effect.map(Ref.get(sent), (all) =>
+      Array.dedupe(Array.map(all, ({ signedIn }) => signedIn))
+    ),
     expire: Ref.set(isOver, true),
     signInAgain: Ref.set(isOver, false),
     held: Effect.map(store.listRows("notes"), (rows) =>
-      Arr.sort(
-        Arr.map(rows, ({ id }) => String(id)),
+      Array.sort(
+        Array.map(rows, ({ id }) => String(id)),
         Order.String
       )
     ),

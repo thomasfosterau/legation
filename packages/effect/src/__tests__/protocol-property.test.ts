@@ -5,10 +5,10 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Arbitrary from "effect/Arbitrary";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as MirrorProtocol from "../MirrorProtocol.js";
 import * as Protocol from "../Protocol.js";
@@ -16,10 +16,10 @@ import * as Json from "../internal/Json.js";
 
 /** Whether a JSON value holds a `-0`, which JSON text reads back as `0`. */
 const hasNegativeZero = (json: Schema.Json): boolean => {
-  if (P.isNumber(json)) return Object.is(json, -0);
-  if (Arr.isArray<Schema.Json>(json)) return json.some(hasNegativeZero);
-  if (json === null || P.isString(json) || P.isBoolean(json)) return false;
-  return R.values(json).some(hasNegativeZero);
+  if (Predicate.isNumber(json)) return Object.is(json, -0);
+  if (Array.isArray<Schema.Json>(json)) return json.some(hasNegativeZero);
+  if (json === null || Predicate.isString(json) || Predicate.isBoolean(json)) return false;
+  return Record.values(json).some(hasNegativeZero);
 };
 
 const isJson = Schema.is(Schema.Json);

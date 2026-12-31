@@ -10,7 +10,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -61,10 +61,10 @@ const room = (activePokes: Ref.Ref<number>) =>
       pokes: (group: ClientGroupId) =>
         Stream.unwrap(
           Effect.as(
-            Ref.update(activePokes, (n) => n + 1),
+            Ref.update(activePokes, (count) => count + 1),
             handler.pokes(group)
           )
-        ).pipe(Stream.ensuring(Ref.update(activePokes, (n) => n - 1))),
+        ).pipe(Stream.ensuring(Ref.update(activePokes, (count) => count - 1))),
     }))
   ).pipe(
     Layer.provide(SyncServer.layerWith({ acceptSchemaVersion: (version) => version !== "v1" })),
@@ -115,9 +115,10 @@ const serve = Effect.fn("serve")(function* () {
     ).pipe(Layer.provide(room(activePokes)), Layer.provideMerge(NodeHttpServer.layerTest))
   );
   const { address } = yield* Effect.provideContext(Effect.service(HttpServer.HttpServer), context);
-  if (P.isTagged(address, "UnixPathAddress")) {
+  if (Predicate.isTagged(address, "UnixPathAddress")) {
     return yield* Effect.die(new TestFailure({ message: "expected a TCP address" }));
   }
+
   return { origin: `http://127.0.0.1:${address.port}`, activePokes };
 });
 
@@ -156,7 +157,7 @@ describe("the sync RPCs over a real server", () => {
       yield* Stream.runForEach(reader.pokes, (poke) => Queue.offer(pokes, poke)).pipe(
         Effect.forkScoped
       );
-      yield* eventually(Effect.map(Ref.get(activePokes), (n) => n === 1));
+      yield* eventually(Effect.map(Ref.get(activePokes), (count) => count === 1));
 
       const writer = yield* RpcTransport.fromOrigin({
         origin,
@@ -180,7 +181,7 @@ describe("the sync RPCs over a real server", () => {
       yield* Stream.runForEach(doomed.pokes, (poke) => Queue.offer(pokes, poke)).pipe(
         Effect.forkScoped
       );
-      yield* eventually(Effect.map(Ref.get(activePokes), (n) => n === 1));
+      yield* eventually(Effect.map(Ref.get(activePokes), (count) => count === 1));
 
       const failure = yield* Effect.flip(doomed.push(pushTodo("group-doomed", "1")));
       expect(failure._tag).toBe("TransportError");

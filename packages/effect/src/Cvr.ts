@@ -11,7 +11,7 @@
  * reset patch (Clear + full Puts).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
@@ -81,15 +81,15 @@ export const diff = (previous: Cvr, next: NextView): CvrDiff => {
   const puts: Array<{ collection: string; id: RowId }> = [];
   const dels: Array<{ collection: string; id: RowId }> = [];
 
-  Arr.forEach(next.rows, ([collection, nextRows]) => {
+  Array.forEach(next.rows, ([collection, nextRows]) => {
     const prevRows = previous.rows.get(collection);
-    Arr.forEach(nextRows, ([id, version]) => {
+    Array.forEach(nextRows, ([id, version]) => {
       if (prevRows?.get(id) !== version) puts.push({ collection, id });
     });
   });
-  Arr.forEach(previous.rows, ([collection, prevRows]) => {
+  Array.forEach(previous.rows, ([collection, prevRows]) => {
     const nextRows = next.rows.get(collection);
-    Arr.forEach(prevRows.keys(), (id) => {
+    Array.forEach(prevRows.keys(), (id) => {
       if (!nextRows?.has(id)) dels.push({ collection, id });
     });
   });
@@ -128,7 +128,7 @@ const DEFAULT_MAX_ROWS = 2_000_000;
 
 /** What a CVR costs to keep, in rows: its own, and those of the answers beside them. */
 const weightOf = (cvr: Cvr): number =>
-  Arr.reduce(Arr.fromIterable(cvr.rows.values()), 0, (sum, rows) => sum + rows.size) +
+  Array.reduce(Array.fromIterable(cvr.rows.values()), 0, (sum, rows) => sum + rows.size) +
   (cvr.subsets === undefined
     ? 0
     : HashMap.reduce(cvr.subsets, 0, (sum, answer) => sum + answer.entries.length));
@@ -238,7 +238,10 @@ export const rowsOf = (
   entries: Iterable<readonly [string, Iterable<readonly [RowId, RowVersion]>]>
 ): Cvr["rows"] =>
   new Map(
-    Arr.map(Arr.fromIterable(entries), ([collection, versions]) => [collection, new Map(versions)])
+    Array.map(Array.fromIterable(entries), ([collection, versions]) => [
+      collection,
+      new Map(versions),
+    ])
   );
 
 const fromWire = (wire: WireCvr): Cvr => ({
@@ -280,6 +283,7 @@ export const makeKeyValueStore: (
     yield* KeyValueStore.KeyValueStore,
     options?.prefix ?? "legation/cvr/"
   );
+
   return CvrStore.of({
     get: (cookie) =>
       store.get(cookie).pipe(

@@ -15,11 +15,11 @@
  * The server knows nothing of these. **Losing every method loses the unsent
  * work of a locked account**: nobody can recover it.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import * as Digest from "effect/crypto/Digest";
 import * as Kdf from "effect/crypto/Kdf";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -104,10 +104,12 @@ const derived = <Secret>(method: {
       const params: Salted = { salt, ...Defined.fields({ iterations }) };
       const key = yield* derive(secret, params);
       const kept = yield* Effect.orDie(Schema.encodeEffect(Salted)(params));
+
       return { params: kept, key: Redacted.make(key) };
     }, Seal.withCrypto),
     open: Effect.fn("legation/Unlock.open")(function* (secret: Secret, kept: string) {
       const params = yield* Effect.mapError(Schema.decodeEffect(Salted)(kept), unreadable);
+
       return Redacted.make(yield* derive(secret, params));
     }, Seal.withCrypto),
   };
@@ -169,9 +171,14 @@ const normalizedCode = (code: string): string =>
 export const generateRecoveryCode: Effect.Effect<Redacted.Redacted> = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const bytes = yield* random.randomBytes(CODE_LENGTH);
+
   // 32 divides 256, so every character is as likely as any other.
-  const characters = Arr.map(Arr.fromIterable(bytes), (byte) => CODE_ALPHABET.charAt(byte % 32));
-  return Redacted.make(Arr.map(Arr.chunksOf(characters, 4), (group) => group.join("")).join("-"));
+  const characters = Array.map(Array.fromIterable(bytes), (byte) =>
+    CODE_ALPHABET.charAt(byte % 32)
+  );
+  return Redacted.make(
+    Array.map(Array.chunksOf(characters, 4), (group) => group.join("")).join("-")
+  );
 }).pipe(Seal.withCrypto);
 
 /**
@@ -206,7 +213,7 @@ export const passphrase: Method<Redacted.Redacted> = derived({
   ) {
     // Typed on another keyboard, the same characters can come as other code points.
     const typed = Redacted.value(secret).normalize("NFKC");
-    if (Str.isEmpty(typed)) return yield* refused("A passphrase cannot be empty");
+    if (String.isEmpty(typed)) return yield* refused("A passphrase cannot be empty");
     return yield* deriveWith(Kdf.pbkdf2({ hash: Digest.sha256, iterations }), Seal.bytesOf(typed), {
       salt,
     });

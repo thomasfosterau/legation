@@ -16,7 +16,7 @@ import {
 } from "../index.js";
 import { Cvr, InvalidationBus, Protocol, SyncServer } from "../internal.js";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import type * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -105,6 +105,7 @@ const appLayer = (online: boolean) =>
         // Auto-push, so an acknowledged write settles without an explicit push.
         syncLoop: { pushDebounce: "1 millis" },
       }).pipe(Effect.provideContext(bodies));
+
       return Layer.mergeAll(OpenTodosQuery.layer, SetTodoCommand.layer, SetTodoAcked.layer).pipe(
         Layer.provideMerge(Layer.succeed(Client.Client, client)),
         Layer.merge(Query.layer()),
@@ -181,7 +182,7 @@ describe("StreamQuery.Service", () => {
         const seen = yield* OpenTodosQuery.changes({ listId: "l1" }).pipe(
           Stream.filter(AsyncResult.isSuccess),
           Stream.map((result) => titles(result.value)),
-          Stream.filter(Arr.isReadonlyArrayNonEmpty),
+          Stream.filter(Array.isReadonlyArrayNonEmpty),
           Stream.take(2),
           Stream.runCollect,
           Effect.forkChild

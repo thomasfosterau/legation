@@ -14,12 +14,12 @@
  * from the upstream's own change token (ETag, `meta.version`, …).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientError from "effect/http/HttpClientError";
@@ -74,12 +74,12 @@ const identifier = (ref: ResourceIdentifier) => ({ type: ref.type, id: ref.id })
  * narrows them correctly.
  */
 const isReadonlyArray = <A>(value: A | ReadonlyArray<A>): value is ReadonlyArray<A> =>
-  Array.isArray(value);
+  globalThis.Array.isArray(value);
 
 /** Map a resource (or bare identifier) to a collection row. */
 export const resourceToRow = (resource: ResourceObject | ResourceIdentifier): CollectionRow => {
   const full: ResourceObject = resource;
-  const relationships = R.filterMap(full.relationships ?? {}, ({ data }) =>
+  const relationships = Record.filterMap(full.relationships ?? {}, ({ data }) =>
     data === undefined
       ? Result.failVoid
       : Result.succeed<RelationshipRef>(
@@ -135,17 +135,18 @@ export const parseResponse: (
   Effect.fn("legation-jsonapi/CollectionLoader.parseResponse")(function* (response) {
     if (response.status < 200 || response.status >= 300) {
       const body = yield* response.json.pipe(Effect.orElseSucceed(() => undefined));
-      const candidate = P.isObject(body) ? body.errors : undefined;
-      const errors = Array.isArray(candidate) ? candidate : [];
+      const candidate = Predicate.isObject(body) ? body.errors : undefined;
+      const errors = globalThis.Array.isArray(candidate) ? candidate : [];
       return yield* new ApiError({ message: `HTTP ${response.status}`, errors });
     }
     const json = yield* response.json.pipe(
       Effect.mapError((cause) => new ParseError({ message: "Failed to parse JSON body", cause }))
     );
     const document = yield* decodeDocument(json);
-    if (document.errors && Arr.isReadonlyArrayNonEmpty(document.errors)) {
+    if (document.errors && Array.isReadonlyArrayNonEmpty(document.errors)) {
       return yield* new ApiError({ message: "Document carried errors", errors: document.errors });
     }
+
     return document;
   });
 
@@ -169,6 +170,7 @@ export const load: (
 > = Effect.fn("legation-jsonapi/CollectionLoader.load")(function* (type, options) {
   const source = yield* JsonApiSource;
   const client = yield* HttpClient.HttpClient;
+
   const url = `${source.baseUrl}/${type}${buildQueryString(options)}`;
   return documentToRows(yield* getDocument(client, url));
 });
@@ -188,8 +190,9 @@ export const loadOne: (
 > = Effect.fn("legation-jsonapi/CollectionLoader.loadOne")(function* (type, id, options) {
   const source = yield* JsonApiSource;
   const client = yield* HttpClient.HttpClient;
+
   const segment = pathSegment(id);
   if (Option.isNone(segment)) return Option.none();
   const url = `${source.baseUrl}/${type}/${segment.value}${buildQueryString(options)}`;
-  return Arr.head(documentToRows(yield* getDocument(client, url)).rows);
+  return Array.head(documentToRows(yield* getDocument(client, url)).rows);
 });

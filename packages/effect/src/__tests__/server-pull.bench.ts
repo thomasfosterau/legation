@@ -4,7 +4,7 @@
  * key-value store, so no disk or network time).
  */
 import { describe, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -34,10 +34,11 @@ const makeServer = Effect.fnUntraced(function* () {
   const storage = yield* Layer.build(KeyValueStore.layerMemory);
   const backend = yield* MemoryBackend.make(
     MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(fill, ({ count, n }, tx) =>
+      MemoryBackend.handler(fill, ({ count, n: total }, tx) =>
         Effect.forEach(
-          Arr.makeBy(count, (index) => index),
-          (rank) => tx.put("todos", RowId.make(`r${rank}`), { rank, n, title: `Todo ${rank}` }),
+          Array.makeBy(count, (index) => index),
+          (rank) =>
+            tx.put("todos", RowId.make(`r${rank}`), { rank, n: total, title: `Todo ${rank}` }),
           { concurrency: 1, discard: true }
         )
       ),
@@ -63,15 +64,15 @@ const measure = Effect.fnUntraced(function* (rows: number) {
   let writes = 0;
   const write = (count: number) =>
     Effect.suspend(() => {
-      const n = ++writes;
+      const total = ++writes;
       return server.handlePush({
         clientGroupId: writer,
         mutations: [
           {
             clientId: "writer",
-            mutationId: MutationId.make(n),
+            mutationId: MutationId.make(total),
             mutator: "todo/fill",
-            args: { count, n },
+            args: { count, n: total },
             createdAt: 0,
           },
         ],
@@ -90,6 +91,7 @@ const measure = Effect.fnUntraced(function* (rows: number) {
   );
   const idle = yield* medianMillis(SAMPLES, Effect.void, pull);
   const changed = yield* medianMillis(SAMPLES, write(1), pull);
+
   return { "rows in view": rows, "idle pull (ms)": idle, "pull after a write (ms)": changed };
 }, Effect.scoped);
 

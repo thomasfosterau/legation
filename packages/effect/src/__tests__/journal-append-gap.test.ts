@@ -8,7 +8,7 @@
  * push through `MemoryBackend`, which enforces that rule.
  */
 import { describeWrapped, expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -74,11 +74,12 @@ const harness = (store: ClientStore) =>
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store, applied };
   });
 
 const ids = (store: ClientStore) =>
-  store.pendingMutations.pipe(Effect.map((all) => all.map((m) => m.mutationId)));
+  store.pendingMutations.pipe(Effect.map((all) => all.map((match) => match.mutationId)));
 
 /** A KeyValueStore whose writes to keys containing `journal/` fail while `armed`. */
 const flakyJournalWrites = () => {
@@ -178,7 +179,7 @@ describe("a refused or failed journal append burns no mutation id", () => {
     );
   });
 
-  Arr.forEach(
+  Array.forEach(
     [
       ["memory", ClientStoreModule.makeMemory],
       ["key-value", ClientStoreModule.makeKeyValue()],
@@ -189,16 +190,18 @@ describe("a refused or failed journal append burns no mutation id", () => {
           Effect.gen(function* () {
             const store = yield* makeStore;
             const { engine, applied } = yield* harness(store);
-            const N = 25;
+            const total = 25;
             yield* Effect.forEach(
-              Array.from({ length: N }, (_, i) => i),
-              (i) => engine.mutate("todo/set", { id: `t${i}` }),
+              globalThis.Array.from({ length: total }, (_, index) => index),
+              (index) => engine.mutate("todo/set", { id: `t${index}` }),
               { concurrency: "unbounded" }
             );
-            expect(yield* ids(store)).toEqual(Array.from({ length: N }, (_, i) => i + 1));
+            expect(yield* ids(store)).toEqual(
+              globalThis.Array.from({ length: total }, (_, index) => index + 1)
+            );
             const pushed = yield* Effect.exit(engine.push);
             expect(Exit.isSuccess(pushed)).toBe(true);
-            expect(applied).toHaveLength(N);
+            expect(applied).toHaveLength(total);
           })
         );
       });
@@ -211,8 +214,8 @@ describe("a refused or failed journal append burns no mutation id", () => {
         const store = yield* ClientStoreModule.makeKeyValue({ journalHighWater: 5 });
         const { engine, applied } = yield* harness(store);
         const results = yield* Effect.forEach(
-          Array.from({ length: 12 }, (_, i) => i),
-          (i) => Effect.exit(engine.mutate("todo/set", { id: `t${i}` })),
+          globalThis.Array.from({ length: 12 }, (_, index) => index),
+          (index) => Effect.exit(engine.mutate("todo/set", { id: `t${index}` })),
           { concurrency: "unbounded" }
         );
         expect(results.filter(Exit.isSuccess)).toHaveLength(5);
@@ -268,7 +271,9 @@ describe("ClientStore.appendNext", () => {
         // The stored counter still says 1; the journal's own highest id wins, so
         // id 2 is not reissued over the live entry.
         expect((yield* store.appendNext(draft)).mutationId).toBe(3);
-        expect((yield* store.pendingMutations).map((m) => m.mutationId)).toEqual([1, 2, 3]);
+        expect(
+          (yield* store.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+        ).toEqual([1, 2, 3]);
       })
     );
   });
@@ -284,7 +289,9 @@ describe("ClientStore.appendNext", () => {
         expect((yield* first.appendNext(draft)).mutationId).toBe(3);
         yield* second.acknowledge("c1", 2);
         expect(yield* first.pendingCount).toBe(1);
-        expect((yield* first.pendingMutations).map((m) => m.mutationId)).toEqual([3]);
+        expect(
+          (yield* first.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+        ).toEqual([3]);
       })
     );
   });
@@ -293,10 +300,10 @@ describe("ClientStore.appendNext", () => {
     scoped.effect("memory store: ids are consecutive per client", () =>
       Effect.gen(function* () {
         const store = yield* ClientStoreModule.makeMemory;
-        const a = { clientId: "a", mutator: "noop", args: {}, createdAt: 0 };
-        expect((yield* store.appendNext(a)).mutationId).toBe(1);
-        expect((yield* store.appendNext({ ...a, clientId: "b" })).mutationId).toBe(1);
-        expect((yield* store.appendNext(a)).mutationId).toBe(2);
+        const value = { clientId: "a", mutator: "noop", args: {}, createdAt: 0 };
+        expect((yield* store.appendNext(value)).mutationId).toBe(1);
+        expect((yield* store.appendNext({ ...value, clientId: "b" })).mutationId).toBe(1);
+        expect((yield* store.appendNext(value)).mutationId).toBe(2);
       })
     );
   });
@@ -448,7 +455,7 @@ describe("an id that has left the journal is never reissued", () => {
     );
   });
 
-  Arr.forEach(
+  Array.forEach(
     [
       ["memory", ClientStoreModule.makeMemory],
       ["key-value", ClientStoreModule.makeKeyValue()],
@@ -487,11 +494,11 @@ describe("an id that has left the journal is never reissued", () => {
   layer(KeyValueStore.layerMemory)((scoped) => {
     scoped.effect("memory store: appendNext is atomic with respect to compactPending", () =>
       Effect.forEach(
-        Arr.range(1, 20),
+        Array.range(1, 20),
         () =>
           Effect.gen(function* () {
             const store = yield* ClientStoreModule.makeMemory;
-            yield* Effect.forEach(Arr.range(1, 3), () => store.appendNext(draft), {
+            yield* Effect.forEach(Array.range(1, 3), () => store.appendNext(draft), {
               concurrency: 1,
               discard: true,
             });
@@ -502,7 +509,7 @@ describe("an id that has left the journal is never reissued", () => {
             const after = yield* ids(store);
             // Consecutive from 1, whichever order the operations were served in,
             // and the counter agrees with the journal.
-            expect(after).toEqual(after.map((_, i) => i + 1));
+            expect(after).toEqual(after.map((_, index) => index + 1));
             expect((yield* store.appendNext(draft)).mutationId).toBe(after.length + 1);
           }),
         { concurrency: 1, discard: true }
@@ -511,21 +518,22 @@ describe("an id that has left the journal is never reissued", () => {
   });
 });
 
-const d = (clientId = "c") => ({ clientId, mutator: "noop", args: {}, createdAt: 0 });
+const firstCallback = (clientId = "c") => ({ clientId, mutator: "noop", args: {}, createdAt: 0 });
 
 /** Fork both, then join: each runs as its own fiber so they interleave at yields. */
-const race = <A, B, E>(a: Effect.Effect<A, E>, b: Effect.Effect<B, E>) =>
+const race = <A, B, E>(firstEffect: Effect.Effect<A, E>, secondEffect: Effect.Effect<B, E>) =>
   Effect.gen(function* () {
-    const fa = yield* Effect.forkChild(a);
-    const fb = yield* Effect.forkChild(b);
+    const fa = yield* Effect.forkChild(firstEffect);
+    const fb = yield* Effect.forkChild(secondEffect);
     yield* Fiber.join(fa);
     yield* Fiber.join(fb);
   });
 
-const key = (x: { clientId: string; mutationId: number }) => `${x.clientId}:${x.mutationId}`;
+const key = (item: { clientId: string; mutationId: number }) =>
+  `${item.clientId}:${item.mutationId}`;
 
-const m = (mutationId: number, clientId = "c") => ({
-  ...d(clientId),
+const secondCallback = (mutationId: number, clientId = "c") => ({
+  ...firstCallback(clientId),
   mutationId: MutationId.make(mutationId),
 });
 
@@ -544,13 +552,13 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
     Effect.gen(function* () {
       let lost = 0;
       yield* Effect.forEach(
-        Arr.range(1, rounds),
+        Array.range(1, rounds),
         () =>
           Effect.gen(function* () {
             const store = yield* ClientStoreModule.makeMemory;
-            yield* store.appendMutation(m(1, "x"));
+            yield* store.appendMutation(secondCallback(1, "x"));
             yield* store.quarantinePending("A");
-            yield* store.appendMutation(m(1));
+            yield* store.appendMutation(secondCallback(1));
             yield* race(store.acknowledge("c", 1), store.releaseQuarantine("A"));
             if (!(yield* store.pendingMutations).map(key).includes("x:1")) lost++;
           }),
@@ -564,13 +572,16 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
     Effect.gen(function* () {
       let lost = 0;
       yield* Effect.forEach(
-        Arr.range(1, rounds),
+        Array.range(1, rounds),
         () =>
           Effect.gen(function* () {
             const store = yield* ClientStoreModule.makeMemory;
-            yield* store.appendMutation(m(1));
-            yield* store.appendMutation(m(2));
-            yield* race(store.acknowledge("c", 1), store.appendMutation(m(1, "other")));
+            yield* store.appendMutation(secondCallback(1));
+            yield* store.appendMutation(secondCallback(2));
+            yield* race(
+              store.acknowledge("c", 1),
+              store.appendMutation(secondCallback(1, "other"))
+            );
             if (!(yield* store.pendingMutations).map(key).includes("other:1")) lost++;
           }),
         { concurrency: 1, discard: true }
@@ -583,12 +594,12 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
     Effect.gen(function* () {
       let lost = 0;
       yield* Effect.forEach(
-        Arr.range(1, rounds),
+        Array.range(1, rounds),
         () =>
           Effect.gen(function* () {
             const store = yield* ClientStoreModule.makeMemory;
-            yield* store.appendMutation(m(1));
-            yield* race(store.quarantinePending("A"), store.appendMutation(m(2)));
+            yield* store.appendMutation(secondCallback(1));
+            yield* race(store.quarantinePending("A"), store.appendMutation(secondCallback(2)));
             // The new entry is either still pending or was quarantined with the
             // rest; it must exist in one of the two.
             const held = (yield* store.quarantinedMutations("A")).map(key);
@@ -607,14 +618,14 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
     Effect.gen(function* () {
       let lost = 0;
       yield* Effect.forEach(
-        Arr.range(1, rounds),
+        Array.range(1, rounds),
         () =>
           Effect.gen(function* () {
             const store = yield* ClientStoreModule.makeMemory;
-            yield* store.appendMutation(m(1));
+            yield* store.appendMutation(secondCallback(1));
             yield* race(
               defined(store.commitPull)({ lastMutationIds: { c: 1 }, patch: [] }),
-              store.appendNext(d()).pipe(Effect.asVoid)
+              store.appendNext(firstCallback()).pipe(Effect.asVoid)
             );
             if (!(yield* store.pendingMutations).map(key).includes("c:2")) lost++;
           }),
@@ -628,12 +639,12 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
     Effect.gen(function* () {
       let resurrected = 0;
       yield* Effect.forEach(
-        Arr.range(1, rounds),
+        Array.range(1, rounds),
         () =>
           Effect.gen(function* () {
             const store = yield* ClientStoreModule.makeMemory;
-            yield* store.appendMutation(m(1));
-            yield* store.appendMutation(m(1, "other"));
+            yield* store.appendMutation(secondCallback(1));
+            yield* store.appendMutation(secondCallback(1, "other"));
             yield* race(
               store.acknowledge("c", 1),
               defined(store.commitPull)({ lastMutationIds: { other: 1 }, patch: [] })
@@ -655,14 +666,14 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
       Effect.gen(function* () {
         let torn = 0;
         yield* Effect.forEach(
-          Arr.range(1, rounds),
+          Array.range(1, rounds),
           () =>
             Effect.forEach(
-              Arr.range(0, 11),
+              Array.range(0, 11),
               (yields) =>
                 Effect.gen(function* () {
                   const store = yield* ClientStoreModule.makeMemory;
-                  yield* store.appendMutation(m(1));
+                  yield* store.appendMutation(secondCallback(1));
                   const pulling = yield* Effect.forkChild(
                     defined(store.commitPull)({
                       lastMutationIds: { c: 1 },
@@ -699,21 +710,21 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
   it.effect("nextMutationId heals from the journal on both stores", () =>
     Effect.gen(function* () {
       const memory = yield* ClientStoreModule.makeMemory;
-      yield* memory.appendMutation(m(1));
-      yield* memory.appendMutation(m(2));
+      yield* memory.appendMutation(secondCallback(1));
+      yield* memory.appendMutation(secondCallback(2));
       expect(yield* memory.nextMutationId("c")).toBe(3);
 
       const data = MutableHashMap.empty<string, string>();
       let failCounters = true;
       const kvs = KeyValueStore.makeStringOnly({
-        get: (k) => Effect.sync(() => Option.getOrUndefined(MutableHashMap.get(data, k))),
-        set: (k, v) =>
-          failCounters && k.endsWith("counters")
+        get: (text) => Effect.sync(() => Option.getOrUndefined(MutableHashMap.get(data, text))),
+        set: (text, value) =>
+          failCounters && text.endsWith("counters")
             ? Effect.fail(
-                new KeyValueStore.KeyValueStoreError({ message: "inj", method: "set", key: k })
+                new KeyValueStore.KeyValueStoreError({ message: "inj", method: "set", key: text })
               )
-            : Effect.sync(() => void MutableHashMap.set(data, k, v)),
-        remove: (k) => Effect.sync(() => void MutableHashMap.remove(data, k)),
+            : Effect.sync(() => void MutableHashMap.set(data, text, value)),
+        remove: (text) => Effect.sync(() => void MutableHashMap.remove(data, text)),
         clear: Effect.sync(() => MutableHashMap.clear(data)),
         size: Effect.sync(() => MutableHashMap.size(data)),
         keys: Effect.sync(() => [...MutableHashMap.keys(data)]),
@@ -722,8 +733,8 @@ describeWrapped("memory store: journal writers exclude one another", (it) => {
         Effect.provideService(KeyValueStore.KeyValueStore, kvs)
       );
       // The counter write is swallowed, so the counter stays behind the journal.
-      yield* kv.appendNext(d());
-      yield* kv.appendNext(d());
+      yield* kv.appendNext(firstCallback());
+      yield* kv.appendNext(firstCallback());
       failCounters = false;
       expect(yield* kv.nextMutationId("c")).toBe(3);
     })

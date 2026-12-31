@@ -57,10 +57,10 @@ const sleepReal = (millis: number) =>
 
 /** Poll until `read` passes `until`, with a bounded number of attempts. */
 const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A> =>
-    n === 200
+  const attempt = (count: number): Effect.Effect<A> =>
+    count === 200
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -94,6 +94,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   return { engine, store };
 });
 
@@ -104,6 +105,7 @@ const track = (stream: Stream.Stream<MutationState.MutationStateMap>) =>
     yield* Effect.forkScoped(
       Stream.runForEach(stream, (states) => Ref.set(latest, states)).pipe(Effect.ignore)
     );
+
     return latest;
   });
 

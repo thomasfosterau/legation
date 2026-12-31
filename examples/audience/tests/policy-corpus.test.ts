@@ -19,7 +19,7 @@
  * under `Random.withSeed`, so a seed reproduces a corpus and a failure names it.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
@@ -50,10 +50,10 @@ const MOVES = 8;
 /** Scheduler turns given to the server's hint fan-out after the follow graph moves. */
 const FANOUT_TURNS = 100;
 
-const visibilities: Arr.NonEmptyReadonlyArray<Visibility> = ["public", "followers", "private"];
+const visibilities: Array.NonEmptyReadonlyArray<Visibility> = ["public", "followers", "private"];
 
 /** The corpus's users: `u0` is a moderator, the rest plain members. */
-const people = Arr.makeBy(USERS, (index) =>
+const people = Array.makeBy(USERS, (index) =>
   fixtureUser({
     id: `user-${index}`,
     name: `User ${index}`,
@@ -61,18 +61,18 @@ const people = Arr.makeBy(USERS, (index) =>
   })
 );
 
-const pick = <A>(xs: Arr.NonEmptyReadonlyArray<A>): Effect.Effect<A> =>
+const pick = <A>(xs: Array.NonEmptyReadonlyArray<A>): Effect.Effect<A> =>
   Effect.map(Random.nextIntBetween(0, xs.length, { halfOpen: true }), (index) =>
-    Option.getOrElse(Arr.get(xs, index), () => xs[0])
+    Option.getOrElse(Array.get(xs, index), () => xs[0])
   );
 
-const userIds = Arr.map(people, (user) => user.id) as unknown as Arr.NonEmptyReadonlyArray<string>;
+const userIds = Array.map(people, (user) => user.id) as unknown as Array.NonEmptyReadonlyArray<string>;
 
 /** One corpus: posts of every visibility by random owners, and a random follow graph. */
 const generate = (corpus: number) =>
   Effect.gen(function* () {
     const posts = yield* Effect.forEach(
-      Arr.range(0, POSTS - 1),
+      Array.range(0, POSTS - 1),
       (index) =>
         Effect.all({ ownerId: pick(userIds), visibility: pick(visibilities) }).pipe(
           Effect.map(({ ownerId, visibility }): Post => ({
@@ -84,8 +84,8 @@ const generate = (corpus: number) =>
         ),
       { concurrency: 1 }
     );
-    const pairs = Arr.flatMap(userIds, (followerId) =>
-      Arr.flatMap(userIds, (followeeId): ReadonlyArray<Follow> =>
+    const pairs = Array.flatMap(userIds, (followerId) =>
+      Array.flatMap(userIds, (followeeId): ReadonlyArray<Follow> =>
         followerId === followeeId ? [] : [{ followerId, followeeId }]
       )
     );
@@ -93,8 +93,9 @@ const generate = (corpus: number) =>
       Effect.map(Random.next, (draw) => draw < FOLLOW_ODDS)
     );
     // The follow-graph moves applied after the first comparison: a toggle of a random pair each.
-    if (!Arr.isReadonlyArrayNonEmpty(pairs)) return yield* Effect.die("a corpus needs two users");
-    const moves = yield* Effect.forEach(Arr.range(1, MOVES), () => pick(pairs), { concurrency: 1 });
+    if (!Array.isReadonlyArrayNonEmpty(pairs)) return yield* Effect.die("a corpus needs two users");
+    const moves = yield* Effect.forEach(Array.range(1, MOVES), () => pick(pairs), { concurrency: 1 });
+
     return { posts, edges, moves };
   });
 
@@ -109,6 +110,7 @@ const oracles = (
       clientGroupId: Backend.ClientGroupId.make("corpus"),
       identity: principal,
     }).pipe(Effect.orDie);
+
     const viewer = request.principal.id;
     const followees = new Set(
       edges.filter((edge) => edge.followerId === viewer).map((edge) => edge.followeeId)
@@ -203,6 +205,7 @@ const compare = (
           posts,
           edges
         );
+
         return { viewer: viewer.name, scope, replica, matches, decided };
       }),
     { concurrency: 1 }
@@ -215,7 +218,7 @@ describe("the filter is the policy: replicas against effect-auth, over generated
       Effect.gen(function* () {
         const followersReached = new Set<string>();
         const results: Array<Comparison & { readonly corpus: number; readonly phase: string }> = [];
-        for (const corpus of Arr.range(0, CORPORA - 1)) {
+        for (const corpus of Array.range(0, CORPORA - 1)) {
           const { posts, edges, moves } = yield* generate(corpus).pipe(
             Random.withSeed(SEED + corpus)
           );
@@ -259,7 +262,7 @@ describe("the filter is the policy: replicas against effect-auth, over generated
               // The server's fan-out marks every session's cached `following` set
               // stale off the writes' hints, on its own fiber: let it run
               // before the next pull, as the poke it sends would.
-              yield* Effect.forEach(Arr.range(1, FANOUT_TURNS), () => Effect.yieldNow, {
+              yield* Effect.forEach(Array.range(1, FANOUT_TURNS), () => Effect.yieldNow, {
                 discard: true,
               });
               for (const result of yield* compare(world, viewers, posts, [...graph.values()])) {

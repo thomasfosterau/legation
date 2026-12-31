@@ -61,10 +61,10 @@ const sleepReal = (millis: number) =>
   });
 
 const eventually = <A, E>(read: Effect.Effect<A, E>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A, E> =>
-    n === 200
+  const attempt = (count: number): Effect.Effect<A, E> =>
+    count === 200
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -92,6 +92,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   return { engine, store };
 });
 

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -51,7 +51,7 @@ describe("CollectionIndex", () => {
         ]),
         Predicate.eq("done", true)
       )
-        ?.map((r) => r.id)
+        ?.map((result) => result.id)
         .toSorted()
     ).toEqual(["a", "c"]);
 
@@ -63,7 +63,7 @@ describe("CollectionIndex", () => {
     ]);
     expect(
       CollectionIndex.evaluate(index, rowsById, Predicate.eq("done", true))
-        ?.map((r) => r.id)
+        ?.map((result) => result.id)
         .toSorted()
     ).toEqual(["a", "b", "c"]);
 
@@ -74,7 +74,7 @@ describe("CollectionIndex", () => {
     ]);
     expect(
       CollectionIndex.evaluate(index, afterDelete, Predicate.eq("done", true))
-        ?.map((r) => r.id)
+        ?.map((result) => result.id)
         .toSorted()
     ).toEqual(["a", "b"]);
   });
@@ -88,12 +88,12 @@ describe("CollectionIndex", () => {
 
   it("range queries (gt/gte/lt/lte) match over a number field", () => {
     const index = CollectionIndex.empty(["n"]);
-    const rows = [1, 2, 3, 4, 5].map((n) => row(`r${n}`, { n }));
+    const rows = [1, 2, 3, 4, 5].map((count) => row(`r${count}`, { n: count }));
     CollectionIndex.rebuild(index, rows);
-    const rowsById = new Map(rows.map((r) => [r.id, r]));
+    const rowsById = new Map(rows.map((result) => [result.id, result]));
     const idsFor = (where: Predicate.Predicate) =>
       CollectionIndex.evaluate(index, rowsById, where)
-        ?.map((r) => r.id)
+        ?.map((result) => result.id)
         .toSorted();
     expect(idsFor(Predicate.gt("n", 3))).toEqual(["r4", "r5"]);
     expect(idsFor(Predicate.gte("n", 3))).toEqual(["r3", "r4", "r5"]);
@@ -105,10 +105,10 @@ describe("CollectionIndex", () => {
     const index = CollectionIndex.empty(["tag"]);
     const rows = [row("a", { tag: "x" }), row("b", { tag: "y" }), row("c", { tag: "z" })];
     CollectionIndex.rebuild(index, rows);
-    const rowsById = new Map(rows.map((r) => [r.id, r]));
+    const rowsById = new Map(rows.map((result) => [result.id, result]));
     expect(
       CollectionIndex.evaluate(index, rowsById, Predicate.isIn("tag", ["x", "z"]))
-        ?.map((r) => r.id)
+        ?.map((result) => result.id)
         .toSorted()
     ).toEqual(["a", "c"]);
   });
@@ -117,15 +117,15 @@ describe("CollectionIndex", () => {
     const index = CollectionIndex.empty(["a"]);
     const rows = [row("absent", {}), row("null", { a: null }), row("one", { a: 1 })];
     CollectionIndex.rebuild(index, rows);
-    const rowsById = new Map(rows.map((r) => [r.id, r]));
+    const rowsById = new Map(rows.map((result) => [result.id, result]));
     // ADR-0028 rule (b): absent ≡ NULL. This assertion used to expect only
     // `["null"]` when the two indexed in separate buckets; `eq("a", null)`
     // now desugars to `IsNull`, which reads the shared bucket.
     expect(
-      CollectionIndex.evaluate(index, rowsById, Predicate.eq("a", null))?.map((r) => r.id)
+      CollectionIndex.evaluate(index, rowsById, Predicate.eq("a", null))?.map((result) => result.id)
     ).toEqual(["absent", "null"]);
     expect(
-      CollectionIndex.evaluate(index, rowsById, Predicate.isNull("a"))?.map((r) => r.id)
+      CollectionIndex.evaluate(index, rowsById, Predicate.isNull("a"))?.map((result) => result.id)
     ).toEqual(["absent", "null"]);
     // `IS NOT NULL` is the complement of a bucket: not narrowing, residual.
     expect(CollectionIndex.plan(index, Predicate.isNotNull("a"))).toBeUndefined();
@@ -135,10 +135,12 @@ describe("CollectionIndex", () => {
     );
     // Range and membership lookups never return the NULL bucket.
     expect(
-      CollectionIndex.evaluate(index, rowsById, Predicate.gte("a", 0))?.map((r) => r.id)
+      CollectionIndex.evaluate(index, rowsById, Predicate.gte("a", 0))?.map((result) => result.id)
     ).toEqual(["one"]);
     expect(
-      CollectionIndex.evaluate(index, rowsById, Predicate.isIn("a", [1, null]))?.map((r) => r.id)
+      CollectionIndex.evaluate(index, rowsById, Predicate.isIn("a", [1, null]))?.map(
+        (result) => result.id
+      )
     ).toEqual(["one"]);
   });
 
@@ -150,10 +152,10 @@ describe("CollectionIndex", () => {
       row("n", { s: "a" }),
     ];
     CollectionIndex.rebuild(index, rows);
-    const rowsById = new Map(rows.map((r) => [r.id, r]));
+    const rowsById = new Map(rows.map((result) => [result.id, result]));
     const ids = (where: Predicate.Predicate) =>
       CollectionIndex.evaluate(index, rowsById, where)
-        ?.map((r) => r.id)
+        ?.map((result) => result.id)
         .toSorted();
     expect(ids(Predicate.gt("b", false))).toEqual(["t"]);
     expect(ids(Predicate.lte("b", false))).toEqual(["f"]);
@@ -189,7 +191,9 @@ describe("CollectionIndex", () => {
     const index = CollectionIndex.empty(["qty"]);
     CollectionIndex.rebuild(
       index,
-      Array.from({ length: 20 }, (_, i) => row(`r${String(i).padStart(2, "0")}`, { qty: i }))
+      globalThis.Array.from({ length: 20 }, (_, position) =>
+        row(`r${String(position).padStart(2, "0")}`, { qty: position })
+      )
     );
     const candidates = (where: Predicate.Predicate) =>
       [...defined(CollectionIndex.plan(index, where)).candidateIds].toSorted();
@@ -237,7 +241,7 @@ describe("CollectionIndex", () => {
     const rebuilt = CollectionIndex.empty(["n", "s"]);
     CollectionIndex.rebuild(rebuilt, rows);
     const incremental = CollectionIndex.empty(["n", "s"]);
-    Arr.forEach(rows, ({ id, value }) => CollectionIndex.upsertRow(incremental, id, value));
+    Array.forEach(rows, ({ id, value }) => CollectionIndex.upsertRow(incremental, id, value));
     expect(rebuilt).toEqual(incremental);
   });
 });
@@ -283,8 +287,12 @@ const noopHandler: ServerHandler = {
   pokes: () => Stream.empty,
 };
 
-const items = (n: number): ReadonlyArray<Item> =>
-  Array.from({ length: n }, (_, i) => ({ id: `i${i}`, priority: i % 5, done: i % 2 === 0 }));
+const items = (count: number): ReadonlyArray<Item> =>
+  globalThis.Array.from({ length: count }, (_, index) => ({
+    id: `i${index}`,
+    priority: index % 5,
+    done: index % 2 === 0,
+  }));
 
 const seedEngine = (engine: ClientEngineModule.ClientEngine, rows: ReadonlyArray<Item>) =>
   engine.seed(
@@ -309,21 +317,25 @@ const parkingStore = Effect.fn("parkingStore")(function* () {
   const memory = yield* ClientStoreModule.makeMemory;
   const calls = yield* Ref.make(0);
   const gate = yield* Ref.make(Option.none<Parked>());
+
   const store = ClientStore.of({
     ...memory,
     listRows: (collection) =>
       Effect.gen(function* () {
-        const call = yield* Ref.updateAndGet(calls, (n) => n + 1);
+        const call = yield* Ref.updateAndGet(calls, (count) => count + 1);
         const rows = yield* memory.listRows(collection);
         const parked = yield* Ref.modify(
           gate,
-          (g): readonly [Option.Option<Parked>, Option.Option<Parked>] =>
-            Option.exists(g, (armed) => armed.at === call) ? [g, Option.none()] : [Option.none(), g]
+          (option): readonly [Option.Option<Parked>, Option.Option<Parked>] =>
+            Option.exists(option, (armed) => armed.at === call)
+              ? [option, Option.none()]
+              : [Option.none(), option]
         );
         if (Option.isSome(parked)) {
           yield* Deferred.succeed(parked.value.reached, undefined);
           yield* Deferred.await(parked.value.release);
         }
+
         return rows;
       }),
   });
@@ -337,6 +349,7 @@ const armPark = (parking: ParkingStore) =>
     const release = yield* Deferred.make<void>();
     const callsBefore = yield* Ref.get(parking.calls);
     yield* Ref.set(parking.gate, Option.some({ at: callsBefore + 1, reached, release }));
+
     return { callsBefore, reached, release };
   });
 
@@ -376,30 +389,30 @@ describe("ClientEngine + CollectionIndex", () => {
       const eq = yield* engine.query(
         Subset.make({ collection: "items", where: Predicate.eq("priority", 3) })
       );
-      expect(eq.map((r) => r.id).toSorted()).toEqual(
+      expect(eq.map((localRow) => localRow.id).toSorted()).toEqual(
         rows
-          .filter((r) => r.priority === 3)
-          .map((r) => r.id)
+          .filter((item) => item.priority === 3)
+          .map((item) => item.id)
           .toSorted()
       );
 
       const inQuery = yield* engine.query(
         Subset.make({ collection: "items", where: Predicate.isIn("priority", [0, 4]) })
       );
-      expect(inQuery.map((r) => r.id).toSorted()).toEqual(
+      expect(inQuery.map((localRow) => localRow.id).toSorted()).toEqual(
         rows
-          .filter((r) => r.priority === 0 || r.priority === 4)
-          .map((r) => r.id)
+          .filter((item) => item.priority === 0 || item.priority === 4)
+          .map((item) => item.id)
           .toSorted()
       );
 
       const range = yield* engine.query(
         Subset.make({ collection: "items", where: Predicate.gte("priority", 3) })
       );
-      expect(range.map((r) => r.id).toSorted()).toEqual(
+      expect(range.map((localRow) => localRow.id).toSorted()).toEqual(
         rows
-          .filter((r) => r.priority >= 3)
-          .map((r) => r.id)
+          .filter((item) => item.priority >= 3)
+          .map((item) => item.id)
           .toSorted()
       );
     })
@@ -424,16 +437,16 @@ describe("ClientEngine + CollectionIndex", () => {
         yield* seedEngine(engine, items(50));
         const done = Predicate.eq("done", true);
         const first = yield* engine.query(Subset.make({ collection: "items", where: done }));
-        expect(first.every((r) => doneOf(r.value))).toBe(true);
+        expect(first.every((localRow) => doneOf(localRow.value))).toBe(true);
 
         // Widen the collection after the field was auto-indexed; the index must
         // rebuild to cover the new rows, not serve a stale snapshot.
         yield* seedEngine(engine, items(80).slice(50));
         const second = yield* engine.query(Subset.make({ collection: "items", where: done }));
-        expect(second.map((r) => r.id).toSorted()).toEqual(
+        expect(second.map((localRow) => localRow.id).toSorted()).toEqual(
           items(80)
-            .filter((r) => r.done)
-            .map((r) => r.id)
+            .filter((item) => item.done)
+            .map((item) => item.id)
             .toSorted()
         );
       })
@@ -468,7 +481,7 @@ describe("ClientEngine + CollectionIndex", () => {
         const result = yield* engine.query(
           Subset.make({ collection: "items", where: Predicate.eq("done", true) })
         );
-        expect(result.some((r) => r.id === "i1")).toBe(true); // reflects the optimistic overlay, not the stale index
+        expect(result.some((localRow) => localRow.id === "i1")).toBe(true); // reflects the optimistic overlay, not the stale index
       })
   );
 
@@ -501,10 +514,10 @@ describe("ClientEngine + CollectionIndex", () => {
       yield* engine.mutate("user/set", { id: "u1", name: "Ada" });
       const whileUserPending = yield* doneQuery();
       expect(evaluateSpy).toHaveBeenCalled();
-      expect(whileUserPending.map((r) => r.id).toSorted()).toEqual(
+      expect(whileUserPending.map((localRow) => localRow.id).toSorted()).toEqual(
         items(20)
-          .filter((r) => r.done)
-          .map((r) => r.id)
+          .filter((item) => item.done)
+          .map((item) => item.id)
           .toSorted()
       );
 
@@ -515,7 +528,7 @@ describe("ClientEngine + CollectionIndex", () => {
       yield* engine.mutate("item/set", { id: "i1", priority: 1, done: true });
       const whileItemsPending = yield* doneQuery();
       expect(evaluateSpy).not.toHaveBeenCalled();
-      expect(whileItemsPending.some((r) => r.id === "i1")).toBe(true);
+      expect(whileItemsPending.some((localRow) => localRow.id === "i1")).toBe(true);
 
       evaluateSpy.mockRestore();
     })
@@ -570,16 +583,16 @@ describe("ClientEngine + CollectionIndex", () => {
         engine.query(Subset.make({ collection: "items", where: Predicate.eq("priority", 1) }));
 
       yield* engine.pull; // Put a
-      expect((yield* byPriority1()).map((r) => r.id)).toEqual(["a"]);
+      expect((yield* byPriority1()).map((localRow) => localRow.id)).toEqual(["a"]);
 
       yield* engine.pull; // Del a
-      expect((yield* byPriority1()).map((r) => r.id)).toEqual([]);
+      expect((yield* byPriority1()).map((localRow) => localRow.id)).toEqual([]);
 
       yield* engine.pull; // Put b
-      expect((yield* byPriority1()).map((r) => r.id)).toEqual(["b"]);
+      expect((yield* byPriority1()).map((localRow) => localRow.id)).toEqual(["b"]);
 
       yield* engine.pull; // Clear
-      expect((yield* byPriority1()).map((r) => r.id)).toEqual([]);
+      expect((yield* byPriority1()).map((localRow) => localRow.id)).toEqual([]);
     })
   );
 
@@ -646,11 +659,11 @@ describe("ClientEngine + CollectionIndex", () => {
 
         const expected = [
           ...items(200)
-            .filter((r) => r.priority === 3)
-            .map((r) => r.id),
+            .filter((item) => item.priority === 3)
+            .map((item) => item.id),
           "i1",
         ].toSorted();
-        expect((yield* byPriority3()).map((r) => r.id).toSorted()).toEqual(expected);
+        expect((yield* byPriority3()).map((localRow) => localRow.id).toSorted()).toEqual(expected);
       })
   );
 
@@ -699,7 +712,7 @@ describe("ClientEngine + CollectionIndex", () => {
       yield* Fiber.join(building);
       yield* Fiber.join(hydrating);
 
-      expect((yield* at(3)).map((r) => r.id)).toEqual(["i1"]);
+      expect((yield* at(3)).map((localRow) => localRow.id)).toEqual(["i1"]);
       expect(yield* at(1)).toEqual([]);
     })
   );
@@ -763,7 +776,7 @@ describe("ClientEngine + CollectionIndex", () => {
           Subset.make({ collection: "items", where: Predicate.eq("priority", priority) })
         );
       // Warm the view and build the index on `priority`.
-      expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
+      expect((yield* at(1)).map((localRow) => localRow.id)).toEqual(["i1"]);
 
       // Another wrapper around the store cannot detach the write from its engine.
       const decorated = ClientStore.of({ ...store });
@@ -784,10 +797,10 @@ describe("ClientEngine + CollectionIndex", () => {
         (yield* decorated.listRows("items")).map((stored) => decodePriority(stored.value).priority)
       ).toEqual([3]);
       expect(yield* at(1)).toEqual([]);
-      expect((yield* at(3)).map((r) => r.id)).toEqual(["i1"]);
+      expect((yield* at(3)).map((localRow) => localRow.id)).toEqual(["i1"]);
       // The unindexed view agrees: the row it holds is the stored one.
       const all = yield* engine.query(Subset.make({ collection: "items" }));
-      expect(all.map((r) => decodePriority(r.value).priority)).toEqual([3]);
+      expect(all.map((localRow) => decodePriority(localRow.value).priority)).toEqual([3]);
     })
   );
 
@@ -798,7 +811,9 @@ describe("ClientEngine + CollectionIndex", () => {
       const store = ClientStore.of({
         ...memory,
         putRow: (collection, stored) =>
-          Ref.update(writes, (n) => n + 1).pipe(Effect.andThen(memory.putRow(collection, stored))),
+          Ref.update(writes, (count) => count + 1).pipe(
+            Effect.andThen(memory.putRow(collection, stored))
+          ),
       });
       const engine = yield* priorityEngine(store);
       yield* seedEngine(engine, [{ id: "i1", priority: 1, done: false }]);
@@ -806,7 +821,7 @@ describe("ClientEngine + CollectionIndex", () => {
         engine.query(
           Subset.make({ collection: "items", where: Predicate.eq("priority", priority) })
         );
-      expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
+      expect((yield* at(1)).map((localRow) => localRow.id)).toEqual(["i1"]);
       yield* Ref.set(writes, 0);
 
       const failure = yield* engine
@@ -827,7 +842,7 @@ describe("ClientEngine + CollectionIndex", () => {
       expect(failure._tag).toBe("StoreError");
       expect(yield* Ref.get(writes)).toBe(0);
       expect((yield* memory.listRows("items")).map((stored) => stored.id)).toEqual(["i1"]);
-      expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
+      expect((yield* at(1)).map((localRow) => localRow.id)).toEqual(["i1"]);
       expect(yield* at(3)).toEqual([]);
     })
   );
@@ -850,7 +865,7 @@ describe("ClientEngine + CollectionIndex", () => {
             yield* memory.putRow(collection, stored);
           }),
         appendNext: (draft) =>
-          Ref.update(appends, (n) => n + 1).pipe(Effect.andThen(memory.appendNext(draft))),
+          Ref.update(appends, (count) => count + 1).pipe(Effect.andThen(memory.appendNext(draft))),
       });
       const engine = yield* priorityEngine(store);
       yield* seedEngine(engine, [{ id: "i1", priority: 1, done: false }]);
@@ -873,7 +888,7 @@ describe("ClientEngine + CollectionIndex", () => {
       const mutating = yield* Effect.forkChild(
         engine.mutate("item/set", { id: "local", priority: 4, done: false })
       );
-      yield* Effect.forEach(Array.from({ length: 300 }), () => Effect.yieldNow, {
+      yield* Effect.forEach(globalThis.Array.from({ length: 300 }), () => Effect.yieldNow, {
         concurrency: 1,
         discard: true,
       });
@@ -885,7 +900,7 @@ describe("ClientEngine + CollectionIndex", () => {
 
       expect(yield* Ref.get(appends)).toBe(1);
       const rows = yield* engine.query(Subset.make({ collection: "items" }));
-      expect(rows.map((r) => r.id).toSorted()).toEqual(["i1", "local", "snapshot"]);
+      expect(rows.map((localRow) => localRow.id).toSorted()).toEqual(["i1", "local", "snapshot"]);
     })
   );
 
@@ -898,9 +913,9 @@ describe("ClientEngine + CollectionIndex", () => {
 
       yield* engine.hydrate({ rows: [], cookie: "c-1", journal: [] });
       expect(yield* store.getCookie).toBe("c-1");
-      expect((yield* engine.query(Subset.make({ collection: "items" }))).map((r) => r.id)).toEqual([
-        "i1",
-      ]);
+      expect(
+        (yield* engine.query(Subset.make({ collection: "items" }))).map((localRow) => localRow.id)
+      ).toEqual(["i1"]);
     })
   );
 
@@ -929,7 +944,7 @@ describe("ClientEngine + CollectionIndex", () => {
           Subset.make({ collection: "items", where: Predicate.eq("priority", priority) })
         );
       // Build the index on `priority` while the rows are still the seeded ones.
-      expect((yield* at(1)).map((r) => r.id)).toEqual(["i1"]);
+      expect((yield* at(1)).map((localRow) => localRow.id)).toEqual(["i1"]);
 
       yield* Ref.set(armed, true);
       const failure = yield* engine
@@ -953,14 +968,16 @@ describe("ClientEngine + CollectionIndex", () => {
         .pipe(Effect.flip);
       expect(failure._tag).toBe("StoreError");
       // i1 was written before the refused write: the store holds it at priority 3.
-      expect((yield* memory.listRows("items")).find((r) => r.id === "i1")?.value).toMatchObject({
+      expect(
+        (yield* memory.listRows("items")).find((result) => result.id === "i1")?.value
+      ).toMatchObject({
         priority: 3,
       });
 
       // An unrelated write later on must not be the thing that repairs the index.
       yield* seedEngine(engine, [{ id: "i3", priority: 5, done: false }]);
       expect(yield* at(1)).toEqual([]);
-      expect((yield* at(3)).map((r) => r.id)).toEqual(["i1"]);
+      expect((yield* at(3)).map((localRow) => localRow.id)).toEqual(["i1"]);
     })
   );
 });

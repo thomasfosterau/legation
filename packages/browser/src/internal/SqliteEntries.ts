@@ -7,7 +7,7 @@
 
 import { ClientStore, StoreError } from "@thomasfosterau/legation";
 import { AtomicKeyValue } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -67,7 +67,7 @@ const keyValueStore = (entries: Entries): KeyValueStore.KeyValueStore => {
     size: entries.size.pipe(Effect.mapError(asKeyValueError("size"))),
     keys: entries
       .readPrefix("")
-      .pipe(Effect.map(Arr.map((entry) => entry.key)), Effect.mapError(asKeyValueError("keys"))),
+      .pipe(Effect.map(Array.map((entry) => entry.key)), Effect.mapError(asKeyValueError("keys"))),
   };
   return KeyValueStore.makeStringOnly(options);
 };
@@ -75,7 +75,7 @@ const keyValueStore = (entries: Entries): KeyValueStore.KeyValueStore => {
 /** The atomic batch over `entries`, with its one-transaction reads. */
 const atomicKeyValue = (entries: Entries): AtomicKeyValue.AtomicKeyValue =>
   AtomicKeyValue.AtomicKeyValue.of({
-    apply: (ops) => (Arr.isReadonlyArrayEmpty(ops) ? Effect.void : entries.apply(ops)),
+    apply: (ops) => (Array.isReadonlyArrayEmpty(ops) ? Effect.void : entries.apply(ops)),
     readAll: entries.readPrefix(""),
     readPrefix: entries.readPrefix,
   });

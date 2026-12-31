@@ -9,7 +9,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import type * as Workers from "@alchemy.run/cloudflare/Workers";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -104,7 +104,7 @@ describe("DurableFanoutBroker publish", () => {
           Effect.sync(() => void poked.push([roomId, topics]))
         );
         yield* broker.publish(["products", "products/categoryId=c-1", "broken"]);
-        expect(poked.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+        expect(poked.toSorted(([left], [right]) => left.localeCompare(right))).toEqual([
           ["room-a", ["products", "products/categoryId=c-1"]],
           ["room-b", ["products"]],
         ]);
@@ -113,7 +113,7 @@ describe("DurableFanoutBroker publish", () => {
 
   it.effect("rooms that never answer do not keep a write from the rooms after them", () =>
     Effect.gen(function* () {
-      const slow = Arr.makeBy(40, (index) => `slow-${index}`);
+      const slow = Array.makeBy(40, (index) => `slow-${index}`);
       const shards = fakeBinding<Workers.DurableObject<FanoutShard.ShardObject>>({
         getByName: () => ({
           register: () => Effect.void,
@@ -160,7 +160,7 @@ describe("DurableFanoutBroker publish", () => {
         Effect.sync(() => void poked.push([roomId, hints]))
       );
       yield* broker.publish(["products", "reviews"], [productHint, reviewHint]);
-      expect(poked.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+      expect(poked.toSorted(([left], [right]) => left.localeCompare(right))).toEqual([
         ["room-a", [productHint]],
         ["room-b", [reviewHint]],
       ]);
@@ -174,7 +174,7 @@ describe("DurableFanoutBroker publish", () => {
       yield* notify(["reviews"], [reviewHint]);
       // Numeric ids still type-check here, as they would across an RPC from another version.
       yield* notify(["reviews"], [Object.assign({ ...reviewHint }, { ids: [1] })]);
-      expect(Array.from(yield* Stream.runCollect(Stream.take(pokes, 2)))).toEqual([
+      expect(globalThis.Array.from(yield* Stream.runCollect(Stream.take(pokes, 2)))).toEqual([
         { topics: ["reviews"], hints: [reviewHint] },
         { topics: ["reviews"] },
       ]);
@@ -268,7 +268,7 @@ describe("DurableFanoutBroker.publishOutOfBand", () => {
           "reviews/productId=p-1",
           "reviews/productId=p-2",
         ]);
-        expect(poked.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+        expect(poked.toSorted(([left], [right]) => left.localeCompare(right))).toEqual([
           ["room-coarse", ["reviews"]],
           ["room-fine", ["reviews/productId=p-1"]],
           ["room-moved-from", ["reviews/productId=p-2"]],

@@ -21,15 +21,15 @@
  * convention of a tiny seeded PRNG instead, so a failure prints a
  * reproducible seed.
  */
-import * as P from "effect/Predicate";
-import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
+import * as Array from "effect/Array";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import { describe, expect, it } from "vite-plus/test";
 import * as LiveView from "../LiveView.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as RowChange from "../RowChange.js";
 import * as Subset from "../Subset.js";
 import { defined } from "./defined.js";
@@ -38,12 +38,12 @@ import { RowId } from "../Protocol.js";
 
 /** mulberry32: tiny deterministic PRNG so a failing seed is reproducible. */
 const mulberry32 = (seed: number) => {
-  let a = seed >>> 0;
+  let shifted = seed >>> 0;
   return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    shifted = (shifted + 0x6d2b79f5) | 0;
+    let product = Math.imul(shifted ^ (shifted >>> 15), 1 | shifted);
+    product = (product + Math.imul(product ^ (product >>> 7), 61 | product)) ^ product;
+    return ((product ^ (product >>> 14)) >>> 0) / 4294967296;
   };
 };
 
@@ -55,13 +55,13 @@ interface Item {
 const IDS = ["a", "b", "c", "d", "e", "f", "g", "h"] as const;
 
 const sortedEntries = (state: MutableHashMap.MutableHashMap<string, unknown>) =>
-  [...state].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  [...state].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 
 const pageEntries = (rows: ReadonlyArray<LiveView.Row>) =>
-  sortedEntries(MutableHashMap.fromIterable(rows.map((r) => [r.id, r.value])));
+  sortedEntries(MutableHashMap.fromIterable(rows.map((row) => [row.id, row.value])));
 
 const subsets = {
-  predicateOnly: Subset.make({ collection: "items", where: Predicate.eq("open", true) }),
+  predicateOnly: Subset.make({ collection: "items", where: RowPredicate.eq("open", true) }),
   orderedLimited: Subset.make({
     collection: "items",
     orderBy: [{ field: "rank", direction: "asc" }],
@@ -89,7 +89,7 @@ const applyRebuild = (
     [...truth].map(([id, value]) => ({ id: RowId.make(id), value }))
   );
   MutableHashMap.clear(folded);
-  Arr.forEach(LiveView.result(next), (row) => {
+  Array.forEach(LiveView.result(next), (row) => {
     MutableHashMap.set(folded, row.id, row.value);
   });
   return next;
@@ -115,10 +115,10 @@ const applyMutation = (
     next = LiveView.put(view, { id: RowId.make(id), value });
   }
   const after = LiveView.result(next);
-  Arr.forEach(RowChange.diff(before, after), (change) => {
-    if (P.isTagged(change, "enter") || P.isTagged(change, "update"))
+  Array.forEach(RowChange.diff(before, after), (change) => {
+    if (Predicate.isTagged(change, "enter") || Predicate.isTagged(change, "update"))
       MutableHashMap.set(folded, change.row.id, change.row.value);
-    else if (P.isTagged(change, "exit")) MutableHashMap.remove(folded, change.id);
+    else if (Predicate.isTagged(change, "exit")) MutableHashMap.remove(folded, change.id);
   });
   return next;
 };
@@ -134,8 +134,9 @@ interface LateObserver {
  * from yet). */
 const seedLateObserver = (view: LiveView.LiveView, startedAtStep: number): LateObserver => {
   const folded = MutableHashMap.empty<string, unknown>();
-  Arr.forEach(RowChange.enters(LiveView.result(view)), (change) => {
-    if (P.isTagged(change, "enter")) MutableHashMap.set(folded, change.row.id, change.row.value);
+  Array.forEach(RowChange.enters(LiveView.result(view)), (change) => {
+    if (Predicate.isTagged(change, "enter"))
+      MutableHashMap.set(folded, change.row.id, change.row.value);
   });
   return { startedAtStep, folded };
 };
@@ -145,7 +146,7 @@ const applyToLateObserver = (
   observer: LateObserver,
   batch: ReadonlyArray<RowChange.RowChange<LiveView.Row>>
 ): void => {
-  Arr.forEach(batch, (change) => {
+  Array.forEach(batch, (change) => {
     Match.value(change).pipe(
       Match.withReturnType<void>(),
       Match.tag("reset", () => {
@@ -264,7 +265,7 @@ const runSession = (subset: Subset.Subset, seed: number, steps: number): Mismatc
   if (initial !== undefined) return initial;
 
   return Option.getOrUndefined(
-    Arr.findFirst(Arr.range(0, steps - 1), (step) => {
+    Array.findFirst(Array.range(0, steps - 1), (step) => {
       if (step === lateSpawnStep) lateObserver = seedLateObserver(state.view, step);
 
       const batch = stepSession(subset, state, rand, pick);
@@ -276,9 +277,9 @@ const runSession = (subset: Subset.Subset, seed: number, steps: number): Mismatc
 };
 
 describe("RowChange — folding the feed reproduces LiveView.result", () => {
-  Arr.forEach(R.toEntries(subsets), ([name, subset]) => {
+  Array.forEach(Record.toEntries(subsets), ([name, subset]) => {
     it(`matches LiveView.result at every step (${name})`, () => {
-      Arr.forEach(Arr.range(1, 25), (seed) => {
+      Array.forEach(Array.range(1, 25), (seed) => {
         expect(runSession(subset, seed, 80)).toBeUndefined();
       });
     });

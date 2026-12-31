@@ -34,10 +34,10 @@
  * membership/value, the same contract before position keys were
  * surfaced.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "../Defined.js";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
@@ -137,19 +137,19 @@ const users = Subset.make({ collection: "users" });
 
 /** The distinct values in a canonical (string) order, for comparing as a set. */
 const distinctIds = <A>(values: ReadonlyArray<A>) =>
-  Arr.sort(Arr.dedupe(values), Order.mapInput(Order.String, String));
+  Array.sort(Array.dedupe(values), Order.mapInput(Order.String, String));
 
 /** Fold a sequence of change batches into a plain `id -> value` map. */
 const foldBatches = (
   batches: ReadonlyArray<ReadonlyArray<RowChange.RowChange<ClientEngineModule.LocalRow>>>
 ): MutableHashMap.MutableHashMap<string, unknown> => {
   const folded = MutableHashMap.empty<string, unknown>();
-  Arr.forEach(batches, (batch) => {
-    Arr.forEach(batch, (change) => {
-      if (P.isTagged(change, "reset")) MutableHashMap.clear(folded);
-      else if (P.isTagged(change, "enter") || P.isTagged(change, "update")) {
+  Array.forEach(batches, (batch) => {
+    Array.forEach(batch, (change) => {
+      if (Predicate.isTagged(change, "reset")) MutableHashMap.clear(folded);
+      else if (Predicate.isTagged(change, "enter") || Predicate.isTagged(change, "update")) {
         MutableHashMap.set(folded, change.row.id, change.row.value);
-      } else if (P.isTagged(change, "exit")) MutableHashMap.remove(folded, change.id);
+      } else if (Predicate.isTagged(change, "exit")) MutableHashMap.remove(folded, change.id);
     });
   });
   return folded;
@@ -190,9 +190,12 @@ const collect = <A, E>(stream: Stream.Stream<A, E>) =>
   Effect.gen(function* () {
     const batches = yield* Ref.make<Array<A>>([]);
     yield* Effect.forkScoped(
-      Stream.runForEach(stream, (b) => Ref.update(batches, (a) => [...a, b])).pipe(Effect.ignore),
+      Stream.runForEach(stream, (other) => Ref.update(batches, (lower) => [...lower, other])).pipe(
+        Effect.ignore
+      ),
       { startImmediately: true }
     );
+
     return batches;
   });
 
@@ -257,12 +260,16 @@ describe("ClientEngine.observeChanges", () => {
         yield* reader.pull; // rows already present before anyone observes
 
         const batches = yield* collect(reader.observeChanges(todos, { includeInitial: true }));
-        yield* eventually(Ref.get(batches), (seen) => Arr.isReadonlyArrayNonEmpty(seen));
+        yield* eventually(Ref.get(batches), (seen) => Array.isReadonlyArrayNonEmpty(seen));
 
         const seen = yield* Ref.get(batches);
         expect(seen).toHaveLength(1); // one batch: the initial enters, no gap/dup
         expect(
-          distinctIds((seen[0] ?? []).map((c) => (P.isTagged(c, "enter") ? c.row.id : undefined)))
+          distinctIds(
+            (seen[0] ?? []).map((rowChange) =>
+              Predicate.isTagged(rowChange, "enter") ? rowChange.row.id : undefined
+            )
+          )
         ).toEqual(["1", "2"]);
       }),
     10000
@@ -363,7 +370,7 @@ describe("ClientEngine.observeChanges", () => {
         // A later "users" write is the sentinel: a spurious batch from the
         // pull would arrive before it.
         yield* reader.mutate("user/set", { id: "u1", name: "sentinel" });
-        const userSeen = yield* eventually(Ref.get(userBatches), Arr.isReadonlyArrayNonEmpty);
+        const userSeen = yield* eventually(Ref.get(userBatches), Array.isReadonlyArrayNonEmpty);
         expect(userSeen).toHaveLength(1);
         expect(userSeen[0]?.[0]).toMatchObject({ _tag: "enter", row: { id: "u1" } });
       }),
@@ -386,26 +393,26 @@ describe("ClientEngine.observeChanges", () => {
         yield* Effect.forkScoped(
           Stream.runForEach(engine.observeChanges(todos), (batch) =>
             Effect.gen(function* () {
-              yield* Ref.update(batches, (a) => [...a, batch]);
-              const n = yield* Ref.updateAndGet(seenCount, (x) => x + 1);
+              yield* Ref.update(batches, (rowChangeses) => [...rowChangeses, batch]);
+              const count = yield* Ref.updateAndGet(seenCount, (xValue) => xValue + 1);
               // Stall after the first live batch so the consumer's queue
               // backs up while the storm below overruns the bound —
               // deterministic overflow, mirroring backpressure.test.ts's
               // engine-change-hub test rather than hoping one occurs.
-              if (n === 1) yield* Deferred.await(release);
+              if (count === 1) yield* Deferred.await(release);
             })
           ).pipe(Effect.ignore),
           { startImmediately: true }
         );
 
         yield* engine.mutate("todo/set", { id: "s0", title: "t0" }); // first live batch: stalls the consumer
-        yield* eventually(Ref.get(seenCount), (n) => n === 1);
+        yield* eventually(Ref.get(seenCount), (count) => count === 1);
 
         // Storm: far more changes than the bound of 4 → the hub drops the
         // surplus while the consumer is stalled.
         yield* Effect.forEach(
-          Array.from({ length: 30 }),
-          (_, i) => engine.mutate("todo/set", { id: `s${i + 1}`, title: `t${i + 1}` }),
+          globalThis.Array.from({ length: 30 }),
+          (_, index) => engine.mutate("todo/set", { id: `s${index + 1}`, title: `t${index + 1}` }),
           { concurrency: 1 }
         );
         yield* Deferred.succeed(release, undefined);
@@ -431,7 +438,7 @@ describe("ClientEngine.observeChanges", () => {
         );
         const expectedIds = engine
           .query(todos)
-          .pipe(Effect.map((rows) => rows.map((r) => r.id).toSorted()));
+          .pipe(Effect.map((rows) => rows.map((row) => row.id).toSorted()));
         yield* eventually(
           Effect.all([foldedIds, expectedIds], { concurrency: 1 }),
           ([folded, expected]) => Json.show(folded) === Json.show(expected)
@@ -474,22 +481,36 @@ describe("Mirror.observeChanges", () => {
 
         yield* mirror.mutate("todo/set", { id: "1", title: "first" });
         yield* eventually(
-          Ref.get(batches).pipe(Effect.map((b) => b.filter((x) => Arr.isReadonlyArrayNonEmpty(x)))),
+          Ref.get(batches).pipe(
+            Effect.map((rowChangeses) =>
+              rowChangeses.filter((rowChanges) => Array.isReadonlyArrayNonEmpty(rowChanges))
+            )
+          ),
           (seen) => seen.length === 1
         );
         yield* mirror.mutate("todo/set", { id: "1", title: "second" });
         yield* eventually(
-          Ref.get(batches).pipe(Effect.map((b) => b.filter((x) => Arr.isReadonlyArrayNonEmpty(x)))),
+          Ref.get(batches).pipe(
+            Effect.map((rowChangeses) =>
+              rowChangeses.filter((rowChanges) => Array.isReadonlyArrayNonEmpty(rowChanges))
+            )
+          ),
           (seen) => seen.length === 2
         );
         yield* mirror.mutate("todo/remove", { id: "1" });
         yield* eventually(
-          Ref.get(batches).pipe(Effect.map((b) => b.filter((x) => Arr.isReadonlyArrayNonEmpty(x)))),
+          Ref.get(batches).pipe(
+            Effect.map((rowChangeses) =>
+              rowChangeses.filter((rowChanges) => Array.isReadonlyArrayNonEmpty(rowChanges))
+            )
+          ),
           (seen) => seen.length === 3
         );
 
-        const seen = (yield* Ref.get(batches)).filter((b) => Arr.isReadonlyArrayNonEmpty(b));
-        const tags = seen.map((batch) => batch.map((c) => c._tag));
+        const seen = (yield* Ref.get(batches)).filter((rowChanges) =>
+          Array.isReadonlyArrayNonEmpty(rowChanges)
+        );
+        const tags = seen.map((batch) => batch.map((rowChange) => rowChange._tag));
         expect(tags).toEqual([["enter"], ["update"], ["exit"]]);
       }),
     10000
@@ -510,7 +531,7 @@ describe("Mirror.observeChanges", () => {
         yield* eventually(mirror.query(todos), (rows) => rows.length === 1);
 
         const batches = yield* collect(mirror.observeChanges(todos, { includeInitial: true }));
-        yield* eventually(Ref.get(batches), (seen) => Arr.isReadonlyArrayNonEmpty(seen));
+        yield* eventually(Ref.get(batches), (seen) => Array.isReadonlyArrayNonEmpty(seen));
 
         const seen = yield* Ref.get(batches);
         expect(seen[0]).toEqual([
@@ -532,12 +553,12 @@ describe("Mirror.observeChanges", () => {
 
 /** mulberry32: same tiny deterministic PRNG as `row-change.test.ts`. */
 const mulberry32 = (seed: number) => {
-  let a = seed >>> 0;
+  let shifted = seed >>> 0;
   return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    shifted = (shifted + 0x6d2b79f5) | 0;
+    let product = Math.imul(shifted ^ (shifted >>> 15), 1 | shifted);
+    product = (product + Math.imul(product ^ (product >>> 7), 61 | product)) ^ product;
+    return ((product ^ (product >>> 14)) >>> 0) / 4294967296;
   };
 };
 
@@ -545,7 +566,7 @@ const foldChangeBatches = (
   batches: ReadonlyArray<ReadonlyArray<RowChange.RowChange<ClientEngineModule.LocalRow>>>
 ): MutableHashMap.MutableHashMap<string, unknown> => {
   const state = MutableHashMap.empty<string, unknown>();
-  Arr.forEach(Arr.flatten(batches), (change) => {
+  Array.forEach(Array.flatten(batches), (change) => {
     Match.value(change).pipe(
       Match.withReturnType<void>(),
       Match.tag("reset", () => {
@@ -565,7 +586,7 @@ const foldChangeBatches = (
 };
 
 const sortedIdValue = (state: MutableHashMap.MutableHashMap<string, unknown>) =>
-  [...state].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  [...state].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 
 describe("ClientEngine.observeChanges — randomized property through the real engine", () => {
   it.effect(
@@ -591,7 +612,7 @@ describe("ClientEngine.observeChanges — randomized property through the real e
                 >([]);
                 yield* Effect.forkScoped(
                   Stream.runForEach(engine.observeChanges(todos), (batch) =>
-                    Ref.update(batches, (a) => [...a, batch])
+                    Ref.update(batches, (rowChangeses) => [...rowChangeses, batch])
                   ).pipe(Effect.ignore),
                   { startImmediately: true }
                 );
@@ -601,7 +622,7 @@ describe("ClientEngine.observeChanges — randomized property through the real e
                   defined(xs[Math.floor(rand() * xs.length)]);
 
                 yield* Effect.forEach(
-                  Arr.range(0, 19),
+                  Array.range(0, 19),
                   () =>
                     Effect.gen(function* () {
                       const action = rand();
@@ -622,7 +643,10 @@ describe("ClientEngine.observeChanges — randomized property through the real e
 
                       const expected = sortedIdValue(
                         MutableHashMap.fromIterable(
-                          (yield* engine.query(todos)).map((r) => [r.id, r.value])
+                          (yield* engine.query(todos)).map((localRow) => [
+                            localRow.id,
+                            localRow.value,
+                          ])
                         )
                       );
                       const seen = yield* eventually(Ref.get(batches), (candidate) => {

@@ -31,8 +31,8 @@ const decodePut = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String, n:
 
 const handlers = {
   "test/put": (raw, writer) => {
-    const { id, n } = decodePut(raw);
-    return writer.put(rows, RowId.make(id), { n });
+    const { id, n: count } = decodePut(raw);
+    return writer.put(rows, RowId.make(id), { n: count });
   },
   "test/del": (raw, writer) => {
     const id = idOf(raw);
@@ -107,9 +107,9 @@ describe("MemoryBackend change hints across mutations", () => {
     Effect.gen(function* () {
       const backend = yield* MemoryBackend.make({
         "test/put-del": (raw, writer) => {
-          const { id, n } = decodePut(raw);
+          const { id, n: count } = decodePut(raw);
           return writer
-            .put(rows, RowId.make(id), { n })
+            .put(rows, RowId.make(id), { n: count })
             .pipe(Effect.andThen(writer.del(rows, RowId.make(id))));
         },
       });

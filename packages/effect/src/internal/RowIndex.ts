@@ -4,10 +4,10 @@
  * bucket values, so a write rewrites the buckets it touches, never every id.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import type { StoreError } from "../Errors.js";
 import * as Hash from "../Hash.js";
@@ -83,7 +83,7 @@ const applyChanges = (
   ids: Iterable<RowId>,
   changes: Iterable<readonly [RowId, boolean]>
 ): ReadonlySet<RowId> =>
-  Arr.reduce(Arr.fromIterable(changes), new Set(ids), (set, [id, present]) => {
+  Array.reduce(Array.fromIterable(changes), new Set(ids), (set, [id, present]) => {
     if (present) set.add(id);
     else set.delete(id);
     return set;
@@ -96,9 +96,10 @@ const readBucket = Effect.fnUntraced(function* (
   buckets: number
 ): Effect.fn.Return<ReadonlyArray<RowId>, StoreError> {
   const ids = (yield* read(bucketKey(collection, bucket), IdsFromJson)) ?? [];
+
   // A bucket left over from an interrupted split can still hold ids that now hash elsewhere: the
   // bucket they hash to holds them, so they are skipped here rather than listed twice.
-  return Arr.filter(ids, (id) => bucketOf(id, buckets) === bucket);
+  return Array.filter(ids, (id) => bucketOf(id, buckets) === bucket);
 });
 
 const readAllBuckets = Effect.fnUntraced(function* (
@@ -107,11 +108,12 @@ const readAllBuckets = Effect.fnUntraced(function* (
   buckets: number
 ): Effect.fn.Return<ReadonlyArray<RowId>, StoreError> {
   const perBucket = yield* Effect.forEach(
-    Arr.makeBy(buckets, (bucket) => bucket),
+    Array.makeBy(buckets, (bucket) => bucket),
     (bucket) => readBucket(read, collection, bucket, buckets),
     { concurrency: 1 }
   );
-  return Arr.flatten(perBucket);
+
+  return Array.flatten(perBucket);
 });
 
 /**
@@ -139,25 +141,25 @@ const writeFresh = Effect.fnUntraced(function* (
   buckets: number,
   previousBuckets: number
 ) {
-  const grouped = Arr.groupBy(Arr.fromIterable(ids), (id) => String(bucketOf(id, buckets)));
+  const grouped = Array.groupBy(Array.fromIterable(ids), (id) => String(bucketOf(id, buckets)));
   // The buckets the previous directory did not cover are invisible until the directory moves, so
   // they go first; the ones it did cover go after it. Every read in between filters each bucket
   // to the ids that hash to it, so no id is lost or listed twice at any step.
   const writeBucket = (bucket: number) => {
     const members = grouped[String(bucket)] ?? [];
-    return Arr.isReadonlyArrayEmpty(members)
+    return Array.isReadonlyArrayEmpty(members)
       ? io.drop(bucketKey(collection, bucket))
       : io.put(bucketKey(collection, bucket), members);
   };
-  const all = Arr.makeBy(buckets, (bucket) => bucket);
+  const all = Array.makeBy(buckets, (bucket) => bucket);
   yield* Effect.forEach(
-    Arr.filter(all, (bucket) => bucket >= previousBuckets),
+    Array.filter(all, (bucket) => bucket >= previousBuckets),
     writeBucket,
     { concurrency: 1, discard: true }
   );
   yield* io.put(directoryKey(collection), { buckets });
   yield* Effect.forEach(
-    Arr.filter(all, (bucket) => bucket < previousBuckets),
+    Array.filter(all, (bucket) => bucket < previousBuckets),
     writeBucket,
     { concurrency: 1, discard: true }
   );
@@ -178,44 +180,45 @@ export const update = Effect.fnUntraced(function* (
   const directory = yield* io.read(directoryKey(collection), DirectoryFromJson);
   if (directory === undefined) {
     const ids = applyChanges((yield* io.read(layout2Key(collection), IdsFromJson)) ?? [], changes);
-    if (ids.size === 0 && Arr.isReadonlyArrayEmpty(changes)) return;
+    if (ids.size === 0 && Array.isReadonlyArrayEmpty(changes)) return;
     yield* writeFresh(io, collection, ids, bucketsFor(ids.size), 0);
     yield* io.drop(layout2Key(collection));
     return;
   }
   const buckets = directory.buckets;
-  const touched = Arr.groupBy(changes, ([id]) => String(bucketOf(id, buckets)));
+  const touched = Array.groupBy(changes, ([id]) => String(bucketOf(id, buckets)));
   // Each touched bucket's new ids, kept only when its membership changed: an update of a row the
   // index already holds rewrites nothing.
   const changed = yield* Effect.forEach(
-    R.toEntries(touched),
+    Record.toEntries(touched),
     Effect.fnUntraced(function* ([key, list]) {
       const bucket = Number(key);
       const before = yield* readBucket(io.read, collection, bucket, buckets);
+
       const ids = applyChanges(before, list);
-      const same = ids.size === before.length && Arr.every(before, (id) => ids.has(id));
+      const same = ids.size === before.length && Array.every(before, (id) => ids.has(id));
       return same
         ? Option.none()
         : Option.some({
             bucket,
-            ids: Arr.fromIterable(ids),
+            ids: Array.fromIterable(ids),
             isSplit: passesSplit(before.length, ids.size),
           });
     }),
     { concurrency: 1 }
   );
-  const rewritten = Arr.getSomes(changed);
+  const rewritten = Array.getSomes(changed);
   const next = new Map(rewritten.map(({ bucket, ids }) => [bucket, ids] as const));
-  if (buckets < MAX_BUCKETS && Arr.some(rewritten, ({ isSplit }) => isSplit)) {
+  if (buckets < MAX_BUCKETS && Array.some(rewritten, ({ isSplit }) => isSplit)) {
     const untouched = yield* Effect.forEach(
-      Arr.filter(
-        Arr.makeBy(buckets, (bucket) => bucket),
+      Array.filter(
+        Array.makeBy(buckets, (bucket) => bucket),
         (bucket) => !next.has(bucket)
       ),
       (bucket) => readBucket(io.read, collection, bucket, buckets),
       { concurrency: 1 }
     );
-    const ids = [...Arr.flatten(untouched), ...Arr.flatten([...next.values()])];
+    const ids = [...Array.flatten(untouched), ...Array.flatten([...next.values()])];
     if (mayGrow(buckets, ids.length)) {
       const grown = Math.max(buckets * 2, bucketsFor(ids.length));
       yield* writeFresh(io, collection, ids, grown, buckets);
@@ -225,14 +228,14 @@ export const update = Effect.fnUntraced(function* (
   yield* Effect.forEach(
     next,
     ([bucket, ids]) =>
-      Arr.isReadonlyArrayEmpty(ids)
+      Array.isReadonlyArrayEmpty(ids)
         ? io.drop(bucketKey(collection, bucket))
         : io.put(bucketKey(collection, bucket), ids),
     { concurrency: 1, discard: true }
   );
   // A one-bucket index left empty goes altogether, so an emptied collection reads no bucket.
   const only = next.get(0);
-  if (buckets === 1 && only !== undefined && Arr.isReadonlyArrayEmpty(only)) {
+  if (buckets === 1 && only !== undefined && Array.isReadonlyArrayEmpty(only)) {
     yield* io.drop(directoryKey(collection));
   }
 });
@@ -248,7 +251,7 @@ export const drop = Effect.fnUntraced(function* (
   const directory = yield* io.read(directoryKey(collection), DirectoryFromJson);
   if (directory !== undefined) {
     yield* Effect.forEach(
-      Arr.makeBy(directory.buckets, (bucket) => bucket),
+      Array.makeBy(directory.buckets, (bucket) => bucket),
       (bucket) => io.drop(bucketKey(collection, bucket)),
       { concurrency: 1, discard: true }
     );
@@ -270,7 +273,7 @@ export const adoptLayout2 = Effect.fnUntraced(function* (
   yield* update(
     io,
     collection,
-    Arr.map(ids, (id) => [id, true] as const)
+    Array.map(ids, (id) => [id, true] as const)
   );
   yield* io.drop(layout2Key(collection));
 });

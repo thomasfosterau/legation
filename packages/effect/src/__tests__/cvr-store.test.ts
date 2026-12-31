@@ -4,9 +4,9 @@
  * store give a client cross-instance pull continuity (a cookie minted by
  * instance A is recognized by instance B, so no reset).
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
@@ -72,8 +72,8 @@ describe("shared CVR store across instances", () => {
         // One backend and one CVR store, shared by two SyncServer instances.
         const backend = yield* MemoryBackend.make(
           MemoryBackend.validatedHandlers([
-            MemoryBackend.handler(todoSet, (args, w) =>
-              w.put("todos", RowId.make(args.id), { id: args.id })
+            MemoryBackend.handler(todoSet, (args, backendWriter) =>
+              backendWriter.put("todos", RowId.make(args.id), { id: args.id })
             ),
           ])
         );
@@ -115,7 +115,7 @@ describe("shared CVR store across instances", () => {
           cookie: undefined,
           subscriptions: [allTodos],
         });
-        expect(first.patch.some((op: PatchOp) => P.isTagged(op, "Put"))).toBe(true);
+        expect(first.patch.some((op: PatchOp) => Predicate.isTagged(op, "Put"))).toBe(true);
 
         // Pull from B presenting A's cookie: B finds the CVR in shared storage,
         // so the view is unchanged — no reset (no Clear), no redundant puts.
@@ -124,7 +124,7 @@ describe("shared CVR store across instances", () => {
           cookie: first.cookie,
           subscriptions: [allTodos],
         });
-        expect(second.patch.some((op: PatchOp) => P.isTagged(op, "Clear"))).toBe(false);
+        expect(second.patch.some((op: PatchOp) => Predicate.isTagged(op, "Clear"))).toBe(false);
         expect(second.patch).toEqual([]);
       })
     );
@@ -134,6 +134,7 @@ describe("shared CVR store across instances", () => {
 /** A memory CVR store that also reports which cookies it holds. */
 const makeCountingStore = Effect.fn("makeCountingStore")(function* () {
   const inner = yield* Cvr.makeMemoryStore;
+
   const held = MutableHashSet.empty<string>();
   const store = Cvr.CvrStore.of({
     get: inner.get,
@@ -152,8 +153,8 @@ const makeCountingStore = Effect.fn("makeCountingStore")(function* () {
 const serverOver = Effect.fn("serverOver")(function* (cvrStore: Cvr.CvrStore) {
   const backend = yield* MemoryBackend.make(
     MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(todoSet, (args, w) =>
-        w.put("todos", RowId.make(args.id), { id: args.id })
+      MemoryBackend.handler(todoSet, (args, backendWriter) =>
+        backendWriter.put("todos", RowId.make(args.id), { id: args.id })
       ),
     ])
   );
@@ -200,10 +201,10 @@ describe("superseded CVRs", () => {
         const server = yield* serverOver(store);
         const first = (yield* pull(server, Option.none())).cookie;
         const last = yield* Effect.reduce(
-          Arr.range(1, 6),
+          Array.range(1, 6),
           () => first,
-          (cookie, i) =>
-            push(server, i).pipe(
+          (cookie, index) =>
+            push(server, index).pipe(
               Effect.andThen(pull(server, Option.some(cookie))),
               Effect.map((response) => response.cookie),
               Effect.tap(() =>
@@ -225,8 +226,10 @@ describe("superseded CVRs", () => {
         yield* pull(server, Option.some(first.cookie)); // its response is lost
         yield* push(server, 3);
         const retried = yield* pull(server, Option.some(first.cookie));
-        expect(retried.patch.some((op: PatchOp) => P.isTagged(op, "Clear"))).toBe(false);
-        expect(retried.patch.filter((op: PatchOp) => P.isTagged(op, "Put"))).toHaveLength(2);
+        expect(retried.patch.some((op: PatchOp) => Predicate.isTagged(op, "Clear"))).toBe(false);
+        expect(retried.patch.filter((op: PatchOp) => Predicate.isTagged(op, "Put"))).toHaveLength(
+          2
+        );
       })
     );
   });

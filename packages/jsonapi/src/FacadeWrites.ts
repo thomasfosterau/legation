@@ -15,16 +15,21 @@
  * them, and a value it refuses surfaces as a permanent rejection.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { flow } from "effect/Function";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { Collection, CrudMutation, Edge, Predicate } from "@thomasfosterau/legation";
+import {
+  Collection,
+  CrudMutation,
+  Edge,
+  Predicate as RowPredicate,
+} from "@thomasfosterau/legation";
 import type { Node } from "@thomasfosterau/legation";
 import { InvalidWriteArgs } from "./errors.js";
 import type { JsonApiBackendConfig, Write } from "./JsonApiBackend.js";
@@ -45,7 +50,7 @@ export interface Preferences {
 
 /** Read the `Prefer` headers of a request (several headers and comma-separated lists alike). */
 export const preferencesOf = (headers: Headers): Preferences => {
-  const pairs = Arr.map((headers.get("prefer") ?? "").split(","), (part) => {
+  const pairs = Array.map((headers.get("prefer") ?? "").split(","), (part) => {
     const [token = ""] = part.split(";");
     const [rawName = "", ...rest] = token.split("=");
     const value = rest
@@ -56,12 +61,15 @@ export const preferencesOf = (headers: Headers): Preferences => {
     return [rawName.trim().toLowerCase(), value] as const;
   });
   const has = (name: string, value?: string) =>
-    Arr.some(pairs, ([n, v]) => n === name && (value === undefined || v === value));
-  const wait = Arr.findLast(pairs, ([n, v]) => n === "wait" && /^\d+$/.test(v));
+    Array.some(
+      pairs,
+      ([node, innerValue]) => node === name && (value === undefined || innerValue === value)
+    );
+  const wait = Array.findLast(pairs, ([node, value]) => node === "wait" && /^\d+$/.test(value));
   return {
     respondAsync: has("respond-async"),
     strict: has("handling", "strict"),
-    wait: Option.map(wait, ([, v]) => Number(v)),
+    wait: Option.map(wait, ([, value]) => Number(value)),
   };
 };
 
@@ -93,7 +101,7 @@ const invalid = (detail: string, pointer: string): Effect.Effect<never, Refusal>
   refuse({ status: 400, code: "invalid_document", title: "Invalid document", detail, pointer });
 
 // `P.isObject` already excludes arrays; the guard narrows `Json` to its object member.
-const isRecord = (value: Schema.Json): value is Schema.JsonObject => P.isObject(value);
+const isRecord = (value: Schema.Json): value is Schema.JsonObject => Predicate.isObject(value);
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json));
 
@@ -106,7 +114,7 @@ export type Target =
 type HeldEdge = Edge.One | Edge.OneOf | Edge.Links;
 
 const isHeld = (edge?: Edge.Edge): edge is HeldEdge =>
-  edge !== undefined && Arr.isReadonlyArrayNonEmpty(Edge.fieldsOf(edge));
+  edge !== undefined && Array.isReadonlyArrayNonEmpty(Edge.fieldsOf(edge));
 
 /** A linkage value as a write is flattened: a `one` edge's bare id, any other edge's `{ type, id }`s. */
 type Linkage = string | Collection.Link | ReadonlyArray<Collection.Link>;
@@ -115,7 +123,7 @@ type Linkage = string | Collection.Link | ReadonlyArray<Collection.Link>;
 const linkOf = (edge: HeldEdge, value: Schema.Json): Option.Option<Collection.Link> => {
   if (!isRecord(value)) return Option.none();
   const { id, type } = value;
-  return P.isString(id) && P.isString(type) && Edge.targetsOf(edge).includes(type)
+  return Predicate.isString(id) && Predicate.isString(type) && Edge.targetsOf(edge).includes(type)
     ? Option.some({ type, id })
     : Option.none();
 };
@@ -149,9 +157,9 @@ const linkageOf = (
     return invalid(`relationship "${name}" must be an object with a "data" member`, pointer);
   }
   const data = member["data"];
-  if (P.isTagged(edge, "links")) {
-    const links = Array.isArray(data)
-      ? Option.all(Arr.map(data, (link: Schema.Json) => linkOf(edge, link)))
+  if (Predicate.isTagged(edge, "links")) {
+    const links = globalThis.Array.isArray(data)
+      ? Option.all(Array.map(data, (link: Schema.Json) => linkOf(edge, link)))
       : Option.none();
     return Option.isSome(links)
       ? Effect.succeedSome(links.value)
@@ -167,7 +175,7 @@ const linkageOf = (
         `relationship "${name}" must link one ${typesOf(edge)} by type and id, or be null`,
         `${pointer}/data`
       ),
-    onSome: (link) => Effect.succeedSome(P.isTagged(edge, "one") ? link.id : link),
+    onSome: (link) => Effect.succeedSome(Predicate.isTagged(edge, "one") ? link.id : link),
   });
 };
 
@@ -184,6 +192,7 @@ const dataOf = Effect.fnUntraced(function* <E>(
   if (!isRecord(document) || !("data" in document)) {
     return yield* invalid('a write document needs a "data" member', "");
   }
+
   const data = document["data"];
   return isRecord(data) ? data : yield* invalid('"data" must be a resource object', "/data");
 });
@@ -211,7 +220,7 @@ const idOf = (
     });
   }
   const id = data["id"];
-  if (id !== undefined && !P.isString(id)) {
+  if (id !== undefined && !Predicate.isString(id)) {
     return invalid('"data.id" must be a string', "/data/id");
   }
   if (target.operation === "create") {
@@ -272,7 +281,7 @@ export const decodeWrite = (
     const attributes = yield* memberOf(data, "attributes");
     const relationships = yield* memberOf(data, "relationships");
     const linkage = yield* Effect.forEach(
-      R.toEntries(relationships),
+      Record.toEntries(relationships),
       ([name, member]) =>
         // A cleared to-one stays `null` in the flattened write, as on the wire: the
         // value becomes the `via` key's own value in the journaled args.
@@ -282,12 +291,13 @@ export const decodeWrite = (
         ),
       { concurrency: 1 }
     );
+
     return {
       operation: target.operation,
       type: target.type,
       id: yield* Result.match(checked, { onFailure: refuse, onSuccess: Effect.succeed }),
       attributes,
-      relationships: R.fromEntries(linkage),
+      relationships: Record.fromEntries(linkage),
     };
   });
 };
@@ -314,10 +324,10 @@ const heldFieldsOf = (
   edge: HeldEdge,
   related: NonNullable<Write["relationships"]>[string]
 ): ReadonlyArray<readonly [string, unknown]> => {
-  if (!P.isTagged(edge, "oneOf")) return [[edge.via, related]];
+  if (!Predicate.isTagged(edge, "oneOf")) return [[edge.via, related]];
   return [
-    [edge.via, Predicate.fieldValue(related, "id") ?? null],
-    [edge.type, Predicate.fieldValue(related, "type") ?? null],
+    [edge.via, RowPredicate.fieldValue(related, "id") ?? null],
+    [edge.type, RowPredicate.fieldValue(related, "type") ?? null],
   ];
 };
 
@@ -335,16 +345,16 @@ export const graphIntentOf =
     if (write.operation === "delete") {
       return Option.some({ mutator, args: { type: write.type, id: write.id } });
     }
-    const linked = Arr.map(R.toEntries(write.relationships ?? {}), ([name, related]) => {
+    const linked = Array.map(Record.toEntries(write.relationships ?? {}), ([name, related]) => {
       const edge = node.edges[name];
       return isHeld(edge) ? Option.some(heldFieldsOf(edge, related)) : Option.none();
     });
-    return Option.map(Option.map(Option.all(linked), Arr.flatten), (vias) => ({
+    return Option.map(Option.map(Option.all(linked), Array.flatten), (vias) => ({
       mutator,
       args: {
         type: write.type,
         id: write.id,
-        attributes: { ...write.attributes, ...R.fromEntries(vias) },
+        attributes: { ...write.attributes, ...Record.fromEntries(vias) },
       },
     }));
   };
@@ -367,9 +377,9 @@ const decodeArgs = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, muta
 /** The linkage a write's row fields hold for an edge, as a relationship's `data`. */
 const heldLinkageOf = (edge: HeldEdge, attributes: CrudMutation.WriteArgs["attributes"]) => {
   const held = attributes[edge.via];
-  if (P.isTagged(edge, "links")) return Array.isArray(held) ? held : [];
-  if (!P.isString(held)) return null;
-  return { type: P.isTagged(edge, "one") ? edge.target : attributes[edge.type], id: held };
+  if (Predicate.isTagged(edge, "links")) return globalThis.Array.isArray(held) ? held : [];
+  if (!Predicate.isString(held)) return null;
+  return { type: Predicate.isTagged(edge, "one") ? edge.target : attributes[edge.type], id: held };
 };
 
 /**
@@ -383,11 +393,11 @@ const writeOf = (
   operation: "create" | "update",
   args: CrudMutation.WriteArgs
 ): Write => {
-  const held = R.toEntries(node.edges).flatMap(([name, edge]) =>
+  const held = Record.toEntries(node.edges).flatMap(([name, edge]) =>
     isHeld(edge) ? [[name, edge] as const] : []
   );
   const vias = HashSet.fromIterable(held.flatMap(([, edge]) => Edge.fieldsOf(edge)));
-  const relationships = R.fromEntries(
+  const relationships = Record.fromEntries(
     held.flatMap(([name, edge]) =>
       Object.hasOwn(args.attributes, edge.via)
         ? [[name, { data: heldLinkageOf(edge, args.attributes) }] as const]
@@ -400,7 +410,7 @@ const writeOf = (
     // server authorised, so the write goes to that type's endpoint only.
     type: node.type,
     id: args.id,
-    attributes: R.filter(args.attributes, (_, field) => !HashSet.has(vias, field)),
+    attributes: Record.filter(args.attributes, (_, field) => !HashSet.has(vias, field)),
     relationships,
   };
 };

@@ -1,6 +1,6 @@
 /** Who may write to the replica while its identity changes hands. */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -26,7 +26,7 @@ describe("IdentityGate", () => {
             const session = yield* gate.enter;
             const read = yield* Ref.get(cookie);
             yield* gate.during(session, Effect.yieldNow);
-            yield* gate.settle(session, Ref.update(written, Arr.append(read)));
+            yield* gate.settle(session, Ref.update(written, Array.append(read)));
           })
         )
       );
@@ -50,13 +50,13 @@ describe("IdentityGate", () => {
         const settling = yield* Effect.forkChild(
           gate.settle(
             session,
-            Effect.andThen(Deferred.await(release), Ref.update(log, Arr.append("written")))
+            Effect.andThen(Deferred.await(release), Ref.update(log, Array.append("written")))
           )
         );
         yield* settled;
         const reset = yield* Effect.forkChild(
           gate.supersede(
-            Effect.andThen(Ref.update(log, Arr.append("reset")), Effect.fail("no storage"))
+            Effect.andThen(Ref.update(log, Array.append("reset")), Effect.fail("no storage"))
           )
         );
         yield* settled;

@@ -73,6 +73,7 @@ export const make = (deps: FormsDeps) => {
       ).pipe(Effect.onError(() => deps.releaseChunk(reserved)));
       yield* deps.publishChange(change);
       const open = yield* Ref.make(true);
+
       // End the entry once: take it out of the in-flight list, park it when
       // `park` and it holds a place, give the place back, and pull.
       const end = Effect.fnUntraced(function* (park: boolean) {
@@ -84,7 +85,7 @@ export const make = (deps: FormsDeps) => {
           lock,
           Effect.gen(function* () {
             const inFlight = yield* Ref.getAndUpdate(formsInFlight, (forms) =>
-              forms.filter((m) => m !== entry)
+              forms.filter((match) => match !== entry)
             );
             // An entry an identity reset took out is the last user's: never parked for this one.
             if (park && reserved > 0 && inFlight.includes(entry)) {

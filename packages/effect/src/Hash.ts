@@ -11,7 +11,7 @@
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Sha256 from "./internal/Sha256.js";
 
 /** One key of an object key list, in sorted order, with its quoted `"key":` prefix. */
@@ -38,7 +38,7 @@ const sortedKeysOf = (keys: ReadonlyArray<string>): ReadonlyArray<SortedKey> => 
 };
 
 const canonical = (value: unknown): string => {
-  if (!P.isObjectOrArray(value)) return JSON.stringify(value) ?? "null";
+  if (!Predicate.isObjectOrArray(value)) return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   const sorted = sortedKeysOf(Object.keys(value));
   return `{${sorted.map(({ key, prefix }) => `${prefix}${canonical(value[key])}`).join(",")}}`;
@@ -68,8 +68,8 @@ export const contentHash = (value: unknown): string =>
  */
 export const fnv1a = (text: string): number => {
   let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  for (let index = 0; index < text.length; index++) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
   }
   return hash >>> 0;
 };

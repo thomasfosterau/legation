@@ -103,13 +103,13 @@
  * handler needs from the host.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
@@ -424,7 +424,11 @@ interface Route {
 const routeOf = (type: string, template: string, single: boolean): Route => {
   const segments = Convention.segmentsOf(template);
   const prefix = segments.slice(0, segments.length - (single ? 2 : 1));
-  return { type, segments, prefix: Arr.isReadonlyArrayEmpty(prefix) ? "" : `/${prefix.join("/")}` };
+  return {
+    type,
+    segments,
+    prefix: Array.isReadonlyArrayEmpty(prefix) ? "" : `/${prefix.join("/")}`,
+  };
 };
 
 /** The read routes of the api whose type the graph declares: a `list` and a `getOne` per such resource. */
@@ -461,10 +465,10 @@ const writeRoutesOf = <Id extends string, Groups extends HttpApiGroup.Constraint
   nodes: Node.NodeRegistry,
   writes: Option.Option<CrudMutation.Writes>
 ): ReadonlyArray<WriteRoute> =>
-  Arr.flatMap([...Convention.reflectResources(api).values()], (resource) => {
+  Array.flatMap([...Convention.reflectResources(api).values()], (resource) => {
     const node = nodes.nodes.get(resource.type);
     if (node === undefined) return [];
-    return Arr.filterMap(["create", "update", "delete"] as const, (operation) => {
+    return Array.filterMap(["create", "update", "delete"] as const, (operation) => {
       const method = writeMethods[operation];
       const allowed = Option.match(writes, {
         onNone: () => true,
@@ -547,8 +551,10 @@ const sendsJsonApi = (header: Option.Option<string>): boolean => {
 };
 
 const navigatorOnline = (): boolean => {
-  const navigator = P.hasProperty(globalThis, "navigator") ? globalThis.navigator : undefined;
-  return !P.isObject(navigator) || navigator.onLine !== false;
+  const navigator = Predicate.hasProperty(globalThis, "navigator")
+    ? globalThis.navigator
+    : undefined;
+  return !Predicate.isObject(navigator) || navigator.onLine !== false;
 };
 
 /** A candidate request: the route it matched and its URL, parsed once. */
@@ -643,7 +649,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     return Option.flatMap(pathUnder(base, url), (path) => {
       const segments = Convention.segmentsOf(path);
       return Option.map(
-        Arr.findFirst(routes, (candidate) => matchesTemplate(candidate, segments)),
+        Array.findFirst(routes, (candidate) => matchesTemplate(candidate, segments)),
         (route) => ({ route, url })
       );
     });
@@ -662,8 +668,8 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
       Effect.map((verdicts) => {
         const first = verdicts[0];
         return first !== undefined &&
-          P.isTagged(first, "Covered") &&
-          verdicts.every((verdict) => P.isTagged(verdict, "Covered"))
+          Predicate.isTagged(first, "Covered") &&
+          verdicts.every((verdict) => Predicate.isTagged(verdict, "Covered"))
           ? Option.some(first)
           : Option.none();
       })
@@ -719,13 +725,14 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     listing: boolean,
     residual: ReadonlyArray<Filter.Text>
   ) {
-    if (Arr.isReadonlyArrayNonEmpty(residual))
+    if (Array.isReadonlyArrayNonEmpty(residual))
       return yield* residualCovered(needed, root, residual);
     const rows = yield* view.query(root).pipe(Effect.catch(() => uncovered));
     const verdict = yield* covered(needed, { subset: root, rows });
     if (Option.isNone(verdict)) return yield* uncovered;
     if (!listing) return { rows, meta: Option.none<DocumentWriter.CollectionMeta>() };
     const total = yield* totalFor(verdict.value, root, rows);
+
     return Option.isNone(total)
       ? yield* uncovered
       : { rows, meta: Option.some({ total: total.value }) };
@@ -750,6 +757,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     if (Option.isNone(verdict) || Coverage.isWindowed(verdict.value.by.root)) {
       return yield* uncovered;
     }
+
     return { rows, meta: Option.some<DocumentWriter.CollectionMeta>({ total }) };
   });
 
@@ -794,6 +802,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     const document = yield* write.pipe(Effect.catch(rejected));
     // No such row in a faithful replica: the 404 is the endpoint's own.
     if (Option.isSome(parsed.id) && document.data === null) return yield* Effect.fail(forward);
+
     return respondWith(200, document, yield* cookie);
   });
 
@@ -827,7 +836,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     return Option.flatMap(pathUnder(base, new URL(request.url)), (path) => {
       const segments = Convention.segmentsOf(path);
       return Option.map(
-        Arr.findFirst(
+        Array.findFirst(
           writeRoutes,
           (candidate) => candidate.method === method && matchesTemplate(candidate, segments)
         ),
@@ -865,7 +874,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
     };
     return docs.fromUrl(view, `${prefix}/${write.type}/${encodeURIComponent(write.id)}`).pipe(
       Effect.map((document) =>
-        "data" in document && document.data !== null && !Array.isArray(document.data)
+        "data" in document && document.data !== null && !globalThis.Array.isArray(document.data)
           ? document.data
           : sent
       ),
@@ -900,7 +909,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
       .value(intent.value.mutator, intent.value.args)
       .pipe(
         Effect.mapError((error): Unjournaled =>
-          P.isTagged(error, "MutatorError")
+          Predicate.isTagged(error, "MutatorError")
             ? { _tag: "NotJournalable", detail: error.message }
             : { _tag: "Unmapped" }
         )
@@ -913,6 +922,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
       write.operation === "delete"
         ? { meta }
         : { data: yield* receiptData(candidate, write), meta };
+
     const headers = preferences.respondAsync
       ? { location, "preference-applied": "respond-async" }
       : { location };
@@ -951,7 +961,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
   const mutationStates = Option.fromUndefinedOr(options.mutationStates);
   const maxWait = Duration.fromInputUnsafe(options.maxWait ?? MutationStatus.defaultMaxWait);
   /** Every prefix the api's reflected routes sit under: the status route sits beside each. */
-  const prefixes = Arr.dedupe(Arr.map([...routes, ...writeRoutes], (route) => route.prefix));
+  const prefixes = Array.dedupe(Array.map([...routes, ...writeRoutes], (route) => route.prefix));
 
   /** A status request, with the map it is answered from: the route prefix it names and the id segment. */
   interface StatusCandidate {
@@ -970,7 +980,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
       const [id = "", mutations = "", legation = ""] = segments.toReversed();
       if (legation !== MutationStatus.segment || mutations !== "mutations") return Option.none();
       const prefix = segments.slice(0, -3);
-      const joined = Arr.isReadonlyArrayEmpty(prefix) ? "" : `/${prefix.join("/")}`;
+      const joined = Array.isReadonlyArrayEmpty(prefix) ? "" : `/${prefix.join("/")}`;
       return prefixes.includes(joined)
         ? Option.some({ prefix: joined, id: decodeURIComponent(id), states })
         : Option.none();
@@ -997,6 +1007,7 @@ export const fetchHandler = <Id extends string, Groups extends HttpApiGroup.Cons
       ? now
       : yield* MutationStatus.settled(states, mutationId.value, wait.value);
     const served = yield* cookie;
+
     if (Option.isNone(state)) {
       return respondWith(404, MutationStatus.unknownDocument(candidate.id), served);
     }

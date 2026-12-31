@@ -86,7 +86,7 @@ export interface LiveView<A = unknown> {
 }
 
 // Ids order by code point, the same order `Subset.comparator`'s tie-break uses (ADR-0028).
-const byIdCompare = (a: Row, b: Row): number => Predicate.compareText(a.id, b.id);
+const byIdCompare = (left: Row, right: Row): number => Predicate.compareText(left.id, right.id);
 const findById = <A>(byId: OrderedTree.Tree<ValueRow<A>>, id: RowId): ValueRow<A> | undefined =>
   OrderedTree.findBy(byId, id, (key, row) => Predicate.compareText(key, row.id));
 
@@ -123,11 +123,11 @@ const windowSlice = <A>(
 const stillOrdered = (
   windowRows: ReadonlyArray<Row>,
   previous: ReadonlyMap<string, string>,
-  i: number,
+  index: number,
   position: string
 ): boolean => {
-  const left = windowRows[i - 1];
-  const right = windowRows[i + 1];
+  const left = windowRows[index - 1];
+  const right = windowRows[index + 1];
   const leftPrev = left === undefined ? undefined : previous.get(left.id);
   const rightPrev = right === undefined ? undefined : previous.get(right.id);
   const okLeft = leftPrev === undefined || FractionalIndex.compare(leftPrev, position) < 0;
@@ -140,9 +140,9 @@ const reusablePositions = (
   windowRows: ReadonlyArray<Row>,
   previous: ReadonlyMap<string, string>
 ): ReadonlyArray<string | undefined> =>
-  windowRows.map((row, i) => {
+  windowRows.map((row, index) => {
     const existing = previous.get(row.id);
-    return existing !== undefined && stillOrdered(windowRows, previous, i, existing)
+    return existing !== undefined && stillOrdered(windowRows, previous, index, existing)
       ? existing
       : undefined;
   });
@@ -152,35 +152,35 @@ const fillGaps = (
   windowRows: ReadonlyArray<Row>,
   reused: ReadonlyArray<string | undefined>
 ): ReadonlyMap<string, string> => {
-  const n = windowRows.length;
+  const count = windowRows.length;
   const next = new Map<string, string>();
   let left: string | undefined;
-  let i = 0;
-  while (i < n) {
-    const kept = reused[i];
+  let index = 0;
+  while (index < count) {
+    const kept = reused[index];
     if (kept !== undefined) {
-      const row = windowRows[i];
+      const row = windowRows[index];
       if (row !== undefined) next.set(row.id, kept);
       left = kept;
-      i++;
+      index++;
       continue;
     }
-    let j = i;
-    while (j < n && reused[j] === undefined) j++;
-    const right = j < n ? reused[j] : undefined;
+    let innerIndex = index;
+    while (innerIndex < count && reused[innerIndex] === undefined) innerIndex++;
+    const right = innerIndex < count ? reused[innerIndex] : undefined;
     // A change moves at most one row and every other row keeps its relative
     // order, so the reused positions either side of a gap are in window
     // order: a refusal of the bounds is a defect.
     const fresh = Result.getOrThrowWith(
-      FractionalIndex.generateNBetween(left, right, j - i),
+      FractionalIndex.generateNBetween(left, right, innerIndex - index),
       identity
     );
     fresh.forEach((position, offset) => {
-      const row = windowRows[i + offset];
+      const row = windowRows[index + offset];
       if (row !== undefined) next.set(row.id, position);
     });
     left = right;
-    i = j;
+    index = innerIndex;
   }
   return next;
 };

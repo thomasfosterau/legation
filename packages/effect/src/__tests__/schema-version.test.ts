@@ -6,7 +6,7 @@
  * `storeVersion` buster clears the cache while preserving the journal, and a
  * fleet cookie-namespace bump forces every old cookie to a reset patch.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "../Defined.js";
 import { describeWrapped, expect, layer, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -74,6 +74,7 @@ const makeServices = Effect.fn("makeServices")(function* () {
   const backend = yield* MemoryBackend.make(backendHandlers);
   const cvrStore = yield* Cvr.makeMemoryStore;
   const bus = yield* InvalidationBus.makeInProcess;
+
   return { backend, cvrStore, bus };
 });
 
@@ -108,6 +109,7 @@ const makeClient = (handler: ServerHandler, name: string, clientOptions?: Client
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store };
   });
 
@@ -117,10 +119,10 @@ describeWrapped("schema-version rejection", (it) => {
     () =>
       Effect.gen(function* () {
         const updates = yield* Ref.make(0);
-        const handler = yield* makeServer({ acceptSchemaVersion: (v) => v === "v2" });
+        const handler = yield* makeServer({ acceptSchemaVersion: (value) => value === "v2" });
         const { engine, store } = yield* makeClient(handler, "a", {
           schemaVersion: "v1",
-          onUpdateNeeded: () => Ref.update(updates, (n) => n + 1),
+          onUpdateNeeded: () => Ref.update(updates, (count) => count + 1),
         });
         yield* engine.subscribe(allTodos);
 
@@ -150,7 +152,7 @@ describeWrapped("schema-version rejection", (it) => {
       const seen = yield* Ref.make<{ schemaVersion?: string; message: string } | undefined>(
         undefined
       );
-      const handler = yield* makeServer({ acceptSchemaVersion: (v) => v === "v2" });
+      const handler = yield* makeServer({ acceptSchemaVersion: (value) => value === "v2" });
       const { engine } = yield* makeClient(handler, "a", {
         schemaVersion: "v1",
         onUpdateNeeded: (info) => Ref.set(seen, info),
@@ -179,7 +181,7 @@ describeWrapped("schema-version interop old ↔ new", (it) => {
   it.effect("a configured acceptor rejects the version-less client only when set to", () =>
     Effect.gen(function* () {
       // Rejects undefined (old client).
-      const strict = yield* makeServer({ acceptSchemaVersion: (v) => v === "v2" });
+      const strict = yield* makeServer({ acceptSchemaVersion: (value) => value === "v2" });
       const old = yield* makeClient(strict, "old"); // no schemaVersion
       yield* old.engine.subscribe(allTodos);
       const err = yield* Effect.flip(old.engine.pull);
@@ -339,7 +341,7 @@ describeWrapped("fleet cookie-reset via CVR namespace bump", (it) => {
       });
       const oldCookie = pull1.cookie;
       // First pull (no cookie presented) is not a reset.
-      expect(pull1.patch.some((op) => P.isTagged(op, "Clear"))).toBe(false);
+      expect(pull1.patch.some((op) => Predicate.isTagged(op, "Clear"))).toBe(false);
 
       // Same namespace, known cookie → minimal (empty) patch, no reset.
       const sameNs = yield* serverA.handlePull({
@@ -347,7 +349,7 @@ describeWrapped("fleet cookie-reset via CVR namespace bump", (it) => {
         cookie: oldCookie,
         subscriptions: [allTodos],
       });
-      expect(sameNs.patch.some((op) => P.isTagged(op, "Clear"))).toBe(false);
+      expect(sameNs.patch.some((op) => Predicate.isTagged(op, "Clear"))).toBe(false);
 
       // Bump the fleet namespace: a new server over the same CVR + backend now
       // treats the pre-bump cookie as unknown → a reset patch.
@@ -357,9 +359,9 @@ describeWrapped("fleet cookie-reset via CVR namespace bump", (it) => {
         cookie: oldCookie,
         subscriptions: [allTodos],
       });
-      expect(afterBump.patch.some((op) => P.isTagged(op, "Clear"))).toBe(true);
+      expect(afterBump.patch.some((op) => Predicate.isTagged(op, "Clear"))).toBe(true);
       // The reset still re-sends the row as a full put.
-      expect(afterBump.patch.some((op) => P.isTagged(op, "Put"))).toBe(true);
+      expect(afterBump.patch.some((op) => Predicate.isTagged(op, "Put"))).toBe(true);
     })
   );
 });

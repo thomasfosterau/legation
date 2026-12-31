@@ -3,17 +3,17 @@
  * (to-one and to-many), and that resolution reads live synced state.
  */
 import { assert, describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
@@ -21,7 +21,7 @@ import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import type { Predicate } from "@thomasfosterau/legation";
+import type { Predicate as RowPredicate } from "@thomasfosterau/legation";
 import { ClientEngine, Subset, Defined, Protocol } from "@thomasfosterau/legation/internal";
 import { RowSchema, type JsonApiRow } from "../Derive.js";
 import * as Relationships from "../Relationships.js";
@@ -50,7 +50,7 @@ const api = HttpApi.make("app").add(crud("issues")).add(crud("comments")).add(cr
 interface Stored {
   readonly type: string;
   readonly id: string;
-  readonly attributes: Record<string, Predicate.Literal>;
+  readonly attributes: Record<string, RowPredicate.Literal>;
   readonly relationships?: Record<string, Schema.Json>;
 }
 
@@ -81,12 +81,14 @@ const decodeLinkage = Schema.decodeUnknownSync(
   Schema.Array(Schema.Struct({ type: Schema.String, id: Schema.String }))
 );
 const links = (rel: unknown) => {
-  const data = P.hasProperty(rel, "data") ? rel.data : undefined;
-  return decodeLinkage(data == null ? [] : Array.isArray(data) ? data : [data]);
+  const data = Predicate.hasProperty(rel, "data") ? rel.data : undefined;
+  return decodeLinkage(data == null ? [] : globalThis.Array.isArray(data) ? data : [data]);
 };
 
 const makeServer = (seed: ReadonlyArray<Stored>) => {
-  const store = MutableHashMap.fromIterable(seed.map((r) => [`${r.type}:${r.id}`, r] as const));
+  const store = MutableHashMap.fromIterable(
+    seed.map((stored) => [`${stored.type}:${stored.id}`, stored] as const)
+  );
   const requests: Array<string> = [];
   const headers = { "Content-Type": "application/vnd.api+json" };
   const doc = (data: unknown) => new Response(encodeJson({ data }), { status: 200, headers });
@@ -95,22 +97,24 @@ const makeServer = (seed: ReadonlyArray<Stored>) => {
   // The grammar's shorthand: `filter[f]=v` (eq), `filter[f]=a,b` (in), or
   // `filter[f][eq|in]=…` — enough for the id windows the engine pushes.
   const list = (type: string, params: URLSearchParams): Response => {
-    let rows = [...MutableHashMap.values(store)].filter((r) => r.type === type);
-    Arr.forEach(params, ([key, value]) => {
+    let rows = [...MutableHashMap.values(store)].filter((stored) => stored.type === type);
+    Array.forEach(params, ([key, value]) => {
       const match = key.match(/^filter\[([^\]]+)\](?:\[(eq|in)\])?$/);
       if (match === null) return;
       const field = defined(match[1]);
       const allowed = value.split(",");
-      rows = rows.filter((r) =>
-        field === "id" ? allowed.includes(r.id) : allowed.includes(String(r.attributes[field]))
+      rows = rows.filter((row) =>
+        field === "id"
+          ? allowed.includes(row.id)
+          : allowed.includes(globalThis.String(row.attributes[field]))
       );
     });
     const include = params.get("include");
     if (include === null) return doc(rows);
     const seen = MutableHashMap.empty<string, Stored>();
-    Arr.forEach(rows, (r) => {
-      Arr.forEach(include.split(","), (name) => {
-        Arr.forEach(links(r.relationships?.[name]), (link) => {
+    Array.forEach(rows, (row) => {
+      Array.forEach(include.split(","), (name) => {
+        Array.forEach(links(row.relationships?.[name]), (link) => {
           const target = Option.getOrUndefined(
             MutableHashMap.get(store, `${link.type}:${link.id}`)
           );
@@ -127,7 +131,7 @@ const makeServer = (seed: ReadonlyArray<Stored>) => {
   const client = HttpClient.make((request, url) =>
     Effect.sync(() => {
       requests.push(url.pathname + url.search);
-      const segments = url.pathname.split("/").filter((s) => Str.isNonEmpty(s));
+      const segments = url.pathname.split("/").filter((part) => String.isNonEmpty(part));
       const type = defined(segments[0]);
       const id = segments[1];
       const response: Response = Match.value(request.method).pipe(
@@ -192,10 +196,10 @@ const provide = <E>(
 
 /** A row's string attribute; `None` when the attribute is absent or not a string. */
 const attr = (value: JsonApiRow, key: string): Option.Option<string> =>
-  Option.liftPredicate(value[key], P.isString);
+  Option.liftPredicate(value[key], Predicate.isString);
 
 const bodiesOf = (rows: ReadonlyArray<Relationships.RelatedRow>) =>
-  decodeRows(defined(rows[0]).related.comments).map((c) => attr(c, "body"));
+  decodeRows(defined(rows[0]).related.comments).map((jsonApiRow) => attr(jsonApiRow, "body"));
 
 describe("Relationships", () => {
   const issues = Subset.make({ collection: "issues" });
@@ -240,7 +244,7 @@ describe("Relationships", () => {
         const issue = defined(rows[0]);
         expect(attr(decodeRow(issue.related.author), "name")).toEqual(Option.some("Ada"));
         const comments = decodeRows(issue.related.comments);
-        expect(comments.map((c) => attr(c, "body"))).toEqual([
+        expect(comments.map((comment) => attr(comment, "body"))).toEqual([
           Option.some("first"),
           Option.some("second"),
         ]);
@@ -259,10 +263,9 @@ describe("Relationships", () => {
         // observe's first emission matches a one-shot query.
         const first = yield* Stream.runHead(Relationships.observe(engine, issues, ["comments"]));
         const initial = defined((Option.isSome(first) ? first.value : [])[0]);
-        expect(decodeRows(initial.related.comments).map((c) => attr(c, "body"))).toEqual([
-          Option.some("first"),
-          Option.some("second"),
-        ]);
+        expect(
+          decodeRows(initial.related.comments).map((jsonApiRow) => attr(jsonApiRow, "body"))
+        ).toEqual([Option.some("first"), Option.some("second")]);
 
         // Editing a referenced comment is reflected in the resolved join.
         yield* engine.mutate("comments/update", {
@@ -274,10 +277,11 @@ describe("Relationships", () => {
         yield* engine.pull;
 
         const rows = yield* Relationships.query(engine, issues, ["comments"]);
-        expect(decodeRows(defined(rows[0]).related.comments).map((c) => attr(c, "body"))).toEqual([
-          Option.some("edited"),
-          Option.some("second"),
-        ]);
+        expect(
+          decodeRows(defined(rows[0]).related.comments).map((jsonApiRow) =>
+            attr(jsonApiRow, "body")
+          )
+        ).toEqual([Option.some("edited"), Option.some("second")]);
       }),
       server
     );
@@ -304,7 +308,7 @@ describe("Relationships", () => {
               SubscriptionRef.update(seen, (acc) => [...acc, bodiesOf(rows)])
             )
           );
-          yield* emitted((emissions) => Arr.isReadonlyArrayNonEmpty(emissions));
+          yield* emitted((emissions) => Array.isReadonlyArrayNonEmpty(emissions));
 
           // Edit a referenced comment only — the base `issues` row is untouched.
           yield* engine.mutate("comments/update", {
@@ -349,10 +353,9 @@ describe("Relationships", () => {
         const issue = defined((Option.isSome(head) ? head.value : [])[0]);
 
         expect(attr(decodeRow(issue.related.author), "name")).toEqual(Option.some("Ada"));
-        expect(decodeRows(issue.related.comments).map((c) => attr(c, "body"))).toEqual([
-          Option.some("first"),
-          Option.some("second"),
-        ]);
+        expect(
+          decodeRows(issue.related.comments).map((jsonApiRow) => attr(jsonApiRow, "body"))
+        ).toEqual([Option.some("first"), Option.some("second")]);
         // The referenced collections were fetched narrowed to the linked ids,
         // in the grammar's canonical form (`in` over a list; a one-id list
         // takes the operator form so it decodes back as `in`, not `eq`).
@@ -372,19 +375,20 @@ describe("Relationships", () => {
         const head = yield* Stream.runHead(stream);
         const issue = defined((Option.isSome(head) ? head.value : [])[0]);
 
-        expect(decodeRows(issue.related.comments).map((c) => attr(c, "body"))).toEqual([
-          Option.some("first"),
-          Option.some("second"),
-        ]);
+        expect(
+          decodeRows(issue.related.comments).map((jsonApiRow) => attr(jsonApiRow, "body"))
+        ).toEqual([Option.some("first"), Option.some("second")]);
         expect(attr(decodeRow(issue.related.author), "name")).toEqual(Option.some("Ada"));
 
         // Parent listing carried `include`; the related collections were served
         // from the harvested compound document, never fetched on their own.
         expect(
-          server.requests.some((u) => u.startsWith("/issues?") && u.includes("include="))
+          server.requests.some(
+            (request) => request.startsWith("/issues?") && request.includes("include=")
+          )
         ).toBe(true);
-        expect(server.requests.some((u) => u.startsWith("/comments"))).toBe(false);
-        expect(server.requests.some((u) => u.startsWith("/people"))).toBe(false);
+        expect(server.requests.some((request) => request.startsWith("/comments"))).toBe(false);
+        expect(server.requests.some((request) => request.startsWith("/people"))).toBe(false);
       }),
       server,
       { includes: { issues: ["author", "comments"] } }

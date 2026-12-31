@@ -38,7 +38,7 @@
  * registration or a pull, is `PushPoke` in `@thomasfosterau/legation-browser`.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
@@ -168,6 +168,7 @@ export const sink: <Target>(
         ),
         scope
       );
+
       return undefined;
     });
 
@@ -176,12 +177,15 @@ export const sink: <Target>(
         options.targetsFor(touched).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("PushPoke: the endpoint registry failed; no push sent", cause).pipe(
-              Effect.as(Arr.empty<Target>())
+              Effect.as(Array.empty<Target>())
             )
           ),
           Effect.flatMap((targets) =>
             Effect.forEach(
-              Arr.dedupeWith(targets, (a, b) => options.keyOf(a) === options.keyOf(b)),
+              Array.dedupeWith(
+                targets,
+                (left, right) => options.keyOf(left) === options.keyOf(right)
+              ),
               poke,
               {
                 concurrency: "unbounded",

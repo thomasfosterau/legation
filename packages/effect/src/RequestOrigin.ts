@@ -40,7 +40,7 @@ export const isAllowed = ({ origin, host }: OriginRequest, allowed: AllowedOrigi
     onSome: (from) =>
       allowed.includes(from) ||
       Option.exists(
-        Option.zipWith(hostOf(from), host, (a, b) => a === b.toLowerCase()),
+        Option.zipWith(hostOf(from), host, (left, right) => left === right.toLowerCase()),
         Boolean
       ),
   });

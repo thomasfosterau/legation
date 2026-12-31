@@ -6,7 +6,7 @@
  * form working.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -77,7 +77,7 @@ describe("Query.plan", () => {
         value: { name: "Desk", categoryId: "c-1" },
       })
     ).toEqual(Option.some(after));
-    Arr.forEach([after, Subset.encodeAfter(after)], (cursor) => {
+    Array.forEach([after, Subset.encodeAfter(after)], (cursor) => {
       const compiled = Query.plan(nodes, { ...read, after: cursor });
       expect(compiled.root.cursor).toBe("p-1");
       expect(compiled.root.after).toEqual(after);
@@ -126,7 +126,7 @@ describe("Query.plan", () => {
   });
 
   it("rejects a window size that is not a non-negative integer", () => {
-    Arr.forEach([2.5, -1, Number.NaN], (first) =>
+    Array.forEach([2.5, -1, Number.NaN], (first) =>
       expect(() => Query.plan(nodes, { collection: "products", first })).toThrow(
         /first must be a non-negative integer/
       )
@@ -144,7 +144,7 @@ describe("Query.plan", () => {
     const decode = Schema.decodeUnknownExit(Subset.Subset);
     const wire = { collection: "products", where: { _tag: "True" }, orderBy: [] };
     expect(Exit.isSuccess(decode({ ...wire, limit: 3 }))).toBe(true);
-    Arr.forEach([2.5, -1, Number.NaN], (limit) =>
+    Array.forEach([2.5, -1, Number.NaN], (limit) =>
       expect(Exit.isFailure(decode({ ...wire, limit }))).toBe(true)
     );
   });

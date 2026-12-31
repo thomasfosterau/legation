@@ -63,7 +63,7 @@ describe("serialized InvalidationBus", () => {
       const received = yield* bus.subscribe;
       const id = RowId.make("1");
       const values = [{ id, value: { id, body: "x".repeat(200) } }];
-      const manyIds = Array.from({ length: 50 }, (_, n) => RowId.make(String(n)));
+      const manyIds = Array.from({ length: 50 }, (_, index) => RowId.make(String(index)));
       yield* bus.publish([{ collection: "todos", ids: [id], values: [{ id, value: 1 }] }]);
       yield* bus.publish([{ collection: "todos", ids: [id], values }]);
       yield* bus.publish([{ collection: "todos", ids: manyIds, values }]);

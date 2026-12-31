@@ -4,7 +4,7 @@
  * failed poke stream, and surfaces terminal failures, counting each in the
  * engine's metrics. Every case runs on the TestClock.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -76,7 +76,7 @@ const makeServer = Effect.fn("makeServer")(function* (): Effect.fn.Return<
 
 const allTodos = Subset.make({ collection: "todos" });
 const isTransient = (error: { readonly _tag: string }): boolean =>
-  P.isTagged(error, "TransportError");
+  Predicate.isTagged(error, "TransportError");
 const fast: Schedule.Schedule<unknown> = Schedule.max([
   Schedule.spaced(Duration.millis(10)),
   Schedule.recurs(5),
@@ -87,8 +87,9 @@ describe("retry/backoff timing", () => {
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0);
       const flaky = Effect.fn("flaky")(function* () {
-        const n = yield* Ref.updateAndGet(attempts, (x) => x + 1);
-        if (n < 3) return yield* new TransportError({ message: "transient" });
+        const count = yield* Ref.updateAndGet(attempts, (xValue) => xValue + 1);
+        if (count < 3) return yield* new TransportError({ message: "transient" });
+
         return "ok";
       });
       const fiber = yield* Effect.forkChild(
@@ -110,7 +111,7 @@ describe("retry/backoff timing", () => {
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0);
       const failing = Effect.fn("failing")(function* () {
-        yield* Ref.update(attempts, (x) => x + 1);
+        yield* Ref.update(attempts, (xValue) => xValue + 1);
         return yield* new StoreError({ message: "permanent" });
       });
       const exit = yield* Effect.exit(
@@ -145,6 +146,7 @@ describe("retry integration", () => {
           Effect.provideService(ClientStore, store),
           Effect.provideService(ClientTransport, base)
         );
+
         return engine;
       });
       yield* writer.subscribe(allTodos);
@@ -159,7 +161,7 @@ describe("retry integration", () => {
         push: base.push,
         pull: (request) =>
           Effect.flatMap(
-            Ref.getAndUpdate(failuresLeft, (n) => Math.max(0, n - 1)),
+            Ref.getAndUpdate(failuresLeft, (count) => Math.max(0, count - 1)),
             (left) =>
               left > 0
                 ? Effect.fail(new TransportError({ message: "transient" }))
@@ -242,7 +244,7 @@ describe("retry integration", () => {
     Effect.gen(function* () {
       const handler = yield* makeServer();
       // Remote write to converge on once the poke lands.
-      const w = yield* Effect.gen(function* () {
+      const clientEngine = yield* Effect.gen(function* () {
         const store = yield* ClientStoreModule.makeMemory;
         const base = yield* makeInMemory(handler, ClientGroupId.make("group-w"));
         const engine = yield* ClientEngineModule.make({
@@ -253,11 +255,12 @@ describe("retry integration", () => {
           Effect.provideService(ClientStore, store),
           Effect.provideService(ClientTransport, base)
         );
+
         return engine;
       });
-      yield* w.subscribe(allTodos);
-      yield* w.mutate("todo/set", { id: "9", title: "poked", done: false });
-      yield* w.push;
+      yield* clientEngine.subscribe(allTodos);
+      yield* clientEngine.mutate("todo/set", { id: "9", title: "poked", done: false });
+      yield* clientEngine.push;
 
       const store = yield* ClientStoreModule.makeMemory;
       const base = yield* makeInMemory(handler, ClientGroupId.make("group-r"));
@@ -265,9 +268,9 @@ describe("retry integration", () => {
       const poke: Poke = { reason: "test" };
       // First subscription to pokes fails; the second (after retry) emits a poke.
       const flakyPokes = Stream.unwrap(
-        Ref.updateAndGet(subs, (n) => n + 1).pipe(
-          Effect.map((n) =>
-            n === 1
+        Ref.updateAndGet(subs, (count) => count + 1).pipe(
+          Effect.map((count) =>
+            count === 1
               ? Stream.fail(new TransportError({ message: "poke stream down" }))
               : Stream.make(poke)
           )

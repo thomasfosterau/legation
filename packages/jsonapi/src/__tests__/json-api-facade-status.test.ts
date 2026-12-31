@@ -12,13 +12,13 @@
  * reaches the status route through a receipt's `Location`.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -70,8 +70,8 @@ const Title = Schema.Struct({
 });
 
 /** The server's handlers: the derived mutations, and one rule a note titled "reject" breaks. */
-const serverHandlers = R.fromEntries(
-  Arr.map(
+const serverHandlers = Record.fromEntries(
+  Array.map(
     crud,
     (entry) =>
       [
@@ -131,6 +131,7 @@ const makeFixture = (
         Effect.provideService(ClientStore.ClientStore, store),
         Effect.provideService(Transport.ClientTransport, transport)
       );
+
       const client = Client.fromView(nodes, ClientView.fromEngine(engine), {
         urls: JsonApiQuery.urlReads(nodes),
       });
@@ -148,6 +149,7 @@ const makeFixture = (
       return { engine, handler };
     }).pipe(Effect.orDie);
     const { engine, handler } = yield* boot;
+
     return { engine, handler, restart: Effect.map(boot, (booted) => booted.handler) };
   });
 
@@ -182,6 +184,7 @@ const answer = (handler: JsonApiFacade.FetchHandler, request: Request): Effect.E
 const journal = (handler: JsonApiFacade.FetchHandler, id: string, title: string) =>
   Effect.gen(function* () {
     const response = yield* answer(handler, createNote(id, title));
+
     expect(response.status).toBe(202);
     const location = response.headers.get("location");
     expect(location).not.toBeNull();

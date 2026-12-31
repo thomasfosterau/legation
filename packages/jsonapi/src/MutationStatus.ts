@@ -29,7 +29,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Stream from "effect/Stream";
 import type { Node } from "@thomasfosterau/legation";
 import type { MutationState } from "@thomasfosterau/legation/internal";
@@ -74,7 +74,8 @@ const resourceLink = (
     return Option.none();
   }
   const args = state.args;
-  if (!P.isObject(args) || !("id" in args) || !P.isString(args.id)) return Option.none();
+  if (!Predicate.isObject(args) || !("id" in args) || !Predicate.isString(args.id))
+    return Option.none();
   return Option.some(`${prefix}/${type}/${encodeURIComponent(args.id)}`);
 };
 

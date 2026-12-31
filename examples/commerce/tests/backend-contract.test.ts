@@ -66,6 +66,7 @@ const handlersWith = (gates: BackendContract.ParkGates): Record<string, SqlBacke
         text: `INSERT OR REPLACE INTO ${table} (id, n, rank, tag) VALUES (?, ?, ?, ?)`,
         params: [args.id, args.value?.n ?? null, args.value?.rank ?? null, args.value?.tag ?? null],
       });
+
       return [{ collection: args.collection, ids: [args.id] }];
     }),
   [BackendContract.delRow.name]: (raw, tx) =>
@@ -73,6 +74,7 @@ const handlersWith = (gates: BackendContract.ParkGates): Record<string, SqlBacke
       const args = raw as { collection: string; id: Collection.RowId };
       const table = yield* tableFor(args.collection);
       yield* tx.run({ text: `DELETE FROM ${table} WHERE id = ?`, params: [args.id] });
+
       return [{ collection: args.collection, ids: [args.id] }];
     }),
   [BackendContract.failAlways.name]: () =>
@@ -88,6 +90,7 @@ const handlersWith = (gates: BackendContract.ParkGates): Record<string, SqlBacke
         text: `UPDATE ${table} SET n = ? WHERE id = ?`,
         params: [Number(rows[0]?.n ?? 0) + 1, args.id],
       });
+
       return [{ collection: args.collection, ids: [args.id] }];
     }),
   [BackendContract.rejectAlways.name]: (raw, tx) =>

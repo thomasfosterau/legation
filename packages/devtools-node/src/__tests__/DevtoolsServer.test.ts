@@ -4,7 +4,7 @@
  * Streamable HTTP on `/mcp`.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -96,6 +96,7 @@ const engineStack = Effect.fn("engineStack")(function* (...sinks: ReadonlyArray<
     Effect.provideService(Transport.ClientTransport, transport),
     Effect.provideService(ActivityLog.ActivityLog, ActivityLog.make(log, ...sinks))
   );
+
   return { engine, core: Devtools.make(engine, store, { log }), log };
 });
 
@@ -107,6 +108,7 @@ const startServer = Effect.fn("startServer")(function* (options?: DevtoolsServer
       Layer.provideMerge(RawHttp.ephemeral)
     )
   );
+
   return NetAddress.formatUrlUnsafe(Context.get(context, HttpServer.HttpServer).address);
 });
 
@@ -140,6 +142,7 @@ const connected = Effect.fn("connected")(function* (options: { readonly actions:
     Effect.retry({ times: 100, schedule: undefined }),
     Effect.orDie
   );
+
   return { ...stack, server, mcp };
 });
 
@@ -248,7 +251,7 @@ describe("DevtoolsServer", () => {
         expect.arrayContaining(["list_sessions", "list_entries", "get_rows", "wait"])
       );
       expect(
-        Arr.intersection(names, ["force_pull", "force_push", "set_offline", "mutate"])
+        Array.intersection(names, ["force_pull", "force_push", "set_offline", "mutate"])
       ).toEqual([]);
     }).pipe(Effect.scoped)
   );

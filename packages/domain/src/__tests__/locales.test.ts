@@ -83,6 +83,7 @@ const makeWorld = Effect.fn("makeWorld")(function* () {
     },
   });
   const mutations = yield* Mutation.registryFrom([], guides.registry);
+
   return Effect.fnUntraced(function* (group: string) {
     const clientGroupId = Client.ClientGroupId.make(group);
     const { engine } = yield* Client.make({
@@ -93,6 +94,7 @@ const makeWorld = Effect.fn("makeWorld")(function* () {
       sync: false,
     });
     yield* engine.subscribe(Subset.make({ collection: "Guide" }));
+
     return engine;
   });
 });

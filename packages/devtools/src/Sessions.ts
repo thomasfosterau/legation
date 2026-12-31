@@ -3,8 +3,8 @@
  * a headless client, the sync server) is one session, fed by its socket
  * sink's Wire frames, as Effect UI's devtools server holds its sessions.
  */
-import * as P from "effect/Predicate";
-import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -135,7 +135,7 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
     const add = (session: Held, entry: ActivityLog.Entry) => {
       if (session.bySeq.has(entry.seq)) return false;
       session.bySeq.set(entry.seq, entry);
-      if (P.isTagged(entry, "EngineStarted")) session.started = Option.some(entry);
+      if (Predicate.isTagged(entry, "EngineStarted")) session.started = Option.some(entry);
       // Drop the oldest past `size`; the session's start is kept in `started`.
       if (session.bySeq.size > size) {
         const oldest = Math.min(...session.bySeq.keys());
@@ -146,7 +146,7 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
 
     const ingest = (wire: ActivityLog.Wire) => {
       const session = open(wire.session);
-      if (P.isTagged(wire, "Hello")) {
+      if (Predicate.isTagged(wire, "Hello")) {
         session.host = wire.host;
         session.connected = true;
         changed();
@@ -159,11 +159,11 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
       closed += 1;
       session.connected = false;
       session.closed = closed;
-      const gone = Arr.sort(
-        Arr.filter(Array.from(held), ([, other]) => !other.connected),
+      const gone = Array.sort(
+        Array.filter(globalThis.Array.from(held), ([, other]) => !other.connected),
         Order.mapInput(Order.Number, ([, other]: readonly [string, Held]) => other.closed)
       );
-      Arr.forEach(Arr.take(gone, Math.max(0, gone.length - keepClosed)), ([key]) => {
+      Array.forEach(Array.take(gone, Math.max(0, gone.length - keepClosed)), ([key]) => {
         held.delete(key);
       });
       changed();
@@ -171,10 +171,10 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
 
     const entriesOf = (session: Held | undefined): ReadonlyArray<ActivityLog.Entry> => {
       if (session === undefined) return [];
-      const entries = Array.from(session.bySeq.values());
+      const entries = globalThis.Array.from(session.bySeq.values());
       // The start is kept after the buffer drops it.
       const start = Option.filter(session.started, (entry) => !session.bySeq.has(entry.seq));
-      return Arr.sort(Option.isSome(start) ? [start.value, ...entries] : entries, bySeq);
+      return Array.sort(Option.isSome(start) ? [start.value, ...entries] : entries, bySeq);
     };
 
     const infoOf = (session: string, state: Held): SessionInfo => {
@@ -187,7 +187,10 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
           onSome: (start) => ({ clientGroupId: start.clientGroupId, clientId: start.clientId }),
         }),
         entries: entries.length,
-        newestSeq: Option.match(Arr.last(entries), { onNone: () => 0, onSome: (last) => last.seq }),
+        newestSeq: Option.match(Array.last(entries), {
+          onNone: () => 0,
+          onSome: (last) => last.seq,
+        }),
       };
       return state.host === undefined ? info : { ...info, host: state.host };
     };
@@ -197,19 +200,19 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
 
     /** Every held entry of every session, with its session. */
     const everywhere = (): ReadonlyArray<Located> =>
-      Arr.flatMap(Array.from(held), ([session, state]) =>
-        Arr.map(entriesOf(state), (entry) => ({ session, entry }))
+      Array.flatMap(globalThis.Array.from(held), ([session, state]) =>
+        Array.map(entriesOf(state), (entry) => ({ session, entry }))
       );
 
     /** A server entry's `PushReceived`: itself, or the one it was caused by. */
     const receivedOf = (session: string, entry: ActivityLog.Entry) =>
-      P.isTagged(entry, "PushReceived")
+      Predicate.isTagged(entry, "PushReceived")
         ? Option.some(entry)
         : Option.flatMap(Option.fromUndefinedOr(entry.cause), (cause) =>
             Option.filter(
               find(session, cause),
               (by): by is Extract<ActivityLog.Entry, { readonly _tag: "PushReceived" }> =>
-                P.isTagged(by, "PushReceived")
+                Predicate.isTagged(by, "PushReceived")
             )
           );
 
@@ -223,16 +226,16 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
       const { clientGroupId, clientId } = state.started.value;
       const pusher = started.clientId ?? clientId;
       const all = everywhere();
-      const received = Arr.filter(
+      const received = Array.filter(
         all,
         ({ entry: other }) =>
-          P.isTagged(other, "PushReceived") &&
+          Predicate.isTagged(other, "PushReceived") &&
           other.clientGroupId === clientGroupId &&
           other.mutations.some((mutation) => pushes(started, pusher, mutation))
       );
-      return Arr.flatMap(received, (handling) => [
+      return Array.flatMap(received, (handling) => [
         handling,
-        ...Arr.filter(
+        ...Array.filter(
           all,
           ({ session: other, entry: caused }) =>
             other === handling.session && caused.cause === handling.entry.seq
@@ -246,16 +249,16 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
         {
           onNone: () => [],
           onSome: (received) =>
-            Arr.flatMap(Array.from(held), ([client, state]) =>
+            Array.flatMap(globalThis.Array.from(held), ([client, state]) =>
               Option.match(state.started, {
                 onNone: () => [],
                 onSome: (start) =>
                   start.clientGroupId !== received.clientGroupId
                     ? []
-                    : Arr.filter(
+                    : Array.filter(
                         entriesOf(state),
                         (entry) =>
-                          P.isTagged(entry, "PushStarted") &&
+                          Predicate.isTagged(entry, "PushStarted") &&
                           received.mutations.some((mutation) =>
                             pushes(entry, entry.clientId ?? start.clientId, mutation)
                           )
@@ -271,8 +274,8 @@ export const make = (options?: Options): Effect.Effect<Sessions, never, Scope.Sc
       revision: Effect.sync(() => revision),
       changes: Stream.fromPubSub(hub),
       list: Effect.sync(() =>
-        Arr.sort(
-          Array.from(held, ([session, state]) => ({ session, state })),
+        Array.sort(
+          globalThis.Array.from(held, ([session, state]) => ({ session, state })),
           Order.flip(Order.mapInput(Order.Number, ({ state }: { state: Held }) => state.opened))
         ).map(({ session, state }) => infoOf(session, state))
       ),

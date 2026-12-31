@@ -17,7 +17,7 @@
  * list guards what the cache path must never reach.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import effectManifest from "../../../effect/package.json" with { type: "json" };
 import browserManifest from "../../package.json" with { type: "json" };
@@ -74,8 +74,8 @@ describe("CacheApiHttpCache bundle size", () => {
                   `(${floor.gzip} B), ${cache.gzip - bare.gzip} B over bare Effect (${bare.gzip} B)`
               ).toBeLessThanOrEqual(budgetOverErrorFloor);
               expect(
-                Arr.filter(cache.modules, (id) =>
-                  Arr.some(forbidden, (pattern) => pattern.test(id))
+                Array.filter(cache.modules, (id) =>
+                  Array.some(forbidden, (pattern) => pattern.test(id))
                 )
               ).toEqual([]);
               expect(cache.modules).toContain(
