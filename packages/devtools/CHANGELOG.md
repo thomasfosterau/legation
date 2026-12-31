@@ -1,5 +1,15 @@
 # @thomasfosterau/legation-devtools
 
+## 0.20.0
+
+### Patch Changes
+
+- db19925: Bundlers now drop the parts of the library an app doesn't use: the calls each module makes while loading are marked pure.
+- Updated dependencies [3a2f81b]
+- Updated dependencies [303ebb3]
+- Updated dependencies [db19925]
+  - @thomasfosterau/legation@0.20.0
+
 ## 0.19.0
 
 ### Patch Changes

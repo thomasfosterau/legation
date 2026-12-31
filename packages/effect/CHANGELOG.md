@@ -1,5 +1,16 @@
 # @thomasfosterau/legation
 
+## 0.20.0
+
+### Minor Changes
+
+- 3a2f81b: `Attachment.makeQueue` takes `identity`, the user its context works for. A file put before the host has changed over to that user is now set aside for them. Before, it was filed under the last user: the write that named it was held with no end, and the file could be uploaded in the last user's next session. Give `identity` to any queue a page puts files in where users can change.
+- 303ebb3: `ElectedHost.run` and `runAccounts` take `attachments: { queue, interval }`: the elected tab holds a write until the files it names have uploaded, and moves files put in any tab. `ElectedHost.run` also takes `keepAnonymous`, which its store and its files should share. `Attachment.runRounds` does the same work for an engine you build yourself.
+
+### Patch Changes
+
+- db19925: Bundlers now drop the parts of the library an app doesn't use: the calls each module makes while loading are marked pure.
+
 ## 0.19.0
 
 ### Minor Changes
