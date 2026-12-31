@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -108,6 +108,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
 const recording = (channel: MirrorChannel.MirrorChannel) =>
   Effect.gen(function* () {
     const posted = yield* Ref.make<ReadonlyArray<MirrorProtocol.MirrorMessage>>([]);
+
     const spied: MirrorChannel.MirrorChannel = {
       subscribe: channel.subscribe,
       post: (message) =>
@@ -133,7 +134,7 @@ const setup = Effect.fn("setup")(function* (requestTimeout: Duration.Input = "10
     channel: pair.host,
     engine,
     requests: [
-      HostRequest.handler(double, ({ n }) => Effect.succeed({ doubled: n * 2 })),
+      HostRequest.handler(double, ({ n: total }) => Effect.succeed({ doubled: total * 2 })),
       HostRequest.handler(failing, () =>
         Effect.fail(new HandlerError({ message: "the handler failed" }))
       ),
@@ -156,6 +157,7 @@ const setup = Effect.fn("setup")(function* (requestTimeout: Duration.Input = "10
     mutators,
     requestTimeout,
   });
+
   return { pair, mirror, posted, endlessStarted, endlessStopped };
 });
 
@@ -170,7 +172,7 @@ const reasonOf = <A>(exit: Exit.Exit<A, HostRequest.HostRequestError>): string =
 
 type HostRequestMessage = Extract<MirrorProtocol.MirrorMessage, { readonly _tag: "HostRequest" }>;
 const isHostRequest = (message: unknown): message is HostRequestMessage =>
-  P.isTagged(message, "HostRequest");
+  Predicate.isTagged(message, "HostRequest");
 
 /**
  * A scripted host on `channel`: runs `answer` on every
@@ -243,7 +245,9 @@ describe("host requests (ADR-0021 amendment)", () => {
       expect(yield* Stream.runHead(mirror.stream(endless, {}))).toEqual(Option.some(0));
       yield* Deferred.await(endlessStopped);
       const messages = yield* Ref.get(posted);
-      expect(messages.some((message) => P.isTagged(message, "HostRequestCancel"))).toBe(true);
+      expect(messages.some((message) => Predicate.isTagged(message, "HostRequestCancel"))).toBe(
+        true
+      );
     })
   );
 

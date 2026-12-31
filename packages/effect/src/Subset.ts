@@ -12,16 +12,16 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Formatter from "effect/Formatter";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { AnyCollection, StoredOf, RowId } from "./Collection.js";
 import * as Index from "./CollectionIndex.js";
 import * as Json from "./internal/Json.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 
 /** Sort direction. */
 export type Direction = "asc" | "desc";
@@ -68,7 +68,7 @@ export const decodeAfter = (value: string): Result.Result<string | After, Schema
  */
 export const Subset = Schema.Struct({
   collection: Schema.String,
-  where: Predicate.PredicateSchema,
+  where: RowPredicate.PredicateSchema,
   orderBy: Schema.Array(OrderBy),
   /**
    * The window's row count: a non-negative integer, so every backend's
@@ -90,14 +90,14 @@ export type Subset = typeof Subset.Type;
 /** Define a subset; `where` defaults to the whole collection. */
 export const make = (options: {
   readonly collection: string;
-  readonly where?: Predicate.Predicate;
+  readonly where?: RowPredicate.Predicate;
   readonly orderBy?: ReadonlyArray<OrderBy>;
   readonly limit?: number;
   readonly cursor?: string;
   readonly after?: After;
 }): Subset => ({
   collection: options.collection,
-  where: options.where ?? Predicate.always,
+  where: options.where ?? RowPredicate.always,
   orderBy: options.orderBy ?? [],
   limit: options.limit,
   cursor: options.cursor ?? options.after?.id,
@@ -126,7 +126,7 @@ export interface TypedSubset<A> extends Subset {
 }
 
 /** Field-checked predicate constructors for a row type `A` ({@link Predicate.Typed}). */
-export type TypedPredicate<A> = Predicate.Typed<A>;
+export type TypedPredicate<A> = RowPredicate.Typed<A>;
 
 /** One typed sort term: a field of the row type plus a direction. */
 export interface TypedOrderBy<A> {
@@ -136,7 +136,7 @@ export interface TypedOrderBy<A> {
 
 /** Options for {@link TypedSubsetBuilder.make}; mirrors the untyped `make`. */
 export interface TypedSubsetOptions<A> {
-  readonly where?: (p: Predicate.Typed<A>) => Predicate.Of<A>;
+  readonly where?: (p: RowPredicate.Typed<A>) => RowPredicate.Of<A>;
   readonly orderBy?: ReadonlyArray<TypedOrderBy<A>>;
   readonly limit?: number;
   readonly cursor?: string;
@@ -164,7 +164,7 @@ export const forCollection = <C extends AnyCollection>(
   collection: C
 ): TypedSubsetBuilder<StoredOf<C>> => ({
   make: (options) => {
-    const where = options?.where?.(Predicate.on<StoredOf<C>>());
+    const where = options?.where?.(RowPredicate.on<StoredOf<C>>());
     return make({
       collection: collection.name,
       ...Defined.fields({
@@ -186,7 +186,7 @@ export interface Row {
   readonly value: unknown;
 }
 
-const fieldOf = Predicate.fieldValue;
+const fieldOf = RowPredicate.fieldValue;
 
 /**
  * Compare two field values ascending, as Postgres orders a column (ADR-0028
@@ -198,15 +198,18 @@ const fieldOf = Predicate.fieldValue;
  * `Formatter.format` form (ISO text for a `Date`, JSON for an object).
  */
 const compareValues = (left: unknown, right: unknown): number => {
-  const leftNull = Predicate.isNullish(left);
-  const rightNull = Predicate.isNullish(right);
+  const leftNull = RowPredicate.isNullish(left);
+  const rightNull = RowPredicate.isNullish(right);
   if (leftNull || rightNull) return leftNull === rightNull ? 0 : leftNull ? 1 : -1;
-  const ordered = Predicate.compareLiterals(left, right);
+  const ordered = RowPredicate.compareLiterals(left, right);
   if (ordered !== undefined) return ordered;
-  const byType = Predicate.compareText(Predicate.typeName(left), Predicate.typeName(right));
+  const byType = RowPredicate.compareText(
+    RowPredicate.typeName(left),
+    RowPredicate.typeName(right)
+  );
   return byType !== 0
     ? byType
-    : Predicate.compareText(Formatter.format(left), Formatter.format(right));
+    : RowPredicate.compareText(Formatter.format(left), Formatter.format(right));
 };
 
 /**
@@ -235,18 +238,23 @@ const compareValues = (left: unknown, right: unknown): number => {
  */
 export const comparator =
   (orderBy: ReadonlyArray<OrderBy>) =>
-  (a: Row, b: Row): number => {
+  (left: Row, right: Row): number => {
     for (const term of orderBy) {
-      const ordered = compareValues(fieldOf(a.value, term.field), fieldOf(b.value, term.field));
+      const ordered = compareValues(
+        fieldOf(left.value, term.field),
+        fieldOf(right.value, term.field)
+      );
       if (ordered !== 0) return term.direction === "asc" ? ordered : -ordered;
     }
-    return Predicate.compareText(a.id, b.id);
+    return RowPredicate.compareText(left.id, right.id);
   };
 
-const literalOf = (row: Row, term: OrderBy): Option.Option<Predicate.Literal> => {
+const literalOf = (row: Row, term: OrderBy): Option.Option<RowPredicate.Literal> => {
   const value = fieldOf(row.value, term.field);
-  if (Predicate.isNullish(value)) return Option.some(null);
-  return P.isString(value) || (P.isNumber(value) && Number.isFinite(value)) || P.isBoolean(value)
+  if (RowPredicate.isNullish(value)) return Option.some(null);
+  return Predicate.isString(value) ||
+    (Predicate.isNumber(value) && Number.isFinite(value)) ||
+    Predicate.isBoolean(value)
     ? Option.some(value)
     : Option.none();
 };
@@ -280,13 +288,13 @@ export const sameAfter = (left: Option.Option<After>, right: Option.Option<After
 export const comparatorAfter =
   (orderBy: ReadonlyArray<OrderBy>) =>
   (after: After, row: Row): number => {
-    const decided = Arr.findFirst(orderBy, (term, index) => {
+    const decided = Array.findFirst(orderBy, (term, index) => {
       const ordered = compareValues(after.values[index], fieldOf(row.value, term.field));
       return ordered === 0
         ? Option.none()
         : Option.some(term.direction === "asc" ? ordered : -ordered);
     });
-    return Option.getOrElse(decided, () => Predicate.compareText(after.id, row.id));
+    return Option.getOrElse(decided, () => RowPredicate.compareText(after.id, row.id));
   };
 
 export interface WindowRetarget {
@@ -317,7 +325,7 @@ export const sortFiltered = <R extends Row>(
   rows: ReadonlyArray<R>,
   subset: Subset
 ): ReadonlyArray<R> => {
-  const filtered = rows.filter((row) => Predicate.test(subset.where, row.value));
+  const filtered = rows.filter((row) => RowPredicate.test(subset.where, row.value));
   return filtered.toSorted(comparator(subset.orderBy));
 };
 
@@ -415,11 +423,11 @@ export const unwindowed = (subset: Subset): Subset => ({
 
 const fullScan = <R extends Row>(
   rowsById: ReadonlyMap<RowId, R>,
-  where: Predicate.Predicate
+  where: RowPredicate.Predicate
 ): Array<R> => {
   const result: Array<R> = [];
   for (const row of rowsById.values()) {
-    if (Predicate.test(where, row.value)) result.push(row);
+    if (RowPredicate.test(where, row.value)) result.push(row);
   }
   return result;
 };

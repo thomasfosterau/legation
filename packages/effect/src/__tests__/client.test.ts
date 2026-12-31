@@ -6,10 +6,10 @@
  * starts the sync loop itself; Client.connect drives a worker-hosted
  * engine over a channel with identical component-facing behavior.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "../Defined.js";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -17,11 +17,11 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 import {
   Authorization,
@@ -32,7 +32,7 @@ import {
   MemoryBackend,
   Mutation,
   Node,
-  Predicate,
+  Predicate as RowPredicate,
   Query,
   QueryError,
   StoreError,
@@ -133,6 +133,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   return { engine, store };
 });
 
@@ -149,9 +150,9 @@ describe("Client over an owned engine", () => {
         // Two observers of the same read: one subscription.
         const seen = yield* Ref.make(0);
         yield* Effect.forkScoped(
-          Stream.runForEach(client.observe(read), () => Ref.update(seen, (n) => n + 1)).pipe(
-            Effect.ignore
-          )
+          Stream.runForEach(client.observe(read), () =>
+            Ref.update(seen, (count) => count + 1)
+          ).pipe(Effect.ignore)
         );
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -188,7 +189,7 @@ describe("Client over an owned engine", () => {
         yield* settle(50);
         expect(yield* engine.activeSubscriptions).toHaveLength(1);
         yield* client.unsubscribe(read);
-        yield* eventually(engine.activeSubscriptions, (subs) => Arr.isReadonlyArrayEmpty(subs));
+        yield* eventually(engine.activeSubscriptions, (subs) => Array.isReadonlyArrayEmpty(subs));
       })
     )
   );
@@ -244,7 +245,7 @@ describe("Client over an owned engine", () => {
         yield* client.mutate("product/set", { id: "p-1", name: "Desk" });
         // No push/pull calls anywhere: the auto-started loop drains it.
         yield* eventually(store.pendingMutations.pipe(Effect.orDie), (pending) =>
-          Arr.isReadonlyArrayEmpty(pending)
+          Array.isReadonlyArrayEmpty(pending)
         );
       })
     )
@@ -272,6 +273,7 @@ const makeCountingEngine = Effect.fn("makeCountingEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, counting)
   );
+
   return { engine, reads };
 });
 
@@ -296,7 +298,7 @@ const perParent = (id: string) =>
   Subset.hash(
     Subset.make({
       collection: "reviews",
-      where: Predicate.eq("productId", id),
+      where: RowPredicate.eq("productId", id),
       orderBy: [{ field: "createdAt", direction: "desc" }],
       limit: 2,
     })
@@ -404,9 +406,9 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
         // The root window AND one per-parent review window (ADR-0024) are
         // registered with the engine — the same registration `observe` runs.
         const registered = yield* eventually(rootHashes(engine), (hashes) => hashes.length === 3);
-        expect(Arr.sort(Arr.dedupe(registered), Order.String)).toEqual(
-          Arr.sort(
-            Arr.dedupe([Subset.hash(root), perParent("p-1"), perParent("p-2")]),
+        expect(Array.sort(Array.dedupe(registered), Order.String)).toEqual(
+          Array.sort(
+            Array.dedupe([Subset.hash(root), perParent("p-1"), perParent("p-2")]),
             Order.String
           )
         );
@@ -434,7 +436,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
         yield* eventually(rootHashes(engine), (hashes) => hashes.includes(perParent("p-3")));
         // ... and release with it, root included.
         yield* client.unsubscribe(pinned);
-        yield* eventually(rootHashes(engine), (hashes) => Arr.isReadonlyArrayEmpty(hashes));
+        yield* eventually(rootHashes(engine), (hashes) => Array.isReadonlyArrayEmpty(hashes));
       })
     )
   );
@@ -494,7 +496,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
         expect(yield* rootHashes(engine)).toEqual([Subset.hash(root)]);
 
         yield* client.unsubscribe(plain);
-        yield* eventually(rootHashes(engine), (hashes) => Arr.isReadonlyArrayEmpty(hashes));
+        yield* eventually(rootHashes(engine), (hashes) => Array.isReadonlyArrayEmpty(hashes));
       })
     )
   );
@@ -530,7 +532,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
 
         expect((yield* client.coverageOf(pinned))._tag).toBe("Uncovered");
         expect(yield* client.subscriptions).toEqual([]);
-        yield* eventually(rootHashes(engine), (hashes) => Arr.isReadonlyArrayEmpty(hashes));
+        yield* eventually(rootHashes(engine), (hashes) => Array.isReadonlyArrayEmpty(hashes));
       })
     )
   );
@@ -544,9 +546,9 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
         const flaky: ClientView.ClientView = {
           ...view,
           subscribe: (subset) =>
-            Ref.getAndUpdate(refusals, (n) => n - 1).pipe(
-              Effect.flatMap((n) =>
-                n > 0
+            Ref.getAndUpdate(refusals, (count) => count - 1).pipe(
+              Effect.flatMap((count) =>
+                count > 0
                   ? Effect.fail(new StoreError({ message: "store unavailable" }))
                   : view.subscribe(subset)
               )
@@ -566,7 +568,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
         expect(yield* rootHashes(engine)).toEqual([Subset.hash(Query.plan(nodes, pinned).root)]);
         yield* client.unsubscribe(pinned);
         expect((yield* client.coverageOf(pinned))._tag).toBe("Uncovered");
-        yield* eventually(rootHashes(engine), (hashes) => Arr.isReadonlyArrayEmpty(hashes));
+        yield* eventually(rootHashes(engine), (hashes) => Array.isReadonlyArrayEmpty(hashes));
       })
     )
   );
@@ -610,7 +612,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
         const answered = yield* Effect.flip(Stream.runCollect(client.observeAnswers(read)));
         expect(answered).toBeInstanceOf(StoreError);
         // The stream's registration went with it.
-        yield* eventually(client.subscriptions, Arr.isReadonlyArrayEmpty);
+        yield* eventually(client.subscriptions, Array.isReadonlyArrayEmpty);
       })
     )
   );
@@ -654,7 +656,7 @@ describe("Client.query coverage (ADR-0029: conjunct subsumption with strict wind
         // Releasing the last pin drops both.
         yield* client.unsubscribe(withInclude);
         expect((yield* client.coverageOf(productPage("c-audio")))._tag).toBe("Uncovered");
-        yield* eventually(rootHashes(engine), (hashes) => Arr.isReadonlyArrayEmpty(hashes));
+        yield* eventually(rootHashes(engine), (hashes) => Array.isReadonlyArrayEmpty(hashes));
       })
     )
   );
@@ -671,7 +673,7 @@ const stubUrls: Client.UrlReads = {
   parse: (url) =>
     Effect.suspend(() => {
       const { pathname, searchParams } = new URL(url, "http://localhost");
-      const collection = pathname.split("/").findLast((s) => Str.isNonEmpty(s)) ?? "";
+      const collection = pathname.split("/").findLast((part) => String.isNonEmpty(part)) ?? "";
       if (!nodes.nodes.has(collection)) {
         return Effect.fail(
           new QueryError({ message: `Unknown collection: ${collection}`, query: collection })
@@ -679,8 +681,8 @@ const stubUrls: Client.UrlReads = {
       }
       const where: Record<string, string> = {};
       const include: Record<string, true> = {};
-      const entries = Arr.fromIterable(searchParams);
-      const unsupported = Arr.findFirst(
+      const entries = Array.fromIterable(searchParams);
+      const unsupported = Array.findFirst(
         entries,
         ([key]) => key !== "include" && !/^filter\[(\w+)\]$/.test(key)
       );
@@ -690,18 +692,18 @@ const stubUrls: Client.UrlReads = {
           new QueryError({ message: `Unsupported ${key}`, query: collection, parameter: key })
         );
       }
-      Arr.forEach(entries, ([key, value]) => {
+      Array.forEach(entries, ([key, value]) => {
         const filter = /^filter\[(\w+)\]$/.exec(key);
         if (filter !== null) where[defined(filter[1])] = value;
         else
-          Arr.forEach(value.split(","), (edge) => {
+          Array.forEach(value.split(","), (edge) => {
             include[edge] = true;
           });
       });
       return Effect.succeed({
         collection,
-        ...Defined.fields({ where: R.isEmptyReadonlyRecord(where) ? undefined : where }),
-        ...Defined.fields({ include: R.isEmptyReadonlyRecord(include) ? undefined : include }),
+        ...Defined.fields({ where: Record.isEmptyReadonlyRecord(where) ? undefined : where }),
+        ...Defined.fields({ include: Record.isEmptyReadonlyRecord(include) ? undefined : include }),
       });
     }),
   canonical: (read) =>
@@ -712,7 +714,7 @@ const stubUrls: Client.UrlReads = {
       }
       const where = read.where !== undefined && !("_tag" in read.where) ? read.where : {};
       const params = [
-        ...(Arr.isReadonlyArrayEmpty(compiled.edges)
+        ...(Array.isReadonlyArrayEmpty(compiled.edges)
           ? []
           : [
               `include=${compiled.edges
@@ -720,12 +722,12 @@ const stubUrls: Client.UrlReads = {
                 .toSorted()
                 .join(",")}`,
             ]),
-        ...R.toEntries(where)
-          .toSorted(([a], [b]) => (a < b ? -1 : 1))
-          .map(([field, value]) => `filter[${field}]=${String(value)}`),
+        ...Record.toEntries(where)
+          .toSorted(([left], [right]) => (left < right ? -1 : 1))
+          .map(([field, value]) => `filter[${field}]=${globalThis.String(value)}`),
       ];
       return Effect.succeed(
-        `/${read.collection}${Arr.isReadonlyArrayEmpty(params) ? "" : `?${params.join("&")}`}`
+        `/${read.collection}${Array.isReadonlyArrayEmpty(params) ? "" : `?${params.join("&")}`}`
       );
     }),
 };
@@ -768,7 +770,7 @@ describe("Client.subscribe(url) (ADR-0029 section 2: URL-keyed subscriptions)", 
         expect(yield* rootHashes(engine)).toEqual([Subset.hash(root)]);
         yield* client.unsubscribe("/products?include=reviews&filter[categoryId]=c-audio");
         expect(yield* client.subscriptions).toEqual([]);
-        yield* eventually(rootHashes(engine), (hashes) => Arr.isReadonlyArrayEmpty(hashes));
+        yield* eventually(rootHashes(engine), (hashes) => Array.isReadonlyArrayEmpty(hashes));
       })
     )
   );
@@ -822,14 +824,14 @@ describe("Client.subscribe(url) (ADR-0029 section 2: URL-keyed subscriptions)", 
         expect(yield* client.subscriptions).toEqual(["/products"]);
         yield* pulled(engine);
         const pinned = yield* client.coverageOf(read);
-        expect(P.isTagged(pinned, "Covered") ? pinned.url : pinned).toBe("/products");
+        expect(Predicate.isTagged(pinned, "Covered") ? pinned.url : pinned).toBe("/products");
 
         // The observer keeps the entry (and the window); the pin's identity goes.
         yield* client.unsubscribe("/products");
         expect(yield* client.subscriptions).toEqual([]);
         const observed = yield* client.coverageOf(read);
         expect(observed._tag).toBe("Covered");
-        expect(P.isTagged(observed, "Covered") ? observed.url : "listed").toBeUndefined();
+        expect(Predicate.isTagged(observed, "Covered") ? observed.url : "listed").toBeUndefined();
         expect(yield* rootHashes(engine)).toHaveLength(1);
 
         // Pinning again names it again.
@@ -853,7 +855,7 @@ describe("Client.subscribe(url) (ADR-0029 section 2: URL-keyed subscriptions)", 
           include: { reviews: { first: 1 } },
         });
         expect(verdict._tag).toBe("Covered");
-        expect(P.isTagged(verdict, "Covered") ? verdict.url : "listed").toBeUndefined();
+        expect(Predicate.isTagged(verdict, "Covered") ? verdict.url : "listed").toBeUndefined();
       })
     )
   );
@@ -904,7 +906,7 @@ describe("Client.make defaults (zero wiring)", () => {
 
         yield* client.mutate("product/set", { id: "p-1", name: "Desk" });
         yield* eventually(store.pendingMutations.pipe(Effect.orDie), (pending) =>
-          Arr.isReadonlyArrayEmpty(pending)
+          Array.isReadonlyArrayEmpty(pending)
         );
       })
     )
@@ -932,7 +934,7 @@ describe("Client.make defaults (zero wiring)", () => {
         yield* client.mutate("product/set", { id: "p-1", name: "Desk" });
         // The journal lives in the OPTION store, not the context one.
         yield* eventually(optionStore.pendingMutations.pipe(Effect.orDie), (pending) =>
-          Arr.isReadonlyArrayEmpty(pending)
+          Array.isReadonlyArrayEmpty(pending)
         );
         expect(yield* contextStore.pendingMutations.pipe(Effect.orDie)).toHaveLength(0);
         const confirmed = yield* client.query({ collection: "products" });
@@ -1011,6 +1013,7 @@ describe("Client.connect over a hosted engine", () => {
 /** Two engines over one server: `reader` is the replica under test; `writer` puts rows it has not pulled. */
 const makeRacePair = Effect.fn("makeRacePair")(function* () {
   const handler = yield* makeHandler();
+
   const make = (clientId: string) =>
     Effect.gen(function* () {
       const store = yield* ClientStore.makeMemory;
@@ -1172,13 +1175,16 @@ describe("Client idle time to live", () => {
   const countingView = Effect.fnUntraced(function* (engine: ClientEngine.ClientEngine) {
     const subscribes = yield* Ref.make(0);
     const unsubscribes = yield* Ref.make(0);
+
     const view = ClientView.fromEngine(engine);
     const counted: ClientView.ClientView = {
       ...view,
       subscribe: (subset) =>
-        Ref.update(subscribes, (n) => n + 1).pipe(Effect.andThen(view.subscribe(subset))),
+        Ref.update(subscribes, (count) => count + 1).pipe(Effect.andThen(view.subscribe(subset))),
       unsubscribe: (subset) =>
-        Ref.update(unsubscribes, (n) => n + 1).pipe(Effect.andThen(view.unsubscribe(subset))),
+        Ref.update(unsubscribes, (count) => count + 1).pipe(
+          Effect.andThen(view.unsubscribe(subset))
+        ),
     };
     return { view: counted, subscribes, unsubscribes };
   });
@@ -1259,7 +1265,7 @@ describe("Client idle time to live", () => {
         "products"
       );
       yield* settle(60_000);
-      yield* eventually(engine.activeSubscriptions, Arr.isReadonlyArrayEmpty);
+      yield* eventually(engine.activeSubscriptions, Array.isReadonlyArrayEmpty);
     })
   );
 

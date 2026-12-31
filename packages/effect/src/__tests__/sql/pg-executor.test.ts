@@ -62,19 +62,19 @@ const counting = (
   counts: Ref.Ref<Counts>
 ): SqlBackend.SqlExecutor => ({
   query: (fragment) =>
-    Ref.update(counts, (c) => ({ ...c, statements: c.statements + 1 })).pipe(
+    Ref.update(counts, (current) => ({ ...current, statements: current.statements + 1 })).pipe(
       Effect.andThen(executor.query(fragment))
     ),
   run: (fragment) =>
-    Ref.update(counts, (c) => ({ ...c, statements: c.statements + 1 })).pipe(
+    Ref.update(counts, (current) => ({ ...current, statements: current.statements + 1 })).pipe(
       Effect.andThen(executor.run(fragment))
     ),
   transaction: (effect) =>
-    Ref.update(counts, (c) => ({ ...c, transactions: c.transactions + 1 })).pipe(
+    Ref.update(counts, (current) => ({ ...current, transactions: current.transactions + 1 })).pipe(
       Effect.andThen(executor.transaction(effect))
     ),
   serializableTransaction: (effect) =>
-    Ref.update(counts, (c) => ({ ...c, transactions: c.transactions + 1 })).pipe(
+    Ref.update(counts, (current) => ({ ...current, transactions: current.transactions + 1 })).pipe(
       Effect.andThen(defined(executor.serializableTransaction)(effect))
     ),
 });
@@ -103,6 +103,7 @@ const backendOver = (executor: SqlBackend.SqlExecutor) =>
         Effect.gen(function* () {
           const { id } = yield* Schema.decodeUnknownEffect(setDone.args)(raw).pipe(Effect.orDie);
           yield* tx.run({ text: `UPDATE pgx_todos SET done = true WHERE id = $1`, params: [id] });
+
           return [{ collection: "todos", ids: [RowId.make(id)] }];
         }),
       [isolation.name]: (_raw, tx) =>

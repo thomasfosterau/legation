@@ -280,6 +280,7 @@ describePostgres("SqlBackend on PostgreSQL: overlapping calls", () => {
                     yield* Deferred.succeed(written, Number(rows[0]?.pid));
                     yield* Deferred.await(release);
                   }
+
                   return hints;
                 }),
             },
@@ -462,6 +463,7 @@ describePostgres("SqlBackend on PostgreSQL: serialisable isolation across client
                     params: [String(value + 1), "counter"],
                   });
                   yield* tx.run({ text: `INSERT INTO effects (id) VALUES ($1)`, params: [id] });
+
                   return [];
                 }),
             },
@@ -592,7 +594,7 @@ describePostgres("SqlBackend on PostgreSQL: rejection memory", () => {
               "todo/park": (raw, tx) =>
                 Effect.gen(function* () {
                   const args = asArgs(raw);
-                  const run = yield* Ref.updateAndGet(runs, (n) => n + 1);
+                  const run = yield* Ref.updateAndGet(runs, (count) => count + 1);
                   yield* applyWrite(tx, args);
                   if (run === 1) {
                     const rows = yield* tx.query({

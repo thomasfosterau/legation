@@ -5,9 +5,9 @@
  * is interrupted part-way, and in one batch where an `AtomicKeyValue` is in context.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue, type KeyValueOp } from "../AtomicKeyValue.js";
@@ -47,7 +47,9 @@ const faultyStore = () => {
   });
   /** Bytes set under keys starting with `prefix` since the last `bytes.clear()`. */
   const written = (prefix: string) =>
-    Arr.reduce([...bytes], 0, (sum, [key, n]) => (key.startsWith(prefix) ? sum + n : sum));
+    Array.reduce([...bytes], 0, (sum, [key, count]) =>
+      key.startsWith(prefix) ? sum + count : sum
+    );
   return { store, data, bytes, state, written };
 };
 type Faulty = ReturnType<typeof faultyStore>;
@@ -58,7 +60,7 @@ const open = (kv: Faulty, options?: ClientStoreModule.KeyValueOptions) =>
   );
 
 const ids = (from: number, count: number) =>
-  Arr.makeBy(count, (i) => RowId.make(`row-${String(from + i).padStart(6, "0")}`));
+  Array.makeBy(count, (index) => RowId.make(`row-${String(from + index).padStart(6, "0")}`));
 const puts = (rowIds: ReadonlyArray<RowId>, version = 1): Array<PatchOp> =>
   rowIds.map((id) => ({ _tag: "Put", collection: "todos", id, version, value: { id } }));
 
@@ -87,10 +89,10 @@ const bucketSizes = (kv: Faulty) =>
 const QUARANTINED: Identity.Fingerprint = "user:old";
 const seedLayout2 = (kv: Faulty, rowIds: ReadonlyArray<RowId>) => {
   const set = (key: string, value: unknown) =>
-    kv.data.set(`legation/${key}`, P.isString(value) ? value : Json.stringify(value));
+    kv.data.set(`legation/${key}`, Predicate.isString(value) ? value : Json.stringify(value));
   set("__layout", "2");
   set("collections", ["todos"]);
-  Arr.forEach(rowIds, (id) => set(`row/todos/${id}`, { id, version: 1, value: { id } }));
+  Array.forEach(rowIds, (id) => set(`row/todos/${id}`, { id, version: 1, value: { id } }));
   set("rowIndex/todos", rowIds);
   set("journalIndex", [{ clientId: "c1", mutationId: 1 }]);
   set("journal/c1/1", mutation(1));
@@ -105,6 +107,7 @@ const seedLayout2 = (kv: Faulty, rowIds: ReadonlyArray<RowId>) => {
 /** Everything a layout-2 seed holds, as the store reads it back. */
 const readBack = Effect.fnUntraced(function* (store: ClientStoreModule.ClientStore) {
   const snapshot = yield* defined(store.snapshot);
+
   return {
     rows: snapshot.rows.map(({ row }) => row.id).toSorted(),
     cookie: snapshot.cookie,
@@ -140,8 +143,9 @@ describe("ClientStore chunked row index (layout 3)", () => {
         // An existing row's new version: no bucket changes membership, so no index write.
         kv.bytes.clear();
         yield* store.applyRowOps(puts(ids(0, 1), 2));
+
         const updated = kv.written("legation/rowBucket/") + kv.written("legation/rowDir/");
-        expect(Arr.every(bucketSizes(kv), (n) => n <= 1024)).toBe(true);
+        expect(Array.every(bucketSizes(kv), (bucketSize) => bucketSize <= 1024)).toBe(true);
         return { added, updated };
       });
       const small = yield* indexBytesAt(2_000);
@@ -161,11 +165,11 @@ describe("ClientStore chunked row index (layout 3)", () => {
       const kv = faultyStore();
       const store = yield* open(kv);
       // FNV-1a folds a suffix into the hash alone, so ids that agree in the low bits are easy to find.
-      const colliding = Arr.makeBy(60_000, (i) => RowId.make(`x${i}`))
+      const colliding = Array.makeBy(60_000, (index) => RowId.make(`x${index}`))
         .filter((id) => (Hash.fnv1a(id) & 15) === 0)
         .slice(0, 1_500);
       yield* Effect.forEach(
-        Arr.chunksOf(colliding, 100),
+        Array.chunksOf(colliding, 100),
         (chunk) => store.applyRowOps(puts(chunk)),
         { concurrency: 1, discard: true }
       );
@@ -181,21 +185,21 @@ describe("ClientStore chunked row index (layout 3)", () => {
       const store = yield* open(kv);
       // One row at a time past several splits, as a stream of small pulls would grow it.
       const all = ids(0, 3_000);
-      yield* Effect.forEach(Arr.chunksOf(all, 100), (chunk) => store.applyRowOps(puts(chunk)), {
+      yield* Effect.forEach(Array.chunksOf(all, 100), (chunk) => store.applyRowOps(puts(chunk)), {
         concurrency: 1,
         discard: true,
       });
       // Split twice, from one bucket to four.
       const directory = Json.parse(kv.data.get("legation/rowDir/todos") ?? "null");
       expect(directory).toEqual({ buckets: 4 });
-      expect(Arr.every(bucketSizes(kv), (n) => n <= 1024)).toBe(true);
+      expect(Array.every(bucketSizes(kv), (bucketSize) => bucketSize <= 1024)).toBe(true);
       expect(yield* listedIds(store)).toEqual(all);
 
       // Deletes through every path: a patch, `delRow`, and a clear.
-      const deleted = all.filter((_, i) => i % 3 === 0);
+      const deleted = all.filter((_, index) => index % 3 === 0);
       yield* store.applyRowOps(deleted.map((id) => ({ _tag: "Del", collection: "todos", id })));
       yield* store.delRow("todos", defined(all[1]));
-      const kept = all.filter((_, i) => i % 3 !== 0 && i !== 1);
+      const kept = all.filter((_, index) => index % 3 !== 0 && index !== 1);
       expect(yield* listedIds(store)).toEqual(kept);
       // A reopened store reads the same.
       expect(yield* listedIds(yield* open(kv))).toEqual(kept);
@@ -218,7 +222,9 @@ describe("ClientStore chunked row index (layout 3)", () => {
       expect(kv.data.get("legation/__layout")).toBe("3");
       expect(kv.data.has("legation/rowIndex/todos")).toBe(false);
       expect(Json.parse(kv.data.get("legation/rowDir/todos") ?? "null")).toEqual({ buckets: 4 });
-      expect(Arr.reduce(bucketSizes(kv), 0, (a, b) => a + b)).toBe(1_500);
+      expect(Array.reduce(bucketSizes(kv), 0, (total, bucketSize) => total + bucketSize)).toBe(
+        1_500
+      );
     })
   );
 
@@ -227,7 +233,7 @@ describe("ClientStore chunked row index (layout 3)", () => {
       const rowIds = ids(0, 1_500);
       // Four buckets, the directory, the layout-2 array's removal, and the stamp: crash after each.
       yield* Effect.forEach(
-        Arr.range(0, 8),
+        Array.range(0, 8),
         (writes) =>
           Effect.gen(function* () {
             const kv = faultyStore();
@@ -252,7 +258,7 @@ describe("ClientStore chunked row index (layout 3)", () => {
       const before = ids(0, 1_024);
       const added = ids(1_024, 1);
       yield* Effect.forEach(
-        Arr.range(0, 6),
+        Array.range(0, 6),
         (writes) =>
           Effect.gen(function* () {
             const kv = faultyStore();
@@ -288,8 +294,8 @@ describe("ClientStore chunked row index (layout 3)", () => {
         apply: (ops) =>
           Effect.sync(() => {
             batches.push(ops);
-            Arr.forEach(ops, (op) => {
-              if (P.isTagged(op, "Set")) kv.data.set(op.key, op.value);
+            Array.forEach(ops, (op) => {
+              if (Predicate.isTagged(op, "Set")) kv.data.set(op.key, op.value);
               else kv.data.delete(op.key);
             });
           }),
@@ -304,7 +310,7 @@ describe("ClientStore chunked row index (layout 3)", () => {
         [
           "legation/rowIndex/todos",
           "legation/rowDir/todos",
-          ...Arr.makeBy(4, (n) => `legation/rowBucket/todos/${n}`),
+          ...Array.makeBy(4, (index) => `legation/rowBucket/todos/${index}`),
         ].toSorted()
       );
       expect(yield* readBack(store)).toEqual(expectedSeed(rowIds));

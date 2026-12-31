@@ -8,7 +8,7 @@ import type * as Ledger from "../Ledger.js";
 
 /** Fail with a `BackendError` while `faults` has a fault left, counting one down. */
 const fault = (faults: Ref.Ref<number>, message: string) =>
-  Ref.getAndUpdate(faults, (n) => Math.max(0, n - 1)).pipe(
+  Ref.getAndUpdate(faults, (count) => Math.max(0, count - 1)).pipe(
     Effect.flatMap((before) =>
       before > 0 ? Effect.fail(new BackendError({ message })) : Effect.void
     )

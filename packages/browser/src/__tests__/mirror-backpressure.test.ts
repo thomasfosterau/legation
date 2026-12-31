@@ -28,7 +28,7 @@ import {
 } from "@thomasfosterau/legation/internal";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Metric from "effect/Metric";
 import * as Ref from "effect/Ref";
@@ -57,10 +57,10 @@ const sleepReal = (millis: number) =>
   });
 
 const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A> =>
-    n === 400
+  const attempt = (count: number): Effect.Effect<A> =>
+    count === 400
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -94,6 +94,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   return engine;
 });
 
@@ -113,26 +114,26 @@ describe("Mirror backpressure", () => {
       yield* Effect.forkScoped(
         Stream.runForEach(mirror.observe(allTodos), (rows) =>
           Effect.gen(function* () {
-            const n = yield* Ref.updateAndGet(seen, (x) => x + 1);
-            yield* Ref.update(observed, (a) => [...a, rows.length]);
+            const count = yield* Ref.updateAndGet(seen, (xValue) => xValue + 1);
+            yield* Ref.update(observed, (amount) => [...amount, rows.length]);
             // Stall after the first live update, once subscribed to the hub.
-            if (n === 2) yield* Deferred.await(release);
+            if (count === 2) yield* Deferred.await(release);
           })
         )
       );
-      yield* eventually(Ref.get(seen), (n) => n >= 1); // initial page
+      yield* eventually(Ref.get(seen), (count) => count >= 1); // initial page
       yield* sleepReal(30); // hub subscription established
 
       yield* engine.mutate("todo/set", { id: "m0", title: "m0" }); // first live update
-      yield* eventually(Ref.get(seen), (n) => n === 2); // observer stalled
+      yield* eventually(Ref.get(seen), (count) => count === 2); // observer stalled
 
       const before = (yield* Metric.value(Telemetry.mirrorRefreshesTotal)).count;
       // Storm: far more updates than the bound of 4. Wait for them to propagate
       // through the host→tab pipeline into the (still-stalled) hub, so it
       // genuinely overflows and drops keys rather than the observer keeping pace.
       yield* Effect.forEach(
-        Array.from({ length: 30 }),
-        (_, i) => engine.mutate("todo/set", { id: `s${i}`, title: `s${i}` }),
+        globalThis.Array.from({ length: 30 }),
+        (_, index) => engine.mutate("todo/set", { id: `s${index}`, title: `s${index}` }),
         { concurrency: 1 }
       );
       yield* eventually(mirror.query(allTodos), (rows) => rows.length === 31); // all in the Ref
@@ -142,11 +143,11 @@ describe("Mirror backpressure", () => {
       // them so at least one lands after the observer has caught up on the four
       // buffered keys (the rest were dropped), exposing the jump in seq.
       yield* Effect.forEach(
-        Arr.range(0, 5),
-        (i) =>
+        Array.range(0, 5),
+        (index) =>
           Effect.andThen(
             sleepReal(25),
-            engine.mutate("todo/set", { id: `final${i}`, title: `final${i}` })
+            engine.mutate("todo/set", { id: `final${index}`, title: `final${index}` })
           ),
         { concurrency: 1, discard: true }
       );

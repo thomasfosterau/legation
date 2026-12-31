@@ -36,12 +36,12 @@ const countingStore = () => {
 };
 
 const putOps = (from: number, count: number): Array<PatchOp> =>
-  Array.from({ length: count }, (_, i) => ({
+  Array.from({ length: count }, (_, index) => ({
     _tag: "Put" as const,
     collection: "todos",
-    id: RowId.make(`r${from + i}`),
+    id: RowId.make(`r${from + index}`),
     version: 1,
-    value: { i: from + i },
+    value: { i: from + index },
   }));
 
 interface Counts {
@@ -57,20 +57,23 @@ const measure = (collectionSize: number, patchSize: number): Effect.Effect<Count
   Effect.gen(function* () {
     const { store, sets } = countingStore();
     yield* Effect.gen(function* () {
-      const s = yield* ClientStoreModule.makeKeyValue();
-      yield* s.applyRowOps(putOps(0, collectionSize));
+      const keyValue = yield* ClientStoreModule.makeKeyValue();
+      yield* keyValue.applyRowOps(putOps(0, collectionSize));
       sets.clear();
       // Update the first `patchSize` existing rows.
-      yield* s.applyRowOps(putOps(0, patchSize));
+      yield* keyValue.applyRowOps(putOps(0, patchSize));
     }).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store), Effect.orDie);
+
     const keys = [...sets.entries()];
     const rowValueSets = keys
-      .filter(([k]) => k.startsWith("legation/row/todos/"))
-      .reduce((n, [, c]) => n + c, 0);
+      .filter(([key]) => key.startsWith("legation/row/todos/"))
+      .reduce((total, [, code]) => total + code, 0);
     const indexSets = keys
-      .filter(([k]) => k === "legation/rowDir/todos" || k.startsWith("legation/rowBucket/todos/"))
-      .reduce((n, [, c]) => n + c, 0);
-    const totalSets = keys.reduce((n, [, c]) => n + c, 0);
+      .filter(
+        ([key]) => key === "legation/rowDir/todos" || key.startsWith("legation/rowBucket/todos/")
+      )
+      .reduce((total, [, code]) => total + code, 0);
+    const totalSets = keys.reduce((total, [, code]) => total + code, 0);
     return { collectionSize, patchSize, rowValueSets, indexSets, totalSets };
   });
 
@@ -105,9 +108,9 @@ describe("per-row store I/O scaling", () => {
           const { store } = countingStore();
           runSync(
             Effect.gen(function* () {
-              const s = yield* ClientStoreModule.makeKeyValue();
-              yield* s.applyRowOps(putOps(0, 10_000));
-              yield* s.applyRowOps(patchOnLarge);
+              const keyValue = yield* ClientStoreModule.makeKeyValue();
+              yield* keyValue.applyRowOps(putOps(0, 10_000));
+              yield* keyValue.applyRowOps(patchOnLarge);
             }).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store))
           );
         }).run({ time: 500 })

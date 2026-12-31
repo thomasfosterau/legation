@@ -31,15 +31,15 @@
  * meaning.
  */
 
-import * as P from "effect/Predicate";
-import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as Ids from "./internal/Ids.js";
 import * as Json from "./internal/Json.js";
 import type { RowId } from "./Protocol.js";
@@ -63,8 +63,9 @@ const int = (max: number): Effect.Effect<number> =>
  * failure of `Random.choice` is a generator bug: a defect.
  */
 const pick = <A>(xs: ReadonlyArray<A>): Effect.Effect<A> => Random.choice(xs).pipe(Effect.orDie);
-/** `true` with probability `p`. */
-const chance = (p: number): Effect.Effect<boolean> => Effect.map(Random.next, (roll) => roll < p);
+/** `true` with probability `point`. */
+const chance = (point: number): Effect.Effect<boolean> =>
+  Effect.map(Random.next, (roll) => roll < point);
 
 /** The default corpus seed; `LEGATION_CORPUS_SEED` overrides it. */
 export const DEFAULT_SEED = 20260902;
@@ -94,7 +95,7 @@ export const resolveSeed = (
 /** One column of the fixture schema: a row field with a declared literal kind (`Predicate.LiteralKind`). */
 export interface Column {
   readonly name: string;
-  readonly kind: Predicate.LiteralKind;
+  readonly kind: RowPredicate.LiteralKind;
 }
 
 /**
@@ -156,8 +157,8 @@ const resolveOptions = (options?: CorpusOptions): ResolvedOptions => ({
 // that do not.
 
 interface Pool {
-  readonly rows: ReadonlyArray<Predicate.Literal>;
-  readonly foreign: ReadonlyArray<Predicate.Literal>;
+  readonly rows: ReadonlyArray<RowPredicate.Literal>;
+  readonly foreign: ReadonlyArray<RowPredicate.Literal>;
 }
 
 const ASCII_STRINGS: ReadonlyArray<string> = [
@@ -230,8 +231,8 @@ const INSTANTS: ReadonlyArray<string> = [
 ];
 const FOREIGN_INSTANTS: ReadonlyArray<string> = ["2001-09-09T01:46:40.000Z"];
 
-const poolFor: (kind: Predicate.LiteralKind, options: ResolvedOptions) => Pool = Match.fn(
-  (kind: Predicate.LiteralKind, _options: ResolvedOptions) => kind
+const poolFor: (kind: RowPredicate.LiteralKind, options: ResolvedOptions) => Pool = Match.fn(
+  (kind: RowPredicate.LiteralKind, _options: ResolvedOptions) => kind
 ).pipe(
   Match.withReturnType<Pool>(),
   Match.when("text", (_kind, _, options) => ({
@@ -254,7 +255,7 @@ const poolFor: (kind: Predicate.LiteralKind, options: ResolvedOptions) => Pool =
  */
 export interface CorpusRow {
   readonly id: RowId;
-  readonly value: Readonly<Record<string, Predicate.Literal>>;
+  readonly value: Readonly<Record<string, RowPredicate.Literal>>;
 }
 
 const NULL_RATE = 0.12;
@@ -263,7 +264,7 @@ const ABSENT_RATE = 0.08;
 /** The shape of one row set: its columns, their pools, and the pinned prefix. */
 interface RowPlan {
   readonly columns: ReadonlyArray<Column>;
-  readonly pools: ReadonlyArray<ReadonlyArray<Predicate.Literal>>;
+  readonly pools: ReadonlyArray<ReadonlyArray<RowPredicate.Literal>>;
   readonly nulls: boolean;
   /** Rows 0..pinned-1 are the all-NULL and all-absent rows (with `nulls`). */
   readonly pinned: number;
@@ -284,14 +285,15 @@ const planRows = (columns: ReadonlyArray<Column>, options: ResolvedOptions): Row
 
 /** A random field value: NULL, absent (`None`), or a pool value. */
 const randomField = Effect.fnUntraced(function* (
-  pool: ReadonlyArray<Predicate.Literal>,
+  pool: ReadonlyArray<RowPredicate.Literal>,
   nulls: boolean
-): Effect.fn.Return<Option.Option<Predicate.Literal>> {
+): Effect.fn.Return<Option.Option<RowPredicate.Literal>> {
   if (nulls) {
     const roll = yield* Random.next;
     if (roll < NULL_RATE) return Option.some(null);
     if (roll < NULL_RATE + ABSENT_RATE) return Option.none();
   }
+
   return Option.some(yield* pick(pool));
 });
 
@@ -299,13 +301,13 @@ const generateRow = Effect.fnUntraced(function* (
   plan: RowPlan,
   index: number
 ): Effect.fn.Return<CorpusRow> {
-  const value: Record<string, Predicate.Literal> = {};
+  const value: Record<string, RowPredicate.Literal> = {};
   yield* Effect.forEach(
     plan.columns.entries(),
-    ([c, column]) =>
+    ([code, column]) =>
       Effect.gen(function* () {
-        const pool = plan.pools[c] ?? [];
-        let field: Option.Option<Predicate.Literal>;
+        const pool = plan.pools[code] ?? [];
+        let field: Option.Option<RowPredicate.Literal>;
         if (index < plan.pinned) field = index === 0 ? Option.some(null) : Option.none();
         else if (index < plan.pinned + plan.sweep)
           field = Option.fromUndefinedOr(pool[(index - plan.pinned) % pool.length]);
@@ -314,6 +316,7 @@ const generateRow = Effect.fnUntraced(function* (
       }),
     { concurrency: 1, discard: true }
   );
+
   return { id: Ids.rowId(`r${String(index).padStart(3, "0")}`), value };
 });
 
@@ -356,7 +359,7 @@ export const generateRows = (
     );
   }
   return Effect.forEach(
-    Array.from({ length: count }, (_, index) => index),
+    globalThis.Array.from({ length: count }, (_, index) => index),
     (index) => generateRow(plan, index),
     { concurrency: 1 }
   );
@@ -412,40 +415,44 @@ interface LeafOperator {
   /** Build the leaf from a literal draw and a list draw; each runs only if used. */
   readonly build: (
     field: string,
-    literal: Effect.Effect<Predicate.Literal>,
-    list: Effect.Effect<ReadonlyArray<Predicate.Literal>>
-  ) => Effect.Effect<Predicate.Predicate>;
+    literal: Effect.Effect<RowPredicate.Literal>,
+    list: Effect.Effect<ReadonlyArray<RowPredicate.Literal>>
+  ) => Effect.Effect<RowPredicate.Predicate>;
 }
 
 const comparison =
-  (make: (field: string, value: Predicate.Literal) => Predicate.Predicate): LeafOperator["build"] =>
+  (
+    make: (field: string, value: RowPredicate.Literal) => RowPredicate.Predicate
+  ): LeafOperator["build"] =>
   (field, literal) =>
     Effect.map(literal, (value) => make(field, value));
 
 /** The leaf operator table: one constructor per core operator. */
 export const leafOperators: ReadonlyArray<LeafOperator> = [
-  { name: "eq", ordered: false, build: comparison(Predicate.eq) },
-  { name: "ne", ordered: false, build: comparison(Predicate.ne) },
-  { name: "gt", ordered: true, build: comparison(Predicate.gt) },
-  { name: "gte", ordered: true, build: comparison(Predicate.gte) },
-  { name: "lt", ordered: true, build: comparison(Predicate.lt) },
-  { name: "lte", ordered: true, build: comparison(Predicate.lte) },
+  { name: "eq", ordered: false, build: comparison(RowPredicate.eq) },
+  { name: "ne", ordered: false, build: comparison(RowPredicate.ne) },
+  { name: "gt", ordered: true, build: comparison(RowPredicate.gt) },
+  { name: "gte", ordered: true, build: comparison(RowPredicate.gte) },
+  { name: "lt", ordered: true, build: comparison(RowPredicate.lt) },
+  { name: "lte", ordered: true, build: comparison(RowPredicate.lte) },
   {
     name: "in",
     ordered: false,
-    build: (field, _literal, list) => Effect.map(list, (values) => Predicate.isIn(field, values)),
+    build: (field, _literal, list) =>
+      Effect.map(list, (values) => RowPredicate.isIn(field, values)),
   },
   {
     name: "nin",
     ordered: false,
-    build: (field, _literal, list) => Effect.map(list, (values) => Predicate.notIn(field, values)),
+    build: (field, _literal, list) =>
+      Effect.map(list, (values) => RowPredicate.notIn(field, values)),
   },
   {
     name: "isnull",
     ordered: false,
     build: (field) =>
       Effect.map(chance(0.5), (negated) =>
-        negated ? Predicate.isNotNull(field) : Predicate.isNull(field)
+        negated ? RowPredicate.isNotNull(field) : RowPredicate.isNull(field)
       ),
   },
 ];
@@ -458,15 +465,17 @@ const TRUE_RATE = 0.03;
 const FOREIGN_RATE = 0.3;
 
 /** A literal of the pool's kind: usually one that occurs, sometimes one that does not. */
-const literalFor = Effect.fnUntraced(function* (pool: Pool): Effect.fn.Return<Predicate.Literal> {
-  const foreign = Arr.isReadonlyArrayNonEmpty(pool.foreign) && (yield* chance(FOREIGN_RATE));
+const literalFor = Effect.fnUntraced(function* (
+  pool: Pool
+): Effect.fn.Return<RowPredicate.Literal> {
+  const foreign = Array.isReadonlyArrayNonEmpty(pool.foreign) && (yield* chance(FOREIGN_RATE));
   return yield* pick(foreign ? pool.foreign : pool.rows);
 });
 
 /** An `In` list: occasionally empty, otherwise 1–4 literals. */
 const listFor = Effect.fnUntraced(function* (
   pool: Pool
-): Effect.fn.Return<ReadonlyArray<Predicate.Literal>> {
+): Effect.fn.Return<ReadonlyArray<RowPredicate.Literal>> {
   if (yield* chance(EMPTY_IN_RATE)) return [];
   const length = 1 + (yield* int(4));
   return yield* literalFor(pool).pipe(Effect.replicateEffect(length));
@@ -476,10 +485,10 @@ const generateLeaf = Effect.fnUntraced(function* (
   columns: ReadonlyArray<Column>,
   options: ResolvedOptions,
   coverage: Coverage
-): Effect.fn.Return<Predicate.Predicate> {
+): Effect.fn.Return<RowPredicate.Predicate> {
   if (yield* chance(TRUE_RATE)) {
     coverage.true++;
-    return Predicate.always;
+    return RowPredicate.always;
   }
   const column = yield* pick(columns);
   const pool = poolFor(column.kind, options);
@@ -506,27 +515,28 @@ export const generatePredicate = (
   options: CorpusOptions | undefined,
   coverage: Coverage,
   depth = 2
-): Effect.Effect<Predicate.Predicate> => {
+): Effect.Effect<RowPredicate.Predicate> => {
   const resolved = resolveOptions(options);
   const go = Effect.fnUntraced(function* (
     remaining: number
-  ): Effect.fn.Return<Predicate.Predicate> {
+  ): Effect.fn.Return<RowPredicate.Predicate> {
     if (remaining === 0 || (yield* chance(LEAF_RATE))) {
       return yield* generateLeaf(columns, resolved, coverage);
     }
     const branch = yield* int(3);
     if (branch === 2) {
       coverage.not++;
-      return Predicate.not(yield* go(remaining - 1));
+      return RowPredicate.not(yield* go(remaining - 1));
     }
     const width = 2 + (yield* int(2));
     const children = yield* go(remaining - 1).pipe(Effect.replicateEffect(width));
+
     if (branch === 0) {
       coverage.and++;
-      return Predicate.and(...children);
+      return RowPredicate.and(...children);
     }
     coverage.or++;
-    return Predicate.or(...children);
+    return RowPredicate.or(...children);
   });
   return go(depth);
 };
@@ -573,7 +583,7 @@ export interface Corpus {
   readonly seed: number;
   readonly columns: ReadonlyArray<Column>;
   readonly rows: ReadonlyArray<CorpusRow>;
-  readonly predicates: ReadonlyArray<Predicate.Predicate>;
+  readonly predicates: ReadonlyArray<RowPredicate.Predicate>;
   readonly orderBys: ReadonlyArray<ReadonlyArray<Subset.OrderBy>>;
   readonly coverage: Coverage;
 }
@@ -601,6 +611,7 @@ export const generateCorpus = (
       const orderBys = yield* generateOrderBy(columns).pipe(
         Effect.replicateEffect(options.orderBys ?? 60)
       );
+
       return { seed: options.seed, columns, rows, predicates, orderBys, coverage };
     }).pipe(Random.withSeed(options.seed));
   });
@@ -609,14 +620,14 @@ export const generateCorpus = (
 
 /** A predicate over a row set — the unit the harness compares and shrinks. */
 export interface Case {
-  readonly predicate: Predicate.Predicate;
+  readonly predicate: RowPredicate.Predicate;
   readonly rows: ReadonlyArray<CorpusRow>;
 }
 
-const replaceAt = <A>(xs: ReadonlyArray<A>, index: number, x: A): Array<A> =>
-  xs.map((y, i) => (i === index ? x : y));
+const replaceAt = <A>(xs: ReadonlyArray<A>, index: number, item: A): Array<A> =>
+  xs.map((other, position) => (position === index ? item : other));
 const without = <A>(xs: ReadonlyArray<A>, index: number): Array<A> =>
-  xs.filter((_, i) => i !== index);
+  xs.filter((_, position) => position !== index);
 
 /**
  * One-step shrinks of a predicate, larger jumps first: replace a junction by
@@ -624,33 +635,33 @@ const without = <A>(xs: ReadonlyArray<A>, index: number): Array<A> =>
  * same recursively inside each child.
  */
 export const shrinkPredicate = (
-  predicate: Predicate.Predicate
-): ReadonlyArray<Predicate.Predicate> =>
+  predicate: RowPredicate.Predicate
+): ReadonlyArray<RowPredicate.Predicate> =>
   Match.value(predicate).pipe(
-    Match.withReturnType<ReadonlyArray<Predicate.Predicate>>(),
+    Match.withReturnType<ReadonlyArray<RowPredicate.Predicate>>(),
     Match.tag("And", "Or", (junction) => {
-      const rebuild = P.isTagged(junction, "And") ? Predicate.and : Predicate.or;
+      const rebuild = Predicate.isTagged(junction, "And") ? RowPredicate.and : RowPredicate.or;
       const children = junction.predicates;
-      const out: Array<Predicate.Predicate> = [];
+      const out: Array<RowPredicate.Predicate> = [];
       if (children.length > 1) {
         out.push(...children);
-        out.push(...children.map((_, i) => rebuild(...without(children, i))));
+        out.push(...children.map((_, index) => rebuild(...without(children, index))));
       }
-      children.forEach((child, i) => {
-        Arr.forEach(shrinkPredicate(child), (shrunk) => {
-          out.push(rebuild(...replaceAt(children, i, shrunk)));
+      children.forEach((child, index) => {
+        Array.forEach(shrinkPredicate(child), (shrunk) => {
+          out.push(rebuild(...replaceAt(children, index, shrunk)));
         });
       });
       return out;
     }),
     Match.tag("Not", (negation) => [
       negation.predicate,
-      ...shrinkPredicate(negation.predicate).map(Predicate.not),
+      ...shrinkPredicate(negation.predicate).map(RowPredicate.not),
     ]),
     Match.tag("In", "NotIn", (list) => {
-      const rebuild = P.isTagged(list, "In") ? Predicate.isIn : Predicate.notIn;
+      const rebuild = Predicate.isTagged(list, "In") ? RowPredicate.isIn : RowPredicate.notIn;
       return list.values.length > 1
-        ? list.values.map((_, i) => rebuild(list.field, without(list.values, i)))
+        ? list.values.map((_, index) => rebuild(list.field, without(list.values, index)))
         : [];
     }),
     Match.orElse(() => [])
@@ -677,9 +688,9 @@ export const minimise = <E, R>(
         predicate,
         rows: current.rows,
       })),
-      ...current.rows.map((_, i) => ({
+      ...current.rows.map((_, index) => ({
         predicate: current.predicate,
-        rows: without(current.rows, i),
+        rows: without(current.rows, index),
       })),
     ];
     let tried = 0;
@@ -701,7 +712,7 @@ export const minimise = <E, R>(
 export interface Disagreement {
   readonly seed: number;
   readonly subject: string;
-  readonly predicate?: Predicate.Predicate;
+  readonly predicate?: RowPredicate.Predicate;
   readonly orderBy?: ReadonlyArray<Subset.OrderBy>;
   /** The (minimal) rows; any `(id, value)` row prints, not only corpus rows. */
   readonly rows: ReadonlyArray<Subset.Row>;
@@ -741,10 +752,10 @@ export const formatDisagreement = (disagreement: Disagreement): string => {
     lines.push(`orderBy: ${print(disagreement.orderBy)}`);
   }
   lines.push("rows:");
-  Arr.forEach(disagreement.rows, (row) => {
+  Array.forEach(disagreement.rows, (row) => {
     lines.push(`  ${row.id} ${print(row.value)}`);
   });
-  Arr.forEach(R.toEntries(disagreement.results), ([name, ids]) => {
+  Array.forEach(Record.toEntries(disagreement.results), ([name, ids]) => {
     lines.push(`${name}: ${Json.stringify(ids)}`);
   });
   return lines.join("\n");

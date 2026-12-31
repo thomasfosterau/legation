@@ -13,7 +13,7 @@ import type * as Cause from "effect/Cause";
 import type * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as HashMap from "effect/HashMap";
 import * as Stream from "effect/Stream";
 import { Atom } from "effect/reactivity";
@@ -318,8 +318,8 @@ export const fromLayer = (
 
   const mutationsFor = Atom.family((mutator: string): Atom.Atom<MutationsForResult> =>
     Atom.mapResult(mutationStates, (states) =>
-      Arr.sortWith(
-        Arr.filter(HashMap.values(states), (state) => state.mutator === mutator),
+      Array.sortWith(
+        Array.filter(HashMap.values(states), (state) => state.mutator === mutator),
         (state) => state.mutationId,
         Order.Number
       )

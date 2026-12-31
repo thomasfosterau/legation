@@ -78,6 +78,7 @@ const setup = Effect.fn("setup")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   const devtools = Devtools.make(engine, store);
   return { backend, bus, engine, store, devtools };
 });
@@ -196,7 +197,9 @@ describe("Devtools.make", () => {
       const states = yield* Stream.runHead(devtools.mutationStates);
       expect(states._tag).toBe("Some");
       if (Option.isNone(states)) return;
-      const entry = [...HashMap.values(states.value)].find((s) => s.mutationId === 1);
+      const entry = [...HashMap.values(states.value)].find(
+        (mutationState) => mutationState.mutationId === 1
+      );
       expect(entry?.phase).toBe("acknowledged");
     }).pipe(Effect.scoped)
   );

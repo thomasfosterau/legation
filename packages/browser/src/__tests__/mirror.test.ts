@@ -16,7 +16,7 @@ import {
   MemoryBackend,
   Mutation,
   Node,
-  Predicate,
+  Predicate as RowPredicate,
   QueryError,
   Transport,
 } from "@thomasfosterau/legation";
@@ -34,16 +34,16 @@ import {
   ClientView,
 } from "@thomasfosterau/legation/internal";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 import * as BroadcastMirrorChannel from "../BroadcastMirrorChannel.js";
 import { defined } from "./defined.js";
@@ -92,10 +92,10 @@ const sleepReal = (millis: number) =>
 
 /** Poll until `read` passes `until`, with a bounded number of attempts. */
 const eventually = <A>(read: Effect.Effect<A>, until: (value: A) => boolean) => {
-  const attempt = (n: number): Effect.Effect<A> =>
-    n === 200
+  const attempt = (count: number): Effect.Effect<A> =>
+    count === 200
       ? Effect.die(new TestFailure({ message: "eventually: condition never held" }))
-      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(n + 1)));
+      : Effect.filterOrElse(read, until, () => Effect.andThen(sleepReal(5), attempt(count + 1)));
   return attempt(0);
 };
 
@@ -117,12 +117,12 @@ const stepTo = (millis: number): Effect.Effect<void> =>
  */
 const settle = (condition: Effect.Effect<boolean>, maxTurns = 100) => {
   // Check, then yield, `maxTurns` times; one last check after the final turn.
-  const turn = (n: number): Effect.Effect<undefined> =>
+  const turn = (count: number): Effect.Effect<undefined> =>
     Effect.flatMap(condition, (held) =>
       held
         ? Effect.undefined
-        : n < maxTurns
-          ? Effect.andThen(Effect.yieldNow, turn(n + 1))
+        : count < maxTurns
+          ? Effect.andThen(Effect.yieldNow, turn(count + 1))
           : Effect.die(
               new TestFailure({ message: `settle: condition never held in ${maxTurns} turns` })
             )
@@ -137,9 +137,9 @@ const settle = (condition: Effect.Effect<boolean>, maxTurns = 100) => {
  */
 const drain = (turns = 20) => Effect.replicateEffect(Effect.yieldNow, turns, { discard: true });
 
-/** Whether `counter` currently reads `n`. */
-const is = (counter: Ref.Ref<number>, n: number) =>
-  Effect.map(Ref.get(counter), (count) => count === n);
+/** Whether `counter` currently reads `total`. */
+const is = (counter: Ref.Ref<number>, total: number) =>
+  Effect.map(Ref.get(counter), (count) => count === total);
 
 const makeEngine = Effect.fn("makeEngine")(function* () {
   const backend = yield* MemoryBackend.make(
@@ -171,6 +171,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   return { engine, store };
 });
 
@@ -263,9 +264,9 @@ describe("EngineHost subset refcounting", () => {
       const counted = {
         ...engine,
         subscribe: (subset) =>
-          Ref.update(subs, (n) => n + 1).pipe(Effect.andThen(engine.subscribe(subset))),
+          Ref.update(subs, (count) => count + 1).pipe(Effect.andThen(engine.subscribe(subset))),
         unsubscribe: (subset) =>
-          Ref.update(unsubs, (n) => n + 1).pipe(Effect.andThen(engine.unsubscribe(subset))),
+          Ref.update(unsubs, (count) => count + 1).pipe(Effect.andThen(engine.unsubscribe(subset))),
       } satisfies typeof engine;
 
       const { host, mirror: mirrorChannel } = yield* MirrorChannel.makeLoopbackPair;
@@ -274,7 +275,7 @@ describe("EngineHost subset refcounting", () => {
 
       // Two tabs share the same subset: one engine subscription.
       yield* one.subscribe(allTodos);
-      yield* eventually(Ref.get(subs), (n) => n === 1);
+      yield* eventually(Ref.get(subs), (count) => count === 1);
       const two = yield* Effect.scoped(
         Effect.gen(function* () {
           const second = yield* Mirror.make({ channel: mirrorChannel, mutators });
@@ -283,6 +284,7 @@ describe("EngineHost subset refcounting", () => {
           yield* sleepReal(30);
           expect(yield* Ref.get(subs)).toBe(1);
           expect(yield* Ref.get(unsubs)).toBe(0);
+
           return "scoped";
         })
       );
@@ -295,7 +297,7 @@ describe("EngineHost subset refcounting", () => {
 
       // The last tab explicitly unsubscribes → the engine subscription ends.
       yield* one.unsubscribe(allTodos);
-      yield* eventually(Ref.get(unsubs), (n) => n === 1);
+      yield* eventually(Ref.get(unsubs), (count) => count === 1);
     })
   );
 });
@@ -314,12 +316,13 @@ describe("EngineHost liveness (heartbeat)", () => {
     const { engine } = yield* makeEngine();
     const subs = yield* Ref.make(0);
     const unsubs = yield* Ref.make(0);
+
     const counted = {
       ...engine,
       subscribe: (subset) =>
-        Ref.update(subs, (n) => n + 1).pipe(Effect.andThen(engine.subscribe(subset))),
+        Ref.update(subs, (count) => count + 1).pipe(Effect.andThen(engine.subscribe(subset))),
       unsubscribe: (subset) =>
-        Ref.update(unsubs, (n) => n + 1).pipe(Effect.andThen(engine.unsubscribe(subset))),
+        Ref.update(unsubs, (count) => count + 1).pipe(Effect.andThen(engine.unsubscribe(subset))),
     } satisfies typeof engine;
     return { engine: counted, subs, unsubs };
   });
@@ -483,7 +486,7 @@ const stubUrls: Client.UrlReads = {
   parse: (url) =>
     Effect.suspend(() => {
       const { pathname, searchParams } = new URL(url, "http://localhost");
-      const collection = pathname.split("/").findLast((s) => Str.isNonEmpty(s)) ?? "";
+      const collection = pathname.split("/").findLast((part) => String.isNonEmpty(part)) ?? "";
       if (!nodes.nodes.has(collection)) {
         return Effect.fail(
           new QueryError({ message: `Unknown collection: ${collection}`, query: collection })
@@ -496,14 +499,16 @@ const stubUrls: Client.UrlReads = {
           include:
             include === null
               ? undefined
-              : R.fromEntries(include.split(",").map((edge) => [edge, true as const])),
+              : Record.fromEntries(include.split(",").map((edge) => [edge, true as const])),
         }),
       });
     }),
   canonical: (read) =>
     Effect.succeed(
       `/${read.collection}${
-        read.include === undefined ? "" : `?include=${R.keys(read.include).toSorted().join(",")}`
+        read.include === undefined
+          ? ""
+          : `?include=${Record.keys(read.include).toSorted().join(",")}`
       }`
     ),
 };
@@ -517,7 +522,7 @@ const rootPulled = (pulled: Coverage.Pulled): boolean =>
     (window) => window.pulled && Coverage.windowKey(window.subset) === Coverage.windowKey(allTodos)
   );
 const authorWindow = Subset.hash(
-  Subset.make({ collection: "users", where: Predicate.isIn("id", ["u1"]) })
+  Subset.make({ collection: "users", where: RowPredicate.isIn("id", ["u1"]) })
 );
 
 describe("URL-keyed subscriptions over the mirror channel", () => {
@@ -551,7 +556,7 @@ describe("URL-keyed subscriptions over the mirror channel", () => {
         mirrorId: "page",
         url: "/api/todos?include=author",
       });
-      yield* eventually(hashes(engine), (current) => Arr.isReadonlyArrayEmpty(current));
+      yield* eventually(hashes(engine), (current) => Array.isReadonlyArrayEmpty(current));
     })
   );
 
@@ -616,7 +621,7 @@ describe("URL-keyed subscriptions over the mirror channel", () => {
           expect(
             (yield* eventually(
               client.coverageOf({ collection: "todos", include: { author: true } }),
-              (verdict) => P.isTagged(verdict, "Covered")
+              (verdict) => Predicate.isTagged(verdict, "Covered")
             ))._tag
           ).toBe("Covered");
 
@@ -631,7 +636,7 @@ describe("URL-keyed subscriptions over the mirror channel", () => {
           expect((yield* client.coverageOf({ collection: "todos" }))._tag).toBe("Covered");
 
           yield* client.unsubscribe("/todos");
-          yield* eventually(hashes(engine), (current) => Arr.isReadonlyArrayEmpty(current));
+          yield* eventually(hashes(engine), (current) => Array.isReadonlyArrayEmpty(current));
           expect(yield* client.subscriptions).toEqual([]);
         })
       )
@@ -697,7 +702,7 @@ describe("EngineHost.Host.registrations", () => {
                 expect(verdict._tag, encodeJson(read)).toBe("Covered");
                 // The host tells the mirror which registrations are pulled, so the Client agrees once it hears.
                 const local = yield* eventually(client.coverageOf(read), (current) =>
-                  P.isTagged(current, "Covered")
+                  Predicate.isTagged(current, "Covered")
                 );
                 expect(verdict._tag).toBe(local._tag);
               }),
@@ -719,7 +724,7 @@ describe("EngineHost.Host.registrations", () => {
           // engine no longer holds.
           yield* client.unsubscribe("/todos?include=author");
           yield* channel.post({ _tag: "UnsubscribeUrl", mirrorId: "page", url: "/users" });
-          yield* eventually(host.registrations, (current) => Arr.isReadonlyArrayEmpty(current));
+          yield* eventually(host.registrations, (current) => Array.isReadonlyArrayEmpty(current));
           expect((yield* coverageOf({ collection: "todos" }))._tag).toBe("Uncovered");
         })
       )
@@ -753,7 +758,7 @@ describe("EngineHost.Host.registrations", () => {
       expect(yield* host.registrations).toMatchObject([{ root: barrier }]);
       expect(yield* hashes(engine)).toEqual([Subset.hash(barrier)]);
       yield* channel.post({ _tag: "Unsubscribe", mirrorId: "page", subset: barrier });
-      yield* eventually(hashes(engine), (current) => Arr.isReadonlyArrayEmpty(current));
+      yield* eventually(hashes(engine), (current) => Array.isReadonlyArrayEmpty(current));
       // A declared edge is held with its root and edge windows registered
       // before it is listed.
       yield* channel.post({
@@ -782,8 +787,8 @@ describe("EngineHost.Host.registrations", () => {
         subset: allTodos,
         edges: [{ name: "author" }],
       });
-      yield* eventually(host.registrations, (current) => Arr.isReadonlyArrayEmpty(current));
-      yield* eventually(hashes(engine), (current) => Arr.isReadonlyArrayEmpty(current));
+      yield* eventually(host.registrations, (current) => Array.isReadonlyArrayEmpty(current));
+      yield* eventually(hashes(engine), (current) => Array.isReadonlyArrayEmpty(current));
     })
   );
 
@@ -821,7 +826,7 @@ describe("EngineHost.Host.registrations", () => {
         expect(tabOnly).toMatchObject([{ root: allTodos, edges: [] }]);
         const verdict = yield* coverageOf({ collection: "todos" });
         expect(verdict._tag).toBe("Covered");
-        expect(P.isTagged(verdict, "Covered") && verdict.url).toBeUndefined();
+        expect(Predicate.isTagged(verdict, "Covered") && verdict.url).toBeUndefined();
       })
     )
   );
@@ -884,6 +889,7 @@ const makeEnginePair = Effect.fn("makeEnginePair")(function* () {
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
   );
+
   const engineFor = (clientId: string, clientGroupId: string) =>
     Effect.gen(function* () {
       const store = yield* ClientStore.makeMemory;
@@ -917,14 +923,14 @@ const laggingRows = (
 ): MirrorChannel.MirrorChannel => ({
   ...channel,
   post: (message) =>
-    P.isTagged(message, "MirrorUpdate") || P.isTagged(message, "RelatedUpdate")
+    Predicate.isTagged(message, "MirrorUpdate") || Predicate.isTagged(message, "RelatedUpdate")
       ? sleepReal(lag).pipe(Effect.andThen(channel.post(message)))
       : channel.post(message),
 });
 
 /** Whether a host message is a `PulledRegistrations` that holds `allTodos`'s root pulled. */
 const marksTodosPulled = (message: MirrorProtocol.HostMessage): boolean =>
-  P.isTagged(message, "PulledRegistrations") &&
+  Predicate.isTagged(message, "PulledRegistrations") &&
   message.registrations.some((entry) => entry.key === todosRoot && rootPulled(entry.pulled));
 
 /** The row ids of each `MirrorUpdate` for `allTodos` among `messages`, in order. */
@@ -932,7 +938,7 @@ const todosUpdates = (
   messages: ReadonlyArray<MirrorProtocol.HostMessage>
 ): ReadonlyArray<ReadonlyArray<string>> =>
   messages.flatMap((message) =>
-    P.isTagged(message, "MirrorUpdate") && message.key === todosRoot
+    Predicate.isTagged(message, "MirrorUpdate") && message.key === todosRoot
       ? [message.rows.map((row) => row.id)]
       : []
   );
@@ -952,7 +958,7 @@ describe("pulled marks follow their rows over a mirror", () => {
           Stream.runForEach(inbox, (raw) =>
             MirrorProtocol.decodeHostMessage(raw).pipe(
               Effect.flatMap((message) =>
-                message === undefined ? Effect.void : Ref.update(seen, Arr.append(message))
+                message === undefined ? Effect.void : Ref.update(seen, Array.append(message))
               )
             )
           )

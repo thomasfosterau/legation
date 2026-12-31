@@ -34,12 +34,12 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import type * as Brand from "effect/Brand";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Collection from "./Collection.js";
 import * as Edge from "./Edge.js";
@@ -52,7 +52,7 @@ import {
 import * as FilterPolicy from "./FilterPolicy.js";
 import type { NoEdges } from "./internal/NoEdges.js";
 import * as Ids from "./internal/Ids.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as Subset from "./Subset.js";
 
 /**
@@ -314,7 +314,7 @@ export const make = <
     collection: type,
     attributes: options.attributes,
     identity,
-    keyFields: [identity, ...R.keys(keys)],
+    keyFields: [identity, ...Record.keys(keys)],
     filterable: options.filterable as Readonly<Record<string, FilterPolicy.FilterableInput>>,
     sortable: options.sortable,
   });
@@ -355,16 +355,16 @@ export const make = <
 const edgeFields = (edges: Readonly<Record<string, Edge.Edge>>) => {
   const keys: Record<string, Schema.Top> = {};
   const lists: Record<string, Schema.Top> = {};
-  Arr.forEach(R.values(edges), (edge) => {
-    if (P.isTagged(edge, "one")) {
+  Array.forEach(Record.values(edges), (edge) => {
+    if (Predicate.isTagged(edge, "one")) {
       const key = Id(edge.target);
       keys[edge.via] = edge.optional ? Schema.NullOr(key) : key;
-    } else if (P.isTagged(edge, "oneOf")) {
+    } else if (Predicate.isTagged(edge, "oneOf")) {
       const key = Collection.RowId;
       const type = Schema.Literals(edge.targets);
       keys[edge.via] = edge.optional ? Schema.NullOr(key) : key;
       keys[edge.type] = edge.optional ? Schema.NullOr(type) : type;
-    } else if (P.isTagged(edge, "links")) {
+    } else if (Predicate.isTagged(edge, "links")) {
       lists[edge.via] = Schema.Array(
         Schema.Struct({ type: Schema.Literals(edge.targets), id: Collection.RowId })
       );
@@ -403,8 +403,8 @@ const assertTextIdentity = (
  */
 export const derivableSet = (node: AnyNode): ReadonlySet<string> => {
   const fields = new Set<string>(node.hintKeys);
-  Arr.forEach(R.values(node.edges), (edge) => {
-    if (P.isTagged(edge, "one") || P.isTagged(edge, "oneOf")) fields.add(edge.via);
+  Array.forEach(Record.values(node.edges), (edge) => {
+    if (Predicate.isTagged(edge, "one") || Predicate.isTagged(edge, "oneOf")) fields.add(edge.via);
   });
   return fields;
 };
@@ -454,7 +454,7 @@ export type EdgeOf<N extends AnyNode> = keyof N["edges"] & string;
 /** The key an edge holds back to one node: its field, and the condition that the key is that node's. */
 interface Reference {
   readonly via: string;
-  readonly where: Option.Option<Predicate.Predicate>;
+  readonly where: Option.Option<RowPredicate.Predicate>;
 }
 
 /**
@@ -464,21 +464,21 @@ interface Reference {
  */
 const referenceTo = (edge: Edge.Edge | undefined, target: string): Option.Option<Reference> => {
   if (edge === undefined) return Option.none();
-  if (P.isTagged(edge, "one") && edge.target === target) {
+  if (Predicate.isTagged(edge, "one") && edge.target === target) {
     return Option.some({ via: edge.via, where: Option.none() });
   }
-  return P.isTagged(edge, "oneOf") && edge.targets.includes(target)
-    ? Option.some({ via: edge.via, where: Option.some(Predicate.eq(edge.type, target)) })
+  return Predicate.isTagged(edge, "oneOf") && edge.targets.includes(target)
+    ? Option.some({ via: edge.via, where: Option.some(RowPredicate.eq(edge.type, target)) })
     : Option.none();
 };
 
 /** An edge's own `where` and the condition its reference adds, as one predicate. */
 const whereOf = (
   reference: Reference,
-  own: Option.Option<Predicate.Predicate>
-): Predicate.Predicate | undefined => {
-  const conditions = Arr.getSomes([reference.where, own]);
-  return Arr.isReadonlyArrayNonEmpty(conditions) ? Predicate.and(...conditions) : undefined;
+  own: Option.Option<RowPredicate.Predicate>
+): RowPredicate.Predicate | undefined => {
+  const conditions = Array.getSomes([reference.where, own]);
+  return Array.isReadonlyArrayNonEmpty(conditions) ? RowPredicate.and(...conditions) : undefined;
 };
 
 /** Resolve a collection-valued edge's key field from its inverse. */
@@ -569,8 +569,8 @@ const toCollection = (
   nodes: ReadonlyMap<string, AnyNode>
 ): Collection.AnyCollection => {
   const relationships: Array<Collection.Relationship> = [];
-  Arr.forEach(R.toEntries(node.edges), ([name, edge]) => {
-    if (P.isTagged(edge, "through")) {
+  Array.forEach(Record.toEntries(node.edges), ([name, edge]) => {
+    if (Predicate.isTagged(edge, "through")) {
       const vias = throughVias(node, name, edge, nodes);
       relationships.push({
         name,
@@ -586,7 +586,7 @@ const toCollection = (
         },
         ...Defined.fields({ select: edge.select }),
       });
-    } else if (P.isTagged(edge, "one")) {
+    } else if (Predicate.isTagged(edge, "one")) {
       relationships.push({
         name,
         kind: "one",
@@ -595,13 +595,13 @@ const toCollection = (
         // The join matches the TARGET's identity attribute.
         foreignField: identityOf(node, name, edge.target, nodes),
       });
-    } else if (P.isTagged(edge, "oneOf") || P.isTagged(edge, "links")) {
-      const targets = Arr.map(edge.targets, (target) => ({
+    } else if (Predicate.isTagged(edge, "oneOf") || Predicate.isTagged(edge, "links")) {
+      const targets = Array.map(edge.targets, (target) => ({
         collection: target,
         foreignField: identityOf(node, name, target, nodes),
       }));
       relationships.push(
-        P.isTagged(edge, "oneOf")
+        Predicate.isTagged(edge, "oneOf")
           ? { name, kind: "oneOf", targets, localField: edge.via, typeField: edge.type }
           : { name, kind: "links", targets, localField: edge.via }
       );
@@ -615,9 +615,9 @@ const toCollection = (
         localField: node.id,
         foreignField: inverse.via,
         ...Defined.fields({
-          order: P.isTagged(edge, "paginated") ? Subset.parseOrder(edge.order) : undefined,
+          order: Predicate.isTagged(edge, "paginated") ? Subset.parseOrder(edge.order) : undefined,
           where: whereOf(inverse, Option.fromUndefinedOr(edge.where)),
-          select: P.isTagged(edge, "many") ? edge.select : undefined,
+          select: Predicate.isTagged(edge, "many") ? edge.select : undefined,
         }),
       });
     }
@@ -631,7 +631,7 @@ const toCollection = (
     identity: node.id,
     relationships,
     ...Defined.fields({
-      indexes: Arr.isReadonlyArrayNonEmpty(node.indexes) ? node.indexes : undefined,
+      indexes: Array.isReadonlyArrayNonEmpty(node.indexes) ? node.indexes : undefined,
     }),
     // The filterable set travels like `indexes`: the server enforces
     // it from the collection alone.
@@ -652,8 +652,8 @@ const toCollection = (
 const rowFields = (node: AnyNode): HashSet.HashSet<string> =>
   HashSet.fromIterable([
     node.id,
-    ...R.keys(node.attributes),
-    ...Arr.flatMap(R.values(node.edges), Edge.fieldsOf),
+    ...Record.keys(node.attributes),
+    ...Array.flatMap(Record.values(node.edges), Edge.fieldsOf),
   ]);
 
 /**
@@ -666,10 +666,10 @@ const rowFields = (node: AnyNode): HashSet.HashSet<string> =>
 const withEdgeOrders = <N extends AnyNode>(node: N, definitions: ReadonlyArray<AnyNode>): N => {
   const sortable = new Set<string>(node.sortable);
   const fields = rowFields(node);
-  Arr.forEach(definitions, (source) =>
-    Arr.forEach(R.toEntries(source.edges), ([name, edge]) => {
-      if (!P.isTagged(edge, "paginated") || edge.target !== node.type) return;
-      Arr.forEach(Subset.parseOrder(edge.order), (term) => {
+  Array.forEach(definitions, (source) =>
+    Array.forEach(Record.toEntries(source.edges), ([name, edge]) => {
+      if (!Predicate.isTagged(edge, "paginated") || edge.target !== node.type) return;
+      Array.forEach(Subset.parseOrder(edge.order), (term) => {
         if (!HashSet.has(fields, term.field)) {
           throw new FilterDeclarationError({
             collection: node.type,
@@ -696,7 +696,7 @@ const checkEdgeWhere = (
   nodes: ReadonlyMap<string, AnyNode>
 ): void => {
   // A through edge's `where` is on its join rows.
-  const target = nodes.get(P.isTagged(edge, "through") ? edge.join : edge.target);
+  const target = nodes.get(Predicate.isTagged(edge, "through") ? edge.join : edge.target);
   if (edge.where === undefined || target === undefined) return;
   const refused = FilterPolicy.checkWhere(target.type, target, edge.where);
   if (refused !== undefined) {
@@ -720,15 +720,15 @@ export const registry = <const Nodes extends AnyNode>(
   definitions: ReadonlyArray<Nodes>
 ): NodeRegistry<Nodes> => {
   const declared = new Map<string, AnyNode>();
-  Arr.forEach(definitions, (node) => {
+  Array.forEach(definitions, (node) => {
     if (declared.has(node.type)) {
       throw new DuplicateNameError({ kind: "collection", duplicate: node.type });
     }
     declared.set(node.type, node);
   });
-  Arr.forEach(definitions, (node) => {
-    Arr.forEach(R.toEntries(node.edges), ([name, edge]) => {
-      Arr.forEach(Edge.targetsOf(edge), (target) => {
+  Array.forEach(definitions, (node) => {
+    Array.forEach(Record.toEntries(node.edges), ([name, edge]) => {
+      Array.forEach(Edge.targetsOf(edge), (target) => {
         if (!declared.has(target)) {
           throw new UnknownCollectionError({
             from: node.type,
@@ -737,16 +737,18 @@ export const registry = <const Nodes extends AnyNode>(
           });
         }
       });
-      if (P.isTagged(edge, "through")) {
+      if (Predicate.isTagged(edge, "through")) {
         throughVias(node, name, edge, declared);
         checkEdgeWhere(node, name, edge, declared);
-      } else if (P.isTagged(edge, "many") || P.isTagged(edge, "paginated")) {
+      } else if (Predicate.isTagged(edge, "many") || Predicate.isTagged(edge, "paginated")) {
         inverseOf(node, name, edge, declared);
         checkEdgeWhere(node, name, edge, declared);
       }
       // The server evaluates every synced edge and holds no local rows (ADR-0038 §2).
-      const reached = P.isTagged(edge, "through") ? [edge.join, edge.target] : Edge.targetsOf(edge);
-      Arr.forEach(reached, (collection) => {
+      const reached = Predicate.isTagged(edge, "through")
+        ? [edge.join, edge.target]
+        : Edge.targetsOf(edge);
+      Array.forEach(reached, (collection) => {
         if (!node.local && declared.get(collection)?.local === true) {
           throw new LocalCollectionError({
             collection,
@@ -757,7 +759,7 @@ export const registry = <const Nodes extends AnyNode>(
     });
   });
   const nodes = new Map<string, Nodes>();
-  Arr.forEach(definitions, (node) => {
+  Array.forEach(definitions, (node) => {
     nodes.set(node.type, withEdgeOrders(node, definitions));
   });
   const collections = Collection.registry(

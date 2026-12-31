@@ -13,7 +13,7 @@ import {
   Related,
   Subset,
 } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -47,8 +47,8 @@ export const make = Effect.fnUntraced(function* (
   yield* Effect.forkScoped(
     Stream.runForEach(Stream.drop(SubscriptionRef.changes(viewRef), 1), (view) =>
       Effect.gen(function* () {
-        const subsets = Arr.fromIterable(MutableHashMap.values(pinnedSubsets));
-        const named = Arr.fromIterable(MutableHashMap.values(pinnedNamed));
+        const subsets = Array.fromIterable(MutableHashMap.values(pinnedSubsets));
+        const named = Array.fromIterable(MutableHashMap.values(pinnedNamed));
         yield* Effect.forEach(subsets, (subset) => view.subscribe(subset).pipe(Effect.ignore), {
           concurrency: 1,
           discard: true,
@@ -63,8 +63,8 @@ export const make = Effect.fnUntraced(function* (
   );
 
   const current = SubscriptionRef.get(viewRef);
-  const withCurrent = <A, E>(f: (view: ClientView.ClientView) => Effect.Effect<A, E>) =>
-    Effect.flatMap(current, f);
+  const withCurrent = <A, E>(transform: (view: ClientView.ClientView) => Effect.Effect<A, E>) =>
+    Effect.flatMap(current, transform);
 
   return {
     query: (subset) => withCurrent((view) => view.query(subset)),

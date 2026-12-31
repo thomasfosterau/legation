@@ -13,14 +13,14 @@
  * transaction (Backend.ts).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { dual, identity } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Pipeable from "effect/Pipeable";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as Types from "effect/Types";
@@ -131,7 +131,7 @@ export const registry = (entries: ReadonlyArray<RegistryEntry>): MutatorRegistry
   const mutators = new Map<string, AnyMutator>();
   const handlers = new Map<string, LocalHandler<any>>();
   const localMutations = new Set<string>();
-  Arr.forEach(entries, ({ mutator, local: handler, kind }) => {
+  Array.forEach(entries, ({ mutator, local: handler, kind }) => {
     if (mutators.has(mutator.name)) {
       throw new DuplicateNameError({ kind: "mutator", duplicate: mutator.name });
     }
@@ -225,7 +225,8 @@ export interface Issued<
 export type AnyIssued = Issued<any, string, any, any>;
 
 /** Whether a value is an {@link Issued} mutation. */
-export const isIssued = (u: unknown): u is AnyIssued => P.hasProperty(u, IssuedTypeId);
+export const isIssued = (input: unknown): input is AnyIssued =>
+  Predicate.hasProperty(input, IssuedTypeId);
 
 const issuedVariance = { _Self: identity, _E: identity };
 
@@ -307,7 +308,8 @@ export interface Service<
 export type AnyService = Service<any, any, any, any>;
 
 /** Whether a value is a {@link Service} class. */
-export const isService = (u: unknown): u is AnyService => P.hasProperty(u, TypeId);
+export const isService = (input: unknown): input is AnyService =>
+  Predicate.hasProperty(input, TypeId);
 
 /** The service identifier a {@link Service} class is provided under. */
 export type Identifier<S> = S extends Context.Service<infer Self, any> ? Self : never;
@@ -433,8 +435,8 @@ export const registryFrom: <const Services extends ReadonlyArray<AnyService>>(
     ),
     (entries) =>
       registry([
-        ...Arr.flatMap(base, (existing) =>
-          Arr.flatMap(Arr.fromIterable(existing.handlers), ([name, handler]) => {
+        ...Array.flatMap(base, (existing) =>
+          Array.flatMap(Array.fromIterable(existing.handlers), ([name, handler]) => {
             const mutator = existing.mutators.get(name);
             if (mutator === undefined) return [];
             return [

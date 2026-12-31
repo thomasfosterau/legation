@@ -72,14 +72,14 @@
  * backend remains possible.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import type * as HashSet from "effect/HashSet";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type * as Scope from "effect/Scope";
 import type { RowId, RowVersion } from "./Collection.js";
 import * as ClientOwner from "./ClientOwner.js";
@@ -325,16 +325,16 @@ const onceEach = <A>(
   const keys = subsets.map(Subsets.hash);
   // Each distinct subset's place in what is asked.
   const places = MutableHashMap.empty<string, number>();
-  const distinct = Arr.filter(subsets, (_, index) => {
+  const distinct = Array.filter(subsets, (_, index) => {
     const key = keys[index] ?? "";
     if (MutableHashMap.has(places, key)) return false;
     MutableHashMap.set(places, key, MutableHashMap.size(places));
     return true;
   });
   return Effect.map(evaluate(distinct), (answers) =>
-    Arr.flatMap(keys, (key) =>
-      Arr.fromOption(
-        Option.flatMap(MutableHashMap.get(places, key), (place) => Arr.get(answers, place))
+    Array.flatMap(keys, (key) =>
+      Array.fromOption(
+        Option.flatMap(MutableHashMap.get(places, key), (place) => Array.get(answers, place))
       )
     )
   );
@@ -368,7 +368,7 @@ export const evaluateAll = (
   context: SyncContext,
   subsets: ReadonlyArray<Subset>
 ): Effect.Effect<ReadonlyArray<ReadonlyArray<SubsetEntry>>, BackendError> => {
-  if (Arr.isReadonlyArrayEmpty(subsets)) return Effect.succeed([]);
+  if (Array.isReadonlyArrayEmpty(subsets)) return Effect.succeed([]);
   const many = backend.evaluateMany;
   return onceEach(subsets, (distinct) =>
     many === undefined
@@ -400,7 +400,7 @@ export const evaluateCountedAll = (
   }>,
   BackendError
 > => {
-  if (Arr.isReadonlyArrayEmpty(subsets)) return Effect.succeed([]);
+  if (Array.isReadonlyArrayEmpty(subsets)) return Effect.succeed([]);
   const counted = backend.evaluateCounted;
   if (counted === undefined) {
     return Effect.map(evaluateAll(backend, context, subsets), (lists) =>
@@ -462,7 +462,7 @@ export const buildChangeHints = (
     const oldValues = [...ids].flatMap((id) =>
       oldMap?.has(id) === true ? [{ id, value: oldMap.get(id) }] : []
     );
-    return Arr.isReadonlyArrayEmpty(oldValues)
+    return Array.isReadonlyArrayEmpty(oldValues)
       ? { collection, ids: [...ids], values }
       : { collection, ids: [...ids], values, oldValues };
   });
@@ -707,7 +707,7 @@ export const transaction =
       outcome: Outcome<Staged>,
       committed: Commit
     ): Effect.Effect<Settled<Staged>, BackendError> => {
-      if (P.isTagged(committed, "Conflicted")) {
+      if (Predicate.isTagged(committed, "Conflicted")) {
         return attempt >= steps.maxAttempts
           ? Effect.fail(
               new BackendError({
@@ -718,7 +718,7 @@ export const transaction =
             )
           : settle(batch, mutation, attempt + 1);
       }
-      if (P.isTagged(committed, "Replayed")) {
+      if (Predicate.isTagged(committed, "Replayed")) {
         return Effect.succeed({
           _tag: "Reported",
           rejection: committed.rejection,
@@ -726,7 +726,7 @@ export const transaction =
         });
       }
       return Effect.succeed(
-        P.isTagged(outcome, "Applied")
+        Predicate.isTagged(outcome, "Applied")
           ? { _tag: "Applied", staged: outcome.staged }
           : { _tag: "Reported", rejection: Option.some(outcome.reason), committed: true }
       );
@@ -738,7 +738,7 @@ export const transaction =
       attempt: number
     ): Effect.fn.Return<Settled<Staged>, BackendError> {
       const opened = yield* steps.open(batch, mutation);
-      if (P.isTagged(opened, "Watermark")) {
+      if (Predicate.isTagged(opened, "Watermark")) {
         return yield* fromWatermark<Staged>(mutation, opened.lastMutationId, opened.rejection);
       }
       const unit = opened.unit;
@@ -772,7 +772,7 @@ export const transaction =
         mutation: Mutation,
         outcome: Settled<Staged>
       ): Effect.Effect<void, BackendError> =>
-        P.isTagged(outcome, "Reported") && !outcome.committed
+        Predicate.isTagged(outcome, "Reported") && !outcome.committed
           ? Effect.void
           : Option.match(HashMap.get(claims, mutation.clientId), {
               onNone: () => Effect.void,
@@ -793,10 +793,10 @@ export const transaction =
         { concurrency: 1 }
       );
       const applied = settled.flatMap(({ outcome }) =>
-        P.isTagged(outcome, "Applied") ? [outcome.staged] : []
+        Predicate.isTagged(outcome, "Applied") ? [outcome.staged] : []
       );
       const rejected = settled.flatMap(({ mutation, outcome }): Array<RejectedMutation> =>
-        P.isTagged(outcome, "Reported")
+        Predicate.isTagged(outcome, "Reported")
           ? Option.toArray(outcome.rejection).map((reason) => ({
               clientId: mutation.clientId,
               mutationId: mutation.mutationId,
@@ -805,9 +805,10 @@ export const transaction =
           : []
       );
       const { lastMutationIds, hints } = yield* steps.finish(batch, applied);
+
       const result: ApplyResult = { lastMutationIds, hints };
       // `rejected` is set only when a mutation was rejected.
-      return Arr.isReadonlyArrayNonEmpty(rejected) ? { ...result, rejected } : result;
+      return Array.isReadonlyArrayNonEmpty(rejected) ? { ...result, rejected } : result;
     });
     return steps.atomically(context, push());
   };
@@ -898,7 +899,7 @@ export const perRequest = <R = never>(
                 evaluateAll(acquired, context, subsets),
                 totalsOf(acquired, context, subsets),
                 (lists, totals) =>
-                  Arr.zipWith(lists, totals, (entries, total) => ({ entries, total }))
+                  Array.zipWith(lists, totals, (entries, total) => ({ entries, total }))
               )
             : counted(context, subsets);
         }),

@@ -4,7 +4,7 @@
  * who pulls their own, and that an account's writes stay in view behind a cache that lags.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
@@ -116,16 +116,18 @@ const makeServer = Effect.fnUntraced(function* () {
       Effect.provideService(InvalidationBus.InvalidationBus, bus)
     );
     const inner = yield* Transport.makeInMemory(handler, clientGroupId);
+
     const carrier: Transport.ClientTransport = {
       ...inner,
       push: (request) => online(inner.push(request)),
       pull: (request) =>
         online(
           Effect.gen(function* () {
-            yield* Ref.update(asked, Arr.append(request));
+            yield* Ref.update(asked, Array.append(request));
             yield* Effect.flatten(Ref.getAndSet(onPull, Effect.void));
             const { notShared, ...response } = yield* inner.pull(request);
             const isKept = !(yield* Ref.get(isSilent));
+
             return {
               ...response,
               ...Defined.fields({ notShared: isKept ? notShared : undefined }),
@@ -141,6 +143,7 @@ const makeServer = Effect.fnUntraced(function* () {
   });
   const isLagging = yield* Ref.make(false);
   const cached = yield* Ref.make(HashMap.empty<string, SharedPullResponse>());
+
   const pull: SharedPull = Effect.fnUntraced(function* (request) {
     const key = Hash.canonicalJson(request);
     const held = HashMap.get(yield* Ref.get(cached), key);
@@ -152,6 +155,7 @@ const makeServer = Effect.fnUntraced(function* () {
     yield* Ref.update(cached, (all) =>
       HashMap.set(HashMap.set(all, key, response), upToDate, { cookie, patch: [] })
     );
+
     return response;
   });
   return {
@@ -171,7 +175,7 @@ const makeServer = Effect.fnUntraced(function* () {
     /** How many subscriptions each pull since the last call asked for the account itself. */
     asked: Effect.map(
       Ref.getAndSet(asked, []),
-      Arr.map(({ subscriptions }) => subscriptions.length)
+      Array.map(({ subscriptions }) => subscriptions.length)
     ),
   };
 });
@@ -179,13 +183,13 @@ const makeServer = Effect.fnUntraced(function* () {
 type Server = Effect.Success<ReturnType<typeof makeServer>>;
 
 const titles = (rows: ReadonlyArray<{ readonly title: string }>) =>
-  Arr.sort(
-    Arr.map(rows, ({ title }) => title),
+  Array.sort(
+    Array.map(rows, ({ title }) => title),
     Order.String
   );
 
 const titlesOf = (rows: ReadonlyArray<{ readonly value: unknown }>) =>
-  titles(Arr.map(rows, ({ value }) => Schema.decodeUnknownSync(ArticleArgs)(value)));
+  titles(Array.map(rows, ({ value }) => Schema.decodeUnknownSync(ArticleArgs)(value)));
 
 /** The app as it starts on the device. */
 const start = Effect.fnUntraced(function* (
@@ -203,6 +207,7 @@ const start = Effect.fnUntraced(function* (
   });
   const { client, engine } = yield* Client.make({ nodes, mutations, accounts, sync: false });
   yield* client.subscribe(articles);
+
   const query = (where: Predicate.Predicate) =>
     Effect.map(engine.query(Subset.make({ ...articles, where })), (rows) => titlesOf(rows));
   return {
@@ -220,7 +225,7 @@ const start = Effect.fnUntraced(function* (
 });
 
 /** Long enough for a write's hint to reach the server that answers shared pulls. */
-const settled = Effect.forEach(Arr.range(1, 50), () => Effect.yieldNow, {
+const settled = Effect.forEach(Array.range(1, 50), () => Effect.yieldNow, {
   concurrency: 1,
   discard: true,
 });
@@ -494,7 +499,7 @@ describe("an account's own writes to a shared collection", () => {
       );
       yield* publish(server, "b", "draft", false);
       yield* app.pull;
-      const last = yield* eventually(Ref.get(seen), (now) => Arr.contains(now, "draft"));
+      const last = yield* eventually(Ref.get(seen), (now) => Array.contains(now, "draft"));
       expect(last).toEqual(["draft", "news"]);
     }).pipe(onDevice)
   );
@@ -525,8 +530,8 @@ describe("whatever happens", () => {
           HashMap.empty<string, { readonly by: string; readonly title: string }>()
         );
         const next = Effect.map(
-          Ref.updateAndGet(count, (n) => n + 1),
-          (n) => `title ${n}`
+          Ref.updateAndGet(count, (total) => total + 1),
+          (total) => `title ${total}`
         );
         const wrote = (id: string, by: string, title: string) =>
           Ref.update(written, HashMap.set(id, { by, title }));
@@ -561,7 +566,7 @@ describe("whatever happens", () => {
             const own = HashMap.toValues(
               HashMap.filter(yield* Ref.get(written), (write) => write.by === by)
             );
-            expect(held).toEqual(expect.arrayContaining(Arr.map(own, ({ title }) => title)));
+            expect(held).toEqual(expect.arrayContaining(Array.map(own, ({ title }) => title)));
             const live = yield* Stream.runHead(app.engine.observe(Subset.make(articles)));
             expect(titlesOf(Option.getOrElse(live, () => []))).toEqual(held);
             expect(yield* app.heldPublished).toEqual(held);

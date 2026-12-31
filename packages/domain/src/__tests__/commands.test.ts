@@ -20,6 +20,7 @@ const valueOf = Effect.fnUntraced(function* (
   id: string
 ) {
   const rows = yield* client.query(Subset.make({ collection }));
+
   return rows.find((row) => row.id === id)?.value;
 });
 

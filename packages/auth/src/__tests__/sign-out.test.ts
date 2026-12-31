@@ -81,6 +81,7 @@ const recordingTransport = Effect.fn("recordingTransport")(function* () {
   const inner = yield* Transport.makeInMemory(handler, Protocol.ClientGroupId.make("group-shared"));
   const pushes = yield* Ref.make<ReadonlyArray<Protocol.PushRequest>>([]);
   const pulls = yield* Ref.make<ReadonlyArray<Protocol.PullRequest>>([]);
+
   const transport: Transport.ClientTransport = {
     ...inner,
     pull: (request) =>
@@ -103,6 +104,7 @@ const clientOver = (transport: Transport.ClientTransport, identity: Identity.Fin
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
+
     const client = Client.fromView(nodes, ClientView.fromEngine(engine));
     return { client, engine, store };
   });
@@ -111,6 +113,7 @@ const clientOver = (transport: Transport.ClientTransport, identity: Identity.Fin
 const clientFor = (identity: Identity.Fingerprint) =>
   Effect.gen(function* () {
     const { transport, pushes, pulls } = yield* recordingTransport();
+
     return { ...(yield* clientOver(transport, identity)), pushes, pulls };
   });
 
@@ -120,12 +123,12 @@ describe("SignOut.fingerprintOf", () => {
   layer(testLayer)((scoped) => {
     scoped.effect("is a stable hash of the user, never the id itself", () =>
       Effect.gen(function* () {
-        const a = yield* SignOut.fingerprintOf("user-alice");
-        expect(a).toBe(yield* SignOut.fingerprintOf("user-alice"));
-        expect(a).not.toBe(yield* SignOut.fingerprintOf("user-bob"));
-        expect(a).toMatch(/^legation-auth:sha256:[0-9a-f]{64}$/);
-        expect(a).not.toContain("alice");
-        expect(a.startsWith("@legation/")).toBe(false);
+        const fingerprintOfText = yield* SignOut.fingerprintOf("user-alice");
+        expect(fingerprintOfText).toBe(yield* SignOut.fingerprintOf("user-alice"));
+        expect(fingerprintOfText).not.toBe(yield* SignOut.fingerprintOf("user-bob"));
+        expect(fingerprintOfText).toMatch(/^legation-auth:sha256:[0-9a-f]{64}$/);
+        expect(fingerprintOfText).not.toContain("alice");
+        expect(fingerprintOfText.startsWith("@legation/")).toBe(false);
       })
     );
   });
@@ -166,7 +169,7 @@ describe("SignOut.onSessionChange", () => {
           expect(yield* client.quarantinedMutations(aliceFp)).toHaveLength(1);
           yield* engine.push;
           expect(
-            (yield* Ref.get(pushes)).flatMap((push) => push.mutations).map((m) => m.args)
+            (yield* Ref.get(pushes)).flatMap((push) => push.mutations).map((match) => match.args)
           ).not.toContainEqual({
             id: "n2",
             body: "draft",
@@ -531,7 +534,7 @@ layer(testLayer)("SignOut.follow", (it) => {
         const { transport, pushes, pulls } = yield* recordingTransport();
         const isOver = yield* Ref.make(false);
         const refused = yield* Ref.make(0);
-        const check = Ref.update(refused, (n) => n + 1).pipe(
+        const check = Ref.update(refused, (count) => count + 1).pipe(
           Effect.andThen(
             new SyncRejectedError({ reason: "Unauthorized", message: "session over" })
           ),
@@ -558,7 +561,7 @@ layer(testLayer)("SignOut.follow", (it) => {
         // The server knows before the store does.
         yield* Ref.set(isOver, true);
         yield* engine.mutate("note/set", { id: "n1", body: "draft" });
-        yield* turnsUntil(Effect.map(Ref.get(refused), (n) => n === 1));
+        yield* turnsUntil(Effect.map(Ref.get(refused), (count) => count === 1));
         yield* session.move(NOBODY);
         yield* following.settled;
         expect(yield* store.pendingCount).toBe(1);
@@ -654,6 +657,7 @@ layer(testLayer)("SignOut.follow", (it) => {
             signOutChannel: "sign-out-test",
           });
           yield* following.settled;
+
           return { accounts, client, following, session };
         });
         const here = yield* tab(alice);

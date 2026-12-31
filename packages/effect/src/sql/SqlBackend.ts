@@ -123,16 +123,16 @@
  * every column, as a content hash over an undeclared row needs.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Random from "effect/Random";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Migrator from "effect/sql/Migrator";
@@ -143,7 +143,7 @@ import {
   BackendError,
   Collection,
   MutationRejected,
-  Predicate,
+  Predicate as RowPredicate,
   Problems,
   type Mutation,
 } from "../index.js";
@@ -218,7 +218,9 @@ const encodeRejections = (rejections: ReadonlyMap<number, string>): string | nul
   rejections.size === 0
     ? null
     : Schema.encodeSync(RejectionsJson)(
-        R.fromEntries(Arr.map([...rejections], ([id, reason]) => [String(id), reason] as const))
+        Record.fromEntries(
+          Array.map([...rejections], ([id, reason]) => [String(id), reason] as const)
+        )
       );
 
 /** Decode the `rejections` column (`null` and absent both mean none remembered). */
@@ -236,8 +238,8 @@ const decodeRejections = (
         }),
       onSuccess: (parsed) =>
         new Map(
-          Arr.map(
-            R.toEntries(parsed),
+          Array.map(
+            Record.toEntries(parsed),
             ([id, reason]) => [Protocol.MutationId.make(Number(id)), reason] as const
           )
         ),
@@ -357,15 +359,15 @@ export interface TableMapping {
    * harness). Typically an `IsNull`/`eq` test on a soft-delete column
    * (`Predicate.isNotNull("deletedAt")`'s negation, an `action` enum check).
    */
-  readonly tombstone?: Predicate.Predicate;
+  readonly tombstone?: RowPredicate.Predicate;
 }
 
 /**
  * The row fields a predicate reads: an `Exists` reads its `localField` (its
  * `where` reads another collection).
  */
-const rowFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string> =
-  Match.type<Predicate.Predicate>().pipe(
+const rowFieldsOf: (predicate: RowPredicate.Predicate) => ReadonlyArray<string> =
+  Match.type<RowPredicate.Predicate>().pipe(
     Match.tag("True", () => []),
     Match.tag("Compare", "In", "NotIn", "IsNull", "InSet", (node) => [node.field]),
     Match.tag("And", "Or", (node) => node.predicates.flatMap(rowFieldsOf)),
@@ -375,10 +377,10 @@ const rowFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string> =
   );
 
 /** The fields a predicate compares with a boolean, which SQLite reads back as `0` or `1`. */
-const booleanFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string> =
-  Match.type<Predicate.Predicate>().pipe(
-    Match.tag("Compare", (node) => (P.isBoolean(node.value) ? [node.field] : [])),
-    Match.tag("In", "NotIn", (node) => (node.values.some(P.isBoolean) ? [node.field] : [])),
+const booleanFieldsOf: (predicate: RowPredicate.Predicate) => ReadonlyArray<string> =
+  Match.type<RowPredicate.Predicate>().pipe(
+    Match.tag("Compare", (node) => (Predicate.isBoolean(node.value) ? [node.field] : [])),
+    Match.tag("In", "NotIn", (node) => (node.values.some(Predicate.isBoolean) ? [node.field] : [])),
     Match.tag("And", "Or", (node) => node.predicates.flatMap(booleanFieldsOf)),
     Match.tag("Not", (node) => booleanFieldsOf(node.predicate)),
     Match.tag("True", "IsNull", "InSet", "Exists", () => []),
@@ -388,7 +390,7 @@ const booleanFieldsOf: (predicate: Predicate.Predicate) => ReadonlyArray<string>
 /** `row` with the `0` / `1` of `fields` as booleans; the row itself when there are none. */
 const withBooleans = (row: SqlRow, fields: ReadonlyArray<string>): SqlRow => {
   let decoded: SqlRow | undefined;
-  Arr.forEach(fields, (field) => {
+  Array.forEach(fields, (field) => {
     const value = row[field];
     if (value !== 0 && value !== 1) return;
     decoded ??= { ...row };
@@ -403,7 +405,7 @@ const withBooleans = (row: SqlRow, fields: ReadonlyArray<string>): SqlRow => {
  * limited in the statement. An `instant` column may be a timestamp, which the
  * database orders by time and the comparator by its text.
  */
-const orderedInSql: Readonly<Record<Predicate.LiteralKind, boolean>> = {
+const orderedInSql: Readonly<Record<RowPredicate.LiteralKind, boolean>> = {
   text: true,
   integer: true,
   double: true,
@@ -411,45 +413,45 @@ const orderedInSql: Readonly<Record<Predicate.LiteralKind, boolean>> = {
   instant: false,
 };
 
-const literalValue = (row: SqlRow, field: string): Option.Option<Predicate.Literal> => {
+const literalValue = (row: SqlRow, field: string): Option.Option<RowPredicate.Literal> => {
   const value = row[field];
-  if (Predicate.isNullish(value)) return Option.some(null);
-  return P.isString(value) || P.isNumber(value) || P.isBoolean(value)
+  if (RowPredicate.isNullish(value)) return Option.some(null);
+  return Predicate.isString(value) || Predicate.isNumber(value) || Predicate.isBoolean(value)
     ? Option.some(value)
     : Option.none();
 };
 
 /** A value as a literal of its declared kind: `None` for a value of another type. */
 const literalOfKind = (
-  kind: Predicate.LiteralKind,
-  value: Predicate.Literal
-): Option.Option<Predicate.Literal> => {
+  kind: RowPredicate.LiteralKind,
+  value: RowPredicate.Literal
+): Option.Option<RowPredicate.Literal> => {
   if (value === null) return Option.some(null);
   const typed = Match.value(kind).pipe(
-    Match.when("boolean", () => P.isBoolean(value)),
-    Match.whenOr("integer", "double", () => P.isNumber(value)),
-    Match.whenOr("text", "instant", () => P.isString(value)),
+    Match.when("boolean", () => Predicate.isBoolean(value)),
+    Match.whenOr("integer", "double", () => Predicate.isNumber(value)),
+    Match.whenOr("text", "instant", () => Predicate.isString(value)),
     Match.exhaustive
   );
   return typed ? Option.some(value) : Option.none();
 };
 
 /** One order term of a keyset, with the cursor row's value. */
-type KeysetTerm = Sql.OrderTerm & { readonly value: Predicate.Literal };
+type KeysetTerm = Sql.OrderTerm & { readonly value: RowPredicate.Literal };
 
 /** A keyset term's column equals the cursor row's value. */
-const keysetEqual = (term: KeysetTerm): Predicate.Predicate =>
-  term.value === null ? Predicate.isNull(term.field) : Predicate.eq(term.field, term.value);
+const keysetEqual = (term: KeysetTerm): RowPredicate.Predicate =>
+  term.value === null ? RowPredicate.isNull(term.field) : RowPredicate.eq(term.field, term.value);
 
 /** A keyset term's column orders after the cursor row's value. */
-const keysetAfterTerm = (term: KeysetTerm): Predicate.Predicate => {
+const keysetAfterTerm = (term: KeysetTerm): RowPredicate.Predicate => {
   if (term.direction === "asc")
     return term.value === null
-      ? Predicate.or()
-      : Predicate.or(Predicate.gt(term.field, term.value), Predicate.isNull(term.field));
+      ? RowPredicate.or()
+      : RowPredicate.or(RowPredicate.gt(term.field, term.value), RowPredicate.isNull(term.field));
   return term.value === null
-    ? Predicate.isNotNull(term.field)
-    : Predicate.lt(term.field, term.value);
+    ? RowPredicate.isNotNull(term.field)
+    : RowPredicate.lt(term.field, term.value);
 };
 
 /**
@@ -458,12 +460,12 @@ const keysetAfterTerm = (term: KeysetTerm): Predicate.Predicate => {
  * and nothing after the id does, so both are left out.
  */
 const keysetTerms = (window: Sql.Window) => {
-  const ordered = Arr.dedupeWith(
+  const ordered = Array.dedupeWith(
     [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term, index) => ({
       term,
       index,
     })),
-    (a, b) => a.term.field === b.term.field
+    (left, right) => left.term.field === right.term.field
   );
   return ordered.slice(0, ordered.findIndex(({ term }) => term.field === window.id) + 1);
 };
@@ -478,8 +480,8 @@ const keysetTerms = (window: Sql.Window) => {
 const keysetAfterValues = (
   kinds: Sql.Kinds,
   window: Sql.Window,
-  values: ReadonlyArray<Predicate.Literal>
-): Option.Option<Predicate.Predicate> => {
+  values: ReadonlyArray<RowPredicate.Literal>
+): Option.Option<RowPredicate.Predicate> => {
   const terms = Option.all(
     keysetTerms(window).map(({ term, index }) =>
       Option.flatMap(Option.fromUndefinedOr(values[index]), (value) =>
@@ -491,10 +493,10 @@ const keysetAfterValues = (
     )
   );
   return Option.map(terms, (list) =>
-    Arr.reduceRight(list, Predicate.or(), (rest, term, index) =>
+    Array.reduceRight(list, RowPredicate.or(), (rest, term, index) =>
       index === list.length - 1
         ? keysetAfterTerm(term)
-        : Predicate.or(keysetAfterTerm(term), Predicate.and(keysetEqual(term), rest))
+        : RowPredicate.or(keysetAfterTerm(term), RowPredicate.and(keysetEqual(term), rest))
     )
   );
 };
@@ -503,7 +505,7 @@ const keysetAfter = (
   kinds: Sql.Kinds,
   window: Sql.Window,
   row: SqlRow
-): Option.Option<Predicate.Predicate> => {
+): Option.Option<RowPredicate.Predicate> => {
   const values = Option.all(
     [...window.orderBy, { field: window.id, direction: "asc" as const }].map((term) =>
       literalValue(row, term.field)
@@ -516,7 +518,7 @@ const keysetAfterKey = (
   kinds: Sql.Kinds,
   window: Sql.Window,
   after: Subset.After
-): Option.Option<Predicate.Predicate> =>
+): Option.Option<RowPredicate.Predicate> =>
   keysetAfterValues(kinds, window, [...after.values, after.id]);
 
 /**
@@ -525,7 +527,7 @@ const keysetAfterKey = (
  */
 const readColumnsOf = (mapping: TableMapping): Option.Option<ReadonlyArray<string>> =>
   Option.map(Option.fromUndefinedOr(mapping.columns), (columns) =>
-    Arr.dedupe([
+    Array.dedupe([
       ...columns,
       mapping.idColumn ?? "id",
       ...(mapping.versionColumn === undefined ? [] : [mapping.versionColumn]),
@@ -544,11 +546,11 @@ const readColumnsOf = (mapping: TableMapping): Option.Option<ReadonlyArray<strin
  */
 const evaluationColumnsOf = (
   mapping: TableMapping,
-  where: Predicate.Predicate,
+  where: RowPredicate.Predicate,
   orderBy: Subset.Subset["orderBy"]
 ): Option.Option<ReadonlyArray<string>> =>
   Option.flatMap(readColumnsOf(mapping), (readable) => {
-    const needed = Arr.dedupe([
+    const needed = Array.dedupe([
       mapping.idColumn ?? "id",
       ...(mapping.versionColumn === undefined ? (mapping.columns ?? []) : [mapping.versionColumn]),
       ...rowFieldsOf(where),
@@ -571,7 +573,7 @@ const rowColumnsOf = (
   return SchemaAST.isObjects(ast)
     ? Option.some(
         ast.propertySignatures.flatMap((property) =>
-          P.isString(property.name) ? [property.name] : []
+          Predicate.isString(property.name) ? [property.name] : []
         )
       )
     : Option.none();
@@ -600,12 +602,12 @@ export const fromCollection = (
     readonly columns?: ReadonlyArray<string>;
     readonly idColumn?: string;
     readonly versionColumn?: string;
-    readonly tombstone?: Predicate.Predicate;
+    readonly tombstone?: RowPredicate.Predicate;
   }
 ): TableMapping => {
   const { filterable } = Collection.filterDeclarationOf(collection);
-  const kinds: Sql.Kinds = R.fromEntries(
-    R.toEntries(filterable).map(([field, declared]) => [field, declared.kind])
+  const kinds: Sql.Kinds = Record.fromEntries(
+    Record.toEntries(filterable).map(([field, declared]) => [field, declared.kind])
   );
   const columns = Option.orElse(Option.fromUndefinedOr(options.columns), () =>
     rowColumnsOf(collection)
@@ -693,8 +695,8 @@ const stripWindowTotal = (row: SqlRow): SqlRow => {
  * statement, `memory` for windowing the rows the statement selected.
  */
 interface Resolved {
-  readonly sql: Predicate.Predicate;
-  readonly memory: Predicate.Predicate;
+  readonly sql: RowPredicate.Predicate;
+  readonly memory: RowPredicate.Predicate;
 }
 
 /** One `UNION ALL` statement of a pull: its arms' SQL and their binds. */
@@ -779,8 +781,8 @@ const ZONED_INSTANT =
  * truncated: store instants as `timestamptz(3)`.
  */
 const instantText = (value: unknown): Option.Option<string> => {
-  if (P.isDate(value)) return Option.map(DateTime.make(value), DateTime.formatIso);
-  if (!P.isString(value) || CANONICAL_INSTANT.test(value) || !ZONED_INSTANT.test(value)) {
+  if (Predicate.isDate(value)) return Option.map(DateTime.make(value), DateTime.formatIso);
+  if (!Predicate.isString(value) || CANONICAL_INSTANT.test(value) || !ZONED_INSTANT.test(value)) {
     return Option.none();
   }
   return Option.map(DateTime.make(value.replace(/([+-]\d{2})$/, "$1:00")), DateTime.formatIso);
@@ -809,7 +811,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const transactional = executor.transactional ?? true;
   const mutationsTable = config.mutationsTable ?? "sync_mutations";
   const ph = (index: number) => dialect.placeholder(index);
-  const q = (id: string) => dialect.quote(id);
+  const callback = (id: string) => dialect.quote(id);
   if (config.changeLog !== undefined && !transactional) {
     throw new BackendError({
       message:
@@ -831,7 +833,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const projectRow = (collection: string, row: SqlRow): SqlRow => {
     const columns = config.tables[collection]?.columns;
     if (columns === undefined) return row;
-    return R.fromEntries(
+    return Record.fromEntries(
       columns.flatMap((column) => (Object.hasOwn(row, column) ? [[column, row[column]]] : []))
     );
   };
@@ -844,9 +846,9 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     // A declared `versionColumn` is a text or numeric column; a driver may
     // read a `bigint` one as a `bigint`.
     const version = row[column];
-    return P.isString(version) || P.isNumber(version)
+    return Predicate.isString(version) || Predicate.isNumber(version)
       ? version
-      : P.isBigInt(version)
+      : Predicate.isBigInt(version)
         ? version.toString()
         : versionOf(projectRow(collection, row));
   };
@@ -854,38 +856,38 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // declared predicate means every row is live. A column the tombstone compares
   // with a boolean is read as one here, whether or not `kinds` declares it, as
   // the statement compares it.
-  const tombstoneBooleans = R.map(config.tables, ({ tombstone }) =>
+  const tombstoneBooleans = Record.map(config.tables, ({ tombstone }) =>
     tombstone === undefined ? [] : booleanFieldsOf(tombstone)
   );
   const isLive = (collection: string, value: SqlRow): boolean => {
     const tombstone = config.tables[collection]?.tombstone;
     return (
       tombstone === undefined ||
-      !Predicate.test(tombstone, withBooleans(value, tombstoneBooleans[collection] ?? []))
+      !RowPredicate.test(tombstone, withBooleans(value, tombstoneBooleans[collection] ?? []))
     );
   };
 
   // Every mapping's declared kinds, keyed by collection, for the inner
   // `where` of an `Exists` (the compiler picks the foreign collection's).
-  const foreignKinds: Record<string, Sql.Kinds> = R.fromEntries(
-    R.toEntries(config.tables).flatMap(([collection, mapping]) =>
+  const foreignKinds: Record<string, Sql.Kinds> = Record.fromEntries(
+    Record.toEntries(config.tables).flatMap(([collection, mapping]) =>
       mapping.kinds === undefined ? [] : [[collection, mapping.kinds] as const]
     )
   );
   // The columns declared `boolean` and `instant` per collection, fixed once
   // so decoding a row costs nothing for a collection with neither.
-  const columnsOfKind = (kind: Predicate.LiteralKind): Record<string, ReadonlyArray<string>> =>
-    R.fromEntries(
-      R.toEntries(config.tables).map(([collection, mapping]) => [
+  const columnsOfKind = (kind: RowPredicate.LiteralKind): Record<string, ReadonlyArray<string>> =>
+    Record.fromEntries(
+      Record.toEntries(config.tables).map(([collection, mapping]) => [
         collection,
-        R.toEntries(mapping.kinds ?? {})
+        Record.toEntries(mapping.kinds ?? {})
           .filter(([, declared]) => declared === kind)
           .map(([field]) => field),
       ])
     );
   // Each mapped collection's relation and tombstone, for an `Exists` kept as
   // a subquery (see `resolveWhere`).
-  const relations: Record<string, Sql.ExistsRelation> = R.map(config.tables, (mapping) => ({
+  const relations: Record<string, Sql.ExistsRelation> = Record.map(config.tables, (mapping) => ({
     table: readTableOf(mapping),
     tombstone: mapping.tombstone,
   }));
@@ -907,7 +909,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const decodeRow = (collection: string, row: SqlRow): SqlRow => {
     const booleans = withBooleans(row, booleanColumns[collection] ?? []);
     let decoded: SqlRow | undefined;
-    Arr.forEach(instantColumns[collection] ?? [], (field) => {
+    Array.forEach(instantColumns[collection] ?? [], (field) => {
       Option.map(instantText(row[field]), (text) => {
         decoded ??= { ...booleans };
         decoded[field] = text;
@@ -927,20 +929,20 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // foreign value has no literal form (a driver's `bigint`): a list without it
   // would admit rows under a `Not`, so the node stays a subquery.
   const resolveExistsNode = (
-    node: Predicate.ExistsNode
-  ): Effect.Effect<Option.Option<ReadonlyArray<Predicate.Literal>>, BackendError> => {
+    node: RowPredicate.ExistsNode
+  ): Effect.Effect<Option.Option<ReadonlyArray<RowPredicate.Literal>>, BackendError> => {
     const mapping = config.tables[node.collection];
     if (mapping === undefined) return Effect.succeedSome([]);
     const where = Sql.compileWhere(node.where, dialect, compileOptions(mapping));
     // The tombstone is tested on the rows read back, so its columns are
     // selected beside the foreign field.
-    const columns = Arr.dedupe([
+    const columns = Array.dedupe([
       node.foreignField,
       ...(mapping.tombstone === undefined ? [] : rowFieldsOf(mapping.tombstone)),
-    ]).map(q);
+    ]).map(callback);
     return executor
       .query({
-        text: `SELECT DISTINCT ${columns.join(", ")} FROM ${q(readTableOf(mapping))} WHERE ${where.text}`,
+        text: `SELECT DISTINCT ${columns.join(", ")} FROM ${callback(readTableOf(mapping))} WHERE ${where.text}`,
         params: where.params,
       })
       .pipe(
@@ -949,11 +951,11 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             .map((row) => decodeRow(node.collection, row))
             .filter((row) => isLive(node.collection, row))
             .map((row) => row[node.foreignField])
-            .filter(P.isNotNullish);
-          const literals = values.filter(Predicate.isLiteral);
+            .filter(Predicate.isNotNullish);
+          const literals = values.filter(RowPredicate.isLiteral);
           // Several tombstone columns can repeat a foreign value.
           return literals.length === values.length
-            ? Option.some(Arr.dedupe(literals))
+            ? Option.some(Array.dedupe(literals))
             : Option.none();
         })
       );
@@ -975,19 +977,26 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // `Exists` was kept (which `Predicate.evaluate` cannot answer), `always`,
   // since the statement's `WHERE` is exact and already selected the rows.
   const resolveNode = (
-    predicate: Predicate.Predicate
-  ): Effect.Effect<{ readonly sql: Predicate.Predicate; readonly kept: boolean }, BackendError> =>
+    predicate: RowPredicate.Predicate
+  ): Effect.Effect<
+    { readonly sql: RowPredicate.Predicate; readonly kept: boolean },
+    BackendError
+  > =>
     Match.value(predicate).pipe(
       Match.tag("Exists", (node) =>
         Effect.gen(function* () {
           const inner = yield* resolveNode(node.where);
           const resolved = { ...node, where: inner.sql };
           const values = yield* resolveExistsNode(resolved);
+
           return Option.match(
             Option.filter(values, ({ length }) => length <= inlineCap),
             {
               onNone: () => ({ sql: resolved, kept: true }),
-              onSome: (inline) => ({ sql: Predicate.isIn(node.localField, inline), kept: false }),
+              onSome: (inline) => ({
+                sql: RowPredicate.isIn(node.localField, inline),
+                kept: false,
+              }),
             }
           );
         })
@@ -997,9 +1006,9 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           Effect.map((parts) => {
             const predicates = parts.map((part) => part.sql);
             return {
-              sql: P.isTagged(node, "And")
-                ? Predicate.and(...predicates)
-                : Predicate.or(...predicates),
+              sql: Predicate.isTagged(node, "And")
+                ? RowPredicate.and(...predicates)
+                : RowPredicate.or(...predicates),
               kept: parts.some((part) => part.kept),
             };
           })
@@ -1007,7 +1016,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       ),
       Match.tag("Not", (node) =>
         Effect.map(resolveNode(node.predicate), (inner) => ({
-          sql: Predicate.not(inner.sql),
+          sql: RowPredicate.not(inner.sql),
           kept: inner.kept,
         }))
       ),
@@ -1017,10 +1026,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       Match.exhaustive
     );
 
-  const resolveWhere = (predicate: Predicate.Predicate): Effect.Effect<Resolved, BackendError> =>
+  const resolveWhere = (predicate: RowPredicate.Predicate): Effect.Effect<Resolved, BackendError> =>
     Effect.map(resolveNode(predicate), ({ sql, kept }) => ({
       sql,
-      memory: kept ? Predicate.always : sql,
+      memory: kept ? RowPredicate.always : sql,
     }));
 
   // A subset's live rows, decoded, as `(id, value)` pairs. A tombstoned row is
@@ -1049,7 +1058,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // total is the live matching rows before the cut.
   const countedOf = (
     subset: Subset.Subset,
-    where: Predicate.Predicate,
+    where: RowPredicate.Predicate,
     rows: ReadonlyArray<SqlRow>
   ): Backend.CountedEntries => {
     const values = liveRowsOf(subset.collection, rows);
@@ -1062,7 +1071,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // database. The window is applied again in memory, which only re-sorts.
   const windowedOf = (
     subset: Subset.Subset,
-    where: Predicate.Predicate,
+    where: RowPredicate.Predicate,
     rows: ReadonlyArray<SqlRow>,
     total: number
   ): Backend.CountedEntries => {
@@ -1087,7 +1096,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // A mapping's `WHERE` with its tombstone test: rows `where` matches whose
   // tombstone predicate is not true, exactly the rows `isLive` keeps. Binds
   // are numbered on from `offset`.
-  const liveWhere = (mapping: TableMapping, where: Predicate.Predicate, offset = 0) => {
+  const liveWhere = (mapping: TableMapping, where: RowPredicate.Predicate, offset = 0) => {
     const options = compileOptions(mapping);
     const compiled = Sql.compileWhere(where, numberedFrom(offset), options);
     if (mapping.tombstone === undefined) return compiled;
@@ -1139,15 +1148,15 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     where: Resolved,
     window: Sql.Window & { readonly limit: number }
   ): Effect.fn.Return<Option.Option<Backend.CountedEntries>, BackendError> {
-    const relation = q(readTableOf(mapping));
+    const relation = callback(readTableOf(mapping));
     const selected = Option.match(evaluationColumnsOf(mapping, where.memory, subset.orderBy), {
       onNone: () => "*",
-      onSome: (columns) => columns.map(q).join(", "),
+      onSome: (columns) => columns.map(callback).join(", "),
     });
     const order = Sql.compileOrderBy(window, dialect, mapping.kinds);
     const counted = liveWhere(mapping, where.sql);
     const countStatement = {
-      text: `SELECT COUNT(*) AS ${q("count")} FROM ${relation} WHERE ${counted.text}`,
+      text: `SELECT COUNT(*) AS ${callback("count")} FROM ${relation} WHERE ${counted.text}`,
       params: counted.params,
     };
     const concurrency = transactional ? 1 : 2;
@@ -1163,6 +1172,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           ],
           { concurrency }
         );
+
         return windowedOf(subset, where.memory, rows, Number(count?.["count"] ?? 0));
       });
     const evaluateKeyed = () =>
@@ -1171,7 +1181,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         if (Option.isNone(key)) return Option.none();
         const after = keysetAfterKey(mapping.kinds ?? {}, window, key.value);
         if (Option.isNone(after)) return Option.none();
-        const page = liveWhere(mapping, Predicate.and(where.sql, after.value));
+        const page = liveWhere(mapping, RowPredicate.and(where.sql, after.value));
         return Option.some(yield* pageAndCount(page));
       });
 
@@ -1180,10 +1190,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       const page = liveWhere(mapping, where.sql);
       if (window.limit >= 1) {
         const rows = yield* executor.query({
-          text: `SELECT * FROM (SELECT COUNT(*) OVER () AS ${q(WINDOW_TOTAL_ALIAS)}, ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${q(MANY_ROW_ALIAS)}`,
+          text: `SELECT * FROM (SELECT COUNT(*) OVER () AS ${callback(WINDOW_TOTAL_ALIAS)}, ${selected} FROM ${relation} WHERE ${page.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${callback(MANY_ROW_ALIAS)}`,
           params: page.params,
         });
-        const total = Option.match(Arr.head(rows), {
+        const total = Option.match(Array.head(rows), {
           onNone: () => 0,
           onSome: (row) => Number(row[WINDOW_TOTAL_ALIAS] ?? 0),
         });
@@ -1201,7 +1211,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     // `None` when the cursor names no live matching row: its window is empty,
     // as `Subset.seekWindow`'s is.
     if (subset.cursor === undefined) return Option.none();
-    const at = liveWhere(mapping, Predicate.and(where.sql, Predicate.eq(window.id, subset.cursor)));
+    const at = liveWhere(
+      mapping,
+      RowPredicate.and(where.sql, RowPredicate.eq(window.id, subset.cursor))
+    );
     const [cursorRow] = yield* executor.query({
       text: `SELECT ${selected} FROM ${relation} WHERE ${at.text}`,
       params: at.params,
@@ -1210,9 +1223,10 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       const [count] = yield* executor.query(countStatement);
       return Option.some(windowedOf(subset, where.memory, [], Number(count?.["count"] ?? 0)));
     }
+
     const after = keysetAfter(mapping.kinds ?? {}, window, decodeRow(subset.collection, cursorRow));
     if (Option.isNone(after)) return Option.none();
-    const page = liveWhere(mapping, Predicate.and(where.sql, after.value));
+    const page = liveWhere(mapping, RowPredicate.and(where.sql, after.value));
     return Option.some(yield* pageAndCount(page));
   });
 
@@ -1240,6 +1254,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         }),
       })
     );
+
     return countedOf(subset, where.memory, rows);
   });
 
@@ -1264,7 +1279,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     union: Sql.UnionRows,
     relation: string
   ): Effect.Effect<ReadonlyArray<string>, BackendError> => {
-    if (P.isTagged(union, "Json")) return Effect.succeed([]);
+    if (Predicate.isTagged(union, "Json")) return Effect.succeed([]);
     return Option.match(MutableHashMap.get(columnCache, relation), {
       onSome: Effect.succeed,
       onNone: () =>
@@ -1272,7 +1287,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           Effect.map((rows) => rows.map((row) => String(row["name"]))),
           Effect.tap((columns) =>
             Effect.sync(() => {
-              if (Arr.isReadonlyArrayNonEmpty(columns)) {
+              if (Array.isReadonlyArrayNonEmpty(columns)) {
                 MutableHashMap.set(columnCache, relation, columns);
               }
             })
@@ -1344,8 +1359,8 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // What an arm selects after its subset index: its row as JSON, or its own
   // columns by position (`c0`, `c1`, …) padded with NULL to `width`.
   const projection = (union: Sql.UnionRows, arm: ManyArm, width: number): string => {
-    const alias = q(MANY_ROW_ALIAS);
-    if (P.isTagged(union, "Json")) {
+    const alias = callback(MANY_ROW_ALIAS);
+    if (Predicate.isTagged(union, "Json")) {
       const json = Option.match(arm.projected, {
         onNone: () => union.rowJson(alias),
         onSome: (columns) =>
@@ -1353,12 +1368,12 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             ? union.rowJson(alias)
             : union.columnsJson(alias, columns),
       });
-      return `${json} AS ${q("row")}`;
+      return `${json} AS ${callback("row")}`;
     }
-    return Arr.makeBy(width, (position) => {
+    return Array.makeBy(width, (position) => {
       const column = arm.columns[position];
-      const value = column === undefined ? "NULL" : `${alias}.${q(column)}`;
-      return `${value} AS ${q(`c${position}`)}`;
+      const value = column === undefined ? "NULL" : `${alias}.${callback(column)}`;
+      return `${value} AS ${callback(`c${position}`)}`;
     }).join(", ");
   };
 
@@ -1372,8 +1387,8 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     width: number,
     offset: number
   ): Sql.SqlFragment => {
-    const alias = q(MANY_ROW_ALIAS);
-    const relation = `${q(readTableOf(arm.mapping))} AS ${alias}`;
+    const alias = callback(MANY_ROW_ALIAS);
+    const relation = `${callback(readTableOf(arm.mapping))} AS ${alias}`;
     const columns = projection(union, arm, width);
     return Option.match(arm.window, {
       onNone: () => {
@@ -1383,7 +1398,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           compileOptions(arm.mapping)
         );
         return {
-          text: `SELECT ${arm.index} AS ${q("subset")}, CAST(NULL AS INTEGER) AS ${q("total")}, ${columns} FROM ${relation} WHERE ${compiled.text}`,
+          text: `SELECT ${arm.index} AS ${callback("subset")}, CAST(NULL AS INTEGER) AS ${callback("total")}, ${columns} FROM ${relation} WHERE ${compiled.text}`,
           params: compiled.params,
         };
       },
@@ -1391,7 +1406,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         const live = liveWhere(arm.mapping, arm.where.sql, offset);
         const order = Sql.compileOrderBy(window, dialect, arm.mapping.kinds, alias);
         return {
-          text: `SELECT * FROM (SELECT ${arm.index} AS ${q("subset")}, COUNT(*) OVER () AS ${q("total")}, ${columns} FROM ${relation} WHERE ${live.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${q(`${MANY_ROW_ALIAS}${arm.index}`)}`,
+          text: `SELECT * FROM (SELECT ${arm.index} AS ${callback("subset")}, COUNT(*) OVER () AS ${callback("total")}, ${columns} FROM ${relation} WHERE ${live.text} ORDER BY ${order} LIMIT ${window.limit}) AS ${callback(`${MANY_ROW_ALIAS}${arm.index}`)}`,
           params: live.params,
         };
       },
@@ -1404,8 +1419,8 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     (union: Sql.UnionRows, arms: ReadonlyArray<Option.Option<ManyArm>>) => (row: SqlRow) =>
       Effect.gen(function* () {
         const { subset } = yield* decodeManyIndex(row);
-        const total = Predicate.isNullish(row["total"]) ? 0 : Number(row["total"]);
-        if (P.isTagged(union, "Json")) {
+        const total = RowPredicate.isNullish(row["total"]) ? 0 : Number(row["total"]);
+        if (Predicate.isTagged(union, "Json")) {
           const text = String(row["row"]);
           return {
             subset,
@@ -1414,6 +1429,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             inexact: inexactColumns(text),
           };
         }
+
         const columns = Option.match(arms[subset] ?? Option.none(), {
           onNone: () => [],
           onSome: (arm) => arm.columns,
@@ -1421,8 +1437,8 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         return {
           subset,
           total,
-          row: R.fromEntries(columns.map((name, position) => [name, row[`c${position}`]])),
-          inexact: Arr.empty<string>(),
+          row: Record.fromEntries(columns.map((name, position) => [name, row[`c${position}`]])),
+          inexact: Array.empty<string>(),
         };
       });
 
@@ -1478,7 +1494,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     ((_context, subsets) =>
       Effect.gen(function* () {
         const arms = yield* Effect.forEach(subsets, manyArm(union), { concurrency: 1 });
-        const joined = Arr.getSomes(arms).filter((arm) => !isSolo(arm));
+        const joined = Array.getSomes(arms).filter((arm) => !isSolo(arm));
         const width = Math.max(0, ...joined.map((arm) => arm.columns.length));
         // An arm that alone binds more than a statement may runs in its own
         // statements, as `evaluate` runs it.
@@ -1488,8 +1504,8 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             .map((arm) => arm.index)
         );
         const present = joined.filter((arm) => !oversized.has(arm.index));
-        const statements = Arr.reduce(present, Arr.empty<ManyStatement>(), (done, arm) => {
-          const last = Arr.last(done);
+        const statements = Array.reduce(present, Array.empty<ManyStatement>(), (done, arm) => {
+          const last = Array.last(done);
           const appended = Option.flatMap(last, (current) => {
             const statement = armStatement(union, arm, width, current.params.length);
             return current.texts.length < maxCompoundTerms &&
@@ -1525,11 +1541,11 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
             column,
           }))
         );
-        if (Arr.isReadonlyArrayNonEmpty(inexact)) {
+        if (Array.isReadonlyArrayNonEmpty(inexact)) {
           yield* Effect.forEach(inexact, warnInexact, { concurrency: 1, discard: true });
           return yield* Effect.forEach(subsets, evaluateOne, { concurrency: 1 });
         }
-        const bySubset = Arr.groupBy(read, (row) => String(row.subset));
+        const bySubset = Array.groupBy(read, (row) => String(row.subset));
         return yield* Effect.forEach(
           arms,
           (arm) =>
@@ -1562,14 +1578,14 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     projected: boolean
   ): Effect.Effect<ReadonlyArray<SqlRow>, BackendError> => {
     const mapping = config.tables[collection];
-    if (mapping === undefined || Arr.isReadonlyArrayEmpty(ids)) return Effect.succeed([]);
+    if (mapping === undefined || Array.isReadonlyArrayEmpty(ids)) return Effect.succeed([]);
     // How many rows a pull puts is other users' doing, so the ids are split to
     // keep each statement within the dialect's limit.
     const read = (chunk: ReadonlyArray<string>) =>
       executor.query(
         Sql.compileSelect({
           table: readTableOf(mapping),
-          where: Predicate.isIn(idOf(collection), [...chunk]),
+          where: RowPredicate.isIn(idOf(collection), [...chunk]),
           dialect,
           kinds: mapping.kinds,
           ...Option.match(projected ? readColumnsOf(mapping) : Option.none(), {
@@ -1578,7 +1594,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           }),
         })
       );
-    return Effect.forEach(Arr.chunksOf(ids, idsPerStatement(dialect)), read, {
+    return Effect.forEach(Array.chunksOf(ids, idsPerStatement(dialect)), read, {
       concurrency: 1,
     }).pipe(
       Effect.map((chunks) =>
@@ -1624,9 +1640,9 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   // (`ClientOwner.isVisible`). The principal is parameter 2.
   const visibleTo = (context: Backend.SyncContext) =>
     context.principal === undefined
-      ? { where: ` AND ${q("owner")} IS NULL`, params: [context.clientGroupId] }
+      ? { where: ` AND ${callback("owner")} IS NULL`, params: [context.clientGroupId] }
       : {
-          where: ` AND (${q("owner")} IS NULL OR ${q("owner")} = ${ph(2)})`,
+          where: ` AND (${callback("owner")} IS NULL OR ${callback("owner")} = ${ph(2)})`,
           params: [context.clientGroupId, context.principal],
         };
 
@@ -1636,13 +1652,13 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     const { where, params } = visibleTo(context);
     return executor
       .query({
-        text: `SELECT ${q("client_id")}, ${q("last_mutation_id")} FROM ${q(mutationsTable)} WHERE ${q("client_group_id")} = ${ph(1)}${where}`,
+        text: `SELECT ${callback("client_id")}, ${callback("last_mutation_id")} FROM ${callback(mutationsTable)} WHERE ${callback("client_group_id")} = ${ph(1)}${where}`,
         params,
       })
       .pipe(
         Effect.mapError(ledgerColumnsError),
         Effect.map((rows) =>
-          R.fromEntries(
+          Record.fromEntries(
             rows.map(
               (row) =>
                 [
@@ -1680,7 +1696,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     ledgerRows(
       clientId === undefined
         ? { where: "", params: [clientGroupId] }
-        : { where: ` AND ${q("client_id")} = ${ph(2)}`, params: [clientGroupId, clientId] }
+        : { where: ` AND ${callback("client_id")} = ${ph(2)}`, params: [clientGroupId, clientId] }
     );
 
   const ledgerRows = ({
@@ -1693,7 +1709,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     executor
       .query({
         text:
-          `SELECT ${q("client_id")}, ${q("last_mutation_id")}, ${q("rejections")} FROM ${q(mutationsTable)} WHERE ${q("client_group_id")} = ${ph(1)}` +
+          `SELECT ${callback("client_id")}, ${callback("last_mutation_id")}, ${callback("rejections")} FROM ${callback(mutationsTable)} WHERE ${callback("client_group_id")} = ${ph(1)}` +
           where,
         params,
       })
@@ -1725,7 +1741,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     rejections: ReadonlyMap<Protocol.MutationId, string>
   ) =>
     executor.run({
-      text: `UPDATE ${q(mutationsTable)} SET ${q("rejections")} = ${ph(1)} WHERE ${q("client_group_id")} = ${ph(2)} AND ${q("client_id")} = ${ph(3)}`,
+      text: `UPDATE ${callback(mutationsTable)} SET ${callback("rejections")} = ${ph(1)} WHERE ${callback("client_group_id")} = ${ph(2)} AND ${callback("client_id")} = ${ph(3)}`,
       params: [encodeRejections(rejections), clientGroupId, clientId],
     });
 
@@ -1802,6 +1818,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
         }),
       { concurrency: 1, discard: true }
     );
+
     return batch;
   });
 
@@ -1818,15 +1835,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     executor
       .query({
         text:
-          `INSERT INTO ${q(mutationsTable)} (${q("client_group_id")}, ${q("client_id")}, ${q("last_mutation_id")}, ${q("owner")}) ` +
+          `INSERT INTO ${callback(mutationsTable)} (${callback("client_group_id")}, ${callback("client_id")}, ${callback("last_mutation_id")}, ${callback("owner")}) ` +
           `VALUES (${ph(1)}, ${ph(2)}, 0, ${ph(3)}) ` +
-          `ON CONFLICT (${q("client_group_id")}, ${q("client_id")}) DO UPDATE SET ${q("owner")} = ` +
-          `COALESCE(${q(mutationsTable)}.${q("owner")}, excluded.${q("owner")}) RETURNING ${q("owner")}`,
+          `ON CONFLICT (${callback("client_group_id")}, ${callback("client_id")}) DO UPDATE SET ${callback("owner")} = ` +
+          `COALESCE(${callback(mutationsTable)}.${callback("owner")}, excluded.${callback("owner")}) RETURNING ${callback("owner")}`,
         params: [clientGroupId, clientId, Option.getOrNull(principal)],
       })
       .pipe(
         Effect.mapError(ledgerColumnsError),
-        Effect.map((rows) => Option.filter(Option.fromNullishOr(rows[0]?.owner), P.isString))
+        Effect.map((rows) =>
+          Option.filter(Option.fromNullishOr(rows[0]?.owner), Predicate.isString)
+        )
       );
 
   // The claim: one conditional UPDATE from `mutationId - 1` to `mutationId`. The
@@ -1842,16 +1861,16 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     executor
       .query({
         text:
-          `UPDATE ${q(mutationsTable)} SET ${q("last_mutation_id")} = ${ph(1)} ` +
-          `WHERE ${q("client_group_id")} = ${ph(2)} AND ${q("client_id")} = ${ph(3)} ` +
-          `AND ${q("last_mutation_id")} = ${ph(4)} RETURNING ${q("last_mutation_id")}`,
+          `UPDATE ${callback(mutationsTable)} SET ${callback("last_mutation_id")} = ${ph(1)} ` +
+          `WHERE ${callback("client_group_id")} = ${ph(2)} AND ${callback("client_id")} = ${ph(3)} ` +
+          `AND ${callback("last_mutation_id")} = ${ph(4)} RETURNING ${callback("last_mutation_id")}`,
         params: [mutationId, clientGroupId, clientId, mutationId - 1],
       })
-      .pipe(Effect.map((rows) => Arr.isReadonlyArrayNonEmpty(rows)));
+      .pipe(Effect.map((rows) => Array.isReadonlyArrayNonEmpty(rows)));
 
   // A unit for an opened mutation, with the next savepoint name of the push.
   const unitOf = (batch: SqlBatch, mutation: Mutation, staleRejection: boolean): SqlUnit => {
-    const savepoint = q(`legation_sp_${batch.savepoints.next}`);
+    const savepoint = callback(`legation_sp_${batch.savepoints.next}`);
     batch.savepoints.next += 1;
     return { batch, context: batch.context, mutation, savepoint, staleRejection };
   };
@@ -1877,6 +1896,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       held === undefined || held.last === mutationId - 1
         ? (yield* readLedger(clientGroupId, clientId)).get(clientId)
         : held;
+
     return {
       _tag: "Watermark",
       lastMutationId: row?.last ?? 0,
@@ -1915,17 +1935,17 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   const bumpLastId = (clientGroupId: string, clientId: string, mutationId: number) =>
     executor.run({
       text:
-        `INSERT INTO ${q(mutationsTable)} (${q("client_group_id")}, ${q("client_id")}, ${q("last_mutation_id")}) ` +
+        `INSERT INTO ${callback(mutationsTable)} (${callback("client_group_id")}, ${callback("client_id")}, ${callback("last_mutation_id")}) ` +
         `VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}) ` +
         // `excluded.` instead of re-binding ph(3): with `?` placeholders a
         // reused index renders an extra placeholder with no matching param
         // (found by the commerce example's contract run over node:sqlite).
         // The stored row's column is qualified with the table name: PostgreSQL
         // reads an unqualified name here as ambiguous with `excluded`.
-        `ON CONFLICT (${q("client_group_id")}, ${q("client_id")}) DO UPDATE SET ${q("last_mutation_id")} = ` +
+        `ON CONFLICT (${callback("client_group_id")}, ${callback("client_id")}) DO UPDATE SET ${callback("last_mutation_id")} = ` +
         dialect.greatest(
-          `${q(mutationsTable)}.${q("last_mutation_id")}`,
-          `excluded.${q("last_mutation_id")}`
+          `${callback(mutationsTable)}.${callback("last_mutation_id")}`,
+          `excluded.${callback("last_mutation_id")}`
         ),
       params: [clientGroupId, clientId, mutationId],
     });
@@ -1940,9 +1960,9 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
     executor
       .run({
         text:
-          `UPDATE ${q(mutationsTable)} SET ${q("last_mutation_id")} = ${ph(1)} ` +
-          `WHERE ${q("client_group_id")} = ${ph(2)} AND ${q("client_id")} = ${ph(3)} ` +
-          `AND ${q("last_mutation_id")} = ${ph(4)}`,
+          `UPDATE ${callback(mutationsTable)} SET ${callback("last_mutation_id")} = ${ph(1)} ` +
+          `WHERE ${callback("client_group_id")} = ${ph(2)} AND ${callback("client_id")} = ${ph(3)} ` +
+          `AND ${callback("last_mutation_id")} = ${ph(4)}`,
         params: [mutationId - 1, clientGroupId, clientId, mutationId],
       })
       .pipe(Effect.ignore);
@@ -1981,7 +2001,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   ): Effect.fn.Return<Backend.Commit, BackendError> {
     const { clientGroupId } = unit.context;
     const { clientId, mutationId } = unit.mutation;
-    if (P.isTagged(outcome, "Rejected")) {
+    if (Predicate.isTagged(outcome, "Rejected")) {
       yield* savepointStatement(`ROLLBACK TO SAVEPOINT ${unit.savepoint}`);
       yield* savepointStatement(`RELEASE SAVEPOINT ${unit.savepoint}`);
       yield* recordRejection(unit.batch, clientId, mutationId, outcome.reason);
@@ -2000,6 +2020,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
       }
     }
     if (!transactional) yield* bumpLastId(clientGroupId, clientId, mutationId);
+
     return { _tag: "Committed" } as const;
   });
 
@@ -2078,7 +2099,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
           logged:
             changeLog === undefined
               ? Effect.void
-              : changeLog.record(Arr.map(applied.flat(), (hint) => hint.collection)),
+              : changeLog.record(Array.map(applied.flat(), (hint) => hint.collection)),
         },
         { concurrency: 1 }
       ).pipe(Effect.map(({ lastMutationIds, hints }) => ({ lastMutationIds, hints }))),
@@ -2091,7 +2112,7 @@ export const make = (config: SqlBackendConfig): Backend.Backend => {
   ): Effect.Effect<Backend.Ledger, BackendError> =>
     ledgerRows(visibleTo(context)).pipe(
       Effect.map((ledger) => ({
-        lastMutationIds: R.fromEntries(
+        lastMutationIds: Record.fromEntries(
           [...ledger].map(
             ([clientId, row]) => [clientId, Protocol.MutationId.make(row.last)] as const
           )
@@ -2139,7 +2160,7 @@ const addColumn = Effect.fn("legation/SqlBackend.addColumn")(function* (
   const sql = yield* SqlClient;
   const add = Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN ${sql(column)} TEXT`);
   const whenMissing = (check: Effect.Effect<ReadonlyArray<unknown>, SqlError>) =>
-    Effect.flatMap(check, (rows) => (Arr.isReadonlyArrayNonEmpty(rows) ? Effect.void : add));
+    Effect.flatMap(check, (rows) => (Array.isReadonlyArrayNonEmpty(rows) ? Effect.void : add));
   yield* sql.onDialectOrElse({
     pg: () =>
       Effect.asVoid(sql`ALTER TABLE ${sql(name)} ADD COLUMN IF NOT EXISTS ${sql(column)} TEXT`),

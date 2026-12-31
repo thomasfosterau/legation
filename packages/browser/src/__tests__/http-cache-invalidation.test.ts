@@ -257,7 +257,7 @@ describe("tagsFor", () => {
   it("falls back to the coarse tag alone once the row count exceeds the budget", () => {
     const rowIds = Array.from(
       { length: HttpCacheInvalidation.FINE_TAG_ROW_BUDGET + 1 },
-      (_, i) => `row-${i}`
+      (_, index) => `row-${index}`
     );
     const result = HttpCacheInvalidation.tagsFor("notes", rowIds);
     expect(result).toEqual({ tags: ["collection:notes"], budgetExceeded: true });
@@ -266,7 +266,7 @@ describe("tagsFor", () => {
   it("stays under budget at exactly the boundary", () => {
     const rowIds = Array.from(
       { length: HttpCacheInvalidation.FINE_TAG_ROW_BUDGET },
-      (_, i) => `row-${i}`
+      (_, index) => `row-${index}`
     );
     const result = HttpCacheInvalidation.tagsFor("notes", rowIds);
     expect(result.budgetExceeded).toBe(false);
@@ -287,7 +287,7 @@ describe("tagsForObserved", () => {
 
         const overBudget = Array.from(
           { length: HttpCacheInvalidation.FINE_TAG_ROW_BUDGET + 1 },
-          (_, i) => `row-${i}`
+          (_, index) => `row-${index}`
         );
         const problems: Array<Problems.Any> = [];
         const result = yield* HttpCacheInvalidation.tagsForObserved("notes", overBudget).pipe(

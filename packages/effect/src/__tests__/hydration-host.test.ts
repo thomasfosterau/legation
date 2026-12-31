@@ -13,7 +13,7 @@ import { describe, expect, it } from "@effect/vitest";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -69,7 +69,7 @@ const recording = (transport: Transport.ClientTransport, log: Ref.Ref<ReadonlyAr
             ...pulls,
             {
               cookie: request.cookie,
-              reset: response.patch.some((op) => P.isTagged(op, "Clear")),
+              reset: response.patch.some((op) => Predicate.isTagged(op, "Clear")),
             },
           ])
         )
@@ -140,6 +140,7 @@ const setup = (
         wrap(recording(yield* Transport.makeInMemory(handler, ClientGroupId.make(GROUP)), pulls))
       )
     );
+
     return { snapshot, store, engine, pulls };
   });
 

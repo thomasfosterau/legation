@@ -4,7 +4,7 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as Result from "effect/Result";
@@ -81,8 +81,11 @@ export const appendDistinct = (
   held: ReadonlyArray<Mutation>,
   incoming: ReadonlyArray<Mutation>
 ): ReadonlyArray<Mutation> => {
-  const seen = HashSet.fromIterable(held.map((m) => `${m.clientId}/${m.mutationId}`));
-  return [...held, ...incoming.filter((m) => !HashSet.has(seen, `${m.clientId}/${m.mutationId}`))];
+  const seen = HashSet.fromIterable(held.map((match) => `${match.clientId}/${match.mutationId}`));
+  return [
+    ...held,
+    ...incoming.filter((match) => !HashSet.has(seen, `${match.clientId}/${match.mutationId}`)),
+  ];
 };
 
 const failed = (cause: unknown) =>
@@ -100,7 +103,7 @@ const under = (all: KeyValueStore.KeyValueStore, prefix: string) => {
     );
   // An empty body is no body, as after a release.
   const write = (key: string, value: ReadonlyArray<unknown>) =>
-    (Arr.isReadonlyArrayEmpty(value)
+    (Array.isReadonlyArrayEmpty(value)
       ? store.remove(key)
       : store.set(key, Json.stringify(value))
     ).pipe(Effect.mapError(failed));
@@ -115,8 +118,12 @@ const under = (all: KeyValueStore.KeyValueStore, prefix: string) => {
     ) {
       yield* write(mutationsKey(identity), mutations);
       yield* write(rowsKey(identity), rows);
-      const others = Arr.filter(yield* read(INDEX_KEY, IndexFromJson), (held) => held !== identity);
-      const isHeld = Arr.isReadonlyArrayNonEmpty(mutations) || Arr.isReadonlyArrayNonEmpty(rows);
+      const others = Array.filter(
+        yield* read(INDEX_KEY, IndexFromJson),
+        (held) => held !== identity
+      );
+      const isHeld =
+        Array.isReadonlyArrayNonEmpty(mutations) || Array.isReadonlyArrayNonEmpty(rows);
       yield* write(INDEX_KEY, isHeld ? [...others, identity] : others);
     }),
   };
@@ -125,6 +132,7 @@ const under = (all: KeyValueStore.KeyValueStore, prefix: string) => {
 /** How many mutations the replica under `prefix` has set aside for `identity`. */
 export const count = Effect.fnUntraced(function* (prefix: string, identity: Identity.Fingerprint) {
   const all = yield* KeyValueStore.KeyValueStore;
+
   return (yield* under(all, prefix).mutations(identity)).length;
 });
 
@@ -149,11 +157,11 @@ export const move = Effect.fnUntraced(function* ({ from, to, rows }: Move) {
   const mutations = yield* source.mutations(from.identity);
   const held = yield* source.rows(from.identity);
   const moving = rows ? held : [];
-  if (Arr.isReadonlyArrayEmpty(mutations) && Arr.isReadonlyArrayEmpty(moving)) return;
+  if (Array.isReadonlyArrayEmpty(mutations) && Array.isReadonlyArrayEmpty(moving)) return;
   const already = yield* target.rows(to.identity);
-  const taken = HashSet.fromIterable(Arr.map(already, localRowKey));
+  const taken = HashSet.fromIterable(Array.map(already, localRowKey));
   // A row the target already holds is that account's own: it stands, and the other stays put.
-  const [added, staying] = Arr.partition(moving, (row) =>
+  const [added, staying] = Array.partition(moving, (row) =>
     HashSet.has(taken, localRowKey(row)) ? Result.fail(row) : Result.succeed(row)
   );
   yield* target.hold(to.identity, appendDistinct(yield* target.mutations(to.identity), mutations), [
@@ -179,9 +187,9 @@ export const restore = Effect.fnUntraced(function* (
 ) {
   const target = under(yield* KeyValueStore.KeyValueStore, prefix);
   const already = yield* target.rows(identity);
-  const taken = HashSet.fromIterable(Arr.map(already, localRowKey));
+  const taken = HashSet.fromIterable(Array.map(already, localRowKey));
   yield* target.hold(identity, appendDistinct(yield* target.mutations(identity), held.mutations), [
     ...already,
-    ...Arr.filter(held.rows, (row) => !HashSet.has(taken, localRowKey(row))),
+    ...Array.filter(held.rows, (row) => !HashSet.has(taken, localRowKey(row))),
   ]);
 });

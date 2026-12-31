@@ -13,11 +13,11 @@ import type * as cf from "@cloudflare/workers-types";
 import * as Workers from "@alchemy.run/cloudflare/Workers";
 import type { HttpEffect } from "alchemy/Http";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Scope from "effect/Scope";
@@ -67,17 +67,17 @@ export const makeRawStorage = (): cf.DurableObjectStorage => {
     get: async (key: string) => Option.getOrUndefined(MutableHashMap.get(data, key)),
     put: async (key: string, value: unknown) => void MutableHashMap.set(data, key, value),
     delete: async (keys: string | ReadonlyArray<string>) =>
-      P.isString(keys) ? remove(keys) : keys.filter(remove).length,
+      Predicate.isString(keys) ? remove(keys) : keys.filter(remove).length,
     list: async (options?: { prefix?: string }) => {
       const out = new Map<string, unknown>();
-      Arr.forEach(data, ([key, value]) => {
+      Array.forEach(data, ([key, value]) => {
         if (options?.prefix === undefined || key.startsWith(options.prefix)) out.set(key, value);
       });
       return out;
     },
     getAlarm: async () => alarm,
     setAlarm: async (time: number | Date) => {
-      alarm = P.isNumber(time) ? time : time.getTime();
+      alarm = Predicate.isNumber(time) ? time : time.getTime();
     },
     deleteAlarm: async () => {
       alarm = null;
@@ -178,6 +178,7 @@ export const construct = <Surface>(
       Effect.provideService(Workers.DurableObjectScope, fakeBinding<Workers.DurableObject>(self))
     );
     const object = yield* run(inner);
+
     return { object, sockets: raw.sockets, raw, autoResponses: raw.autoResponses, run };
   });
 
@@ -219,7 +220,7 @@ export const makeNamespace = <Surface extends object>(
               : (...args: ReadonlyArray<unknown>) =>
                   Effect.flatMap(lookup(name), (instance) => {
                     const rpc = membersOf(instance)[method];
-                    return P.isFunction(rpc)
+                    return Predicate.isFunction(rpc)
                       ? instance.run<unknown, never>(rpc(...args))
                       : Effect.die(
                           new TestFailure({ message: `${String(method)} is not an RPC method` })

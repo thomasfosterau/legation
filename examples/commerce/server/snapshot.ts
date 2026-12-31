@@ -56,6 +56,7 @@ export const shellSnapshot = (
           reads: shellReads(viewer.userId),
           transport,
         });
+
         return snapshot;
       })
     ).pipe(

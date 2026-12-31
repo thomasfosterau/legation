@@ -17,16 +17,16 @@
  * are neither discarded nor adopted by the next principal.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -52,7 +52,7 @@ import { Subset } from "./Subset.js";
 
 /** Narrows a patch op to `Clear`, the one variant that names no row. */
 const isClear = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Clear" }> =>
-  P.isTagged(op, "Clear");
+  Predicate.isTagged(op, "Clear");
 
 /** A confirmed row as persisted: its encoded value, carried through untouched, and its version. */
 export const StoredRow = Quarantine.StoredRow;
@@ -115,32 +115,32 @@ const planCompaction = <T extends Numbered>(
   sentUpTo: number
 ): Option.Option<CompactionPlan<T>> => {
   const wanted = HashSet.fromIterable(mutationIds);
-  const mine = journal.filter((m) => m.clientId === clientId);
+  const mine = journal.filter((value) => value.clientId === clientId);
   const dropped = mine
-    .filter((m) => m.mutationId > sentUpTo && HashSet.has(wanted, m.mutationId))
-    .map((m) => m.mutationId);
-  if (Arr.isReadonlyArrayEmpty(dropped)) return Option.none();
+    .filter((value) => value.mutationId > sentUpTo && HashSet.has(wanted, value.mutationId))
+    .map((value) => value.mutationId);
+  if (Array.isReadonlyArrayEmpty(dropped)) return Option.none();
   const droppedSet = HashSet.fromIterable(dropped);
-  const frozen = mine.filter((m) => m.mutationId <= sentUpTo);
-  const anchor = Arr.isReadonlyArrayNonEmpty(frozen)
-    ? Math.max(...frozen.map((m) => m.mutationId))
-    : Math.min(...mine.map((m) => m.mutationId)) - 1;
+  const frozen = mine.filter((value) => value.mutationId <= sentUpTo);
+  const anchor = Array.isReadonlyArrayNonEmpty(frozen)
+    ? Math.max(...frozen.map((value) => value.mutationId))
+    : Math.min(...mine.map((value) => value.mutationId)) - 1;
   const renumbered: Array<{ from: number; to: number }> = [];
   const after: Array<T> = [];
   let next = anchor;
-  for (const m of journal) {
-    if (m.clientId !== clientId || m.mutationId <= sentUpTo) {
-      after.push(m);
+  for (const value of journal) {
+    if (value.clientId !== clientId || value.mutationId <= sentUpTo) {
+      after.push(value);
       continue;
     }
-    if (HashSet.has(droppedSet, m.mutationId)) continue;
+    if (HashSet.has(droppedSet, value.mutationId)) continue;
     next += 1;
-    if (next === m.mutationId) {
-      after.push(m);
+    if (next === value.mutationId) {
+      after.push(value);
       continue;
     }
-    renumbered.push({ from: m.mutationId, to: next });
-    after.push({ ...m, mutationId: next });
+    renumbered.push({ from: value.mutationId, to: next });
+    after.push({ ...value, mutationId: next });
   }
   return Option.some({ result: { dropped, renumbered }, journal: after, counter: next });
 };
@@ -539,7 +539,7 @@ const appendMissing = <T extends { readonly clientId: string; readonly mutationI
   incoming: ReadonlyArray<T>
 ): ReadonlyArray<T> => {
   const seen = new Set(held.map(entryKey));
-  const added = Arr.filter(incoming, (entry) => {
+  const added = Array.filter(incoming, (entry) => {
     const key = entryKey(entry);
     if (seen.has(key)) return false;
     seen.add(key);
@@ -569,7 +569,7 @@ const highestFor = (
   clientId: string,
   floor: number
 ): number =>
-  Arr.reduce(entries, floor, (last, entry) =>
+  Array.reduce(entries, floor, (last, entry) =>
     entry.clientId === clientId && entry.mutationId > last ? entry.mutationId : last
   );
 
@@ -625,8 +625,10 @@ const raisedCounterMap = (
   current: ReadonlyMap<string, number>,
   entries: ReadonlyArray<Mutation>
 ): Map<string, number> => {
-  return Arr.reduce(entries, new Map(current), (next, m) =>
-    m.mutationId > (next.get(m.clientId) ?? 0) ? next.set(m.clientId, m.mutationId) : next
+  return Array.reduce(entries, new Map(current), (next, entry) =>
+    entry.mutationId > (next.get(entry.clientId) ?? 0)
+      ? next.set(entry.clientId, entry.mutationId)
+      : next
   );
 };
 
@@ -640,8 +642,8 @@ const withHeld = (
   held: ReadonlyArray<LocalRow>,
   incoming: ReadonlyArray<LocalRow>
 ): ReadonlyArray<LocalRow> => {
-  const replaced = new Set(Arr.map(incoming, localRowKey));
-  return [...Arr.filter(held, (entry) => !replaced.has(localRowKey(entry))), ...incoming];
+  const replaced = new Set(Array.map(incoming, localRowKey));
+  return [...Array.filter(held, (entry) => !replaced.has(localRowKey(entry))), ...incoming];
 };
 
 /** The rows in place that putting `released` back would overwrite with something else. */
@@ -649,17 +651,17 @@ const displacedBy = (
   released: ReadonlyArray<LocalRow>,
   inPlace: (entry: LocalRow) => Option.Option<StoredRow>
 ): ReadonlyArray<LocalRow> =>
-  Arr.getSomes(
-    Arr.map(released, (entry) =>
+  Array.getSomes(
+    Array.map(released, (entry) =>
       inPlace(entry).pipe(
-        Option.filter((row) => !Eq.equals(row, entry.row)),
+        Option.filter((row) => !Equal.equals(row, entry.row)),
         Option.map((row) => ({ collection: entry.collection, row }))
       )
     )
   );
 
 const putsOf = (held: ReadonlyArray<LocalRow>): ReadonlyArray<LocalOp> =>
-  Arr.map(held, ({ collection, row }) => ({ _tag: "Put", collection, ...row }));
+  Array.map(held, ({ collection, row }) => ({ _tag: "Put", collection, ...row }));
 
 /** In-memory implementation (tests, SSR, ephemeral clients). */
 export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
@@ -703,7 +705,9 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
 
   /** Raise a client's counter to at least `id`, never lowering it. */
   const raiseCounter = (clientId: string, id: number) =>
-    Ref.update(counters, (m) => ((m.get(clientId) ?? 0) >= id ? m : new Map(m).set(clientId, id)));
+    Ref.update(counters, (lookup) =>
+      (lookup.get(clientId) ?? 0) >= id ? lookup : new Map(lookup).set(clientId, id)
+    );
   /** Raise each client's counter to the highest id among `entries`. */
   const raiseCountersTo = (entries: ReadonlyArray<Mutation>) => {
     const highest = raisedCounterMap(new Map(), entries);
@@ -730,7 +734,7 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       const written = copies.get(op.collection) ?? new Map(collectionMap(next, op.collection));
       copies.set(op.collection, written);
       next.set(op.collection, written);
-      if (P.isTagged(op, "Put")) {
+      if (Predicate.isTagged(op, "Put")) {
         written.set(op.id, { id: op.id, version: op.version, value: op.value });
       } else written.delete(op.id);
     }
@@ -761,18 +765,20 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       yield* Ref.update(rows, (map) => applyOpsTo(map, pending.patch));
       if (pending.patch.some(isClear)) yield* Ref.set(pulledWindows, []);
       if (pending.cookie !== undefined) yield* writeCookie(pending.cookie, pending.windows);
-      const covered = (m: Mutation) => coveredBy(pending.lastMutationIds, m);
+      const covered = (match: Mutation) => coveredBy(pending.lastMutationIds, match);
       yield* raiseCountersTo((yield* Ref.get(journal)).filter(covered));
-      yield* Ref.update(journal, (entries) => entries.filter((m) => !covered(m)));
-      yield* Ref.update(tail, (held) => held.filter((m) => !covered(m)));
+      yield* Ref.update(journal, (entries) => entries.filter((entry) => !covered(entry)));
+      yield* Ref.update(tail, (held) => held.filter((match) => !covered(match)));
       yield* Ref.set(outstanding, Option.none());
     }
     const parked = new Set((yield* Ref.get(tail)).map(entryKey));
     if (parked.size === 0) return;
-    const dropped = (yield* Ref.get(journal)).filter((m) => parked.has(entryKey(m)));
-    if (Arr.isReadonlyArrayEmpty(dropped)) return;
+    const dropped = (yield* Ref.get(journal)).filter((match) => parked.has(entryKey(match)));
+    if (Array.isReadonlyArrayEmpty(dropped)) return;
     yield* raiseCountersTo(dropped);
-    yield* Ref.update(journal, (entries) => entries.filter((m) => !parked.has(entryKey(m))));
+    yield* Ref.update(journal, (entries) =>
+      entries.filter((entry) => !parked.has(entryKey(entry)))
+    );
   });
 
   // ─── Atomic batch members ─────────────────────────────────────────
@@ -794,11 +800,13 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
           const nextRows = applyOpsTo(yield* Ref.get(rows), release.patch);
           const nextCounters = raisedCounterMap(
             yield* Ref.get(counters),
-            currentJournal.filter((m) => coveredBy(release.lastMutationIds, m))
+            currentJournal.filter((match) => coveredBy(release.lastMutationIds, match))
           );
-          const nextJournal = currentJournal.filter((m) => !coveredBy(release.lastMutationIds, m));
+          const nextJournal = currentJournal.filter(
+            (match) => !coveredBy(release.lastMutationIds, match)
+          );
           const nextTail = (yield* Ref.get(tail)).filter(
-            (m) => !coveredBy(release.lastMutationIds, m)
+            (match) => !coveredBy(release.lastMutationIds, match)
           );
           yield* Ref.set(rows, nextRows);
           if (release.patch.some(isClear)) yield* Ref.set(pulledWindows, []);
@@ -823,9 +831,9 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
           // The parked entries and the trimmed ones both keep the counters at their high-water mark.
           const nextCounters = raisedCounterMap(
             raisedCounterMap(yield* Ref.get(counters), parked),
-            currentJournal.filter((m) => coveredBy(lastMutationIds, m))
+            currentJournal.filter((match) => coveredBy(lastMutationIds, match))
           );
-          const nextJournal = currentJournal.filter((m) => !coveredBy(lastMutationIds, m));
+          const nextJournal = currentJournal.filter((match) => !coveredBy(lastMutationIds, match));
           yield* Ref.set(tail, nextTail);
           yield* Ref.set(counters, nextCounters);
           yield* Ref.set(journal, nextJournal);
@@ -838,17 +846,26 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
     commitAcknowledgement,
     getLocalRow: (collection, id) =>
       Ref.get(localRows).pipe(
-        Effect.map((m) => Option.fromUndefinedOr(m.get(collection)?.get(id)))
+        Effect.map((lookup) => Option.fromUndefinedOr(lookup.get(collection)?.get(id)))
       ),
     listLocalRows: (collection) =>
-      Ref.get(localRows).pipe(Effect.map((m) => Array.from(collectionMap(m, collection).values()))),
-    listLocalCollections: Ref.get(localRows).pipe(Effect.map((m) => Array.from(m.keys()))),
+      Ref.get(localRows).pipe(
+        Effect.map((lookup) => globalThis.Array.from(collectionMap(lookup, collection).values()))
+      ),
+    listLocalCollections: Ref.get(localRows).pipe(
+      Effect.map((lookup) => globalThis.Array.from(lookup.keys()))
+    ),
     applyLocalOps: (ops) => locked(Ref.update(localRows, (map) => applyOpsTo(map, ops))),
     clearLocalRows: locked(Ref.set(localRows, new Map())),
-    getRow: (collection, id) => Ref.get(rows).pipe(Effect.map((m) => m.get(collection)?.get(id))),
+    getRow: (collection, id) =>
+      Ref.get(rows).pipe(Effect.map((lookup) => lookup.get(collection)?.get(id))),
     listRows: (collection) =>
-      Ref.get(rows).pipe(Effect.map((m) => Array.from(collectionMap(m, collection).values()))),
-    listCollections: Ref.get(rows).pipe(Effect.map((m) => Array.from(m.keys()))),
+      Ref.get(rows).pipe(
+        Effect.map((lookup) => globalThis.Array.from(collectionMap(lookup, collection).values()))
+      ),
+    listCollections: Ref.get(rows).pipe(
+      Effect.map((lookup) => globalThis.Array.from(lookup.keys()))
+    ),
     // A row write finishes an outstanding release first, in the same permit hold, so the release's
     // patch cannot land over it on a later finish. The release's own patch goes through
     // `applyRowOps`, which does not finish.
@@ -856,11 +873,11 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       locked(
         finishInner().pipe(
           Effect.andThen(
-            Ref.update(rows, (m) => {
-              const next = new Map(m);
-              const c = new Map(collectionMap(m, collection));
-              c.set(row.id, row);
-              next.set(collection, c);
+            Ref.update(rows, (lookup) => {
+              const next = new Map(lookup);
+              const current = new Map(collectionMap(lookup, collection));
+              current.set(row.id, row);
+              next.set(collection, current);
               return next;
             })
           )
@@ -870,11 +887,11 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       locked(
         finishInner().pipe(
           Effect.andThen(
-            Ref.update(rows, (m) => {
-              const next = new Map(m);
-              const c = new Map(collectionMap(m, collection));
-              c.delete(id);
-              next.set(collection, c);
+            Ref.update(rows, (lookup) => {
+              const next = new Map(lookup);
+              const current = new Map(collectionMap(lookup, collection));
+              current.delete(id);
+              next.set(collection, current);
               return next;
             })
           )
@@ -923,6 +940,7 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
             const mutation: Mutation = { ...draft, mutationId: Ids.mutationId(last + 1) };
             yield* Ref.set(journal, entries.concat(mutation));
             yield* raiseCounter(draft.clientId, mutation.mutationId);
+
             return mutation;
           })
         )
@@ -935,11 +953,13 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       locked(
         Effect.gen(function* () {
           const entries = yield* Ref.get(journal);
-          const removed = entries.filter((m) => m.clientId === clientId && m.mutationId <= upTo);
+          const removed = entries.filter(
+            (entry) => entry.clientId === clientId && entry.mutationId <= upTo
+          );
           yield* raiseCountersTo(removed);
           yield* Ref.set(
             journal,
-            entries.filter((m) => m.clientId !== clientId || m.mutationId > upTo)
+            entries.filter((entry) => entry.clientId !== clientId || entry.mutationId > upTo)
           );
         })
       ),
@@ -960,7 +980,10 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
               const planned = planCompaction(entries, clientId, mutationIds, watermark);
               return [
                 planned,
-                Option.match(planned, { onNone: () => entries, onSome: (p) => p.journal }),
+                Option.match(planned, {
+                  onNone: () => entries,
+                  onSome: (compactionPlan) => compactionPlan.journal,
+                }),
               ] as const;
             });
             if (Option.isNone(plan)) return NO_COMPACTION;
@@ -968,16 +991,19 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
             // a test (and a real preemption) interrupt exactly in the window the
             // uninterruptible wrapper exists to close.
             yield* Effect.yieldNow;
-            yield* Ref.update(counters, (m) => new Map(m).set(clientId, plan.value.counter));
+            yield* Ref.update(counters, (lookup) =>
+              new Map(lookup).set(clientId, plan.value.counter)
+            );
+
             return plan.value.result;
           })
         )
       ),
     markSent: (clientId, upTo) =>
-      Ref.update(sentUpTo, (m) =>
-        Option.getOrElse(HashMap.get(m, clientId), () => 0) >= upTo
-          ? m
-          : HashMap.set(m, clientId, upTo)
+      Ref.update(sentUpTo, (hashMap) =>
+        Option.getOrElse(HashMap.get(hashMap, clientId), () => 0) >= upTo
+          ? hashMap
+          : HashMap.set(hashMap, clientId, upTo)
       ),
     // Heals from the journal like `appendNext`, so it can never return an id a
     // live entry already holds (for example after a counter that lagged).
@@ -988,13 +1014,14 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
           const last = highestFor(entries, clientId, (yield* Ref.get(counters)).get(clientId) ?? 0);
           const next = Ids.mutationId(last + 1);
           yield* raiseCounter(clientId, next);
+
           return next;
         })
       ),
-    mutationCounters: Ref.get(counters).pipe(Effect.map(R.fromEntries)),
+    mutationCounters: Ref.get(counters).pipe(Effect.map(Record.fromEntries)),
     raiseMutationCounters: (raise) =>
       locked(
-        Effect.forEach(R.toEntries(raise), ([clientId, id]) => raiseCounter(clientId, id), {
+        Effect.forEach(Record.toEntries(raise), ([clientId, id]) => raiseCounter(clientId, id), {
           concurrency: 1,
           discard: true,
         })
@@ -1023,7 +1050,7 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       ),
     releaseUnpulled: (lastMutationIds) =>
       locked(
-        Ref.update(tail, (held) => held.filter((m) => !coveredBy(lastMutationIds, m))).pipe(
+        Ref.update(tail, (held) => held.filter((match) => !coveredBy(lastMutationIds, match))).pipe(
           Effect.andThen(Ref.set(outstanding, Option.none()))
         )
       ),
@@ -1037,15 +1064,18 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
     snapshot: locked(
       Effect.gen(function* () {
         const byCollection = yield* Ref.get(rows);
-        const flat = Arr.flatMap(Arr.fromIterable(byCollection), ([collection, collectionRows]) =>
-          Arr.map(Arr.fromIterable(collectionRows.values()), (row) => ({ collection, row }))
+
+        const flat = Array.flatMap(
+          Array.fromIterable(byCollection),
+          ([collection, collectionRows]) =>
+            Array.map(Array.fromIterable(collectionRows.values()), (row) => ({ collection, row }))
         );
         return {
           rows: flat,
           cookie: Option.getOrUndefined(yield* Ref.get(cookie)),
           journal: yield* Ref.get(journal),
           unpulled: yield* Ref.get(tail),
-          counters: R.fromEntries(yield* Ref.get(counters)),
+          counters: Record.fromEntries(yield* Ref.get(counters)),
         };
       })
     ),
@@ -1070,25 +1100,26 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       locked(
         Effect.gen(function* () {
           const inPlace = yield* Ref.getAndSet(localRows, new Map<string, Map<RowId, StoredRow>>());
-          const local = Arr.flatMap(Arr.fromIterable(inPlace), ([collection, inCollection]) =>
-            Arr.map(Arr.fromIterable(inCollection.values()), (row) => ({ collection, row }))
+          const local = Array.flatMap(Array.fromIterable(inPlace), ([collection, inCollection]) =>
+            Array.map(Array.fromIterable(inCollection.values()), (row) => ({ collection, row }))
           );
-          if (Arr.isReadonlyArrayNonEmpty(local)) yield* holdRows(fingerprint, local);
+          if (Array.isReadonlyArrayNonEmpty(local)) yield* holdRows(fingerprint, local);
           const entries = yield* Ref.get(journal);
-          if (Arr.isReadonlyArrayEmpty(entries)) return 0;
+          if (Array.isReadonlyArrayEmpty(entries)) return 0;
           // The counters keep the high-water mark of what leaves the journal.
           yield* raiseCountersTo(entries);
           yield* Ref.set(journal, []);
           yield* Ref.update(quarantine, (held) =>
             new Map(held).set(fingerprint, [...(held.get(fingerprint) ?? []), ...entries])
           );
+
           return entries.length;
         })
       ),
     quarantinedMutations: (fingerprint) =>
       Ref.get(quarantine).pipe(Effect.map((held) => held.get(fingerprint) ?? [])),
     quarantines: Effect.gen(function* () {
-      return Arr.dedupe([
+      return Array.dedupe([
         ...(yield* Ref.get(quarantine)).keys(),
         ...(yield* Ref.get(heldRows)).keys(),
       ]);
@@ -1097,12 +1128,12 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
       locked(
         Effect.gen(function* () {
           const local = (yield* Ref.get(heldRows)).get(fingerprint) ?? [];
-          if (Arr.isReadonlyArrayNonEmpty(local)) {
+          if (Array.isReadonlyArrayNonEmpty(local)) {
             const current = yield* Ref.get(localRows);
             const displaced = displacedBy(local, ({ collection, row }) =>
               Option.fromUndefinedOr(current.get(collection)?.get(row.id))
             );
-            if (Arr.isReadonlyArrayNonEmpty(displaced)) {
+            if (Array.isReadonlyArrayNonEmpty(displaced)) {
               yield* holdRows(Identity.anonymous, displaced);
             }
             yield* Ref.set(localRows, applyOpsTo(current, putsOf(local)));
@@ -1110,6 +1141,7 @@ export const makeMemory: Effect.Effect<ClientStore> = Effect.gen(function* () {
           const entries = (yield* Ref.get(quarantine)).get(fingerprint) ?? [];
           yield* Ref.update(journal, (pending) => [...pending, ...entries]);
           yield* dropQuarantine(fingerprint);
+
           return entries.length;
         })
       ),
@@ -1198,12 +1230,12 @@ const sealed = (cause: StoreError): ClientStore => {
  * carries, for a sealed store's message. The walk stops at a non-object or after a few links.
  */
 const causeDetail = (error: unknown): string =>
-  Arr.unfold({ current: error, depth: 0 }, ({ current, depth }) => {
-    if (depth >= 8 || !P.isObjectOrArray(current)) return Option.none();
-    const message = P.hasProperty(current, "message") ? current.message : undefined;
-    const cause = P.hasProperty(current, "cause") ? current.cause : undefined;
+  Array.unfold({ current: error, depth: 0 }, ({ current, depth }) => {
+    if (depth >= 8 || !Predicate.isObjectOrArray(current)) return Option.none();
+    const message = Predicate.hasProperty(current, "message") ? current.message : undefined;
+    const cause = Predicate.hasProperty(current, "cause") ? current.cause : undefined;
     return Option.some([
-      P.isString(message) ? message : "",
+      Predicate.isString(message) ? message : "",
       { current: cause, depth: depth + 1 },
     ] as const);
   })
@@ -1377,7 +1409,7 @@ const JournalFromJson = Quarantine.MutationsFromJson;
 /** The highest mutation id per client among `ids` (empty when none is positive). */
 const highestIds = (ids: ReadonlyArray<JournalIndexEntry>) => {
   const highest: Record<string, number> = {};
-  return Arr.reduce(ids, highest, (acc, { clientId, mutationId }) => {
+  return Array.reduce(ids, highest, (acc, { clientId, mutationId }) => {
     if (mutationId > (acc[clientId] ?? 0)) acc[clientId] = mutationId;
     return acc;
   });
@@ -1391,13 +1423,13 @@ const raisedCounters = (
   counters: Readonly<Record<string, number>>,
   highest: Readonly<Record<string, number>>
 ): Option.Option<Record<string, number>> => {
-  const rising = Arr.filter(
-    R.toEntries(highest),
+  const rising = Array.filter(
+    Record.toEntries(highest),
     ([clientId, id]) => (counters[clientId] ?? 0) < id
   );
-  return Arr.isReadonlyArrayEmpty(rising)
+  return Array.isReadonlyArrayEmpty(rising)
     ? Option.none()
-    : Option.some({ ...counters, ...R.fromEntries(rising) });
+    : Option.some({ ...counters, ...Record.fromEntries(rising) });
 };
 
 /** A batch of row ops grouped by collection: `null` marks a deletion. */
@@ -1426,7 +1458,7 @@ const planRowOps = (ops: ReadonlyArray<PatchOp>): RowOpPlan => {
     groups.set(op.collection, changes);
     changes.set(
       op.id,
-      P.isTagged(op, "Put") ? { id: op.id, version: op.version, value: op.value } : null
+      Predicate.isTagged(op, "Put") ? { id: op.id, version: op.version, value: op.value } : null
     );
   }
   return { clear, groups };
@@ -1483,14 +1515,15 @@ const listRowsWith = Effect.fnUntraced(function* (
   const ids = yield* RowIndex.readIds(read, collection, bodies);
   if (ids === undefined) {
     const legacy = yield* read(legacyRowsKey(collection), RowMapFromJson);
-    return legacy === undefined ? [] : R.values(legacy);
+    return legacy === undefined ? [] : Record.values(legacy);
   }
-  if (Arr.isReadonlyArrayEmpty(ids)) return [];
+  if (Array.isReadonlyArrayEmpty(ids)) return [];
   const readRow = yield* bodies(rowKey(collection, ""));
   const rows = yield* Effect.forEach(ids, (id) => readRow(rowKey(collection, id), RowFromJson), {
     concurrency: 1,
   });
-  return Arr.filter(rows, P.isNotUndefined);
+
+  return Array.filter(rows, Predicate.isNotUndefined);
 });
 
 /** The bodies an index lists, read through one {@link BodiesReader} call; a missing body is skipped. */
@@ -1500,14 +1533,15 @@ const indexedBodies = Effect.fnUntraced(function* (
   bodyKey: (clientId: string, mutationId: number) => string,
   bodies: BodiesReader
 ): Effect.fn.Return<ReadonlyArray<Mutation>, StoreError> {
-  if (Arr.isReadonlyArrayEmpty(index)) return [];
+  if (Array.isReadonlyArrayEmpty(index)) return [];
   const readBody = yield* bodies(prefix);
   const read = yield* Effect.forEach(
     index,
     (entry) => readBody(bodyKey(entry.clientId, entry.mutationId), MutationFromJson),
     { concurrency: 1 }
   );
-  return Arr.filter(read, P.isNotUndefined);
+
+  return Array.filter(read, Predicate.isNotUndefined);
 });
 
 const pendingMutationsWith = Effect.fnUntraced(function* (
@@ -1540,11 +1574,12 @@ const replicaStateWith = Effect.fnUntraced(function* (
     (collection) =>
       Effect.map(
         listRowsWith(read, collection),
-        Arr.map((row) => ({ collection, row }))
+        Array.map((row) => ({ collection, row }))
       ),
     { concurrency: 1 }
   );
-  const rows = Arr.flatten(perCollection);
+
+  const rows = Array.flatten(perCollection);
   return {
     rows,
     cookie: yield* read("cookie", Schema.String),
@@ -1572,7 +1607,7 @@ const localPrefixes: ReadonlyArray<readonly [string, string]> = [
 /** The local key for a synced row key; any other key gets a `local:` prefix. */
 const localKey = (key: string): string => {
   if (key === "collections") return "localCollections";
-  const prefix = Arr.findFirst(localPrefixes, ([synced]) => key.startsWith(synced));
+  const prefix = Array.findFirst(localPrefixes, ([synced]) => key.startsWith(synced));
   return Option.match(prefix, {
     onNone: () => `local:${key}`,
     onSome: ([synced, local]) => `${local}${key.slice(synced.length)}`,
@@ -1631,7 +1666,7 @@ const clearRowsWith = Effect.fnUntraced(function* (
     yield* collectionsWith(io.read),
     Effect.fnUntraced(function* (collection) {
       const ids = (yield* RowIndex.readIds(io.read, collection)) ?? [];
-      yield* dropAll(Arr.map(ids, (id) => rowKey(collection, id)));
+      yield* dropAll(Array.map(ids, (id) => rowKey(collection, id)));
       yield* RowIndex.drop(io, collection);
       yield* io.drop(legacyRowsKey(collection));
     }),
@@ -1651,19 +1686,19 @@ const flushCollectionWith = Effect.fnUntraced(function* (
   collection: string,
   changes: Iterable<readonly [RowId, StoredRow | null]>
 ) {
-  const list = Arr.fromIterable(changes);
-  const listed = Arr.map(list, ([id, row]) => [id, row !== null] as const);
+  const list = Array.fromIterable(changes);
+  const listed = Array.map(list, ([id, row]) => [id, row !== null] as const);
   yield* trackCollectionWith(io, collection);
-  const added = Arr.filter(listed, ([, present]) => present);
-  if (Arr.isReadonlyArrayNonEmpty(added)) yield* RowIndex.update(io, collection, added);
+  const added = Array.filter(listed, ([, present]) => present);
+  if (Array.isReadonlyArrayNonEmpty(added)) yield* RowIndex.update(io, collection, added);
   yield* Effect.forEach(
     list,
     ([id, row]) =>
       row === null ? io.drop(rowKey(collection, id)) : io.put(rowKey(collection, id), row),
     { concurrency: 1, discard: true }
   );
-  const removed = Arr.filter(listed, ([, present]) => !present);
-  if (Arr.isReadonlyArrayNonEmpty(removed)) yield* RowIndex.update(io, collection, removed);
+  const removed = Array.filter(listed, ([, present]) => !present);
+  if (Array.isReadonlyArrayNonEmpty(removed)) yield* RowIndex.update(io, collection, removed);
 });
 
 const applyRowOpsWith = Effect.fnUntraced(function* (
@@ -1687,7 +1722,7 @@ const migrateCollectionWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo, c
     yield* RowIndex.adoptLayout2(io, collection);
     return;
   }
-  const ids = R.keys(map);
+  const ids = Record.keys(map);
   yield* Effect.forEach(ids, (id) => io.put(rowKey(collection, id), map[id]), {
     concurrency: 1,
     discard: true,
@@ -1695,7 +1730,7 @@ const migrateCollectionWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo, c
   yield* RowIndex.update(
     io,
     collection,
-    Arr.map(ids, (id) => [RowId.make(id), true] as const)
+    Array.map(ids, (id) => [RowId.make(id), true] as const)
   );
   yield* io.drop(legacyRowsKey(collection));
 });
@@ -1704,13 +1739,17 @@ const migrateCollectionWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo, c
 const migrateJournalWith = Effect.fnUntraced(function* (io: RowIndex.KeyIo) {
   const legacy = yield* io.read(LEGACY_JOURNAL_KEY, JournalFromJson);
   if (legacy === undefined) return;
-  yield* Effect.forEach(legacy, (m) => io.put(journalBodyKey(m.clientId, m.mutationId), m), {
-    concurrency: 1,
-    discard: true,
-  });
+  yield* Effect.forEach(
+    legacy,
+    (match) => io.put(journalBodyKey(match.clientId, match.mutationId), match),
+    {
+      concurrency: 1,
+      discard: true,
+    }
+  );
   yield* io.put(
     "journalIndex",
-    Arr.map(legacy, (m) => ({ clientId: m.clientId, mutationId: m.mutationId }))
+    Array.map(legacy, (match) => ({ clientId: match.clientId, mutationId: match.mutationId }))
   );
   yield* io.drop(LEGACY_JOURNAL_KEY);
 });
@@ -1829,7 +1868,7 @@ export const makeKeyValue: (
     yield* store
       .set("cookie", cookie)
       .pipe(Effect.mapError(storeError(`Failed to write "cookie"`)));
-    if (windows === undefined || Arr.isReadonlyArrayEmpty(windows)) {
+    if (windows === undefined || Array.isReadonlyArrayEmpty(windows)) {
       yield* remove(PULLED_WINDOWS_KEY);
     } else {
       yield* writeJson(PULLED_WINDOWS_KEY, { cookie, windows });
@@ -1855,6 +1894,7 @@ export const makeKeyValue: (
     const cookie = yield* store
       .get("cookie")
       .pipe(Effect.mapError(storeError(`Failed to read "cookie"`)));
+
     return stamped.cookie === cookie ? stamped.windows : [];
   });
 
@@ -1872,7 +1912,7 @@ export const makeKeyValue: (
     ids: ReadonlyArray<JournalIndexEntry>
   ): Effect.fn.Return<void, StoreError> {
     const highest = highestIds(ids);
-    if (R.isEmptyReadonlyRecord(highest)) return;
+    if (Record.isEmptyReadonlyRecord(highest)) return;
     const counters = (yield* readDecoded("counters", CountersFromJson)) ?? {};
     const raised = raisedCounters(counters, highest);
     if (Option.isSome(raised)) yield* writeJson("counters", raised.value);
@@ -1909,7 +1949,7 @@ export const makeKeyValue: (
     });
     yield* Effect.forEach(
       intent.moved,
-      (m) => writeJson(journalBodyKey(m.clientId, m.mutationId), m),
+      (match) => writeJson(journalBodyKey(match.clientId, match.mutationId), match),
       { concurrency: 1, discard: true }
     );
     yield* JournalIndex.replace(journalIo, yield* journalIndex, intent.index);
@@ -1947,6 +1987,7 @@ export const makeKeyValue: (
     const head = yield* journalHead;
     if (Option.isSome(head)) return JournalIndex.size(head);
     const legacy = yield* readDecoded(LEGACY_JOURNAL_KEY, JournalFromJson);
+
     return legacy?.length ?? 0;
   });
 
@@ -1974,18 +2015,21 @@ export const makeKeyValue: (
   const parkUnpulledInner = Effect.fnUntraced(function* (
     mutations: ReadonlyArray<Mutation>
   ): Effect.fn.Return<void, StoreError> {
-    if (Arr.isReadonlyArrayEmpty(mutations)) return;
+    if (Array.isReadonlyArrayEmpty(mutations)) return;
     // A journal copy may be left behind by the trim that follows, so the finish must run.
     yield* Ref.set(finishPending, true);
     yield* Effect.forEach(
       mutations,
-      (m) => writeJson(unpulledBodyKey(m.clientId, m.mutationId), m),
+      (mutation) => writeJson(unpulledBodyKey(mutation.clientId, mutation.mutationId), mutation),
       { concurrency: 1, discard: true }
     );
     const index = yield* unpulledIndexOf;
     const next = appendMissing(
       index,
-      mutations.map((m) => ({ clientId: m.clientId, mutationId: m.mutationId }))
+      mutations.map((mutation) => ({
+        clientId: mutation.clientId,
+        mutationId: mutation.mutationId,
+      }))
     );
     if (next.length !== index.length) yield* writeJson(UNPULLED_INDEX_KEY, next);
     // The parked ids stay reserved even once their journal copies are gone.
@@ -2006,7 +2050,7 @@ export const makeKeyValue: (
       (entry) => remove(unpulledBodyKey(entry.clientId, entry.mutationId)),
       { concurrency: 1, discard: true }
     );
-    if (Arr.isReadonlyArrayNonEmpty(released)) {
+    if (Array.isReadonlyArrayNonEmpty(released)) {
       yield* writeJson(
         UNPULLED_INDEX_KEY,
         index.filter((entry) => !coveredBy(lastMutationIds, entry))
@@ -2017,7 +2061,7 @@ export const makeKeyValue: (
 
   const clearUnpulledInner = Effect.fnUntraced(function* (): Effect.fn.Return<void, StoreError> {
     const index = yield* unpulledIndexOf;
-    if (Arr.isReadonlyArrayNonEmpty(index)) yield* writeJson(UNPULLED_INDEX_KEY, []);
+    if (Array.isReadonlyArrayNonEmpty(index)) yield* writeJson(UNPULLED_INDEX_KEY, []);
     yield* Effect.forEach(
       index,
       (entry) => remove(unpulledBodyKey(entry.clientId, entry.mutationId)),
@@ -2070,8 +2114,8 @@ export const makeKeyValue: (
   ): Effect.fn.Return<void, StoreError> {
     const loaded = yield* storedJournalIndex;
     if (loaded === undefined) return;
-    const dropped = Arr.filter(JournalIndex.entriesOf(loaded), drop);
-    if (Arr.isReadonlyArrayEmpty(dropped)) return;
+    const dropped = Array.filter(JournalIndex.entriesOf(loaded), drop);
+    if (Array.isReadonlyArrayEmpty(dropped)) return;
     yield* raiseCounters(dropped);
     yield* Effect.forEach(
       dropped,
@@ -2116,19 +2160,19 @@ export const makeKeyValue: (
       (collection) =>
         Effect.map(
           listRowsWith(local.read, collection),
-          Arr.map((row) => ({ collection, row }))
+          Array.map((row) => ({ collection, row }))
         ),
       { concurrency: 1 }
     );
-    const rows = Arr.flatten(byCollection);
-    if (Arr.isReadonlyArrayNonEmpty(rows)) yield* holdRows(fingerprint, rows);
-    if (Arr.isReadonlyArrayNonEmpty(byCollection)) yield* clearRowsWith(local);
+    const rows = Array.flatten(byCollection);
+    if (Array.isReadonlyArrayNonEmpty(rows)) yield* holdRows(fingerprint, rows);
+    if (Array.isReadonlyArrayNonEmpty(byCollection)) yield* clearRowsWith(local);
   });
   const releaseLocalRowsInner = Effect.fnUntraced(function* (
     fingerprint: Identity.Fingerprint
   ): Effect.fn.Return<boolean, StoreError> {
     const held = yield* heldRowsOf(fingerprint);
-    if (Arr.isReadonlyArrayEmpty(held)) return false;
+    if (Array.isReadonlyArrayEmpty(held)) return false;
     const local = localKeys(direct);
     const inPlace = yield* Effect.forEach(
       held,
@@ -2143,8 +2187,9 @@ export const makeKeyValue: (
     const displaced = displacedBy(held, (entry) =>
       Option.fromUndefinedOr(rows.get(localRowKey(entry)))
     );
-    if (Arr.isReadonlyArrayNonEmpty(displaced)) yield* holdRows(Identity.anonymous, displaced);
+    if (Array.isReadonlyArrayNonEmpty(displaced)) yield* holdRows(Identity.anonymous, displaced);
     yield* applyRowOpsWith(local, putsOf(held));
+
     return true;
   });
 
@@ -2153,7 +2198,7 @@ export const makeKeyValue: (
   ): Effect.fn.Return<number, StoreError> {
     yield* quarantineLocalRowsInner(fingerprint);
     const pending = yield* pendingMutationsOf;
-    if (Arr.isReadonlyArrayEmpty(pending)) return 0;
+    if (Array.isReadonlyArrayEmpty(pending)) return 0;
     const held = yield* quarantinedOf(fingerprint);
     yield* writeJson(
       Quarantine.mutationsKey(fingerprint),
@@ -2163,6 +2208,7 @@ export const makeKeyValue: (
     // Ids leaving the journal stay reserved (see `raiseCounters`).
     yield* raiseCounters(pending);
     yield* clearJournalInner();
+
     return pending.length;
   });
 
@@ -2186,7 +2232,7 @@ export const makeKeyValue: (
     // Each step can be repeated, and the quarantine goes last: a crash before then releases it again.
     const restoredRows = yield* releaseLocalRowsInner(fingerprint);
     const entries = yield* quarantinedOf(fingerprint);
-    if (Arr.isReadonlyArrayEmpty(entries)) {
+    if (Array.isReadonlyArrayEmpty(entries)) {
       if (restoredRows) yield* discardQuarantineInner(fingerprint);
       return 0;
     }
@@ -2196,17 +2242,18 @@ export const makeKeyValue: (
       (entry) => writeJson(journalBodyKey(entry.clientId, entry.mutationId), entry),
       { concurrency: 1, discard: true }
     );
-    const restored = Arr.map(entries, (entry) => ({
+    const restored = Array.map(entries, (entry) => ({
       clientId: entry.clientId,
       mutationId: entry.mutationId,
     }));
-    const held = new Set(Arr.map(JournalIndex.entriesOf(loaded), entryKey));
+    const held = new Set(Array.map(JournalIndex.entriesOf(loaded), entryKey));
     yield* JournalIndex.append(
       journalIo,
       yield* journalHead,
-      Arr.filter(restored, (entry) => !held.has(entryKey(entry)))
+      Array.filter(restored, (entry) => !held.has(entryKey(entry)))
     );
     yield* discardQuarantineInner(fingerprint);
+
     return entries.length;
   });
 
@@ -2221,9 +2268,9 @@ export const makeKeyValue: (
         ? undefined
         : (keys) =>
             Effect.forEach(
-              Arr.chunksOf(keys, REMOVED_AT_ONCE),
+              Array.chunksOf(keys, REMOVED_AT_ONCE),
               (some) =>
-                atomic.apply(Arr.map(some, (key) => ({ _tag: "Remove", key: namespace + key }))),
+                atomic.apply(Array.map(some, (key) => ({ _tag: "Remove", key: namespace + key }))),
               { concurrency: 1, discard: true }
             )
     );
@@ -2269,7 +2316,7 @@ export const makeKeyValue: (
         staged.set(key, undefined);
       },
       ops: (): ReadonlyArray<KeyValueOp> =>
-        Array.from(staged, ([key, raw]) =>
+        globalThis.Array.from(staged, ([key, raw]) =>
           raw === undefined
             ? ({ _tag: "Remove", key: `${namespace}${key}` } as const)
             : ({ _tag: "Set", key: `${namespace}${key}`, value: raw } as const)
@@ -2278,20 +2325,20 @@ export const makeKeyValue: (
   };
   type Stage = ReturnType<typeof stageBatch>;
   // A staged batch as the row writes' `io`.
-  const stagedIo = (b: Stage): RowIndex.KeyIo => ({
-    read: b.read,
-    put: (key, value) => Effect.sync(() => b.putJson(key, value)),
-    drop: (key) => Effect.sync(() => b.drop(key)),
+  const stagedIo = (other: Stage): RowIndex.KeyIo => ({
+    read: other.read,
+    put: (key, value) => Effect.sync(() => other.putJson(key, value)),
+    drop: (key) => Effect.sync(() => other.drop(key)),
   });
 
   // Commit a staged batch as one seam call. Nothing is written for an empty batch.
   const commitStaged = (
     atomicSeam: NonNullable<typeof atomic>,
-    b: Stage
+    other: Stage
   ): Effect.Effect<void, StoreError> =>
     Effect.suspend(() => {
-      const ops = b.ops();
-      return Arr.isReadonlyArrayEmpty(ops) ? Effect.void : atomicSeam.apply(ops);
+      const ops = other.ops();
+      return Array.isReadonlyArrayEmpty(ops) ? Effect.void : atomicSeam.apply(ops);
     });
 
   // Last resort when a legacy blob is corrupt beyond recovery: the store is a
@@ -2312,8 +2359,10 @@ export const makeKeyValue: (
     atomic === undefined
       ? migrateWith(direct)
       : Effect.suspend(() => {
-          const b = stageBatch();
-          return migrateWith(stagedIo(b)).pipe(Effect.andThen(commitStaged(atomic, b)));
+          const stageBatchResult = stageBatch();
+          return migrateWith(stagedIo(stageBatchResult)).pipe(
+            Effect.andThen(commitStaged(atomic, stageBatchResult))
+          );
         })
   ).pipe(Effect.catch(() => resetToEmpty()));
 
@@ -2369,10 +2418,10 @@ export const makeKeyValue: (
       },
       { concurrency: 1 }
     );
-    const orphaned = Arr.filter(index, (_, i) => present[i] !== true);
-    if (Arr.isReadonlyArrayEmpty(orphaned)) return;
+    const orphaned = Array.filter(index, (_, position) => present[position] !== true);
+    if (Array.isReadonlyArrayEmpty(orphaned)) return;
     yield* raiseCounters(orphaned);
-    const gone = new Set(Arr.map(orphaned, entryKey));
+    const gone = new Set(Array.map(orphaned, entryKey));
     yield* JournalIndex.retain(journalIo, loaded, (entry) => !gone.has(entryKey(entry)));
   });
   // Infallible at construction like the opens around it: a failed repair
@@ -2404,7 +2453,7 @@ export const makeKeyValue: (
   // by reads and pushed again.
   const trimParkedCopies = Effect.fnUntraced(function* (): Effect.fn.Return<void, StoreError> {
     const parked = yield* unpulledIndexOf;
-    if (Arr.isReadonlyArrayNonEmpty(parked)) {
+    if (Array.isReadonlyArrayNonEmpty(parked)) {
       const keys = new Set(parked.map(entryKey));
       yield* trimJournal((entry) => keys.has(entryKey(entry)));
     }
@@ -2526,46 +2575,48 @@ export const makeKeyValue: (
 
   // `raiseCounters`, staged.
   const stagedRaiseCounters = Effect.fnUntraced(function* (
-    b: Stage,
+    other: Stage,
     ids: ReadonlyArray<JournalIndexEntry>
   ) {
     const highest = highestIds(ids);
-    if (R.isEmptyReadonlyRecord(highest)) return;
-    const counters = (yield* b.read("counters", CountersFromJson)) ?? {};
+    if (Record.isEmptyReadonlyRecord(highest)) return;
+    const counters = (yield* other.read("counters", CountersFromJson)) ?? {};
     const raised = raisedCounters(counters, highest);
-    if (Option.isSome(raised)) b.putJson("counters", raised.value);
+    if (Option.isSome(raised)) other.putJson("counters", raised.value);
   });
 
   // `trimJournal`, staged: the same index rewrite, bodies removed before it, and the ids reserved.
   const stagedTrimJournal = Effect.fnUntraced(function* (
-    b: Stage,
+    other: Stage,
     drop: (entry: JournalIndexEntry) => boolean
   ) {
-    const head = yield* JournalIndex.readHead(b.read);
+    const head = yield* JournalIndex.readHead(other.read);
     if (Option.isNone(head)) return;
     // From the store in one read: nothing else in a batch writes a bucket.
-    const loaded = yield* JournalIndex.load(b.read, head.value, bodiesUnder);
-    const dropped = Arr.filter(JournalIndex.entriesOf(loaded), drop);
-    if (Arr.isReadonlyArrayEmpty(dropped)) return;
-    yield* stagedRaiseCounters(b, dropped);
-    Arr.forEach(dropped, (entry) => b.drop(journalBodyKey(entry.clientId, entry.mutationId)));
+    const loaded = yield* JournalIndex.load(other.read, head.value, bodiesUnder);
+    const dropped = Array.filter(JournalIndex.entriesOf(loaded), drop);
+    if (Array.isReadonlyArrayEmpty(dropped)) return;
+    yield* stagedRaiseCounters(other, dropped);
+    Array.forEach(dropped, (entry) => other.drop(journalBodyKey(entry.clientId, entry.mutationId)));
     const io = {
-      ...stagedIo(b),
-      reserve: (ids: ReadonlyArray<JournalIndexEntry>) => stagedRaiseCounters(b, ids),
+      ...stagedIo(other),
+      reserve: (ids: ReadonlyArray<JournalIndexEntry>) => stagedRaiseCounters(other, ids),
     };
     yield* JournalIndex.retain(io, loaded, (entry) => !drop(entry));
   });
 
   // `releaseUnpulledInner`, staged, without the record's removal: a batch writes no record.
   const stagedReleaseTail = Effect.fnUntraced(function* (
-    b: Stage,
+    other: Stage,
     lastMutationIds: Readonly<Record<string, number>>
   ) {
-    const index = (yield* b.read(UNPULLED_INDEX_KEY, UnpulledIndexFromJson)) ?? [];
+    const index = (yield* other.read(UNPULLED_INDEX_KEY, UnpulledIndexFromJson)) ?? [];
     const released = index.filter((entry) => coveredBy(lastMutationIds, entry));
-    Arr.forEach(released, (entry) => b.drop(unpulledBodyKey(entry.clientId, entry.mutationId)));
-    if (Arr.isReadonlyArrayNonEmpty(released)) {
-      b.putJson(
+    Array.forEach(released, (entry) =>
+      other.drop(unpulledBodyKey(entry.clientId, entry.mutationId))
+    );
+    if (Array.isReadonlyArrayNonEmpty(released)) {
+      other.putJson(
         UNPULLED_INDEX_KEY,
         index.filter((entry) => !coveredBy(lastMutationIds, entry))
       );
@@ -2573,20 +2624,29 @@ export const makeKeyValue: (
   });
 
   // `parkUnpulledInner`, staged.
-  const stagedPark = Effect.fnUntraced(function* (b: Stage, mutations: ReadonlyArray<Mutation>) {
-    if (Arr.isReadonlyArrayEmpty(mutations)) return;
-    Arr.forEach(mutations, (m) => b.putJson(unpulledBodyKey(m.clientId, m.mutationId), m));
-    const index = (yield* b.read(UNPULLED_INDEX_KEY, UnpulledIndexFromJson)) ?? [];
+  const stagedPark = Effect.fnUntraced(function* (
+    other: Stage,
+    mutations: ReadonlyArray<Mutation>
+  ) {
+    if (Array.isReadonlyArrayEmpty(mutations)) return;
+    Array.forEach(mutations, (mutation) =>
+      other.putJson(unpulledBodyKey(mutation.clientId, mutation.mutationId), mutation)
+    );
+    const index = (yield* other.read(UNPULLED_INDEX_KEY, UnpulledIndexFromJson)) ?? [];
     const next = appendMissing(
       index,
-      mutations.map((m) => ({ clientId: m.clientId, mutationId: m.mutationId }))
+      mutations.map((mutation) => ({
+        clientId: mutation.clientId,
+        mutationId: mutation.mutationId,
+      }))
     );
-    if (next.length !== index.length) b.putJson(UNPULLED_INDEX_KEY, next);
-    yield* stagedRaiseCounters(b, mutations);
+    if (next.length !== index.length) other.putJson(UNPULLED_INDEX_KEY, next);
+    yield* stagedRaiseCounters(other, mutations);
   });
 
   // `applyRowOpsInner`, staged.
-  const stagedRows = (b: Stage, ops: ReadonlyArray<PatchOp>) => applyRowOpsWith(stagedIo(b), ops);
+  const stagedRows = (other: Stage, ops: ReadonlyArray<PatchOp>) =>
+    applyRowOpsWith(stagedIo(other), ops);
 
   // Each member first finishes an outstanding release record, as a row write does. A record
   // left by a failed record-path write would otherwise replay over the batch's newer state on a later
@@ -2600,17 +2660,24 @@ export const makeKeyValue: (
               Effect.gen(function* () {
                 yield* finishOrSeal();
                 yield* settleCompaction;
-                const b = stageBatch();
-                yield* stagedRows(b, release.patch);
+                const stageBatchResult = stageBatch();
+                yield* stagedRows(stageBatchResult, release.patch);
                 if (release.cookie !== undefined) {
-                  b.putRaw("cookie", release.cookie);
+                  stageBatchResult.putRaw("cookie", release.cookie);
                   const windows = release.windows ?? [];
-                  if (Arr.isReadonlyArrayEmpty(windows)) b.drop(PULLED_WINDOWS_KEY);
-                  else b.putJson(PULLED_WINDOWS_KEY, { cookie: release.cookie, windows });
+                  if (Array.isReadonlyArrayEmpty(windows))
+                    stageBatchResult.drop(PULLED_WINDOWS_KEY);
+                  else
+                    stageBatchResult.putJson(PULLED_WINDOWS_KEY, {
+                      cookie: release.cookie,
+                      windows,
+                    });
                 }
-                yield* stagedTrimJournal(b, (entry) => coveredBy(release.lastMutationIds, entry));
-                yield* stagedReleaseTail(b, release.lastMutationIds);
-                yield* commitStaged(atomic, b);
+                yield* stagedTrimJournal(stageBatchResult, (entry) =>
+                  coveredBy(release.lastMutationIds, entry)
+                );
+                yield* stagedReleaseTail(stageBatchResult, release.lastMutationIds);
+                yield* commitStaged(atomic, stageBatchResult);
               })
             ),
           commitAcknowledgement: (parked, lastMutationIds) =>
@@ -2618,10 +2685,12 @@ export const makeKeyValue: (
               Effect.gen(function* () {
                 yield* finishOrSeal();
                 yield* settleCompaction;
-                const b = stageBatch();
-                yield* stagedPark(b, parked);
-                yield* stagedTrimJournal(b, (entry) => coveredBy(lastMutationIds, entry));
-                yield* commitStaged(atomic, b);
+                const stageBatchResult = stageBatch();
+                yield* stagedPark(stageBatchResult, parked);
+                yield* stagedTrimJournal(stageBatchResult, (entry) =>
+                  coveredBy(lastMutationIds, entry)
+                );
+                yield* commitStaged(atomic, stageBatchResult);
               })
             ),
         };
@@ -2741,6 +2810,7 @@ export const makeKeyValue: (
                 })
               )
             );
+
             return mutation;
           })
         )
@@ -2798,7 +2868,10 @@ export const makeKeyValue: (
             );
             const intent = {
               clientId,
-              staleIds: [...plan.result.dropped, ...plan.result.renumbered.map((r) => r.from)],
+              staleIds: [
+                ...plan.result.dropped,
+                ...plan.result.renumbered.map((result) => result.from),
+              ],
               moved,
               index: plan.journal,
               counter: plan.counter,
@@ -2835,6 +2908,7 @@ export const makeKeyValue: (
                 )
               )
             );
+
             return plan.result;
           })
         )
@@ -2861,6 +2935,7 @@ export const makeKeyValue: (
           );
           const next = Ids.mutationId(last + 1);
           yield* writeJson("counters", { ...counters, [clientId]: next });
+
           return next;
         })
       ),

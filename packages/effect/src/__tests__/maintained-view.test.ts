@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -40,7 +40,7 @@ const scratch = (
   group?: string
 ): ReadonlyArray<MaintainedView.Row<Link>> =>
   Subset.apply(
-    Arr.fromIterable(model)
+    Array.fromIterable(model)
       .filter(([, value]) => group === undefined || value.target === group)
       .map(([id, value]) => ({ id: RowId.make(id), value })),
     Subset.make({ collection: "links", where, orderBy })
@@ -52,7 +52,7 @@ const hint = (
 ): ChangeHint => ({
   collection: "links",
   ids: ids.map((id) => RowId.make(id)),
-  values: Arr.getSomes(
+  values: Array.getSomes(
     ids.map((id) =>
       Option.map(MutableHashMap.get(values, id), (value) => ({ id: RowId.make(id), value }))
     )
@@ -75,9 +75,10 @@ const setup = Effect.fn("setup")(function* (options: {
   });
   const model = MutableHashMap.empty<string, Link>();
   const loads = yield* Ref.make(0);
+
   const load = (group?: string) => (count: number) =>
     Effect.andThen(
-      Ref.update(loads, (n) => n + 1),
+      Ref.update(loads, (total) => total + 1),
       Effect.sync(() => scratch(model, group).slice(0, count))
     );
   const change = (id: string, value: Option.Option<Link>) =>
@@ -208,12 +209,12 @@ describe("MaintainedView", () => {
       Effect.gen(function* () {
         const { view, load, loads, change, model } = yield* setup({ grouped: true, capacity });
         let seed = 7;
-        const next = (n: number) => {
+        const next = (count: number) => {
           seed = (seed * 1103515245 + 12345) % 2147483648;
-          return Math.floor(seed / 65536) % n;
+          return Math.floor(seed / 65536) % count;
         };
         yield* Effect.forEach(
-          Arr.range(1, 400),
+          Array.range(1, 400),
           () =>
             Effect.gen(function* () {
               const id = `r${next(rows)}`;
@@ -238,7 +239,7 @@ describe("MaintainedView", () => {
   it.effect("serves a page past its capacity whole, and keeps no claim to hold every row", () =>
     Effect.gen(function* () {
       const { view, load, write, model } = yield* setup({ grouped: false, capacity: 2 });
-      yield* Effect.forEach(Arr.range(1, 5), (n) => write(`r${n}`, link("t", n)), {
+      yield* Effect.forEach(Array.range(1, 5), (count) => write(`r${count}`, link("t", count)), {
         concurrency: 1,
         discard: true,
       });

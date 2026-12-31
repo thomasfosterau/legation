@@ -20,7 +20,7 @@ import type * as cf from "@cloudflare/workers-types";
 import { PreparedStatement, type QueryDatabaseClient } from "@alchemy.run/cloudflare/D1";
 import * as Workers from "@alchemy.run/cloudflare/Workers";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
@@ -33,7 +33,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -177,7 +177,7 @@ describe("DurableCvrStore retention", () => {
     Effect.gen(function* () {
       const store = yield* inRuntime(DurableCvrStore.make(makeStorage(), { max: 10 }));
       yield* Effect.forEach(
-        Array.from({ length: 11 }, (_, n) => `cookie-${n}`),
+        globalThis.Array.from({ length: 11 }, (_, index) => `cookie-${index}`),
         (cookie) => Effect.andThen(TestClock.adjust("1 second"), store.set(cookie, cvr)),
         { concurrency: 1, discard: true }
       );
@@ -492,7 +492,7 @@ describe("routeSync", () => {
 
   it.effect("spreads anonymous callers over the anonymous rooms by their client-group cookie", () =>
     Effect.gen(function* () {
-      const groups = Arr.makeBy(64, (n) => `group-${n}`);
+      const groups = Array.makeBy(64, (index) => `group-${index}`);
       const rooms = yield* Effect.forEach(
         groups,
         (group) =>
@@ -504,8 +504,8 @@ describe("routeSync", () => {
         { concurrency: 1 }
       );
       // Every room is one of the four anonymous shards, and all four are used.
-      expect(Arr.sort(Arr.dedupe(rooms), Order.mapInput(Order.String, String))).toEqual(
-        Arr.makeBy(4, (n) => `${anonymousRoomPrefix}${n}`)
+      expect(Array.sort(Array.dedupe(rooms), Order.mapInput(Order.String, String))).toEqual(
+        Array.makeBy(4, (index) => `${anonymousRoomPrefix}${index}`)
       );
       // Deterministic: a group lands in the same room on every request, its socket included.
       const again = yield* Effect.forEach(
@@ -756,6 +756,7 @@ interface ShardCall {
 const makeCalls = <Call>() =>
   Effect.gen(function* () {
     const calls = yield* SubscriptionRef.make<ReadonlyArray<Call>>([]);
+
     return {
       record: (call: Call) => SubscriptionRef.update(calls, (all) => [...all, call]),
       /** How many calls have completed so far: a mark to pass to `next`. */
@@ -843,6 +844,7 @@ const makeRooms = (config: Room.RoomConfig) =>
       readonly room: string;
       readonly topics: ReadonlyArray<string>;
     }>();
+
     const room = memoByName((name) =>
       construct(name, Room.make(config), namespace).pipe(
         Effect.map((built): Instance<Room.RoomObject> => ({
@@ -864,6 +866,7 @@ const makeRooms = (config: Room.RoomConfig) =>
 const makeShards = () =>
   Effect.gen(function* () {
     const calls = yield* makeCalls<ShardCall>();
+
     const noSelf = fakeBinding<Workers.DurableObject>({});
     const shardNamed = memoByName((name) =>
       construct(name, FanoutShard.make, noSelf).pipe(
@@ -932,7 +935,7 @@ const isContentless = (frame: string) => RoomProtocol.pokeOfFrame(frame).streame
 const firstStreamed = (socket: { readonly sent: ReadonlyArray<string> }) =>
   Effect.suspend(() =>
     Effect.fromOption(
-      Arr.findFirst(socket.sent, (frame) =>
+      Array.findFirst(socket.sent, (frame) =>
         Option.fromUndefinedOr(RoomProtocol.pokeOfFrame(frame).streamed)
       )
     )
@@ -1129,7 +1132,7 @@ describe("rooms + shards, end to end", () => {
         const streamed = yield* firstStreamed(tagged);
         expect(streamed.baseCookie).toBe(cookie);
         expect(
-          streamed.response.patch.flatMap((op) => (P.isTagged(op, "Put") ? [op.id] : []))
+          streamed.response.patch.flatMap((op) => (Predicate.isTagged(op, "Put") ? [op.id] : []))
         ).toEqual(["r-1"]);
         // The other sockets only ever get contentless frames.
         expect(stranger.sent.length).toBeGreaterThan(0);
@@ -1140,7 +1143,7 @@ describe("rooms + shards, end to end", () => {
         // A revocation closes every socket at once.
         yield* roomA.run(roomA.object.disconnect());
         expect(
-          roomA.sockets.every((socket) => Arr.isArrayNonEmpty([...(socket.closes ?? [])]))
+          roomA.sockets.every((socket) => Array.isArrayNonEmpty([...(socket.closes ?? [])]))
         ).toBe(true);
       }),
     20_000
@@ -1158,6 +1161,7 @@ const makeHungShards = () =>
     >([]);
     // The calls a bound abandoned, by method.
     const dropped = yield* SubscriptionRef.make<ReadonlyArray<string>>([]);
+
     const hang = (shard: string, method: string) =>
       SubscriptionRef.update(received, (all) => [...all, { shard, method }]).pipe(
         Effect.andThen(Effect.never),
@@ -1226,6 +1230,7 @@ const forkPush = (writer: ClientEngine.ClientEngine) =>
         )
       )
     );
+
     return { state, fiber };
   });
 
@@ -1271,7 +1276,7 @@ describe("Room publishTimeout", () => {
         // Nine products in one push: the coarse topic plus nine fine ones, ten shard
         // calls. The broker runs eight at a time, so a second wave waits on the first.
         yield* Effect.forEach(
-          Arr.range(1, 9),
+          Array.range(1, 9),
           (product) => writeReview(writer, `r-${product}`, `p-${product}`),
           { concurrency: 1, discard: true }
         );
@@ -1682,6 +1687,7 @@ const observeP1 = (reader: ClientEngine.ClientEngine, rows: number) =>
       ).pipe(Effect.ignore)
     );
     yield* Deferred.await(subscribed);
+
     return converged;
   });
 
@@ -1982,7 +1988,7 @@ describe("Room hibernation", () => {
         // The registration is persisted once the shard has answered it.
         yield* storedTopics(roomA).pipe(
           Effect.filterOrFail(
-            (topics) => Arr.isArray(topics) && topics.includes("reviews/productId=p-1"),
+            (topics) => Array.isArray(topics) && topics.includes("reviews/productId=p-1"),
             () => new TestFailure({ message: "topics not persisted yet" })
           ),
           Effect.retry(Schedule.spaced("5 millis")),

@@ -245,8 +245,8 @@ export const makeCountingClientRuntime = (): CountingClientRuntime => {
 /** Run an effect against the runtime's engine (any engine-carrying runtime). */
 export const run = <A, E, R = never>(
   runtime: ManagedRuntime.ManagedRuntime<ClientEngine.ClientEngine | R, never>,
-  f: (engine: ClientEngine.ClientEngine) => Effect.Effect<A, E>
-): Promise<A> => runtime.runPromise(Effect.flatMap(ClientEngine.ClientEngine, f));
+  transform: (engine: ClientEngine.ClientEngine) => Effect.Effect<A, E>
+): Promise<A> => runtime.runPromise(Effect.flatMap(ClientEngine.ClientEngine, transform));
 
 /** The wall clock in epoch milliseconds: these polls run outside any Effect runtime. */
 const nowMillis = (): number => DateTime.toEpochMillis(DateTime.nowUnsafe());

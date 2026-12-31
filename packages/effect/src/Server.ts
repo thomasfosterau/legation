@@ -27,7 +27,7 @@
  * broadcast), and it answers a {@link Receipt} carrying the backend's ruling.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -230,6 +230,7 @@ export const make: (options: MakeOptions) => Effect.Effect<Server, never, Scope.
     handler = handler.pipe(Effect.provideService(Authorization.SyncMiddleware, options.middleware));
   }
   const built = yield* handler;
+
   const mutate = Effect.fn("legation/Server.mutate")(function* <Args, ArgsEncoded>(
     request: MutateRequest<Args, ArgsEncoded>
   ): Effect.fn.Return<Receipt, TransportError | SyncRejectedError | VersionNotSupportedError> {
@@ -258,7 +259,7 @@ export const make: (options: MakeOptions) => Effect.Effect<Server, never, Scope.
   return {
     handler: built,
     broadcast: (change) =>
-      bus.publish([{ collection: change.collection, ids: Arr.map(change.ids ?? [], Ids.rowId) }]),
+      bus.publish([{ collection: change.collection, ids: Array.map(change.ids ?? [], Ids.rowId) }]),
     mutate,
   };
 });

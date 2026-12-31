@@ -13,7 +13,7 @@
  * Named `*.bench.ts` so `vitest run` (test mode) ignores it; run with
  * `bun run bench` (`vitest bench`). Kept off the coverage/test path.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import { describe, test } from "vite-plus/test";
 import * as LiveView from "../LiveView.js";
 import * as Subset from "../Subset.js";
@@ -26,29 +26,32 @@ const subset = Subset.make({
   limit: 20,
 });
 
-const seedRows = (n: number): ReadonlyArray<LiveView.Row> =>
-  Array.from({ length: n }, (_, i) => ({ id: RowId.make(`r${i}`), value: { rank: i } }));
+const seedRows = (count: number): ReadonlyArray<LiveView.Row> =>
+  globalThis.Array.from({ length: count }, (_, index) => ({
+    id: RowId.make(`r${index}`),
+    value: { rank: index },
+  }));
 
 /** Total time (ms) for `updates` single-row `put`s against an n-row view. */
-const churn = (n: number, updates: number): number => {
-  const view = LiveView.make(subset, seedRows(n));
+const churn = (count: number, updates: number): number => {
+  const view = LiveView.make(subset, seedRows(count));
   // Update rows spread across the whole collection (mostly outside the
   // 20-row window), each repositioning to a fresh rank — the worst case for
   // an array-backed view (every update copies the whole array) and the case
   // an ordered tree pays only O(log n + window) for.
   const start = performance.now();
-  Arr.reduce(Arr.range(0, updates - 1), view, (current, i) => {
-    const target = Math.floor((i * (n / updates)) % n);
-    return LiveView.put(current, { id: RowId.make(`r${target}`), value: { rank: n + i } });
+  Array.reduce(Array.range(0, updates - 1), view, (current, index) => {
+    const target = Math.floor((index * (count / updates)) % count);
+    return LiveView.put(current, { id: RowId.make(`r${target}`), value: { rank: count + index } });
   });
   return performance.now() - start;
 };
 
 const UPDATES = 200;
-const table = [1_000, 10_000, 50_000, 100_000].map((n) => {
-  const totalMs = churn(n, UPDATES);
+const table = [1_000, 10_000, 50_000, 100_000].map((count) => {
+  const totalMs = churn(count, UPDATES);
   return {
-    collectionSize: n,
+    collectionSize: count,
     updates: UPDATES,
     totalMs: Number(totalMs.toFixed(2)),
     msPerUpdate: Number((totalMs / UPDATES).toFixed(4)),
@@ -61,11 +64,11 @@ describe("LiveView churn (100k rows, single-row updates)", () => {
 
   test("200 single-row updates over a 100k-row maintained set", async ({ bench }) => {
     await bench("200 single-row updates over a 100k-row maintained set", () => {
-      Arr.reduce(Arr.range(0, UPDATES - 1), view, (current, i) => {
-        const target = Math.floor((i * 500) % 100_000);
+      Array.reduce(Array.range(0, UPDATES - 1), view, (current, index) => {
+        const target = Math.floor((index * 500) % 100_000);
         return LiveView.put(current, {
           id: RowId.make(`r${target}`),
-          value: { rank: 100_000 + i },
+          value: { rank: 100_000 + index },
         });
       });
     }).run({ time: 1000 });

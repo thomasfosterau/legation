@@ -14,7 +14,7 @@
  * reproducible randomized interleavings across many seeds.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
@@ -171,12 +171,12 @@ const allTodos = Subset.make({ collection: "todos" });
 // Deterministic PRNG (mulberry32) — not a project dependency, just enough for
 // reproducible randomized interleavings across many seeds.
 const mulberry32 = (seed: number) => {
-  let a = seed >>> 0;
+  let shifted = seed >>> 0;
   return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    shifted = (shifted + 0x6d2b79f5) | 0;
+    let product = Math.imul(shifted ^ (shifted >>> 15), 1 | shifted);
+    product = (product + Math.imul(product ^ (product >>> 7), 61 | product)) ^ product;
+    return ((product ^ (product >>> 14)) >>> 0) / 4294967296;
   };
 };
 
@@ -192,18 +192,18 @@ type Step =
   | { readonly kind: "pull" };
 
 const randomStep = (rng: () => number, ids: ReadonlyArray<string>): Step => {
-  const r = rng();
+  const rngValue = rng();
   const id = defined(ids[Math.floor(rng() * ids.length)]);
   const value = Math.floor(rng() * 1000);
   const other = defined(ids[Math.floor(rng() * ids.length)]);
-  if (r < 0.2) return { kind: "put", id, value };
-  if (r < 0.3) return { kind: "del", id };
-  if (r < 0.4) return { kind: "bump", id };
-  if (r < 0.45) return { kind: "reject", id, value };
-  if (r < 0.6) return { kind: "move", from: id, to: other };
-  if (r < 0.68) return { kind: "remote", id, value };
-  if (r < 0.76) return { kind: "remoteDel", id };
-  if (r < 0.88) return { kind: "push" };
+  if (rngValue < 0.2) return { kind: "put", id, value };
+  if (rngValue < 0.3) return { kind: "del", id };
+  if (rngValue < 0.4) return { kind: "bump", id };
+  if (rngValue < 0.45) return { kind: "reject", id, value };
+  if (rngValue < 0.6) return { kind: "move", from: id, to: other };
+  if (rngValue < 0.68) return { kind: "remote", id, value };
+  if (rngValue < 0.76) return { kind: "remoteDel", id };
+  if (rngValue < 0.88) return { kind: "push" };
   return { kind: "pull" };
 };
 
@@ -254,7 +254,7 @@ const runStep = (
 const referenceOverlay = (store: ClientStore, tail: ReadonlyArray<Mutation>) =>
   Effect.gen(function* () {
     const rows = MutableHashMap.empty<string, unknown>();
-    Arr.forEach(yield* store.listRows("todos"), (row) => {
+    Array.forEach(yield* store.listRows("todos"), (row) => {
       MutableHashMap.set(rows, row.id, row.value);
     });
     const writer = {
@@ -274,14 +274,15 @@ const referenceOverlay = (store: ClientStore, tail: ReadonlyArray<Mutation>) =>
         }),
       { concurrency: 1, discard: true }
     );
+
     return rows;
   });
 
-const byId = ([a]: readonly [string, unknown], [b]: readonly [string, unknown]) =>
-  a < b ? -1 : a > b ? 1 : 0;
+const byId = ([left]: readonly [string, unknown], [right]: readonly [string, unknown]) =>
+  left < right ? -1 : left > right ? 1 : 0;
 
 const sortRows = (rows: ReadonlyArray<{ readonly id: string; readonly value: unknown }>) =>
-  rows.map((r) => [r.id, r.value] as const).toSorted(byId);
+  rows.map((row) => [row.id, row.value] as const).toSorted(byId);
 
 const sortMap = (map: MutableHashMap.MutableHashMap<string, unknown>) => [...map].toSorted(byId);
 
@@ -306,10 +307,10 @@ const runTracked = (
     if (step.kind === "pull") yield* Ref.set(tail, []);
     if (step.kind !== "push") return;
     const remaining = HashSet.fromIterable(
-      (yield* store.pendingMutations).map((m) => m.mutationId)
+      (yield* store.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
     );
     const applied = before.filter(
-      (m) => !HashSet.has(remaining, m.mutationId) && m.mutator !== "todo/reject"
+      (match) => !HashSet.has(remaining, match.mutationId) && match.mutator !== "todo/reject"
     );
     yield* Ref.update(tail, (current) => [...current, ...applied]);
   });
@@ -323,7 +324,7 @@ describe("optimistic overlay delta-maintenance property", () => {
     `the cache (via engine.query) matches a from-scratch materialization after every step, across ${SEEDS} randomized mutate/push/pull/reject interleavings`,
     () =>
       Effect.forEach(
-        Arr.range(1, SEEDS),
+        Array.range(1, SEEDS),
         (seed) =>
           Effect.gen(function* () {
             const rng = mulberry32(seed * 7919);
@@ -334,7 +335,7 @@ describe("optimistic overlay delta-maintenance property", () => {
             const tail = yield* Ref.make<ReadonlyArray<Mutation>>([]);
 
             yield* Effect.forEach(
-              Arr.range(0, STEPS_PER_SEED - 1),
+              Array.range(0, STEPS_PER_SEED - 1),
               (step) =>
                 Effect.gen(function* () {
                   yield* runTracked(engine, store, tail, randomStep(rng, IDS));
@@ -355,7 +356,7 @@ describe("optimistic overlay delta-maintenance property", () => {
     "an observer's incrementally-folded LiveView matches the from-scratch materialization after a randomized run",
     () =>
       Effect.forEach(
-        Arr.range(1, 12),
+        Array.range(1, 12),
         (seed) =>
           Effect.gen(function* () {
             const rng = mulberry32(seed * 104729);
@@ -387,7 +388,7 @@ describe("optimistic overlay delta-maintenance property", () => {
 
             const tail = yield* Ref.make<ReadonlyArray<Mutation>>([]);
             yield* Effect.forEach(
-              Arr.range(0, 39),
+              Array.range(0, 39),
               (step) =>
                 Effect.gen(function* () {
                   yield* runTracked(engine, store, tail, randomStep(rng, IDS), Option.some(other));

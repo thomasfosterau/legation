@@ -73,6 +73,7 @@ const handler = Layer.effect(Transport.ServerHandler)(
         ),
       },
     });
+
     return server.handler;
   })
 );

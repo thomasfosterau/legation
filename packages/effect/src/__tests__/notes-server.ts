@@ -1,5 +1,5 @@
 /** A sync server whose notes belong to whoever made them, for the tests of several accounts. */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as Order from "effect/Order";
@@ -38,8 +38,8 @@ export const queries = Query.registry([{ query: byId, local: oneNote }]);
 
 export const noteId = (args: unknown) => Schema.decodeUnknownSync(NoteArgs)(args).id;
 export const sortedIds = (rows: ReadonlyArray<{ readonly id: string }>): ReadonlyArray<string> =>
-  Arr.sort(
-    Arr.map(rows, ({ id }) => id),
+  Array.sort(
+    Array.map(rows, ({ id }) => id),
     Order.String
   );
 
@@ -67,7 +67,8 @@ export const makeServer = Effect.fnUntraced(function* () {
   const bus = yield* InvalidationBus.makeInProcess;
   const seen = yield* Ref.make<ReadonlyArray<Seen>>([]);
   const revoked = yield* Ref.make(HashSet.empty<Identity.Fingerprint>());
-  const see = (entry: Seen) => Ref.update(seen, Arr.append(entry));
+
+  const see = (entry: Seen) => Ref.update(seen, Array.append(entry));
   const transport = Effect.fnUntraced(function* ({ identity, clientGroupId }: Accounts.Connecting) {
     const handler = yield* SyncServer.make.pipe(
       Effect.provideService(Backend.Backend, backend),
@@ -95,6 +96,7 @@ export const makeServer = Effect.fnUntraced(function* () {
     );
     const inner = yield* Transport.makeInMemory(handler, clientGroupId);
     yield* see({ kind: "open", by: identity, group: clientGroupId });
+
     const carrier: Transport.ClientTransport = {
       ...inner,
       pull: (request) =>

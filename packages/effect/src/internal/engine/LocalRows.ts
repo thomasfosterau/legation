@@ -3,11 +3,11 @@
  * collection answer its local rows, ordinary handlers may not write one, and
  * a local mutation runs once into a batch of local ops.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type { ClientStore, LocalOp } from "../../ClientStore.js";
 import { LocalWriteMismatch, MutatorError, type StoreError } from "../../Errors.js";
 import type { LocalHandler, LocalWriter, MutatorRegistry } from "../../Mutator.js";
@@ -24,16 +24,16 @@ export const collections = (given?: ReadonlyArray<string>): ReadonlyArray<string
  * store's own, so pulls, resets and hydration never see local rows.
  */
 export const routed = (store: ClientStore, local: ReadonlyArray<string>): ClientStore =>
-  Arr.isReadonlyArrayEmpty(local)
+  Array.isReadonlyArrayEmpty(local)
     ? store
     : {
         ...store,
         getRow: (collection, id) =>
-          Arr.contains(local, collection)
+          Array.contains(local, collection)
             ? Effect.map(store.getLocalRow(collection, id), Option.getOrUndefined)
             : store.getRow(collection, id),
         listRows: (collection) =>
-          Arr.contains(local, collection)
+          Array.contains(local, collection)
             ? store.listLocalRows(collection)
             : store.listRows(collection),
       };
@@ -52,11 +52,11 @@ const syncedOnly = (
   local: ReadonlyArray<string>
 ): LocalWriter => ({
   put: (collection, id, value) =>
-    Arr.contains(local, collection)
+    Array.contains(local, collection)
       ? Effect.fail(mismatch(mutator, collection, true))
       : writer.put(collection, id, value),
   del: (collection, id) =>
-    Arr.contains(local, collection)
+    Array.contains(local, collection)
       ? Effect.fail(mismatch(mutator, collection, true))
       : writer.del(collection, id),
   get: writer.get,
@@ -67,17 +67,20 @@ const syncedOnly = (
  * its writes to a local collection fail with a {@link LocalWriteMismatch}.
  */
 export const guarded = (registry: MutatorRegistry, local: ReadonlyArray<string>): MutatorRegistry =>
-  Arr.isReadonlyArrayEmpty(local)
+  Array.isReadonlyArrayEmpty(local)
     ? registry
     : {
         ...registry,
         handlers: new Map(
-          Array.from(registry.handlers, ([name, handler]): [string, LocalHandler<any>] => [
-            name,
-            registry.localMutations?.has(name) === true
-              ? handler
-              : (args, writer) => handler(args, syncedOnly(name, writer, local)),
-          ])
+          globalThis.Array.from(
+            registry.handlers,
+            ([name, handler]): [string, LocalHandler<any>] => [
+              name,
+              registry.localMutations?.has(name) === true
+                ? handler
+                : (args, writer) => handler(args, syncedOnly(name, writer, local)),
+            ]
+          )
         ),
       };
 
@@ -97,7 +100,7 @@ export const runLocal = Effect.fnUntraced(function* <Args>(
 ): Effect.fn.Return<ReadonlyArray<LocalOp>, MutatorError | StoreError> {
   const written = MutableHashMap.empty<string, LocalOp>();
   const write = (op: LocalOp): Effect.Effect<void, MutatorError> =>
-    Arr.contains(local, op.collection)
+    Array.contains(local, op.collection)
       ? Effect.sync(() => {
           MutableHashMap.set(written, keyOf(op.collection, op.id), op);
         })
@@ -109,11 +112,14 @@ export const runLocal = Effect.fnUntraced(function* <Args>(
     get: (collection, id) => {
       const buffered = MutableHashMap.get(written, keyOf(collection, id));
       return Option.isSome(buffered)
-        ? Effect.succeed(P.isTagged(buffered.value, "Put") ? buffered.value.value : undefined)
+        ? Effect.succeed(
+            Predicate.isTagged(buffered.value, "Put") ? buffered.value.value : undefined
+          )
         : Effect.map(store.getRow(collection, Ids.rowId(id)), (row) => row?.value);
     },
   });
-  return Arr.fromIterable(MutableHashMap.values(written));
+
+  return Array.fromIterable(MutableHashMap.values(written));
 });
 
 /**
@@ -122,9 +128,9 @@ export const runLocal = Effect.fnUntraced(function* <Args>(
  * collection the view has not loaded yet is read from the store when it is.
  */
 export const applyToView = (view: OverlayView, ops: ReadonlyArray<LocalOp>): void =>
-  Arr.forEach(ops, (op) => {
+  Array.forEach(ops, (op) => {
     const rows = view.get(op.collection);
     if (rows === undefined) return;
-    if (P.isTagged(op, "Put")) rows.set(op.id, { id: op.id, value: op.value });
+    if (Predicate.isTagged(op, "Put")) rows.set(op.id, { id: op.id, value: op.value });
     else rows.delete(op.id);
   });

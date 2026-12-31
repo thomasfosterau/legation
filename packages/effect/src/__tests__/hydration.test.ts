@@ -5,7 +5,7 @@
  * JSON; `ensureSubset` prefetches and dedupes concurrent pulls. Uses the same
  * MemoryBackend + SyncServer scaffolding as `engine.test.ts`.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -91,7 +91,7 @@ const makeClient = (
           .pipe(
             Effect.tap((response: PullResponse) =>
               recorder
-                ? Ref.update(recorder.pulls, (n) => n + 1).pipe(
+                ? Ref.update(recorder.pulls, (count) => count + 1).pipe(
                     Effect.andThen(Ref.update(recorder.patches, (all) => [...all, response.patch]))
                   )
                 : Effect.void
@@ -109,6 +109,7 @@ const makeClient = (
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store };
   });
 
@@ -129,20 +130,20 @@ describe("ClientEngine.seed", () => {
       Effect.gen(function* () {
         const handler = yield* makeServer();
         // A real client establishes genuine confirmed rows + cookie in one group.
-        const a = yield* makeClient(handler, "server", "group-shared");
-        yield* a.engine.subscribe(allTodos);
-        yield* a.engine.mutate("todo/set", { id: "1", title: "hydrated", done: false });
-        yield* a.engine.push;
-        yield* a.engine.pull;
-        const snapshot = yield* Hydration.dehydrate(a.store);
+        const firstClient = yield* makeClient(handler, "server", "group-shared");
+        yield* firstClient.engine.subscribe(allTodos);
+        yield* firstClient.engine.mutate("todo/set", { id: "1", title: "hydrated", done: false });
+        yield* firstClient.engine.push;
+        yield* firstClient.engine.pull;
+        const snapshot = yield* Hydration.dehydrate(firstClient.store);
 
         // A fresh client in the same group seeds those rows + continues the cookie.
         const recorder: Recorder = {
           pulls: yield* Ref.make(0),
           patches: yield* Ref.make<ReadonlyArray<ReadonlyArray<PatchOp>>>([]),
         };
-        const b = yield* makeClient(handler, "browser", "group-shared", recorder);
-        yield* b.engine.seed(
+        const secondClient = yield* makeClient(handler, "browser", "group-shared", recorder);
+        yield* secondClient.engine.seed(
           snapshot.rows.map((row) => ({
             collection: row.collection,
             id: row.id,
@@ -150,20 +151,20 @@ describe("ClientEngine.seed", () => {
             value: row.value,
           }))
         );
-        if (snapshot.cookie !== undefined) yield* b.store.setCookie(snapshot.cookie);
-        yield* b.engine.subscribe(allTodos);
+        if (snapshot.cookie !== undefined) yield* secondClient.store.setCookie(snapshot.cookie);
+        yield* secondClient.engine.subscribe(allTodos);
 
         // Seeded rows are visible with no transport call.
-        const seeded = yield* b.engine.query(allTodos);
+        const seeded = yield* secondClient.engine.query(allTodos);
         expect(seeded.map((row) => row.id)).toEqual(["1"]);
         expect(yield* Ref.get(recorder.pulls)).toBe(0);
 
         // A pull over the genuine cookie converges without a reset.
-        yield* b.engine.pull;
+        yield* secondClient.engine.pull;
         const patches = yield* Ref.get(recorder.patches);
         const ops = patches.flat();
-        expect(ops.some((op) => P.isTagged(op, "Clear"))).toBe(false);
-        expect((yield* b.engine.query(allTodos)).map((row) => row.id)).toEqual(["1"]);
+        expect(ops.some((op) => Predicate.isTagged(op, "Clear"))).toBe(false);
+        expect((yield* secondClient.engine.query(allTodos)).map((row) => row.id)).toEqual(["1"]);
       })
   );
 });
@@ -197,17 +198,17 @@ describe("Hydration.dehydrate/hydrate", () => {
   it.effect("a reused clientId resumes from its acked counter after the journal drained", () =>
     Effect.gen(function* () {
       const handler = yield* makeServer();
-      const a = yield* makeClient(handler, "a", "group-a");
-      yield* a.engine.subscribe(allTodos);
-      yield* a.engine.mutate("todo/set", { id: "1", title: "first", done: false });
-      yield* a.engine.mutate("todo/set", { id: "2", title: "second", done: false });
-      yield* a.engine.push;
-      yield* a.engine.pull;
+      const client = yield* makeClient(handler, "a", "group-a");
+      yield* client.engine.subscribe(allTodos);
+      yield* client.engine.mutate("todo/set", { id: "1", title: "first", done: false });
+      yield* client.engine.mutate("todo/set", { id: "2", title: "second", done: false });
+      yield* client.engine.push;
+      yield* client.engine.pull;
       // The acks drained the journal and the pull released the tail: no id survives but the counter.
-      expect(yield* a.store.pendingMutations).toEqual([]);
-      expect(yield* a.store.unpulled).toEqual([]);
+      expect(yield* client.store.pendingMutations).toEqual([]);
+      expect(yield* client.store.unpulled).toEqual([]);
 
-      const snapshot = yield* Hydration.dehydrate(a.store);
+      const snapshot = yield* Hydration.dehydrate(client.store);
       expect(snapshot.counters).toEqual({ a: 2 });
       const parsed = yield* Schema.decodeEffect(Hydration.SnapshotFromJson)(
         yield* Schema.encodeEffect(Hydration.SnapshotFromJson)(snapshot)
@@ -228,7 +229,9 @@ describe("Hydration.dehydrate/hydrate", () => {
         )
       );
       yield* engine.mutate("todo/set", { id: "3", title: "after hydrate", done: false });
-      expect((yield* store.pendingMutations).map((m) => m.mutationId)).toEqual([3]);
+      expect(
+        (yield* store.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+      ).toEqual([3]);
       yield* engine.push;
 
       // The backend applied it: another client sees the row.
@@ -423,7 +426,7 @@ describe("Hydration.snapshot (SSR)", () => {
         // The first client pull continues from the carried cookie: no reset.
         yield* browser.engine.pull;
         const ops = (yield* Ref.get(recorder.patches)).flat();
-        expect(ops.some((op) => P.isTagged(op, "Clear"))).toBe(false);
+        expect(ops.some((op) => Predicate.isTagged(op, "Clear"))).toBe(false);
         const ids = (yield* browser.engine.query(allTodos)).map((row) => row.id);
         expect(ids.toSorted()).toEqual(["1", "2"]);
 

@@ -22,7 +22,7 @@ import * as RowChange from "./RowChange.js";
 import * as Subset from "./Subset.js";
 import * as Telemetry from "./Telemetry.js";
 import * as HostRequest from "./HostRequest.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -32,7 +32,7 @@ import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -472,7 +472,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
     );
     const publishKey = (key: string): Effect.Effect<void> =>
       Effect.flatMap(
-        Ref.updateAndGet(keySeq, (n) => n + 1),
+        Ref.updateAndGet(keySeq, (count) => count + 1),
         (seq) => Effect.asVoid(PubSub.publish(keyHub, { seq, key }))
       );
     const pending = yield* makePending<void>();
@@ -573,7 +573,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
         const request = HashMap.get(map, requestId);
         return [
           request,
-          P.isTagged(outcome, "Item") || P.isTagged(outcome, "Started")
+          Predicate.isTagged(outcome, "Item") || Predicate.isTagged(outcome, "Started")
             ? map
             : HashMap.remove(map, requestId),
         ] as const;
@@ -595,7 +595,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
       input: I
     ) {
       const payload = yield* HostRequest.encodeRequest(kind, input);
-      const requestId = yield* Ref.updateAndGet(requestIds, (n) => n + 1);
+      const requestId = yield* Ref.updateAndGet(requestIds, (count) => count + 1);
       const replies = yield* Queue.unbounded<
         MirrorProtocol.HostResponseOutcome,
         HostRequest.HostRequestError
@@ -612,6 +612,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
             )
           );
       }
+
       return { requestId, replies };
     });
     const closeHostRequest = (requestId: number) =>
@@ -859,6 +860,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
       const subscription = yield* PubSub.subscribe(keyHub);
       const startSeq = yield* Ref.get(keySeq);
       const lastSeenRef = yield* Ref.make(startSeq);
+
       return { subscription, lastSeenRef };
     });
 
@@ -877,6 +879,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
       const gapped = item.seq > lastSeen + 1;
       yield* Ref.set(lastSeenRef, item.seq);
       if (gapped) yield* Metric.update(Telemetry.mirrorRefreshesTotal, 1);
+
       return gapped || item.key === key ? Option.some({ gapped }) : Option.none();
     });
 
@@ -886,6 +889,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
       Stream.unwrap(
         Effect.gen(function* () {
           const { subscription, lastSeenRef } = yield* subscribeToKeyHub();
+
           return Stream.concat(
             Stream.fromEffect(read),
             Stream.fromSubscription(subscription).pipe(
@@ -911,8 +915,9 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
           const { subscription, lastSeenRef } = yield* subscribeToKeyHub();
           const initialRows = yield* read;
           const previousRef = yield* Ref.make(initialRows);
+
           const initial: ReadonlyArray<ReadonlyArray<RowChange.RowChange<ClientEngine.LocalRow>>> =
-            observeOptions?.includeInitial === true && Arr.isReadonlyArrayNonEmpty(initialRows)
+            observeOptions?.includeInitial === true && Array.isReadonlyArrayNonEmpty(initialRows)
               ? [RowChange.enters(initialRows)]
               : [];
           const live = Stream.fromSubscription(subscription).pipe(
@@ -923,10 +928,11 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
                 const previous = yield* Ref.get(previousRef);
                 const next = yield* read;
                 yield* Ref.set(previousRef, next);
+
                 return option.value.gapped ? RowChange.reset(next) : RowChange.diff(previous, next);
               })
             ),
-            Stream.filter((batch) => Arr.isReadonlyArrayNonEmpty(batch))
+            Stream.filter((batch) => Array.isReadonlyArrayNonEmpty(batch))
           );
           return Stream.concat(Stream.fromIterable(initial), live);
         })
@@ -952,6 +958,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
         "observer"
       );
       yield* Effect.addFinalizer(() => releaseInterest(key, "observer"));
+
       return key;
     });
 
@@ -1033,9 +1040,9 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
                 // its last reply. `End` closes it, and a `Failure` (or a
                 // `Value` from a host that answered it as single-reply) is
                 // handled as a reply.
-                Stream.filter((outcome) => !P.isTagged(outcome, "Started")),
-                Stream.takeUntil((outcome) => !P.isTagged(outcome, "Item")),
-                Stream.filter((outcome) => !P.isTagged(outcome, "End")),
+                Stream.filter((outcome) => !Predicate.isTagged(outcome, "Started")),
+                Stream.takeUntil((outcome) => !Predicate.isTagged(outcome, "Item")),
+                Stream.filter((outcome) => !Predicate.isTagged(outcome, "End")),
                 Stream.mapEffect((outcome) => HostRequest.replyValue(kind, outcome))
               )
             )
@@ -1048,7 +1055,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
       beginFormMutation: Effect.fn("legation/Mirror.beginFormMutation")(
         function* (form, mutator, args) {
           const encoded = yield* encodeArgs(mutator, args);
-          const requestId = yield* Ref.updateAndGet(requestIds, (n) => n + 1);
+          const requestId = yield* Ref.updateAndGet(requestIds, (count) => count + 1);
           const begin: MirrorProtocol.FormMutationBegin = {
             mirrorId,
             form,
@@ -1063,6 +1070,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
           });
           // Exactly one of settle or abandon ends it; later calls do nothing.
           const open = yield* Ref.make(true);
+
           const end = (ruling: Option.Option<ClientEngine.FormRuling>) =>
             Ref.getAndSet(open, false).pipe(
               Effect.flatMap((wasOpen) => (wasOpen ? endForm(requestId, ruling) : Effect.void))
@@ -1104,7 +1112,7 @@ export const make: (options: MirrorOptions) => Effect.Effect<Mirror, never, Scop
       // The server-fallthrough read (ADR-0025): forwarded to the host, which
       // owns the transport; correlated by requestId like mutations.
       read: Effect.fn("legation/Mirror.read")(function* (subsets) {
-        const requestId = yield* Ref.updateAndGet(requestIds, (n) => n + 1);
+        const requestId = yield* Ref.updateAndGet(requestIds, (count) => count + 1);
         const deferred = yield* Deferred.make<
           ReadonlyArray<ClientEngine.ReadRow>,
           MutatorError | TransportError

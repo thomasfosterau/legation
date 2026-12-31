@@ -301,6 +301,7 @@ const reviewsLive = Layer.unwrap(
               createRefused
             );
             yield* announce(touched);
+
             return Handlers.data(reviewResource(row));
           })
         ),
@@ -331,6 +332,7 @@ const cartItemsLive = Layer.unwrap(
                 createRefused
               );
               yield* announce(touched);
+
               return Handlers.data(cartItemResource(row));
             })
           )
@@ -370,6 +372,7 @@ const ordersLive = Layer.unwrap(
               createRefused
             );
             yield* announce(touched);
+
             return Handlers.data(orderResource(row));
           })
         ),
@@ -643,6 +646,7 @@ const applyOrder = (
       index,
       placeOrder({ userId, id: orderId, createdAt: op.data.attributes.createdAt })
     );
+
     assignLid(batch, op.data.lid, "orders", orderId);
     touchAll(batch, touched);
     return { data: orderResource(row) };
@@ -701,6 +705,7 @@ const operationsLive = HttpApiBuilder.group(api, "operations", (handlers) =>
             for (const [index, operation] of operations.entries()) {
               results.push(yield* applyOperation(batch, index, operation));
             }
+
             return results;
           })
         )
@@ -714,6 +719,7 @@ const operationsLive = HttpApiBuilder.group(api, "operations", (handlers) =>
       for (const [collection, ids] of batch.touched) {
         yield* broadcast(collection, [...ids]);
       }
+
       return Atomic.results(entries);
     })
   )

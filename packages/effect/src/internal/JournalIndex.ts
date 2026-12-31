@@ -4,7 +4,7 @@
  * the oldest move to `journalBucket/{n}` values it names, so an append rewrites at most a bucket's worth.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -21,7 +21,7 @@ const BUCKET = 128;
 
 const KEY = "journalIndex";
 const BUCKETS = "journalBucket/";
-const bucketKey = (n: number) => `${BUCKETS}${n}`;
+const bucketKey = (count: number) => `${BUCKETS}${count}`;
 
 const EntriesFromJson = Schema.fromJsonString(Schema.Array(Entry));
 
@@ -79,7 +79,7 @@ export const size = (head: Option.Option<Head>): number =>
   Option.match(head, {
     onNone: () => 0,
     onSome: ({ buckets, tail }) =>
-      Arr.reduce(buckets, tail.length, (sum, [, count]) => sum + count),
+      Array.reduce(buckets, tail.length, (sum, [, count]) => sum + count),
   });
 
 /** The newest entries, which with the id counters say what the next id is. */
@@ -92,55 +92,62 @@ export const load = Effect.fnUntraced(function* (
   head: Head,
   under?: (prefix: string) => Effect.Effect<KeyReader, StoreError>
 ): Effect.fn.Return<Loaded, StoreError> {
-  if (Arr.isReadonlyArrayEmpty(head.buckets)) return { buckets: [], tail: head.tail };
+  if (Array.isReadonlyArrayEmpty(head.buckets)) return { buckets: [], tail: head.tail };
   const reader = under === undefined ? read : yield* under(BUCKETS);
   const buckets = yield* Effect.forEach(
     head.buckets,
-    Effect.fnUntraced(function* ([n]): Effect.fn.Return<Bucket, StoreError> {
-      const entries = yield* reader(bucketKey(n), EntriesFromJson);
+    Effect.fnUntraced(function* ([count]): Effect.fn.Return<Bucket, StoreError> {
+      const entries = yield* reader(bucketKey(count), EntriesFromJson);
       // Read as empty, it would lose writes without a word, and leave a gap no server accepts.
       if (entries === undefined) {
-        return yield* new StoreError({ message: `Missing persisted state at "${bucketKey(n)}"` });
+        return yield* new StoreError({
+          message: `Missing persisted state at "${bucketKey(count)}"`,
+        });
       }
-      return { n, entries };
+
+      return { n: count, entries };
     }),
     { concurrency: 1 }
   );
+
   return { buckets, tail: head.tail };
 });
 
 /** The entries, in order. */
 export const entriesOf = ({ buckets, tail }: Loaded): ReadonlyArray<Entry> =>
-  Arr.isReadonlyArrayEmpty(buckets)
+  Array.isReadonlyArrayEmpty(buckets)
     ? tail
-    : [...Arr.flatMap(buckets, ({ entries }) => entries), ...tail];
+    : [...Array.flatMap(buckets, ({ entries }) => entries), ...tail];
 
-const countOf = ({ n, entries }: Bucket) => [n, entries.length] as const;
+const countOf = ({ n: count, entries }: Bucket) => [count, entries.length] as const;
 
 /** A number no bucket among `buckets` has, so writing it changes nothing committed. */
 const nextNumber = (buckets: Head["buckets"]): number =>
-  Arr.reduce(buckets, 0, (next, [n]) => Math.max(next, n + 1));
+  Array.reduce(buckets, 0, (next, [count]) => Math.max(next, count + 1));
 
 // Write `head`, first moving all but the newest entries of a long tail to buckets numbered from `first`.
 const commit = Effect.fnUntraced(function* (io: Io, head: Head, first: number) {
   const closing = Math.max(0, Math.ceil(head.tail.length / BUCKET) - 1) * BUCKET;
-  const closed = Arr.take(head.tail, closing);
-  const added = Arr.map(Arr.chunksOf(closed, BUCKET), (entries, at): Bucket => ({
+  const closed = Array.take(head.tail, closing);
+  const added = Array.map(Array.chunksOf(closed, BUCKET), (entries, at): Bucket => ({
     n: first + at,
     entries,
   }));
-  if (Arr.isReadonlyArrayNonEmpty(closed)) yield* io.reserve(closed);
-  yield* Effect.forEach(added, ({ n, entries }) => io.put(bucketKey(n), entries), {
+  if (Array.isReadonlyArrayNonEmpty(closed)) yield* io.reserve(closed);
+  yield* Effect.forEach(added, ({ n: count, entries }) => io.put(bucketKey(count), entries), {
     concurrency: 1,
     discard: true,
   });
-  const buckets = [...head.buckets, ...Arr.map(added, countOf)];
-  const tail = Arr.drop(head.tail, closing);
-  yield* io.put(KEY, Arr.isReadonlyArrayEmpty(buckets) ? tail : { buckets, tail });
+  const buckets = [...head.buckets, ...Array.map(added, countOf)];
+  const tail = Array.drop(head.tail, closing);
+  yield* io.put(KEY, Array.isReadonlyArrayEmpty(buckets) ? tail : { buckets, tail });
 });
 
 const dropBuckets = (io: Io, buckets: ReadonlyArray<Bucket>) =>
-  Effect.forEach(buckets, ({ n }) => io.drop(bucketKey(n)), { concurrency: 1, discard: true });
+  Effect.forEach(buckets, ({ n: count }) => io.drop(bucketKey(count)), {
+    concurrency: 1,
+    discard: true,
+  });
 
 /** Add `entries` at the end of `head`, reading no bucket. */
 export const append = (
@@ -161,35 +168,35 @@ export const retain = Effect.fnUntraced(function* (
   loaded: Loaded,
   keep: (entry: Entry) => boolean
 ): Effect.fn.Return<void, StoreError> {
-  const first = nextNumber(Arr.map(loaded.buckets, countOf));
-  const next = Arr.map(loaded.buckets, (bucket, at) => {
-    const entries = Arr.filter(bucket.entries, keep);
+  const first = nextNumber(Array.map(loaded.buckets, countOf));
+  const next = Array.map(loaded.buckets, (bucket, at) => {
+    const entries = Array.filter(bucket.entries, keep);
     return entries.length === bucket.entries.length
       ? { bucket, isChanged: false }
       : { bucket: { n: first + at, entries }, isChanged: true };
   });
-  const kept = Arr.filter(next, ({ bucket }) => Arr.isReadonlyArrayNonEmpty(bucket.entries));
+  const kept = Array.filter(next, ({ bucket }) => Array.isReadonlyArrayNonEmpty(bucket.entries));
   yield* Effect.forEach(
-    Arr.filter(kept, ({ isChanged }) => isChanged),
+    Array.filter(kept, ({ isChanged }) => isChanged),
     ({ bucket }) => io.put(bucketKey(bucket.n), bucket.entries),
     { concurrency: 1, discard: true }
   );
   yield* commit(
     io,
     {
-      buckets: Arr.map(kept, ({ bucket }) => countOf(bucket)),
-      tail: Arr.filter(loaded.tail, keep),
+      buckets: Array.map(kept, ({ bucket }) => countOf(bucket)),
+      tail: Array.filter(loaded.tail, keep),
     },
     first + next.length
   );
   yield* dropBuckets(
     io,
-    Arr.filter(loaded.buckets, (_, at) => next[at]?.isChanged === true)
+    Array.filter(loaded.buckets, (_, at) => next[at]?.isChanged === true)
   );
 });
 
-const isSame = Arr.makeEquivalence<Entry>(
-  (a, b) => a.clientId === b.clientId && a.mutationId === b.mutationId
+const isSame = Array.makeEquivalence<Entry>(
+  (left, right) => left.clientId === right.clientId && left.mutationId === right.mutationId
 );
 
 /** Make the index hold `entries`, keeping the leading buckets they leave as they are. */
@@ -198,20 +205,20 @@ export const replace = Effect.fnUntraced(function* (
   loaded: Loaded,
   entries: ReadonlyArray<Entry>
 ): Effect.fn.Return<void, StoreError> {
-  const starts = Arr.scan(loaded.buckets, 0, (start, bucket) => start + bucket.entries.length);
-  const [kept, stale] = Arr.span(Arr.zip(loaded.buckets, starts), ([bucket, start]) =>
+  const starts = Array.scan(loaded.buckets, 0, (start, bucket) => start + bucket.entries.length);
+  const [kept, stale] = Array.span(Array.zip(loaded.buckets, starts), ([bucket, start]) =>
     isSame(bucket.entries, entries.slice(start, start + bucket.entries.length))
   );
-  const held = Arr.reduce(kept, 0, (sum, [bucket]) => sum + bucket.entries.length);
+  const held = Array.reduce(kept, 0, (sum, [bucket]) => sum + bucket.entries.length);
   // Numbered past the stale buckets, which the committed index still names.
-  const first = nextNumber(Arr.map(loaded.buckets, countOf));
+  const first = nextNumber(Array.map(loaded.buckets, countOf));
   yield* commit(
     io,
-    { buckets: Arr.map(kept, ([bucket]) => countOf(bucket)), tail: Arr.drop(entries, held) },
+    { buckets: Array.map(kept, ([bucket]) => countOf(bucket)), tail: Array.drop(entries, held) },
     first
   );
   yield* dropBuckets(
     io,
-    Arr.map(stale, ([bucket]) => bucket)
+    Array.map(stale, ([bucket]) => bucket)
   );
 });

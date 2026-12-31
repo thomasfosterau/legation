@@ -54,6 +54,7 @@ export const make = Effect.fnUntraced(function* (
     { startImmediately: true }
   );
   const started = yield* identity;
+
   const current = Effect.map(identity, (now) => now === started);
   return {
     identity: started,

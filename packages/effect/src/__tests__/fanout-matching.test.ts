@@ -65,6 +65,7 @@ const makeServer = Effect.fn("makeServer")(function* (
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideService(InvalidationBus.InvalidationBus, bus)
   );
+
   return { handler, bus };
 });
 
@@ -142,6 +143,7 @@ const fanoutDeltas = <E>(publish: Effect.Effect<unknown, E>) =>
     yield* publish;
     yield* awaitBatch(batchesBefore);
     const after = yield* counts;
+
     return {
       poked: after.poked.count - before.poked.count,
       suppressed: after.suppressed.count - before.suppressed.count,

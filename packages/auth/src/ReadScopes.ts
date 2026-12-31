@@ -46,14 +46,14 @@
  * resolve binds to nothing and narrows (legation's own rule).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import {
@@ -70,7 +70,7 @@ import {
   type Collection,
   FilterPolicy,
   type Node,
-  Predicate,
+  Predicate as RowPredicate,
   Problems,
 } from "@thomasfosterau/legation";
 import * as Principal from "./Principal.js";
@@ -155,7 +155,7 @@ export interface Mapping {
 
 /** The scalar kind a binding attribute's literals carry: an entity reference binds as its id (text). */
 const scalarKindOf = (kind: AuthScope.AttributeKind): AuthScope.ScalarKind =>
-  P.isString(kind) ? kind : "Text";
+  Predicate.isString(kind) ? kind : "Text";
 
 /**
  * Check and build a {@link Mapping}: every binding attribute and every set
@@ -166,29 +166,34 @@ const scalarKindOf = (kind: AuthScope.AttributeKind): AuthScope.ScalarKind =>
 export const mapping = (options: MappingOptions): Result.Result<Mapping, ScopeMappingError> => {
   const { collection, binding, attributes } = options;
   const sets = options.sets ?? {};
-  const facts = R.values(binding.setFacts ?? {});
-  const required = Arr.dedupe([...R.keys(binding.attributes), ...facts.map((f) => f.attribute)]);
+  const facts = Record.values(binding.setFacts ?? {});
+  const required = Array.dedupe([
+    ...Record.keys(binding.attributes),
+    ...facts.map((fact) => fact.attribute),
+  ]);
   const unmapped = required.filter((attribute) => {
-    const field = R.get(attributes, attribute);
+    const field = Record.get(attributes, attribute);
     return Option.isNone(field) || field.value === "";
   });
-  if (Arr.isReadonlyArrayNonEmpty(unmapped)) {
+  if (Array.isReadonlyArrayNonEmpty(unmapped)) {
     return failure(
       collection,
       "UnmappedAttribute",
       `${collection}: no row field for effect-auth attribute(s) ${unmapped.join(", ")}`
     );
   }
-  const unknown = R.keys(attributes).filter((attribute) => !required.includes(attribute));
-  if (Arr.isReadonlyArrayNonEmpty(unknown)) {
+  const unknown = Record.keys(attributes).filter((attribute) => !required.includes(attribute));
+  if (Array.isReadonlyArrayNonEmpty(unknown)) {
     return failure(
       collection,
       "UnknownAttribute",
       `${collection}: the binding declares no attribute ${unknown.join(", ")}`
     );
   }
-  const undeclared = Arr.dedupe(facts.map((fact) => fact.set)).filter((set) => !R.has(sets, set));
-  if (Arr.isReadonlyArrayNonEmpty(undeclared)) {
+  const undeclared = Array.dedupe(facts.map((fact) => fact.set)).filter(
+    (set) => !Record.has(sets, set)
+  );
+  if (Array.isReadonlyArrayNonEmpty(undeclared)) {
     return failure(
       collection,
       "UndeclaredSet",
@@ -246,9 +251,9 @@ const fieldKindOf = (
   node: Node.AnyNode,
   field: string
 ): Option.Option<Option.Option<FilterPolicy.LiteralKind>> =>
-  Option.map(R.get(node.row.fields, field), (schema) =>
+  Option.map(Record.get(node.row.fields, field), (schema) =>
     Option.orElse(
-      Option.map(R.get(node.filterable, field), (declared) => declared.kind),
+      Option.map(Record.get(node.filterable, field), (declared) => declared.kind),
       () => Option.fromNullishOr(FilterPolicy.kindOf(schema))
     )
   );
@@ -269,10 +274,10 @@ export const bindingOf = (
 ): Result.Result<NodeBinding, ScopeMappingError> => {
   const collection = node.type;
   const derived = Result.all(
-    R.map(
+    Record.map(
       options.attributes,
       (attribute, name): Result.Result<AuthScope.AttributeKind, ScopeMappingError> => {
-        const field = P.isString(attribute) ? attribute : attribute.field;
+        const field = Predicate.isString(attribute) ? attribute : attribute.field;
         return Option.match(fieldKindOf(node, field), {
           onNone: () =>
             failure(
@@ -289,7 +294,7 @@ export const bindingOf = (
                   `${collection}.${field}: no literal kind can be derived for effect-auth attribute ${name}; declare it filterable with its kind`
                 ),
               onSome: (kind): Result.Result<AuthScope.AttributeKind, ScopeMappingError> =>
-                P.isString(attribute)
+                Predicate.isString(attribute)
                   ? Result.succeed(scalarKindFor[kind])
                   : kind === "text"
                     ? Result.succeed({ entity: attribute.entity })
@@ -309,8 +314,8 @@ export const bindingOf = (
       attributes: kinds,
       setFacts: options.setFacts,
     },
-    attributes: R.map(options.attributes, (attribute) =>
-      P.isString(attribute) ? attribute : attribute.field
+    attributes: Record.map(options.attributes, (attribute) =>
+      Predicate.isString(attribute) ? attribute : attribute.field
     ),
   }));
 };
@@ -332,26 +337,31 @@ export const literal = (
   collection: string,
   attribute: string,
   scalar: AuthScope.Scalar
-): Result.Result<Predicate.Literal, ScopeMappingError> => {
+): Result.Result<RowPredicate.Literal, ScopeMappingError> => {
   const outOfDomain = (what: string) =>
     failure(collection, "LiteralOutOfDomain", `${collection}.${attribute}: ${what}`);
   return Match.valueTags(scalar, {
     Text: ({ value }) =>
-      P.isString(value)
+      Predicate.isString(value)
         ? Result.succeed(value)
         : outOfDomain("a Text literal that is not a string"),
     Integer: ({ value }) =>
-      P.isNumber(value) && Number.isSafeInteger(value)
+      Predicate.isNumber(value) && Number.isSafeInteger(value)
         ? Result.succeed(value)
         : outOfDomain("an Integer literal that is not a safe integer"),
     Double: ({ value }) =>
-      P.isNumber(value) && Number.isFinite(value)
+      Predicate.isNumber(value) && Number.isFinite(value)
         ? Result.succeed(value)
         : outOfDomain("a Double literal that is not finite"),
     Boolean: ({ value }) =>
-      P.isBoolean(value) ? Result.succeed(value) : outOfDomain("a Boolean literal that is not one"),
+      Predicate.isBoolean(value)
+        ? Result.succeed(value)
+        : outOfDomain("a Boolean literal that is not one"),
     Instant: ({ value }) =>
-      P.isNumber(value) && Number.isInteger(value) && value >= minInstant && value <= maxInstant
+      Predicate.isNumber(value) &&
+      Number.isInteger(value) &&
+      value >= minInstant &&
+      value <= maxInstant
         ? Option.match(DateTime.make(value), {
             onSome: (instant) => Result.succeed(DateTime.formatIso(instant)),
             onNone: () => outOfDomain("an Instant that is not a valid date"),
@@ -364,7 +374,7 @@ export const literal = (
 
 /** The row field an attribute maps to. */
 const fieldOf = (map: Mapping, attribute: string): Result.Result<string, ScopeMappingError> =>
-  Option.match(R.get(map.attributes, attribute), {
+  Option.match(Record.get(map.attributes, attribute), {
     onSome: (field) => Result.succeed(field),
     onNone: () =>
       failure(
@@ -379,8 +389,8 @@ const literalFor = (
   map: Mapping,
   attribute: string,
   scalar: AuthScope.Scalar
-): Result.Result<Predicate.Literal, ScopeMappingError> =>
-  Option.match(R.get(map.binding.attributes, attribute), {
+): Result.Result<RowPredicate.Literal, ScopeMappingError> =>
+  Option.match(Record.get(map.binding.attributes, attribute), {
     onSome: (kind) =>
       scalarKindOf(kind) === scalar._tag
         ? literal(map.collection, attribute, scalar)
@@ -397,8 +407,8 @@ const literalFor = (
  * atom`. On a NULL row it is false (effect-auth's answer), never unknown, so a
  * `Not` around it flips it exactly as effect-auth's does.
  */
-const present = (field: string, atom: Predicate.Predicate): Predicate.Predicate =>
-  Predicate.and(Predicate.isNotNull(field), atom);
+const present = (field: string, atom: RowPredicate.Predicate): RowPredicate.Predicate =>
+  RowPredicate.and(RowPredicate.isNotNull(field), atom);
 
 /** Whether effect-auth's `matches` orders a scalar's kind: numbers only (an instant is epoch milliseconds there). */
 const isOrdered = (scalar: AuthScope.Scalar): boolean =>
@@ -413,21 +423,21 @@ const isOrdered = (scalar: AuthScope.Scalar): boolean =>
 const translatePredicate = (
   map: Mapping,
   node: AuthScope.Predicate
-): Result.Result<Predicate.Predicate, ScopeMappingError> =>
+): Result.Result<RowPredicate.Predicate, ScopeMappingError> =>
   Match.valueTags(node, {
     And: ({ predicates }) =>
       Result.map(Result.all(predicates.map((inner) => translatePredicate(map, inner))), (inner) =>
-        Predicate.and(...inner)
+        RowPredicate.and(...inner)
       ),
     Or: ({ predicates }) =>
       Result.map(Result.all(predicates.map((inner) => translatePredicate(map, inner))), (inner) =>
-        Predicate.or(...inner)
+        RowPredicate.or(...inner)
       ),
-    Not: ({ predicate }) => Result.map(translatePredicate(map, predicate), Predicate.not),
+    Not: ({ predicate }) => Result.map(translatePredicate(map, predicate), RowPredicate.not),
     Eq: ({ attribute, value }) =>
       Result.flatMap(fieldOf(map, attribute), (field) =>
         Result.map(literalFor(map, attribute, value), (lit) =>
-          present(field, Predicate.compare("eq", field, lit))
+          present(field, RowPredicate.compare("eq", field, lit))
         )
       ),
     Compare: ({ op, attribute, value }) =>
@@ -437,7 +447,7 @@ const translatePredicate = (
       isOrdered(value)
         ? Result.flatMap(fieldOf(map, attribute), (field) =>
             Result.map(literalFor(map, attribute, value), (lit) =>
-              present(field, Predicate.compare(op, field, lit))
+              present(field, RowPredicate.compare(op, field, lit))
             )
           )
         : failure(
@@ -445,9 +455,11 @@ const translatePredicate = (
             "UnmappableNode",
             `${map.collection}.${attribute}: a Compare on a ${value._tag} literal`
           ),
-    IsNull: ({ attribute }) => Result.map(fieldOf(map, attribute), Predicate.isNull),
+    IsNull: ({ attribute }) => Result.map(fieldOf(map, attribute), RowPredicate.isNull),
     InSet: ({ attribute, set }) =>
-      Result.map(fieldOf(map, attribute), (field) => present(field, Predicate.inSet(field, set))),
+      Result.map(fieldOf(map, attribute), (field) =>
+        present(field, RowPredicate.inSet(field, set))
+      ),
   });
 
 /**
@@ -609,7 +621,7 @@ export interface PrincipalRequestOptions {
 /** The role a principal's user record carries (`user.attributes.role`), where effect-auth's `Admin` and fixtures put it. */
 const roleOf = (principal: Principal.Principal): Option.Option<string> =>
   Principal.isSession(principal)
-    ? Option.filter(Option.fromNullishOr(principal.user.attributes["role"]), P.isString)
+    ? Option.filter(Option.fromNullishOr(principal.user.attributes["role"]), Predicate.isString)
     : Option.none();
 
 /** A session's slice without a resolver: its user under its role, carrying the role attribute. */
@@ -630,7 +642,7 @@ const roleSlice = (principal: Principal.Principal, ref: Entity.EntityRef): Entit
  * `Deny`), whose message names no principal.
  */
 export const principalRequest = (options: PrincipalRequestOptions): CompilerOptions["request"] => {
-  const action = P.isString(options.action)
+  const action = Predicate.isString(options.action)
     ? Entity.ref(Rbac.ActionEntityType, options.action)
     : options.action;
   const resolver = Option.fromNullishOr(options.entities);
@@ -679,7 +691,7 @@ export const policy = (
 ): Result.Result<Authorization.AuthPolicy, ScopeMappingError> =>
   Result.map(
     Result.all(
-      R.map(collections, (scoped, collection) =>
+      Record.map(collections, (scoped, collection) =>
         Result.map(mapping({ ...scoped, collection }), (map) => toAuthFilter(scoped.compile, map))
       )
     ),
@@ -696,7 +708,7 @@ export const policy = (
 /** Options for {@link userSet}: `Authorization.NamedSetOptions` with `where` over the principal's user id. */
 export interface UserSetOptions extends Omit<Authorization.NamedSetOptions, "where"> {
   /** The rows of `source` whose `member` field is in the set of the signed-in user `userId`. */
-  readonly where: (userId: string) => Predicate.Predicate;
+  readonly where: (userId: string) => RowPredicate.Predicate;
 }
 
 /**

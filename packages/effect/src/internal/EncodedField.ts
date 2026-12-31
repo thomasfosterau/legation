@@ -7,7 +7,7 @@
  * `vite.config.ts`.
  */
 
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 
 /**
  * Top-level field access on a row value: `undefined` for a non-object row or
@@ -22,7 +22,7 @@ import * as P from "effect/Predicate";
  * `Predicate.fieldValue` re-exports it.
  */
 const read = (row: unknown, field: string): unknown =>
-  P.isObjectOrArray(row) && P.hasProperty(row, field) ? row[field] : undefined;
+  Predicate.isObjectOrArray(row) && Predicate.hasProperty(row, field) ? row[field] : undefined;
 
 /** Field access typed by the row when it is typed, `unknown` otherwise. */
 interface FieldValue {

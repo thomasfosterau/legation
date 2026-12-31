@@ -19,7 +19,7 @@
 
 import * as ActivityLog from "./ActivityLog.js";
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Order from "effect/Order";
 import * as Clock from "effect/Clock";
@@ -33,8 +33,8 @@ import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
@@ -92,7 +92,7 @@ import {
   type SharedPullResponse,
   type StreamedPatch,
 } from "./Protocol.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as Problems from "./Problems.js";
 import * as Query from "./Query.js";
 import * as RequestLimits from "./RequestLimits.js";
@@ -175,7 +175,7 @@ const presenceMembers = (
     AuthorizationError | QueryError | BackendError | StoreError | SyncRejectedError
   >
 ): Effect.Effect<Pick<ServerHandler, "handlePresence" | "presenceFrames">, never, Scope.Scope> =>
-  Arr.isReadonlyArrayNonEmpty(channels)
+  Array.isReadonlyArrayNonEmpty(channels)
     ? Effect.map(PresenceHub.make(channels), (hub) => ({
         handlePresence: (request, options) =>
           withinLimits(limitsOf(request)).pipe(
@@ -185,12 +185,12 @@ const presenceMembers = (
                 request,
                 session,
                 Option.match(
-                  Arr.findFirst(channels, (candidate) => candidate.name === request.channel),
+                  Array.findFirst(channels, (candidate) => candidate.name === request.channel),
                   {
                     onNone: () => Effect.succeed(false),
                     onSome: (channel) =>
                       read(session, request, channel).pipe(
-                        Effect.map(Arr.some((row) => row.id === request.id)),
+                        Effect.map(Array.some((row) => row.id === request.id)),
                         Effect.catchTag("AuthorizationError", () => Effect.succeed(false)),
                         Effect.mapError(asRejection)
                       ),
@@ -217,9 +217,11 @@ const presenceMembers = (
 
 // Whether two `lastMutationIds` watermarks name the same ids at the same values.
 const sameWatermark = (
-  a: Readonly<Record<string, number>>,
-  b: Readonly<Record<string, number>>
-): boolean => R.keys(a).length === R.keys(b).length && R.keys(a).every((key) => a[key] === b[key]);
+  left: Readonly<Record<string, number>>,
+  right: Readonly<Record<string, number>>
+): boolean =>
+  Record.keys(left).length === Record.keys(right).length &&
+  Record.keys(left).every((key) => left[key] === right[key]);
 
 /** One row a read returns: its collection beside the backend's `(id, version, value)`. */
 export type ReadRow = ReadResponse["rows"][number];
@@ -255,6 +257,7 @@ const evaluateRows = Effect.fnUntraced(function* (
     (evaluated) => evaluated,
     (evaluated) => rowsOf(backend, context, subsets, evaluated)
   );
+
   return rows;
 });
 
@@ -303,7 +306,7 @@ const rowsOf = Effect.fnUntraced(function* (
 ): Effect.fn.Return<FetchedRows, BackendError> {
   const idsOf = (index: number): ReadonlyArray<RowId> =>
     (evaluated[index] ?? []).map((entry) => entry.id);
-  const collections = Arr.dedupe(subsets.map((subset) => subset.collection));
+  const collections = Array.dedupe(subsets.map((subset) => subset.collection));
   const fetched = yield* Effect.forEach(
     collections,
     (collection) =>
@@ -311,7 +314,7 @@ const rowsOf = Effect.fnUntraced(function* (
         .getRows(
           context,
           collection,
-          Arr.dedupe(
+          Array.dedupe(
             subsets.flatMap((subset, index) =>
               subset.collection === collection ? idsOf(index) : []
             )
@@ -320,6 +323,7 @@ const rowsOf = Effect.fnUntraced(function* (
         .pipe(Effect.map((rows) => [collection, rows] as const)),
     { concurrency: 1 }
   );
+
   const byKey = HashMap.fromIterable(
     fetched.flatMap(([collection, rows]) =>
       rows.map((row): readonly [string, ReadRow] => [
@@ -343,10 +347,10 @@ const rowsOf = Effect.fnUntraced(function* (
 });
 
 /** Every collection a predicate reads: those its `Exists` nodes name, however nested. */
-const existsCollections = (predicate: Predicate.Predicate): ReadonlyArray<string> =>
+const existsCollections = (predicate: RowPredicate.Predicate): ReadonlyArray<string> =>
   Match.value(predicate).pipe(
     Match.tag("Exists", (node) => [node.collection, ...existsCollections(node.where)]),
-    Match.tag("And", "Or", (node) => Arr.flatMap(node.predicates, existsCollections)),
+    Match.tag("And", "Or", (node) => Array.flatMap(node.predicates, existsCollections)),
     Match.tag("Not", (node) => existsCollections(node.predicate)),
     Match.orElse(() => [])
   );
@@ -357,7 +361,7 @@ const existsCollections = (predicate: Predicate.Predicate): ReadonlyArray<string
  */
 const touchedBy = (subset: Subset, written: HashSet.HashSet<string>): boolean =>
   HashSet.has(written, subset.collection) ||
-  Arr.some(existsCollections(subset.where), (collection) => HashSet.has(written, collection));
+  Array.some(existsCollections(subset.where), (collection) => HashSet.has(written, collection));
 
 /** What a backend's change log answered for a position. */
 interface WrittenSince {
@@ -398,13 +402,14 @@ const reusableAnswers = Effect.fnUntraced(function* (
     Option.isSome(asked) && asked.value.position === position
       ? asked.value
       : yield* writtenSince(log, context, position);
+
   if (Option.isNone(written)) return HashMap.empty();
   return HashMap.fromIterable(
-    Arr.flatMap(subsets, (subset, index) =>
+    Array.flatMap(subsets, (subset, index) =>
       touchedBy(subset, written.value)
         ? []
-        : Arr.map(
-            Arr.fromOption(HashMap.get(stored.value.answers, Subsets.hash(subset))),
+        : Array.map(
+            Array.fromOption(HashMap.get(stored.value.answers, Subsets.hash(subset))),
             (answer) => [index, answer] as const
           )
     )
@@ -424,10 +429,11 @@ const evaluateView = Effect.fnUntraced(function* (
   subsets: ReadonlyArray<Subset>,
   reused: HashMap.HashMap<number, Cvr.SubsetAnswer> = HashMap.empty()
 ) {
-  const pending = Arr.filter(subsets, (_, index) => !HashMap.has(reused, index));
+  const pending = Array.filter(subsets, (_, index) => !HashMap.has(reused, index));
   const evaluated = yield* evaluateCountedAll(backend, context, pending);
+
   // Stitch the evaluated answers back between the reused ones, in subset order.
-  const [, answers] = Arr.mapAccum(subsets, 0, (next, _, index) =>
+  const [, answers] = Array.mapAccum(subsets, 0, (next, _, index) =>
     Option.match(HashMap.get(reused, index), {
       onSome: (answer): readonly [number, Cvr.SubsetAnswer] => [next, answer],
       onNone: (): readonly [number, Cvr.SubsetAnswer] => {
@@ -435,7 +441,7 @@ const evaluateView = Effect.fnUntraced(function* (
         return [
           next + 1,
           {
-            entries: Arr.map(fresh?.entries ?? [], (entry) => [entry.id, entry.version] as const),
+            entries: Array.map(fresh?.entries ?? [], (entry) => [entry.id, entry.version] as const),
             ...Defined.fields({ total: fresh?.total }),
           },
         ];
@@ -443,9 +449,9 @@ const evaluateView = Effect.fnUntraced(function* (
     })
   );
   const rows = new Map<string, Map<RowId, RowVersion>>();
-  Arr.forEach(Arr.zip(subsets, answers), ([subset, answer]) => {
+  Array.forEach(Array.zip(subsets, answers), ([subset, answer]) => {
     const collection = rows.get(subset.collection) ?? new Map<RowId, RowVersion>();
-    Arr.forEach(answer.entries, ([id, version]) => {
+    Array.forEach(answer.entries, ([id, version]) => {
       collection.set(id, version);
     });
     rows.set(subset.collection, collection);
@@ -455,7 +461,7 @@ const evaluateView = Effect.fnUntraced(function* (
     view,
     totals: answers.map((answer) => answer.total),
     answers: HashMap.fromIterable(
-      Arr.zipWith(subsets, answers, (subset, answer) => [Subsets.hash(subset), answer] as const)
+      Array.zipWith(subsets, answers, (subset, answer) => [Subsets.hash(subset), answer] as const)
     ),
   };
 });
@@ -475,11 +481,11 @@ const withoutMoved = (
   previous: Cvr.NextView,
   moved: ReadonlyArray<MovedRow>
 ): Cvr.NextView => {
-  if (Arr.isReadonlyArrayEmpty(moved)) return view;
+  if (Array.isReadonlyArrayEmpty(moved)) return view;
   const rows = new Map(
     [...view.rows].map(([collection, versions]) => [collection, new Map(versions)] as const)
   );
-  Arr.forEach(moved, ({ collection, id }) => {
+  Array.forEach(moved, ({ collection, id }) => {
     const held = previous.rows.get(collection)?.get(id);
     if (held === undefined) rows.get(collection)?.delete(id);
     else rows.get(collection)?.set(id, held);
@@ -501,7 +507,7 @@ const assemblePatch = Effect.fnUntraced(function* (
   const patch: Array<PatchOp> = isReset ? [{ _tag: "Clear" }] : [];
   const moved: Array<MovedRow> = [];
   const putsByCollection = new Map<string, Map<RowId, RowVersion>>();
-  Arr.forEach(difference.puts, (put) => {
+  Array.forEach(difference.puts, (put) => {
     const versions = putsByCollection.get(put.collection) ?? new Map<RowId, RowVersion>();
     const version = view.rows.get(put.collection)?.get(put.id);
     if (version !== undefined) versions.set(put.id, version);
@@ -511,7 +517,7 @@ const assemblePatch = Effect.fnUntraced(function* (
     putsByCollection,
     ([collection, versions]) =>
       Effect.gen(function* () {
-        Arr.forEach(yield* backend.getRows(context, collection, [...versions.keys()]), (row) => {
+        Array.forEach(yield* backend.getRows(context, collection, [...versions.keys()]), (row) => {
           if (row.version !== versions.get(row.id)) {
             moved.push({ collection, id: row.id });
             return;
@@ -527,7 +533,8 @@ const assemblePatch = Effect.fnUntraced(function* (
       }),
     { concurrency: 1, discard: true }
   );
-  Arr.forEach(difference.dels, (del) => {
+
+  Array.forEach(difference.dels, (del) => {
     patch.push({ _tag: "Del", collection: del.collection, id: del.id });
   });
   return { patch, moved };
@@ -626,12 +633,13 @@ export const readSubsetsCounted: (
       Effect.gen(function* () {
         const { evaluated: counted, rows } = yield* settledRows(
           evaluateCountedAll(backend, context, authorized),
-          Arr.map((answer) => answer.entries),
+          Array.map((answer) => answer.entries),
           (entries) => rowsOf(backend, context, authorized, entries)
         );
         const totals = counted.every((answer) => answer.total !== undefined)
           ? counted.map((answer) => answer.total ?? 0)
           : yield* totalsOf(backend, context, authorized);
+
         return { rows, total: totals.reduce((sum, total) => sum + total, 0) };
       })
     )
@@ -661,6 +669,7 @@ export const readTotal: (
     const totals = yield* Effect.scoped(
       Effect.flatMap(forRequest(deps.backend), (backend) => totalsOf(backend, context, authorized))
     );
+
     return totals.reduce((sum, total) => sum + total, 0);
   }
 );
@@ -807,15 +816,18 @@ const watchViewer = Effect.fnUntraced(function* (
   const ttl = Duration.toMillis(Duration.fromInputUnsafe(options?.pokeIdentityTtl ?? "30 seconds"));
   const resolve = Effect.gen(function* () {
     const viewer = yield* ask;
+
     return { viewer, at: yield* Clock.currentTimeMillis };
   });
   const first = yield* resolve;
   const latest = yield* Ref.make(first);
+
   const current = Effect.gen(function* () {
     const last = yield* Ref.get(latest);
     if ((yield* Clock.currentTimeMillis) - last.at < ttl) return last.viewer;
     const next = yield* resolve;
     yield* Ref.set(latest, next);
+
     return next.viewer;
   });
   return { viewer: first.viewer, current };
@@ -845,7 +857,7 @@ const keepNewest = <A>(
     ? entries
     : HashMap.fromIterable(
         HashMap.toEntries(entries)
-          .toSorted(([, a], [, b]) => pulledAt(b) - pulledAt(a))
+          .toSorted(([, first], [, second]) => pulledAt(second) - pulledAt(first))
           .slice(0, MAX_GROUP_IDENTITIES)
       );
 
@@ -910,7 +922,7 @@ const idleViewOf = (
   Option.filter(
     Option.flatMap(reader, ({ view, known }) => Option.all({ view, known })),
     ({ known }) => {
-      const hashes = HashSet.fromIterable(Arr.map(pull.subsets, Subsets.hash));
+      const hashes = HashSet.fromIterable(Array.map(pull.subsets, Subsets.hash));
       return (
         Option.contains(pull.cookie, known.cookie) &&
         cookieEpochOf(known.cookie) === pull.epoch &&
@@ -1005,7 +1017,7 @@ const scopeEpochOf = (bound: HashMap.HashMap<string, BoundSet>): string =>
   HashMap.isEmpty(bound)
     ? ""
     : Hash.contentHash(
-        Arr.sortWith(HashMap.toEntries(bound), ([name]) => name, Order.String).map(
+        Array.sortWith(HashMap.toEntries(bound), ([name]) => name, Order.String).map(
           ([name, values]) => [
             name,
             Option.match(values, {
@@ -1018,7 +1030,7 @@ const scopeEpochOf = (bound: HashMap.HashMap<string, BoundSet>): string =>
       );
 
 /** A bound named set's members: `None` when its resolution failed (it narrows). */
-type BoundSet = Option.Option<ReadonlyArray<Predicate.Literal>>;
+type BoundSet = Option.Option<ReadonlyArray<RowPredicate.Literal>>;
 
 /** One session's cached named sets, by {@link setKey}. */
 type SessionSets = HashMap.HashMap<string, CachedSet>;
@@ -1034,7 +1046,7 @@ const setKey = (collection: string, name: string): string => Hash.canonicalJson(
 interface CachedSet {
   /** The identity the set was resolved for, canonically serialised. */
   readonly identity: string;
-  readonly values: Option.Option<ReadonlyArray<Predicate.Literal>>;
+  readonly values: Option.Option<ReadonlyArray<RowPredicate.Literal>>;
   readonly resolvedAt: number;
   readonly maxAgeMillis: number;
   readonly source: string;
@@ -1056,7 +1068,8 @@ const collectionMatch = (touched: ReadonlySet<string>, subsets: ReadonlyArray<Su
 const someValueMatches = (
   values: ReadonlyArray<{ readonly value: unknown }>,
   subsets: ReadonlyArray<Subset>
-): boolean => values.some(({ value }) => subsets.some((s) => Predicate.test(s.where, value)));
+): boolean =>
+  values.some(({ value }) => subsets.some((subset) => RowPredicate.test(subset.where, value)));
 
 /** Does the group's last-synced view hold a row this hint deletes? */
 const someDeleteHeld = (
@@ -1079,9 +1092,9 @@ const hintAffects = (
   subsets: ReadonlyArray<Subset>,
   groupCvr: Option.Option<Cvr.Cvr>
 ): boolean => {
-  if (subsets.some((s) => Predicate.hasExists(s.where))) return true;
+  if (subsets.some((subset) => RowPredicate.hasExists(subset.where))) return true;
   if (hint.values === undefined) return true;
-  const putIds = new Set(hint.values.map((v) => v.id));
+  const putIds = new Set(hint.values.map((value) => value.id));
   return someValueMatches(hint.values, subsets) || someDeleteHeld(hint, putIds, groupCvr);
 };
 
@@ -1095,15 +1108,15 @@ const predicateMatch = (
   groupCvr: Option.Option<Cvr.Cvr>
 ): boolean =>
   hints.some((hint) => {
-    const onCollection = subsets.filter((s) => s.collection === hint.collection);
-    return Arr.isReadonlyArrayNonEmpty(onCollection) && hintAffects(hint, onCollection, groupCvr);
+    const onCollection = subsets.filter((subset) => subset.collection === hint.collection);
+    return Array.isReadonlyArrayNonEmpty(onCollection) && hintAffects(hint, onCollection, groupCvr);
   });
 
 // ─── Activity entries ─────────────────────────────────────────────────────────
 
 /** The rows a patch names, without their values. */
 const rowRefs = (patch: ReadonlyArray<PatchOp>): Array<{ collection: string; id: RowId }> =>
-  Arr.flatMap(patch, (op) =>
+  Array.flatMap(patch, (op) =>
     Match.valueTags(op, {
       Put: ({ collection, id }) => [{ collection, id }],
       Del: ({ collection, id }) => [{ collection, id }],
@@ -1115,10 +1128,10 @@ const rowRefs = (patch: ReadonlyArray<PatchOp>): Array<{ collection: string; id:
 const pushHandled = (request: PushRequest, response: PushResponse): ActivityLog.Input => ({
   _tag: "PushHandled",
   clientGroupId: request.clientGroupId,
-  outcomes: Arr.map(request.mutations, ({ clientId, mutationId }) => ({
+  outcomes: Array.map(request.mutations, ({ clientId, mutationId }) => ({
     clientId,
     mutationId,
-    outcome: Arr.some(
+    outcome: Array.some(
       response.rejected ?? [],
       (entry) => entry.clientId === clientId && entry.mutationId === mutationId
     )
@@ -1168,8 +1181,8 @@ const placedTotals = (
 ): Option.Option<ReadonlyArray<number>> => {
   const direct = totals.slice(0, checked.subscriptions.length);
   return checked.subscriptions.length === request.subscriptions.length &&
-    Arr.isReadonlyArrayNonEmpty(direct) &&
-    direct.every(P.isNumber)
+    Array.isReadonlyArrayNonEmpty(direct) &&
+    direct.every(Predicate.isNumber)
     ? Option.some(direct)
     : Option.none();
 };
@@ -1177,7 +1190,7 @@ const placedTotals = (
 /** Rows a CVR holds, summed across its collections. */
 const cvrSize = (cvr: Cvr.Cvr): number => {
   let total = 0;
-  Arr.forEach(cvr.rows.values(), (rows) => {
+  Array.forEach(cvr.rows.values(), (rows) => {
     total += rows.size;
   });
   return total;
@@ -1252,7 +1265,7 @@ export const makeWithIntrospectionWith: (
   // (`ClientOwner`); said once, since every push would say it.
   const warned = yield* Ref.make(false);
   const warnUnbound = (context: SyncContext): Effect.Effect<void> =>
-    P.isObjectOrArray(context.identity) &&
+    Predicate.isObjectOrArray(context.identity) &&
     Option.exists(identityOption, (resolver) => resolver.principal === undefined)
       ? Effect.flatMap(Ref.getAndSet(warned, true), (already) =>
           already
@@ -1288,7 +1301,7 @@ export const makeWithIntrospectionWith: (
   const shareable = yield* Effect.cached(publicScopes(authPolicy, { identity: anonymousIdentity }));
   // Whether the resolver named nobody. An identity object with no `principal` to ask is somebody.
   const isNobody = ({ identity, principal }: SyncContext, resolver: IdentityResolver): boolean =>
-    P.isNullish(identity) ||
+    Predicate.isNullish(identity) ||
     identity === "" ||
     (resolver.principal !== undefined && principal === undefined) ||
     (anonymousIdentity !== undefined && Hash.canonicalJson(identity) === anonymousKey);
@@ -1423,6 +1436,7 @@ export const makeWithIntrospectionWith: (
           if (overlapped) yield* poke(context.clientGroupId);
         }
         yield* Ref.update(bound, HashMap.set(key, values));
+
         return values;
       });
 
@@ -1471,19 +1485,19 @@ export const makeWithIntrospectionWith: (
     clientGroupId: ClientGroupId
   ) => Option.getOrElse(HashMap.get(all, clientGroupId), () => HashMap.empty<string, Reader>());
   const sharedLeasesOf = (request: PullRequest) => {
-    const named = Arr.dedupe(request.sharedCollections ?? []);
-    return Arr.isReadonlyArrayNonEmpty(named)
+    const named = Array.dedupe(request.sharedCollections ?? []);
+    return Array.isReadonlyArrayNonEmpty(named)
       ? Effect.map(shareable, (collections) =>
-          Arr.filter(named, (collection) => HashMap.has(collections, collection))
+          Array.filter(named, (collection) => HashMap.has(collections, collection))
         )
-      : Effect.succeed(Arr.empty<string>());
+      : Effect.succeed(Array.empty<string>());
   };
   // Which of the shared collections a pull names its user may not read the public rows of.
   const notSharedWith = (context: SyncContext, { sharedCollections = [] }: PullRequest) =>
-    Arr.isReadonlyArrayEmpty(sharedCollections)
+    Array.isReadonlyArrayEmpty(sharedCollections)
       ? Effect.undefined
       : Effect.flatMap(shareable, (scopes) =>
-          differsFromPublic(authPolicy, context, Arr.dedupe(sharedCollections), scopes)
+          differsFromPublic(authPolicy, context, Array.dedupe(sharedCollections), scopes)
         );
   // Record what a pull reads, for fan-out. The shareable collections the group
   // reads through shared pulls (ADR-0032) are leased like a window, so a room's
@@ -1500,7 +1514,7 @@ export const makeWithIntrospectionWith: (
       const reader: Reader = {
         subsets: [
           ...subsets,
-          ...Arr.map(sharedReads, (collection) => Subsets.make({ collection })),
+          ...Array.map(sharedReads, (collection) => Subsets.make({ collection })),
         ],
         sharedReads,
         view: Option.flatMap(HashMap.get(current, identity), (before) => before.view),
@@ -1559,7 +1573,7 @@ export const makeWithIntrospectionWith: (
       note(() => ({
         _tag: "PushReceived",
         clientGroupId: request.clientGroupId,
-        mutations: Arr.map(request.mutations, ({ clientId, mutationId, mutator }) => ({
+        mutations: Array.map(request.mutations, ({ clientId, mutationId, mutator }) => ({
           clientId,
           mutationId,
           mutator,
@@ -1626,11 +1640,12 @@ export const makeWithIntrospectionWith: (
                 )
               )
           );
+
           return {
             lastMutationIds: result.lastMutationIds,
             ...Defined.fields({
               rejected:
-                result.rejected !== undefined && Arr.isReadonlyArrayNonEmpty(result.rejected)
+                result.rejected !== undefined && Array.isReadonlyArrayNonEmpty(result.rejected)
                   ? result.rejected
                   : undefined,
             }),
@@ -1691,6 +1706,7 @@ export const makeWithIntrospectionWith: (
         }),
       { concurrency: 1 }
     );
+
     return [...direct, ...named];
   });
 
@@ -1772,12 +1788,12 @@ export const makeWithIntrospectionWith: (
       const { lastMutationIds: after, rejections } = yield* ledgerOf(backend, context);
       return {
         next: view,
-        totals: Arr.map(authorized, (subset) =>
+        totals: Array.map(authorized, (subset) =>
           Option.getOrUndefined(HashMap.get(known.totals, Subsets.hash(subset)))
         ),
         position,
         answers: HashMap.empty<string, Cvr.SubsetAnswer>(),
-        patch: Arr.empty<PatchOp>(),
+        patch: Array.empty<PatchOp>(),
         lastMutationIds: after,
         rejections,
         previous: Option.some(view),
@@ -1801,7 +1817,8 @@ export const makeWithIntrospectionWith: (
     // The watermark after the rows and the rejections it covers, in one read
     // where the backend offers it.
     const { lastMutationIds: after, rejections } = yield* ledgerOf(backend, context);
-    const settled = Arr.isReadonlyArrayEmpty(moved);
+
+    const settled = Array.isReadonlyArrayEmpty(moved);
     return {
       next: withoutMoved(next, held, moved),
       totals,
@@ -1815,8 +1832,8 @@ export const makeWithIntrospectionWith: (
       // The presented CVR holds exactly `next`, row for row and version for version.
       unchanged:
         Option.isSome(previous) &&
-        Arr.isReadonlyArrayEmpty(difference.puts) &&
-        Arr.isReadonlyArrayEmpty(difference.dels),
+        Array.isReadonlyArrayEmpty(difference.puts) &&
+        Array.isReadonlyArrayEmpty(difference.dels),
       idle: false,
       consistent: sameWatermark(before, after),
       settled,
@@ -1870,6 +1887,7 @@ export const makeWithIntrospectionWith: (
         })
       );
     }
+
     return view;
   });
 
@@ -1929,7 +1947,7 @@ export const makeWithIntrospectionWith: (
               (_, key) => HashMap.has(bound, key)
             )
           ).map((cached) => cached.source);
-          const leased = Arr.dedupe(sources).map((collection) => Subsets.make({ collection }));
+          const leased = Array.dedupe(sources).map((collection) => Subsets.make({ collection }));
           const isServed = HashMap.has(yield* Ref.get(readers), request.clientGroupId);
           const identity = Hash.canonicalJson(context.identity ?? null);
           yield* recordActive(request, identity, [...authorized, ...leased]);
@@ -2038,10 +2056,11 @@ export const makeWithIntrospectionWith: (
             patch,
             lastMutationIds,
             ...Defined.fields({
-              rejected: Arr.isReadonlyArrayNonEmpty(rejected) ? rejected : undefined,
+              rejected: Array.isReadonlyArrayNonEmpty(rejected) ? rejected : undefined,
               notShared: yield* notSharedWith(context, request),
             }),
           };
+
           return {
             response: { ...response, ...Defined.fields({ totals: Option.getOrUndefined(placed) }) },
             viewer: yield* viewerOf(context),
@@ -2260,6 +2279,7 @@ export const makeWithIntrospectionWith: (
       return "poke";
     }
     yield* pokeStreamed(clientGroupId, { baseCookie, response }, viewer);
+
     return "sent";
   });
 
@@ -2270,7 +2290,7 @@ export const makeWithIntrospectionWith: (
     Effect.gen(function* () {
       const group = sessionsOf(yield* Ref.get(sessions), clientGroupId);
       const ready = yield* Effect.filter(
-        Arr.fromIterable(HashMap.values(group)),
+        Array.fromIterable(HashMap.values(group)),
         (session) =>
           session.held.length < MAX_HELD_COOKIES
             ? pokeHub.listening(clientGroupId, Option.some(session.viewer))
@@ -2286,7 +2306,7 @@ export const makeWithIntrospectionWith: (
       if (outcomes.includes("sent") && !outcomes.includes("poke")) return undefined;
       // Someone else reads as this group, and their rows may be the ones that moved.
       const others = HashMap.size(readersOf(yield* Ref.get(readers), clientGroupId)) > ready.length;
-      if (Arr.isReadonlyArrayEmpty(outcomes) || outcomes.includes("poke") || others) {
+      if (Array.isReadonlyArrayEmpty(outcomes) || outcomes.includes("poke") || others) {
         return yield* poke(clientGroupId);
       }
       return yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
@@ -2395,7 +2415,7 @@ export const makeWithIntrospectionWith: (
     const groups = yield* Ref.get(lastPulled);
     if (HashMap.size(groups) <= (yield* Ref.get(sweepAbove))) return;
     const running = yield* Ref.get(streamingNow);
-    const oldest = HashMap.toEntries(groups).toSorted(([, a], [, b]) => a - b);
+    const oldest = HashMap.toEntries(groups).toSorted(([, first], [, second]) => first - second);
     const idle = yield* Effect.filter(
       oldest,
       ([clientGroupId]) =>
@@ -2443,7 +2463,7 @@ export const makeWithIntrospectionWith: (
               withinLimits(
                 RequestLimits.over(
                   "rows to return",
-                  Arr.reduce(evaluated, 0, (sum, entries) => sum + entries.length),
+                  Array.reduce(evaluated, 0, (sum, entries) => sum + entries.length),
                   limits.readRows
                 )
               )
@@ -2454,6 +2474,7 @@ export const makeWithIntrospectionWith: (
             (evaluated) => evaluated,
             (evaluated) => rowsOf(backend, context, authorized, evaluated)
           );
+
           return { rows };
         }).pipe(Effect.scoped, Effect.mapError(asRejection))
       ),
@@ -2491,7 +2512,7 @@ export const makeWithIntrospectionWith: (
           if (
             subscription === undefined ||
             checked.subscriptions.length !== 1 ||
-            Arr.isReadonlyArrayNonEmpty(checked.namedSubscriptions ?? []) ||
+            Array.isReadonlyArrayNonEmpty(checked.namedSubscriptions ?? []) ||
             !HashMap.has(yield* shareable, subscription.collection)
           ) {
             return yield* new SyncRejectedError({
@@ -2508,6 +2529,7 @@ export const makeWithIntrospectionWith: (
             Option.fromUndefinedOr(request.cookie)
           );
           yield* Metric.update(Telemetry.patchOps, answer.patch.length);
+
           return {
             cookie: answer.cookie,
             patch: answer.patch,
@@ -2533,7 +2555,7 @@ export const makeWithIntrospectionWith: (
           groups,
           ([clientGroupId, group]) =>
             Effect.gen(function* () {
-              const reading = Arr.fromIterable(HashMap.values(group));
+              const reading = Array.fromIterable(HashMap.values(group));
               const near = reading.filter(({ subsets }) => collectionMatch(touched, subsets));
               if (
                 HashSet.has(scoped, clientGroupId) ||
@@ -2541,7 +2563,7 @@ export const makeWithIntrospectionWith: (
                 near.some(({ subsets, view }) => predicateMatch(hints, subsets, view))
               ) {
                 yield* nudge(clientGroupId);
-              } else if (Arr.isReadonlyArrayNonEmpty(near)) {
+              } else if (Array.isReadonlyArrayNonEmpty(near)) {
                 yield* Metric.update(Telemetry.pokesSuppressedTotal, 1);
               }
             }),
@@ -2561,6 +2583,7 @@ export const makeWithIntrospectionWith: (
         yield* withinLimits(RequestLimits.group(limits, clientGroupId));
         const context = yield* contextOf(clientGroupId, handleOptions);
         const viewer = yield* identityKey(context);
+
         return { clientGroupId, viewer, context };
       }),
     (request) => RequestLimits.presence(limits, request),
@@ -2570,7 +2593,7 @@ export const makeWithIntrospectionWith: (
         subsets: [
           Subsets.make({
             collection: channel.collection,
-            where: Predicate.eq(channel.idField, request.id),
+            where: RowPredicate.eq(channel.idField, request.id),
             limit: 1,
           }),
         ],
@@ -2623,18 +2646,19 @@ export const makeWithIntrospectionWith: (
     groups: Effect.gen(function* () {
       const result: Array<ServerGroup> = [];
       HashMap.forEach(yield* Ref.get(readers), (group, clientGroupId) => {
-        const reading = Arr.fromIterable(HashMap.values(group));
+        const reading = Array.fromIterable(HashMap.values(group));
         result.push({
           clientGroupId,
-          subsets: Arr.dedupeWith(
+          subsets: Array.dedupeWith(
             reading.flatMap(({ subsets }) => subsets),
-            (a, b) => Subsets.hash(a) === Subsets.hash(b)
+            (left, right) => Subsets.hash(left) === Subsets.hash(right)
           ),
-          cvrSize: Arr.reduce(reading, 0, (most, { view }) =>
+          cvrSize: Array.reduce(reading, 0, (most, { view }) =>
             Math.max(most, Option.match(view, { onNone: () => 0, onSome: cvrSize }))
           ),
         });
       });
+
       return result;
     }),
     pokesPublished: Metric.value(Telemetry.pokesTotal).pipe(Effect.map((state) => state.count)),

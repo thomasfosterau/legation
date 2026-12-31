@@ -6,7 +6,7 @@
  * loop over its ledger rows.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Option from "effect/Option";
 
 /**
@@ -18,7 +18,7 @@ export const floorsOf = (
   mutations: ReadonlyArray<{ readonly clientId: string; readonly mutationId: number }>
 ): Map<string, number> => {
   const floors = new Map<string, number>();
-  Arr.forEach(mutations, ({ clientId, mutationId }) => {
+  Array.forEach(mutations, ({ clientId, mutationId }) => {
     floors.set(clientId, Math.min(floors.get(clientId) ?? Infinity, mutationId));
   });
   return floors;
@@ -39,7 +39,7 @@ export const forgetBelow = <Id extends number>(
   floors: ReadonlyMap<string, number>
 ): ReadonlyMap<string, ReadonlyMap<Id, string>> => {
   let kept = Option.none<Map<string, ReadonlyMap<Id, string>>>();
-  Arr.forEach(floors, ([clientId, floor]) => {
+  Array.forEach(floors, ([clientId, floor]) => {
     const ids = clients.get(clientId);
     if (ids === undefined) return;
     const remaining = new Map([...ids].filter(([mutationId]) => mutationId >= floor));
@@ -66,4 +66,8 @@ export const MAX_REMEMBERED = 2000;
 export const newest = <Id extends number>(ids: ReadonlyMap<Id, string>): ReadonlyMap<Id, string> =>
   ids.size <= MAX_REMEMBERED
     ? ids
-    : new Map([...ids].toSorted(([a], [b]) => a - b).slice(ids.size - MAX_REMEMBERED));
+    : new Map(
+        [...ids]
+          .toSorted(([firstValue], [secondValue]) => firstValue - secondValue)
+          .slice(ids.size - MAX_REMEMBERED)
+      );

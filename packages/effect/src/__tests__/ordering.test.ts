@@ -7,7 +7,7 @@
  * "C"`; this file pins the JS side on its own. Random strings come from
  * Effect's seeded `Random` service (`Random.withSeed`), the repo's idiom.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
@@ -20,22 +20,23 @@ import { RowId } from "../Protocol.js";
 // ─── Reference ───────────────────────────────────────────────────────────────
 
 /** Code-point order by construction: compare the arrays `Array.from` yields. */
-const referenceCompare = (a: string, b: string): number => {
-  const xs = Array.from(a, (c) => defined(c.codePointAt(0)));
-  const ys = Array.from(b, (c) => defined(c.codePointAt(0)));
+const referenceCompare = (left: string, right: string): number => {
+  const xs = globalThis.Array.from(left, (character) => defined(character.codePointAt(0)));
+  const ys = globalThis.Array.from(right, (character) => defined(character.codePointAt(0)));
   return Option.match(
-    Arr.findFirst(Arr.zip(xs, ys), ([x, y]) => x !== y),
+    Array.findFirst(Array.zip(xs, ys), ([xValue, yValue]) => xValue !== yValue),
     {
       onNone: () => (xs.length === ys.length ? 0 : xs.length < ys.length ? -1 : 1),
-      onSome: ([x, y]) => (x < y ? -1 : 1),
+      onSome: ([xValue, yValue]) => (xValue < yValue ? -1 : 1),
     }
   );
 };
 
 /** UTF-16 code-unit order (JS `<`), the order this ADR moves away from. */
-const codeUnitCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const codeUnitCompare = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
 
-const sign = (n: number): -1 | 0 | 1 => (n < 0 ? -1 : n > 0 ? 1 : 0);
+const sign = (count: number): -1 | 0 | 1 => (count < 0 ? -1 : count > 0 ? 1 : 0);
 
 // ─── Random strings ──────────────────────────────────────────────────────────
 //
@@ -64,6 +65,7 @@ const ALPHABET: ReadonlyArray<string> = [
 const randomString = Effect.fn("randomString")(function* (): Effect.fn.Return<string> {
   const length = yield* Random.nextIntBetween(0, 5, { halfOpen: true });
   const chars = yield* Random.choice(ALPHABET).pipe(Effect.orDie, Effect.replicateEffect(length));
+
   return chars.join("");
 });
 
@@ -81,18 +83,18 @@ describe("Predicate.compareText (ADR-0028 rule (c))", () => {
     Effect.gen(function* () {
       let divergedFromCodeUnits = 0;
       const mismatches: Array<{ a: string; b: string; actual: number; expected: number }> = [];
-      Arr.forEach(yield* randomPairs, ([a, b]) => {
-        const actual = sign(Predicate.compareText(a, b));
-        const expected = sign(referenceCompare(a, b));
+      Array.forEach(yield* randomPairs, ([left, right]) => {
+        const actual = sign(Predicate.compareText(left, right));
+        const expected = sign(referenceCompare(left, right));
         // Agreement with the reference, antisymmetry and reflexivity.
         if (
           actual !== expected ||
-          sign(Predicate.compareText(b, a)) !== sign(-actual) ||
-          Predicate.compareText(a, a) !== 0
+          sign(Predicate.compareText(right, left)) !== sign(-actual) ||
+          Predicate.compareText(left, left) !== 0
         ) {
-          mismatches.push({ a, b, actual, expected });
+          mismatches.push({ a: left, b: right, actual, expected });
         }
-        if (actual !== sign(codeUnitCompare(a, b))) divergedFromCodeUnits++;
+        if (actual !== sign(codeUnitCompare(left, right))) divergedFromCodeUnits++;
       });
       // Reproduce any failure with `SEED`; the offending pair prints here.
       expect(mismatches).toEqual([]);
@@ -177,10 +179,10 @@ describe("Subset.comparator (ADR-0028 section 4)", () => {
       { id: RowId.make("z"), value: { n: null } },
     ];
     expect(
-      mixed.toSorted(Subset.comparator([{ field: "b", direction: "asc" }])).map((r) => r.id)
+      mixed.toSorted(Subset.comparator([{ field: "b", direction: "asc" }])).map((row) => row.id)
     ).toEqual(["f", "t", "z"]);
     expect(
-      mixed.toSorted(Subset.comparator([{ field: "n", direction: "desc" }])).map((r) => r.id)
+      mixed.toSorted(Subset.comparator([{ field: "n", direction: "desc" }])).map((row) => row.id)
     ).toEqual(["z", "t", "f"]);
   });
 
@@ -190,6 +192,6 @@ describe("Subset.comparator (ADR-0028 section 4)", () => {
       { id: RowId.make("￿"), value: {} },
       { id: RowId.make("a"), value: {} },
     ];
-    expect(tied.toSorted(Subset.comparator([])).map((r) => r.id)).toEqual(["a", "￿", "😀"]);
+    expect(tied.toSorted(Subset.comparator([])).map((row) => row.id)).toEqual(["a", "￿", "😀"]);
   });
 });

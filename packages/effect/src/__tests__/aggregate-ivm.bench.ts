@@ -40,7 +40,8 @@ const ROWS = 10_000;
 const mutators = Mutator.registry([
   {
     mutator: Mutator.make("row/set", Schema.Unknown),
-    local: (a: { id: string }, w) => w.put("rows", RowId.make(a.id), a),
+    local: (value: { id: string }, localWriter) =>
+      localWriter.put("rows", RowId.make(value.id), value),
   },
 ]);
 
@@ -88,8 +89,8 @@ describe("incremental aggregates", () => {
         }).pipe(Effect.provideService(ClientStore, store), Effect.provideContext(transport));
 
         yield* Effect.forEach(
-          Array.from({ length: ROWS }, (_, i) => i),
-          (i) => engine.mutate("row/set", { id: `r${i}`, n: i, team: i % 5 }),
+          Array.from({ length: ROWS }, (_, index) => index),
+          (index) => engine.mutate("row/set", { id: `r${index}`, n: index, team: index % 5 }),
           { concurrency: 1, discard: true }
         );
         yield* engine.push;
@@ -117,10 +118,10 @@ describe("incremental aggregates", () => {
         let churnCounter = ROWS;
         const churnOnce = () => {
           churnCounter += 1;
-          const i = churnCounter % ROWS;
+          const remainder = churnCounter % ROWS;
           return run(
             engine
-              .mutate("row/set", { id: `r${i}`, n: churnCounter, team: churnCounter % 5 })
+              .mutate("row/set", { id: `r${remainder}`, n: churnCounter, team: churnCounter % 5 })
               .pipe(Effect.andThen(engine.push), Effect.andThen(engine.pull))
           );
         };

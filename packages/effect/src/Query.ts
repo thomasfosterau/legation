@@ -31,15 +31,15 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import { identity } from "effect/Function";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -62,7 +62,7 @@ import {
 } from "./internal/Args.js";
 import { ClientService } from "./internal/ClientService.js";
 import * as Paging from "./Paging.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import type * as Collection from "./Collection.js";
 import * as Edge from "./Edge.js";
 import * as Related from "./Related.js";
@@ -130,7 +130,7 @@ export type After = Subset.After;
  */
 export interface Read {
   readonly collection: string;
-  readonly where?: { readonly [field: string]: Predicate.Literal } | Predicate.Predicate;
+  readonly where?: { readonly [field: string]: RowPredicate.Literal } | RowPredicate.Predicate;
   readonly include?: { readonly [edge: string]: true | IncludeOptions };
   readonly order?: ReadonlyArray<string>;
   readonly first?: number;
@@ -193,7 +193,7 @@ type Mismatch<
  * fields (ADR-0041) and each value against the field's literal kind (or
  * `null`, which desugars to `IS NULL`).
  */
-type CheckWhere<N extends Node.AnyNode, W> = W extends Predicate.Predicate
+type CheckWhere<N extends Node.AnyNode, W> = W extends RowPredicate.Predicate
   ? unknown
   : {
       readonly [F in LiteralKeys<W>]: F extends Node.FieldOf<N>
@@ -263,7 +263,7 @@ export function make(
   first: Read | string,
   args?: Schema.Codec<any, any>
 ): Read | Named<string, any, any> {
-  return P.isString(first) ? named(first, args ?? Schema.Unknown) : first;
+  return Predicate.isString(first) ? named(first, args ?? Schema.Unknown) : first;
 }
 
 /** Parse `order` tokens ("name", "-createdAt") into sort terms. */
@@ -303,16 +303,16 @@ const rootLimit = (read: Read): Option.Option<number> =>
 const isCount = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
 
 /** A `where` given as a predicate tree, not a field → literal record: it carries a `_tag`. */
-const isPredicateWhere = (where: NonNullable<Read["where"]>): where is Predicate.Predicate =>
+const isPredicateWhere = (where: NonNullable<Read["where"]>): where is RowPredicate.Predicate =>
   "_tag" in where;
 
 /** Compile a `where` to the plan's predicate representation. */
-const compileWhere = (where: Read["where"]): Predicate.Predicate => {
-  if (where === undefined) return Predicate.always;
+const compileWhere = (where: Read["where"]): RowPredicate.Predicate => {
+  if (where === undefined) return RowPredicate.always;
   if (isPredicateWhere(where)) return where;
-  const terms = R.toEntries(where).map(([field, value]) => Predicate.eq(field, value));
+  const terms = Record.toEntries(where).map(([field, value]) => RowPredicate.eq(field, value));
   const only = terms[0];
-  return terms.length === 1 && only !== undefined ? only : Predicate.and(...terms);
+  return terms.length === 1 && only !== undefined ? only : RowPredicate.and(...terms);
 };
 
 /** One included edge, compiled: how to join and how to window the result. */
@@ -344,7 +344,7 @@ export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<
     const counts = [
       ["first", read.first],
       ["offset", read.offset],
-      ...R.toEntries(read.include ?? {}).map(
+      ...Record.toEntries(read.include ?? {}).map(
         ([name, options]) =>
           [`include.${name}.first`, options === true ? undefined : options.first] as const
       ),
@@ -367,12 +367,12 @@ export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<
     const decodedAfter =
       read.after === undefined
         ? Result.succeed(undefined)
-        : P.isString(read.after)
+        : Predicate.isString(read.after)
           ? Subset.decodeAfter(read.after).pipe(Result.mapError(afterError))
           : Schema.decodeResult(Subset.After)(read.after).pipe(Result.mapError(afterError));
     const after = yield* decodedAfter;
     const order = orderBy(read.order);
-    if (!P.isString(after) && after !== undefined && after.values.length !== order.length) {
+    if (!Predicate.isString(after) && after !== undefined && after.values.length !== order.length) {
       return yield* Result.fail(
         new QueryError({
           message: `after must carry one value per order term (${order.length})`,
@@ -388,12 +388,12 @@ export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<
       orderBy: order,
       ...Defined.fields({
         limit,
-        cursor: P.isString(after) ? after : after?.id,
-        after: P.isString(after) ? undefined : after,
+        cursor: Predicate.isString(after) ? after : after?.id,
+        after: Predicate.isString(after) ? undefined : after,
       }),
     });
-    const includes = R.toEntries(read.include ?? {});
-    if (Arr.isReadonlyArrayEmpty(includes)) return { root, edges: [] };
+    const includes = Record.toEntries(read.include ?? {});
+    if (Array.isReadonlyArrayEmpty(includes)) return { root, edges: [] };
     const node = nodes.nodes.get(read.collection);
     if (node === undefined) {
       return yield* Result.fail(
@@ -404,7 +404,7 @@ export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<
       );
     }
     const edges = yield* Result.all(
-      Arr.map(includes, ([name, options]): Result.Result<EdgePlan, QueryError> => {
+      Array.map(includes, ([name, options]): Result.Result<EdgePlan, QueryError> => {
         const edge = node.edges[name];
         if (edge === undefined) {
           return Result.fail(
@@ -418,13 +418,14 @@ export const planResult = (nodes: Node.NodeRegistry, read: Read): Result.Result<
         return Result.succeed({
           edge: name,
           // A through edge resolves as a `many` over its target.
-          kind: P.isTagged(edge, "through") ? "many" : edge._tag,
+          kind: Predicate.isTagged(edge, "through") ? "many" : edge._tag,
           targets: Edge.targetsOf(edge),
           ...Defined.fields({ first: window.first }),
-          order: P.isTagged(edge, "paginated") ? orderBy(edge.order) : [],
+          order: Predicate.isTagged(edge, "paginated") ? orderBy(edge.order) : [],
         });
       })
     );
+
     return { root, edges };
   });
 
@@ -451,12 +452,12 @@ export const tryPlan = (nodes: Node.NodeRegistry, read: Read): Effect.Effect<Pla
 /** The order an edge's terms put its resolved rows in (the first term that differs decides). */
 const edgeOrder =
   (edgePlan: EdgePlan): Order.Order<unknown> =>
-  (a, b) => {
+  (first, second) => {
     // The first term whose fields differ decides; equal on every term is a tie.
-    const decided = Arr.findFirst(edgePlan.order, (term) => {
-      const left = Predicate.fieldValue(a, term.field);
-      const right = Predicate.fieldValue(b, term.field);
-      const ordered = Predicate.compareLiterals(left, right) ?? 0;
+    const decided = Array.findFirst(edgePlan.order, (term) => {
+      const left = RowPredicate.fieldValue(first, term.field);
+      const right = RowPredicate.fieldValue(second, term.field);
+      const ordered = RowPredicate.compareLiterals(left, right) ?? 0;
       if (ordered === 0) return Option.none();
       const ascending = ordered < 0;
       return Option.some<-1 | 0 | 1>(
@@ -472,8 +473,8 @@ const applyEdgeWindow = (
   edgePlan: EdgePlan
 ): ReadonlyArray<unknown> => {
   let rows = values;
-  if (Arr.isReadonlyArrayNonEmpty(edgePlan.order)) {
-    rows = Arr.sort(rows, edgeOrder(edgePlan));
+  if (Array.isReadonlyArrayNonEmpty(edgePlan.order)) {
+    rows = Array.sort(rows, edgeOrder(edgePlan));
   }
   return edgePlan.first === undefined ? rows : rows.slice(0, edgePlan.first);
 };
@@ -487,10 +488,10 @@ export const applyWindows = (
 /** Apply every collection-valued edge window to one resolved row. */
 const windowRow = (row: Related.RelatedRow, edges: ReadonlyArray<EdgePlan>): Related.RelatedRow => {
   let related = row.related;
-  Arr.forEach(edges, (edgePlan) => {
+  Array.forEach(edges, (edgePlan) => {
     const value = related[edgePlan.edge];
-    if (!Array.isArray(value)) return;
-    if (edgePlan.first === undefined && Arr.isReadonlyArrayEmpty(edgePlan.order)) return;
+    if (!globalThis.Array.isArray(value)) return;
+    if (edgePlan.first === undefined && Array.isReadonlyArrayEmpty(edgePlan.order)) return;
     related = { ...related, [edgePlan.edge]: applyEdgeWindow(value, edgePlan) };
   });
   return related === row.related ? row : { ...row, related };
@@ -509,7 +510,7 @@ export const run = (
 ): Effect.Effect<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError> =>
   Effect.suspend(() => {
     const compiled = plan(nodes, read);
-    if (Arr.isReadonlyArrayEmpty(compiled.edges)) {
+    if (Array.isReadonlyArrayEmpty(compiled.edges)) {
       return view
         .query(compiled.root)
         .pipe(Effect.map((rows) => rows.map((row) => ({ ...row, related: {} }))));
@@ -536,7 +537,7 @@ export const runRows = (
 ): Effect.Effect<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError> =>
   Effect.suspend(() => {
     const compiled = plan(nodes, read);
-    if (Arr.isReadonlyArrayEmpty(compiled.edges)) {
+    if (Array.isReadonlyArrayEmpty(compiled.edges)) {
       return Effect.succeed(rows.map((row) => ({ ...row, related: {} })));
     }
     return Related.queryRows(
@@ -599,7 +600,7 @@ export const observe = (
 ): Stream.Stream<ReadonlyArray<Related.RelatedRow>, ClientView.ClientViewError> =>
   Stream.suspend(() => {
     const compiled = plan(nodes, read);
-    if (Arr.isReadonlyArrayEmpty(compiled.edges)) {
+    if (Array.isReadonlyArrayEmpty(compiled.edges)) {
       return view
         .observe(compiled.root)
         .pipe(Stream.map((rows) => rows.map((row) => ({ ...row, related: {} }))));
@@ -737,7 +738,8 @@ export interface Service<
 export type AnyService = Service<any, any, any, any, any>;
 
 /** Whether a value is a {@link Service} class. */
-export const isService = (u: unknown): u is AnyService => P.hasProperty(u, TypeId);
+export const isService = (input: unknown): input is AnyService =>
+  Predicate.hasProperty(input, TypeId);
 
 /** The decoded args of a {@link Service} class. */
 export type ArgsOf<S> = S extends Service<any, any, infer Args, any, any> ? Args["Type"] : never;
@@ -778,13 +780,13 @@ const asResults = <A>(
 
 /** Run with the `Client` in context. */
 const withClient = <A, E>(
-  f: (client: Client.Client) => Effect.Effect<A, E>
-): Effect.Effect<A, E, Client.Client> => Effect.flatMap(ClientService, f);
+  transform: (client: Client.Client) => Effect.Effect<A, E>
+): Effect.Effect<A, E, Client.Client> => Effect.flatMap(ClientService, transform);
 
 /** Stream with the `Client` in context. */
 const streamWithClient = <A, E>(
-  f: (client: Client.Client) => Stream.Stream<A, E>
-): Stream.Stream<A, E, Client.Client> => Stream.unwrap(Effect.map(ClientService, f));
+  transform: (client: Client.Client) => Stream.Stream<A, E>
+): Stream.Stream<A, E, Client.Client> => Stream.unwrap(Effect.map(ClientService, transform));
 
 /**
  * Define a read class, shaped like Effect UI's `Query.Service` (its
@@ -826,7 +828,8 @@ export const Service: <Self>() => <
     const readOf = (value: unknown): Read => options.read(value);
     return queryClass(name, options, readOf, {
       now: (_client, value) => Effect.sync(() => readOf(value)),
-      follow: (_client, value, f) => Stream.unwrap(Effect.sync(() => f(readOf(value)))),
+      follow: (_client, value, transform) =>
+        Stream.unwrap(Effect.sync(() => transform(readOf(value)))),
     });
   };
 
@@ -849,7 +852,7 @@ interface ReadSource {
 }
 
 /** The rows a read resolved to, as the array they always are. */
-const rowsOf = (rows: unknown): ReadonlyArray<unknown> => (Arr.isArray(rows) ? rows : []);
+const rowsOf = (rows: unknown): ReadonlyArray<unknown> => (Array.isArray(rows) ? rows : []);
 
 /** Split rows into pages. */
 type Paginate = (rows: unknown) => ReadonlyArray<ReadonlyArray<unknown>>;
@@ -909,9 +912,11 @@ const queryClass = (
   const { decode, decodeAnswer } = decoders(name, success, paginate);
   const withRead = <A, E>(
     value: unknown,
-    f: (client: Client.Client, read: Read) => Effect.Effect<A, E>
+    transform: (client: Client.Client, read: Read) => Effect.Effect<A, E>
   ): Effect.Effect<A, E, Client.Client> =>
-    withClient((client) => Effect.flatMap(source.now(client, value), (read) => f(client, read)));
+    withClient((client) =>
+      Effect.flatMap(source.now(client, value), (read) => transform(client, read))
+    );
   class QueryService {
     static readonly [TypeId] = TypeId;
     static readonly key = name;
@@ -1077,8 +1082,8 @@ export interface InfiniteService<
 export type AnyInfiniteService = InfiniteService<any, any, any, any, any>;
 
 /** Whether a value is an {@link InfiniteService} class. */
-export const isInfiniteService = (u: unknown): u is AnyInfiniteService =>
-  P.hasProperty(u, InfiniteTypeId);
+export const isInfiniteService = (input: unknown): input is AnyInfiniteService =>
+  Predicate.hasProperty(input, InfiniteTypeId);
 
 /** The row an {@link InfiniteService} class's pages hold. */
 export type ItemOf<S> = S extends InfiniteService<any, any, any, any, infer Item> ? Item : never;
@@ -1152,7 +1157,7 @@ export const InfiniteService: <Self>() => <
       const { first: _first, after: _after, offset: _offset, ...base } = options.read(value);
       return { ...base, first: pages * pageSize };
     };
-    const chunk: Paginate = (rows) => Arr.chunksOf(rowsOf(rows), pageSize);
+    const chunk: Paginate = (rows) => Array.chunksOf(rowsOf(rows), pageSize);
     const pagingOf = (client: Client.Client, value: unknown) =>
       Effect.gen(function* () {
         const key = encodeJson(encodeArgs(value));
@@ -1161,6 +1166,7 @@ export const InfiniteService: <Self>() => <
         const found = byArgs.get(key);
         if (found !== undefined) return found;
         const paging = yield* Paging.make;
+
         // Another fiber may have made it while this one yielded.
         const raced = byArgs.get(key);
         if (raced !== undefined) return raced;
@@ -1179,10 +1185,12 @@ export const InfiniteService: <Self>() => <
             Effect.flatMap((paging) => SubscriptionRef.get(paging.state)),
             Effect.map((state) => windowOf(value, state.pages))
           ),
-        follow: (client, value, f) =>
+        follow: (client, value, transform) =>
           Stream.unwrap(
             Effect.map(pagingOf(client, value), (paging) =>
-              Paging.pagesOf(paging).pipe(Stream.switchMap((pages) => f(windowOf(value, pages))))
+              Paging.pagesOf(paging).pipe(
+                Stream.switchMap((pages) => transform(windowOf(value, pages)))
+              )
             )
           ),
       },
@@ -1234,6 +1242,7 @@ export const InfiniteService: <Self>() => <
                   )
                 );
                 const total = yield* totalOf(client, value);
+
                 return {
                   pages: chunk(rows),
                   hasMore: Paging.hasMore({ rows, pages, total }, pageSize),
@@ -1252,7 +1261,7 @@ export const InfiniteService: <Self>() => <
         return streamWithClient((client) =>
           paged(client, value, override).pipe(
             // A change of paging state alone leaves the rows as they were.
-            Stream.changesWith((a, b) => a.rows === b.rows),
+            Stream.changesWith((left, right) => left.rows === right.rows),
             Stream.map((window) => chunk(window.rows))
           )
         );
@@ -1261,7 +1270,7 @@ export const InfiniteService: <Self>() => <
         return asResults(this["~rows"](value));
       }
       static items(pages: ReadonlyArray<ReadonlyArray<unknown>>) {
-        return Arr.flatten(pages);
+        return Array.flatten(pages);
       }
       static "~infinite"(value: unknown) {
         return streamWithClient((client) => infinite(client, value));
@@ -1293,7 +1302,7 @@ export const registry = (
 ): QueryRegistry => {
   const queries = new Map<string, AnyQuery>();
   const locals = new Map<string, LocalQuery<any>>();
-  Arr.forEach(entries, ({ query, local }) => {
+  Array.forEach(entries, ({ query, local }) => {
     if (queries.has(query.name))
       throw new DuplicateNameError({ kind: "query", duplicate: query.name });
     queries.set(query.name, query);

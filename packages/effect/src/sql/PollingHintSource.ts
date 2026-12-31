@@ -35,8 +35,8 @@ import * as Formatter from "effect/Formatter";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
@@ -91,7 +91,7 @@ const detectorQuery = (
 /** Collapse a detector row to a comparable signature `${count}|${maxVersion}`. */
 const signatureOf = (rows: ReadonlyArray<SqlBackend.SqlRow>): string => {
   const row = rows[0] ?? {};
-  const version = P.isNullish(row.v) ? "" : Formatter.format(row.v);
+  const version = Predicate.isNullish(row.v) ? "" : Formatter.format(row.v);
   return `${Formatter.format(row.n ?? 0)}|${version}`;
 };
 
@@ -100,7 +100,7 @@ const signatureOf = (rows: ReadonlyArray<SqlBackend.SqlRow>): string => {
  * when a collection changes out of band.
  */
 export const make = (config: PollingHintSourceConfig): HintSource.HintSource => {
-  const collections = config.collections ?? R.keys(config.tables);
+  const collections = config.collections ?? Record.keys(config.tables);
   const { quote } = config.dialect ?? Sql.sqlite;
 
   // Current detector signature for a collection, or `None` when it has no

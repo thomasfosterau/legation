@@ -11,7 +11,7 @@
  */
 import * as Defined from "../Defined.js";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -106,7 +106,9 @@ describe("Server", () => {
         const bus: InvalidationBus.InvalidationBus = {
           ...inProcess,
           publish: (hints) =>
-            Ref.update(hintBatches, (n) => n + 1).pipe(Effect.andThen(inProcess.publish(hints))),
+            Ref.update(hintBatches, (count) => count + 1).pipe(
+              Effect.andThen(inProcess.publish(hints))
+            ),
         };
         const server = yield* Server.make({
           backend,
@@ -137,7 +139,7 @@ describe("Server", () => {
         const transport: typeof inMemory = {
           ...inMemory,
           pull: (request) =>
-            Ref.update(pulls, (n) => n + 1).pipe(Effect.andThen(inMemory.pull(request))),
+            Ref.update(pulls, (count) => count + 1).pipe(Effect.andThen(inMemory.pull(request))),
         };
         yield* transport.setStatus("disconnected");
         const { client } = yield* Client.make({
@@ -177,7 +179,7 @@ describe("Server", () => {
         expect(yield* Ref.get(hintBatches)).toBe(1);
         const rows = yield* advanceUntil(Ref.get(latest), (current) => current.length === 2);
         expect(
-          Arr.sort(
+          Array.sort(
             rows.map((row) => nameOf(row.value)),
             Order.String
           )
@@ -232,9 +234,13 @@ describe("Server", () => {
             const transport: typeof inMemory = {
               ...inMemory,
               push: (request) =>
-                inMemory.push(request).pipe(Effect.tap(() => Ref.update(pushes, (n) => n + 1))),
+                inMemory
+                  .push(request)
+                  .pipe(Effect.tap(() => Ref.update(pushes, (count) => count + 1))),
               pull: (request) =>
-                inMemory.pull(request).pipe(Effect.tap(() => Ref.update(pulls, (n) => n + 1))),
+                inMemory
+                  .pull(request)
+                  .pipe(Effect.tap(() => Ref.update(pulls, (count) => count + 1))),
             };
             if (!options.connected) yield* transport.setStatus("disconnected");
             const { client } = yield* Client.make({
@@ -247,6 +253,7 @@ describe("Server", () => {
               Effect.provideService(ClientStore.ClientStore, store),
               Effect.provideService(Transport.ClientTransport, transport)
             );
+
             return { client, transport, pushes, pulls };
           });
 

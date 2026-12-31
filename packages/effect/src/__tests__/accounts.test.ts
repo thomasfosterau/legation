@@ -4,7 +4,7 @@
  * another, across restarts of the app and moves that fail.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -37,6 +37,7 @@ const start = Effect.fnUntraced(function* (options: Omit<Accounts.Options, "unlo
     sync: false,
   });
   yield* client.subscribe(notes);
+
   return {
     accounts,
     // A switch ends the live reads, as a reset does; an app opens them again.
@@ -59,7 +60,7 @@ const kinds = (seen: ReadonlyArray<Seen>) => seen.map(({ kind, by }) => `${by} $
 
 /** The client groups `by` was connected under. */
 const groupOf = (seen: ReadonlyArray<Seen>, by: string) =>
-  Arr.dedupe(seen.filter((entry) => entry.by === by).map(({ group }) => group));
+  Array.dedupe(seen.filter((entry) => entry.by === by).map(({ group }) => group));
 
 /** One device: a store that outlives the app, with every key it holds. */
 const onDevice = <A, E, R>(self: Effect.Effect<A, E, R>) =>
@@ -293,7 +294,7 @@ describe("signing in", () => {
       expect(yield* app.pending).toEqual([]);
       yield* app.write("s2", ALICE);
       yield* app.switchTo(ALICE, { last: "lock" });
-      expect(Arr.sort(yield* app.pending, Order.String)).toEqual(["s1", "s2"]);
+      expect(Array.sort(yield* app.pending, Order.String)).toEqual(["s1", "s2"]);
       yield* app.engine.push;
       yield* app.engine.pull;
       expect(yield* app.pending).toEqual([]);
@@ -319,11 +320,12 @@ describe("a switch that fails", () => {
   const failing = Effect.fnUntraced(function* () {
     const inner = yield* KeyValueStore.KeyValueStore;
     const left = yield* Ref.make(Number.POSITIVE_INFINITY);
+
     const spend = (method: string, key: string) =>
       Effect.flatMap(
-        Ref.updateAndGet(left, (n) => n - 1),
-        (n) =>
-          n < 0
+        Ref.updateAndGet(left, (count) => count - 1),
+        (count) =>
+          count < 0
             ? Effect.fail(
                 new KeyValueStore.KeyValueStoreError({ method, message: "disk full", key })
               )
@@ -334,11 +336,11 @@ describe("a switch that fails", () => {
       set: (key, value) => Effect.andThen(spend("set", key), inner.set(key, value)),
       remove: (key) => Effect.andThen(spend("remove", key), inner.remove(key)),
     });
-    return { store, failAfter: (n: number) => Ref.set(left, n) };
+    return { store, failAfter: (count: number) => Ref.set(left, count) };
   });
 
   /** Two accounts, each with unsent work, and a move from ALICE to BOB that fails at write `n`. */
-  const broken = Effect.fnUntraced(function* (n: number) {
+  const broken = Effect.fnUntraced(function* (count: number) {
     const { store, failAfter } = yield* failing();
     const app = yield* start({ identity: ALICE }).pipe(
       Effect.provideService(KeyValueStore.KeyValueStore, store)
@@ -347,26 +349,27 @@ describe("a switch that fails", () => {
     yield* app.switchTo(BOB, { last: "keep" });
     yield* app.write("b1", BOB);
     yield* app.switchTo(ALICE, { last: "keep" });
-    yield* failAfter(n);
+    yield* failAfter(count);
     const exit = yield* Effect.exit(app.switchTo(BOB, { last: "lock" }));
     yield* failAfter(Number.POSITIVE_INFINITY);
+
     return { app, exit };
   });
   // More than the switch writes, so that every one of its writes has failed once.
-  const writes = Arr.range(0, 40);
+  const writes = Array.range(0, 40);
   const eachFailure = <E, R>(
     check: (app: Effect.Success<ReturnType<typeof start>>) => Effect.Effect<void, E, R>
   ) =>
     Effect.gen(function* () {
       const failed = yield* Effect.forEach(
         writes,
-        (n) =>
-          Effect.flatMap(broken(n), ({ app, exit }) =>
+        (write) =>
+          Effect.flatMap(broken(write), ({ app, exit }) =>
             Exit.isSuccess(exit) ? Effect.succeed(0) : Effect.as(check(app), 1)
           ).pipe(onDevice),
         { concurrency: 1 }
       );
-      const count = failed.filter((n) => n === 1).length;
+      const count = failed.filter((total) => total === 1).length;
       expect(count).toBeGreaterThan(2);
       expect(count).toBeLessThan(writes.length);
     });
@@ -406,7 +409,7 @@ describe("a switch that fails", () => {
     Effect.gen(function* () {
       const failed = yield* Effect.forEach(
         writes,
-        (n) =>
+        (write) =>
           Effect.gen(function* () {
             const { store, failAfter } = yield* failing();
             const open = (options: Parameters<typeof start>[0]) =>
@@ -421,7 +424,7 @@ describe("a switch that fails", () => {
               args: { id: "a1", owner: ALICE },
               createdAt: 0,
             });
-            yield* failAfter(n);
+            yield* failAfter(write);
             const exit = yield* Effect.exit(open({ identity: BOB, last: "lock" }));
             yield* failAfter(Number.POSITIVE_INFINITY);
             const app = yield* open({ identity: BOB, last: "lock" });
@@ -432,11 +435,12 @@ describe("a switch that fails", () => {
             ]);
             yield* app.switchTo(ALICE, { last: "keep" });
             expect(yield* app.pending).toEqual(["a1"]);
+
             return Exit.isSuccess(exit) ? 0 : 1;
           }).pipe(onDevice),
         { concurrency: 1 }
       );
-      const count = failed.filter((n) => n === 1).length;
+      const count = failed.filter((total) => total === 1).length;
       expect(count).toBeGreaterThan(2);
       expect(count).toBeLessThan(writes.length);
     })

@@ -5,8 +5,8 @@
  * the hook per parent (scoping `where` to a parent id) pages each parent's
  * list independently.
  */
-import * as Arr from "effect/Array";
-import * as P from "effect/Predicate";
+import * as Array from "effect/Array";
+import * as Predicate from "effect/Predicate";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { mount, unmount } from "svelte";
 import * as Effect from "effect/Effect";
@@ -25,8 +25,8 @@ describe("useConnection", () => {
     const runtime = makeClientRuntime();
     await run(runtime, (engine) =>
       Effect.forEach(
-        Arr.range(1, 5),
-        (i) => engine.mutate("todo/set", { id: `t${i}`, title: `todo-${i}` }),
+        Array.range(1, 5),
+        (index) => engine.mutate("todo/set", { id: `t${index}`, title: `todo-${index}` }),
         { concurrency: 1, discard: true }
       )
     );
@@ -51,7 +51,7 @@ describe("useConnection", () => {
       Effect.forkDetach(
         Stream.runForEach(engine.engineEvents, (event) =>
           Effect.sync(() => {
-            if (P.isTagged(event, "ViewRebuilt")) rebuilds++;
+            if (Predicate.isTagged(event, "ViewRebuilt")) rebuilds++;
           })
         )
       ).pipe(Effect.asVoid)
@@ -90,8 +90,8 @@ describe("useConnection", () => {
     const runtime = makeClientRuntime();
     await run(runtime, (engine) =>
       Effect.forEach(
-        Arr.range(1, 5),
-        (i) => engine.mutate("todo/set", { id: `t${i}`, title: `todo-${i}` }),
+        Array.range(1, 5),
+        (index) => engine.mutate("todo/set", { id: `t${index}`, title: `todo-${index}` }),
         { concurrency: 1, discard: true }
       )
     );
@@ -99,7 +99,7 @@ describe("useConnection", () => {
       run(runtime, (engine) =>
         engine.activeSubscriptions.pipe(
           Effect.map((subsets) =>
-            subsets.filter((s) => s.collection === "todos").map((s) => s.limit)
+            subsets.filter((subset) => subset.collection === "todos").map((subset) => subset.limit)
           )
         )
       );
@@ -116,7 +116,8 @@ describe("useConnection", () => {
     // Deregistration lands through a scope release, so poll for it.
     const settled = async (expected: ReadonlyArray<number>, tries = 100): Promise<void> => {
       const now = await limits();
-      if (now.length === expected.length && now.every((limit, i) => limit === expected[i])) return;
+      if (now.length === expected.length && now.every((limit, index) => limit === expected[index]))
+        return;
       expect(tries).toBeGreaterThan(0);
       await new Promise((resolve) => setTimeout(resolve, 10));
       return settled(expected, tries - 1);
@@ -135,21 +136,21 @@ describe("useConnection", () => {
     const runtime = makeClientRuntime();
     await run(runtime, (engine) =>
       Effect.forEach(
-        Arr.range(1, 5),
-        (i) =>
+        Array.range(1, 5),
+        (index) =>
           Effect.andThen(
-            engine.mutate("todo/set", { id: `u1-${i}`, title: `a-${i}`, authorId: "u1" }),
-            engine.mutate("todo/set", { id: `u2-${i}`, title: `b-${i}`, authorId: "u2" })
+            engine.mutate("todo/set", { id: `u1-${index}`, title: `a-${index}`, authorId: "u1" }),
+            engine.mutate("todo/set", { id: `u2-${index}`, title: `b-${index}`, authorId: "u2" })
           ),
         { concurrency: 1, discard: true }
       )
     );
 
-    const a = mount(RunesConnectionHarness, {
+    const firstMountResult = mount(RunesConnectionHarness, {
       target: document.body,
       props: { runtime, authorId: "u1", pageSize: 2, label: "a" },
     });
-    const b = mount(RunesConnectionHarness, {
+    const secondMountResult = mount(RunesConnectionHarness, {
       target: document.body,
       props: { runtime, authorId: "u2", pageSize: 2, label: "b" },
     });
@@ -170,8 +171,8 @@ describe("useConnection", () => {
     await until(() => text().includes("b-count:4"));
     expect(text()).toContain("a-count:4");
 
-    await unmount(a);
-    await unmount(b);
+    await unmount(firstMountResult);
+    await unmount(secondMountResult);
     await runtime.dispose();
   });
 });

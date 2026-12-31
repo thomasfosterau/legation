@@ -85,7 +85,7 @@ const makeEngine = (handler: Transport.ServerHandler, group: string) =>
     const transport: Transport.ClientTransport = {
       ...inner,
       read: (request) =>
-        Ref.update(reads, (n) => n + 1).pipe(
+        Ref.update(reads, (count) => count + 1).pipe(
           Effect.andThen(Ref.get(down)),
           Effect.flatMap((isDown) =>
             isDown ? Effect.fail(new TransportError({ message: "read down" })) : innerRead(request)
@@ -100,6 +100,7 @@ const makeEngine = (handler: Transport.ServerHandler, group: string) =>
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
+
     return { engine, reads, down };
   });
 

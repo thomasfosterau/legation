@@ -248,6 +248,11 @@ export default defineConfig({
       perf: "warn",
     },
     rules: {
+      // `Subset.make`, `Mutator.make`, `Collection.make` and the rest build
+      // declarations and values, and the engine's parts are assembled by the
+      // constructor of the service that owns them; the rule matches the `make`
+      // name alone.
+      "effect/no-service-constructor-imports": "off",
       "eslint/no-underscore-dangle": ["warn", { allow: ["_tag"] }],
       "typescript/no-explicit-any": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
@@ -458,8 +463,8 @@ export default defineConfig({
         },
       },
       // Per-row and per-op loops (IVM, indexes, the ordered tree, predicate
-      // evaluation, row stores, hashing, fractional keys): `Arr.reduce` measured
-      // 1.4x slower than `for...of` over 1,000 items, and `Arr.filter` over a
+      // evaluation, row stores, hashing, fractional keys): `Array.reduce` measured
+      // 1.4x slower than `for...of` over 1,000 items, and `Array.filter` over a
       // copied `Map` 1.8x slower, and these run per row, per poke or per
       // keystroke (benches: write-ivm, aggregate-ivm, live-view-churn,
       // secondary-index, per-row-store, overlay-delta).
@@ -940,7 +945,7 @@ export default defineConfig({
           "effect/avoid-process-env": "off",
           "effect/imperative-loops": "off",
           "effect/no-length-comparison": "off",
-          "effect/prefer-arr-match": "off",
+          "effect/prefer-array-match": "off",
           "effect/avoid-native-object-helpers": "off",
           "effect/use-console-service": "off",
           "effect/use-filesystem-service": "off",

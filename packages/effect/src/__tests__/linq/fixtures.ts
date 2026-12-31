@@ -1,5 +1,5 @@
 /** A small graph with every edge kind, a nullable field, an optional one and one that is both. */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
@@ -60,7 +60,7 @@ export const nodes = Node.registry([List, Task, Label, Labelled]);
 export type TaskRow = Node.StoredOf<typeof Task>;
 export type ListRow = Node.StoredOf<typeof List>;
 
-export const pick = <A>(values: Arr.NonEmptyReadonlyArray<A>): Effect.Effect<A> =>
+export const pick = <A>(values: Array.NonEmptyReadonlyArray<A>): Effect.Effect<A> =>
   Effect.orDie(Random.choice(values));
 
 export const titles = ["", "a", "b", "Z", "é"] as const;
@@ -80,12 +80,13 @@ export const makeTask = Effect.fnUntraced(function* (id: string) {
     tags: [],
     listId: List.Id.make(yield* pick(listIds)),
   } satisfies TaskRow;
+
   return note === undefined ? row : { ...row, note };
 });
 
 export const makeTasks = (count: number): Effect.Effect<ReadonlyArray<TaskRow>> =>
   Effect.forEach(
-    Arr.makeBy(count, (index) => `t${String(index).padStart(3, "0")}`),
+    Array.makeBy(count, (index) => `t${String(index).padStart(3, "0")}`),
     makeTask,
     { concurrency: 1 }
   );

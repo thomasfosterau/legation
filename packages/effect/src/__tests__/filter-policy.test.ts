@@ -5,7 +5,7 @@
  * `Backend.evaluate` — while the auth filter's own predicate and a named
  * query's server-resolved subset stay exempt.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { flow } from "effect/Function";
@@ -21,7 +21,7 @@ import {
   MemoryBackend,
   Mutation,
   Node,
-  Predicate,
+  Predicate as RowPredicate,
   Query,
   Server,
 } from "../index.js";
@@ -214,7 +214,7 @@ const policy = (
 ) => Authorization.policy(filters, { collections: nodes.collections });
 
 const products = (options: {
-  readonly where?: Predicate.Predicate;
+  readonly where?: RowPredicate.Predicate;
   readonly orderBy?: ReadonlyArray<Subset.OrderBy>;
 }) => Subset.make({ collection: "products", ...options });
 
@@ -225,46 +225,46 @@ const denied = (subset: Subset.Subset, authPolicy = policy()) =>
 describe("FilterPolicy: authorize", () => {
   it.effect("refuses an undeclared field, naming collection, field and operator", () =>
     Effect.gen(function* () {
-      const error = yield* denied(products({ where: Predicate.eq("rating", 5) }));
+      const error = yield* denied(products({ where: RowPredicate.eq("rating", 5) }));
       expect(error.collection).toBe("products");
       expect(error.message).toMatch(/Collection "products": field "rating" is not filterable/);
       // A name every object inherits is not a declared field either.
-      const inherited = yield* denied(products({ where: Predicate.eq("constructor", 5) }));
+      const inherited = yield* denied(products({ where: RowPredicate.eq("constructor", 5) }));
       expect(inherited.message).toMatch(/field "constructor" is not filterable/);
     })
   );
 
   it.effect("refuses a declared field with an undeclared operator", () =>
     Effect.gen(function* () {
-      const error = yield* denied(products({ where: Predicate.gt("name", "a") }));
+      const error = yield* denied(products({ where: RowPredicate.gt("name", "a") }));
       expect(error.message).toMatch(/field "name" is not filterable with "gt" \(declared: eq\)/);
-      const viaIn = yield* denied(products({ where: Predicate.isIn("name", ["a"]) }));
+      const viaIn = yield* denied(products({ where: RowPredicate.isIn("name", ["a"]) }));
       expect(viaIn.message).toMatch(/field "name" is not filterable with "in"/);
     })
   );
 
   it.effect("refuses a literal that does not match the declared kind", () =>
     Effect.gen(function* () {
-      const text = yield* denied(products({ where: Predicate.eq("name", 5) }));
+      const text = yield* denied(products({ where: RowPredicate.eq("name", 5) }));
       expect(text.message).toMatch(
         /literal 5 for field "name" \("eq"\) does not match its kind "text"/
       );
-      const integer = yield* denied(products({ where: Predicate.gte("priceCents", 1.5) }));
+      const integer = yield* denied(products({ where: RowPredicate.gte("priceCents", 1.5) }));
       expect(integer.message).toMatch(/kind "integer"/);
-      const range = yield* denied(products({ where: Predicate.lte("priceCents", 2 ** 40) }));
+      const range = yield* denied(products({ where: RowPredicate.lte("priceCents", 2 ** 40) }));
       expect(range.message).toMatch(/kind "integer"/);
-      const boolean = yield* denied(products({ where: Predicate.eq("archived", "true") }));
+      const boolean = yield* denied(products({ where: RowPredicate.eq("archived", "true") }));
       expect(boolean.message).toMatch(/kind "boolean"/);
-      const instant = yield* denied(products({ where: Predicate.gt("createdAt", "yesterday") }));
+      const instant = yield* denied(products({ where: RowPredicate.gt("createdAt", "yesterday") }));
       expect(instant.message).toMatch(/kind "instant"/);
-      const inList = yield* denied(products({ where: Predicate.isIn("status", ["live", 1]) }));
+      const inList = yield* denied(products({ where: RowPredicate.isIn("status", ["live", 1]) }));
       expect(inList.message).toMatch(/literal 1 for field "status" \("in"\)/);
     })
   );
 
   it.effect("a null literal is the wire form of isnull and needs that operator", () =>
     Effect.gen(function* () {
-      const error = yield* denied(products({ where: Predicate.eq("name", null) }));
+      const error = yield* denied(products({ where: RowPredicate.eq("name", null) }));
       expect(error.message).toMatch(/field "name" is not filterable with "isnull"/);
       const Nullable = Node.make("nullable", {
         attributes: { note: Schema.NullOr(Schema.String) },
@@ -276,7 +276,7 @@ describe("FilterPolicy: authorize", () => {
           { collections: Node.registry([Nullable]).collections }
         ),
         context,
-        Subset.make({ collection: "nullable", where: Predicate.ne("note", null) })
+        Subset.make({ collection: "nullable", where: RowPredicate.ne("note", null) })
       );
       expect(admitted.collection).toBe("nullable");
     })
@@ -297,24 +297,26 @@ describe("FilterPolicy: authorize", () => {
         { tagged: Authorization.allowAll },
         { collections: Node.registry([Tagged]).collections }
       );
-      const check = (where: Predicate.Predicate) =>
+      const check = (where: RowPredicate.Predicate) =>
         Authorization.authorize(tagged, context, Subset.make({ collection: "tagged", where }));
 
       // nin-only: Not(In) admitted, In refused.
-      yield* check(Predicate.not(Predicate.isIn("tag", ["a", "b"])));
-      const inOnNin = yield* Effect.flip(check(Predicate.isIn("tag", ["a"])));
+      yield* check(RowPredicate.not(RowPredicate.isIn("tag", ["a", "b"])));
+      const inOnNin = yield* Effect.flip(check(RowPredicate.isIn("tag", ["a"])));
       expect(inOnNin.message).toMatch(/field "tag" is not filterable with "in" \(declared: nin\)/);
       // in-only: In admitted, Not(In) refused.
-      yield* check(Predicate.isIn("colour", ["red"]));
-      const ninOnIn = yield* Effect.flip(check(Predicate.not(Predicate.isIn("colour", ["red"]))));
+      yield* check(RowPredicate.isIn("colour", ["red"]));
+      const ninOnIn = yield* Effect.flip(
+        check(RowPredicate.not(RowPredicate.isIn("colour", ["red"])))
+      );
       expect(ninOnIn.message).toMatch(/field "colour" is not filterable with "nin"/);
       // Literals under Not(In) are still kind-checked.
-      const badLiteral = yield* Effect.flip(check(Predicate.not(Predicate.isIn("tag", [1]))));
+      const badLiteral = yield* Effect.flip(check(RowPredicate.not(RowPredicate.isIn("tag", [1]))));
       expect(badLiteral.message).toMatch(/literal 1 for field "tag" \("nin"\)/);
       // isnull: the null test and its negation both need `isnull`.
-      yield* check(Predicate.not(Predicate.eq("note", null)));
-      yield* check(Predicate.ne("note", null));
-      const nullOnEq = yield* Effect.flip(check(Predicate.not(Predicate.eq("kind", null))));
+      yield* check(RowPredicate.not(RowPredicate.eq("note", null)));
+      yield* check(RowPredicate.ne("note", null));
+      const nullOnEq = yield* Effect.flip(check(RowPredicate.not(RowPredicate.eq("kind", null))));
       expect(nullOnEq.message).toMatch(/field "kind" is not filterable with "isnull"/);
     })
   );
@@ -334,37 +336,39 @@ describe("FilterPolicy: authorize", () => {
         { tagged: Authorization.allowAll },
         { collections: Node.registry([Tagged]).collections }
       );
-      const check = (where: Predicate.Predicate) =>
+      const check = (where: RowPredicate.Predicate) =>
         Authorization.authorize(tagged, context, Subset.make({ collection: "tagged", where }));
 
       // NotIn needs `nin`, and its literals are kind-checked.
-      yield* check(Predicate.notIn("tag", ["a", "b"]));
-      const ninOnIn = yield* Effect.flip(check(Predicate.notIn("colour", ["red"])));
+      yield* check(RowPredicate.notIn("tag", ["a", "b"]));
+      const ninOnIn = yield* Effect.flip(check(RowPredicate.notIn("colour", ["red"])));
       expect(ninOnIn.message).toMatch(
         /field "colour" is not filterable with "nin" \(declared: in\)/
       );
-      const badLiteral = yield* Effect.flip(check(Predicate.notIn("tag", [1])));
+      const badLiteral = yield* Effect.flip(check(RowPredicate.notIn("tag", [1])));
       expect(badLiteral.message).toMatch(/literal 1 for field "tag" \("nin"\)/);
       // IsNull, negated or not, needs `isnull`; `eq(f, null)` desugars to it.
-      yield* check(Predicate.isNull("note"));
-      yield* check(Predicate.isNotNull("note"));
-      yield* check(Predicate.eq("note", null));
-      const nullOnEq = yield* Effect.flip(check(Predicate.isNull("kind")));
+      yield* check(RowPredicate.isNull("note"));
+      yield* check(RowPredicate.isNotNull("note"));
+      yield* check(RowPredicate.eq("note", null));
+      const nullOnEq = yield* Effect.flip(check(RowPredicate.isNull("kind")));
       expect(nullOnEq.message).toMatch(/field "kind" is not filterable with "isnull"/);
-      const negatedOnEq = yield* Effect.flip(check(Predicate.isNotNull("kind")));
+      const negatedOnEq = yield* Effect.flip(check(RowPredicate.isNotNull("kind")));
       expect(negatedOnEq.message).toMatch(/field "kind" is not filterable with "isnull"/);
     })
   );
 
   it.effect("refuses a client-supplied Exists anywhere in the predicate", () =>
     Effect.gen(function* () {
-      const exists = Predicate.exists({
+      const exists = RowPredicate.exists({
         collection: "categories",
         localField: "categoryId",
         foreignField: "id",
       });
       const error = yield* denied(
-        products({ where: Predicate.and(Predicate.eq("id", "p-1"), Predicate.not(exists)) })
+        products({
+          where: RowPredicate.and(RowPredicate.eq("id", "p-1"), RowPredicate.not(exists)),
+        })
       );
       expect(error.message).toMatch(/"Exists" is not allowed in a client predicate/);
     })
@@ -381,37 +385,37 @@ describe("FilterPolicy: authorize", () => {
 
   it.effect("admits a declared predicate and orderBy, then ANDs the auth filter", () =>
     Effect.gen(function* () {
-      const where = Predicate.and(
-        Predicate.isIn("categoryId", ["c-1", "c-2"]),
-        Predicate.or(Predicate.lte("priceCents", 1000), Predicate.eq("archived", false)),
-        Predicate.isIn("status", ["live"]),
-        Predicate.gt("createdAt", "2026-09-01T00:00:00.000Z")
+      const where = RowPredicate.and(
+        RowPredicate.isIn("categoryId", ["c-1", "c-2"]),
+        RowPredicate.or(RowPredicate.lte("priceCents", 1000), RowPredicate.eq("archived", false)),
+        RowPredicate.isIn("status", ["live"]),
+        RowPredicate.gt("createdAt", "2026-09-01T00:00:00.000Z")
       );
       const admitted = yield* Authorization.authorize(
-        policy({ products: () => Effect.succeed(Predicate.eq("rating", 5)) }),
+        policy({ products: () => Effect.succeed(RowPredicate.eq("rating", 5)) }),
         context,
         products({ where, orderBy: [{ field: "name", direction: "desc" }] })
       );
-      expect(admitted.where).toEqual(Predicate.and(Predicate.eq("rating", 5), where));
+      expect(admitted.where).toEqual(RowPredicate.and(RowPredicate.eq("rating", 5), where));
     })
   );
 
   it.effect("the auth filter's own predicate is exempt: Exists and undeclared fields pass", () =>
     Effect.gen(function* () {
-      const mandatory = Predicate.and(
-        Predicate.exists({
+      const mandatory = RowPredicate.and(
+        RowPredicate.exists({
           collection: "categories",
           localField: "categoryId",
           foreignField: "id",
         }),
-        Predicate.eq("rating", 5)
+        RowPredicate.eq("rating", 5)
       );
       const admitted = yield* Authorization.authorize(
         policy({ products: () => Effect.succeed(mandatory) }),
         context,
-        products({ where: Predicate.eq("id", "p-1") })
+        products({ where: RowPredicate.eq("id", "p-1") })
       );
-      expect(admitted.where).toEqual(Predicate.and(mandatory, Predicate.eq("id", "p-1")));
+      expect(admitted.where).toEqual(RowPredicate.and(mandatory, RowPredicate.eq("id", "p-1")));
     })
   );
 
@@ -420,11 +424,11 @@ describe("FilterPolicy: authorize", () => {
       const admitted = yield* Authorization.authorize(
         policy(),
         context,
-        products({ where: Predicate.eq("rating", 5) }),
+        products({ where: RowPredicate.eq("rating", 5) }),
         "server"
       );
       // `allowAll` is the `AllowAll` scope: the subset passes unnarrowed.
-      expect(admitted.where).toEqual(Predicate.eq("rating", 5));
+      expect(admitted.where).toEqual(RowPredicate.eq("rating", 5));
     })
   );
 
@@ -434,10 +438,10 @@ describe("FilterPolicy: authorize", () => {
       yield* Authorization.authorize(
         misc,
         context,
-        Subset.make({ collection: "misc", where: Predicate.eq("id", "m-1") })
+        Subset.make({ collection: "misc", where: RowPredicate.eq("id", "m-1") })
       );
       const error = yield* denied(
-        Subset.make({ collection: "misc", where: Predicate.eq("colour", "red") }),
+        Subset.make({ collection: "misc", where: RowPredicate.eq("colour", "red") }),
         misc
       );
       expect(error.message).toMatch(/field "colour" is not filterable \(filterable: id\)/);
@@ -459,7 +463,7 @@ describe("FilterPolicy: authorize", () => {
       );
       const byUsername = Subset.make({
         collection: "profiles",
-        where: Predicate.isIn("username", ["ada"]),
+        where: RowPredicate.isIn("username", ["ada"]),
         orderBy: [{ field: "username", direction: "asc" }],
       });
       expect((yield* Authorization.authorize(profiles, context, byUsername)).collection).toBe(
@@ -468,7 +472,7 @@ describe("FilterPolicy: authorize", () => {
       // …and the attribute the node does NOT have is closed, rather than
       // silently privileged by the key defaults.
       const error = yield* denied(
-        Subset.make({ collection: "profiles", where: Predicate.eq("id", "ada") }),
+        Subset.make({ collection: "profiles", where: RowPredicate.eq("id", "ada") }),
         profiles
       );
       expect(error.message).toMatch(/field "id" is not filterable \(filterable: username\)/);
@@ -483,8 +487,12 @@ describe("FilterPolicy: authorize", () => {
   it.effect("a policy built without collections admits the id alone, and says why", () =>
     Effect.gen(function* () {
       const bare = Authorization.policy({ products: Authorization.allowAll });
-      yield* Authorization.authorize(bare, context, products({ where: Predicate.eq("id", "p-1") }));
-      const error = yield* denied(products({ where: Predicate.eq("rating", 5) }), bare);
+      yield* Authorization.authorize(
+        bare,
+        context,
+        products({ where: RowPredicate.eq("id", "p-1") })
+      );
+      const error = yield* denied(products({ where: RowPredicate.eq("rating", 5) }), bare);
       expect(error.message).toMatch(/field "rating" is not filterable \(filterable: id\)/);
       expect(error.message).toContain("`collections`");
 
@@ -498,7 +506,7 @@ describe("FilterPolicy: authorize", () => {
       yield* Authorization.authorize(
         filled,
         context,
-        products({ where: Predicate.eq("rating", 5) })
+        products({ where: RowPredicate.eq("rating", 5) })
       );
       expect(Authorization.declaring(filled, new Map())).toBe(filled);
     })
@@ -513,15 +521,15 @@ describe("FilterPolicy: authorize", () => {
       const admitted = yield* Authorization.authorize(
         open,
         context,
-        products({ where: Predicate.eq("rating", 5) })
+        products({ where: RowPredicate.eq("rating", 5) })
       );
       expect(admitted.collection).toBe("products");
-      const inCategory = Predicate.exists({
+      const inCategory = RowPredicate.exists({
         collection: "categories",
         localField: "categoryId",
         foreignField: "id",
       });
-      const error = yield* denied(products({ where: Predicate.not(inCategory) }), open);
+      const error = yield* denied(products({ where: RowPredicate.not(inCategory) }), open);
       expect(error.message).toContain('"Exists" is not allowed');
     })
   );
@@ -532,11 +540,12 @@ describe("FilterPolicy: authorize", () => {
 /** A backend that records whether `evaluate` was ever reached. */
 const recordingBackend = Effect.fn("recordingBackend")(function* () {
   const evaluations = yield* Ref.make(0);
+
   const backend: Backend.Backend = {
     applyMutations: () => Effect.succeed({ lastMutationIds: {}, hints: [] }),
     lastMutationIds: () => Effect.succeed({}),
     rejections: () => Effect.succeed([]),
-    evaluate: () => Ref.update(evaluations, (n) => n + 1).pipe(Effect.as([])),
+    evaluate: () => Ref.update(evaluations, (count) => count + 1).pipe(Effect.as([])),
     getRows: () => Effect.succeed([]),
   };
   return { backend, evaluations };
@@ -557,21 +566,21 @@ describe("FilterPolicy: on SyncServer", () => {
       Effect.gen(function* () {
         const { backend, evaluations } = yield* recordingBackend();
         const server = yield* Server.make({ backend, auth: { policy: policy() } });
-        const pull = (where: Predicate.Predicate, orderBy: ReadonlyArray<Subset.OrderBy> = []) =>
+        const pull = (where: RowPredicate.Predicate, orderBy: ReadonlyArray<Subset.OrderBy> = []) =>
           server.handler.handlePull({
             clientGroupId: ClientGroupId.make("g"),
             subscriptions: [
-              products({ where: Predicate.eq("id", "p-1") }),
+              products({ where: RowPredicate.eq("id", "p-1") }),
               products({ where, orderBy }),
             ],
           });
 
-        const cases: ReadonlyArray<readonly [Predicate.Predicate, RegExp]> = [
-          [Predicate.eq("rating", 5), /field "rating" is not filterable/],
-          [Predicate.gt("name", "a"), /field "name" is not filterable with "gt"/],
-          [Predicate.eq("name", 5), /does not match its kind "text"/],
+        const cases: ReadonlyArray<readonly [RowPredicate.Predicate, RegExp]> = [
+          [RowPredicate.eq("rating", 5), /field "rating" is not filterable/],
+          [RowPredicate.gt("name", "a"), /field "name" is not filterable with "gt"/],
+          [RowPredicate.eq("name", 5), /does not match its kind "text"/],
           [
-            Predicate.exists({
+            RowPredicate.exists({
               collection: "categories",
               localField: "categoryId",
               foreignField: "id",
@@ -589,7 +598,7 @@ describe("FilterPolicy: on SyncServer", () => {
           { concurrency: 1, discard: true }
         );
         const unsortable = yield* Effect.flip(
-          pull(Predicate.always, [{ field: "priceCents", direction: "asc" }])
+          pull(RowPredicate.always, [{ field: "priceCents", direction: "asc" }])
         );
         expect(causeOf(unsortable).message).toMatch(/not sortable/);
         // Nothing reached the backend, not even the admissible sibling subset.
@@ -598,7 +607,7 @@ describe("FilterPolicy: on SyncServer", () => {
         // The admissible subscription alone is evaluated.
         const response = yield* server.handler.handlePull({
           clientGroupId: ClientGroupId.make("g"),
-          subscriptions: [products({ where: Predicate.eq("id", "p-1") })],
+          subscriptions: [products({ where: RowPredicate.eq("id", "p-1") })],
         });
         expect(response.patch).toEqual([]);
         expect(yield* Ref.get(evaluations)).toBe(1);
@@ -614,7 +623,7 @@ describe("FilterPolicy: on SyncServer", () => {
         const error = yield* Effect.flip(
           server.handler.handleRead({
             clientGroupId: ClientGroupId.make("g"),
-            subsets: [products({ where: Predicate.eq("rating", 5) })],
+            subsets: [products({ where: RowPredicate.eq("rating", 5) })],
           })
         );
         expect(causeOf(error).message).toMatch(/field "rating" is not filterable/);
@@ -622,7 +631,7 @@ describe("FilterPolicy: on SyncServer", () => {
 
         const response = yield* server.handler.handleRead({
           clientGroupId: ClientGroupId.make("g"),
-          subsets: [products({ where: Predicate.eq("categoryId", "c-1") })],
+          subsets: [products({ where: RowPredicate.eq("categoryId", "c-1") })],
         });
         expect(response.rows).toEqual([]);
         expect(yield* Ref.get(evaluations)).toBe(1);
@@ -641,7 +650,7 @@ describe("FilterPolicy: on SyncServer", () => {
             policy: policy({
               products: () =>
                 Effect.succeed(
-                  Predicate.exists({
+                  RowPredicate.exists({
                     collection: "categories",
                     localField: "categoryId",
                     foreignField: "id",
@@ -655,13 +664,13 @@ describe("FilterPolicy: on SyncServer", () => {
               query: topRated,
               // Server-authored: filters a field no client may filter.
               server: (args) =>
-                Effect.succeed(products({ where: Predicate.gte("rating", args.min) })),
+                Effect.succeed(products({ where: RowPredicate.gte("rating", args.min) })),
             },
           ]),
         });
         yield* server.handler.handlePull({
           clientGroupId: ClientGroupId.make("g"),
-          subscriptions: [products({ where: Predicate.eq("id", "p-1") })],
+          subscriptions: [products({ where: RowPredicate.eq("id", "p-1") })],
           namedSubscriptions: [{ name: "products/topRated", args: { min: 4 } }],
         });
         expect(yield* Ref.get(evaluations)).toBe(2);
@@ -675,8 +684,8 @@ describe("FilterPolicy: on SyncServer", () => {
         const { backend, evaluations } = yield* recordingBackend();
         // A tenancy middleware scoping every window by a field no client may
         // filter, with a relational test on read.
-        const tenant = Predicate.eq("rating", 5);
-        const membership = Predicate.exists({
+        const tenant = RowPredicate.eq("rating", 5);
+        const membership = RowPredicate.exists({
           collection: "categories",
           localField: "categoryId",
           foreignField: "id",
@@ -688,7 +697,7 @@ describe("FilterPolicy: on SyncServer", () => {
               ...request,
               subscriptions: request.subscriptions.map((subset) => ({
                 ...subset,
-                where: Predicate.and(tenant, subset.where),
+                where: RowPredicate.and(tenant, subset.where),
               })),
             }),
           onRead: (_context, request) =>
@@ -696,7 +705,7 @@ describe("FilterPolicy: on SyncServer", () => {
               ...request,
               subsets: request.subsets.map((subset) => ({
                 ...subset,
-                where: Predicate.and(membership, subset.where),
+                where: RowPredicate.and(membership, subset.where),
               })),
             }),
         };
@@ -704,11 +713,11 @@ describe("FilterPolicy: on SyncServer", () => {
 
         yield* server.handler.handlePull({
           clientGroupId: ClientGroupId.make("g"),
-          subscriptions: [products({ where: Predicate.eq("categoryId", "c-1") })],
+          subscriptions: [products({ where: RowPredicate.eq("categoryId", "c-1") })],
         });
         yield* server.handler.handleRead({
           clientGroupId: ClientGroupId.make("g"),
-          subsets: [products({ where: Predicate.eq("categoryId", "c-1") })],
+          subsets: [products({ where: RowPredicate.eq("categoryId", "c-1") })],
         });
         expect(yield* Ref.get(evaluations)).toBe(2);
 
@@ -716,7 +725,7 @@ describe("FilterPolicy: on SyncServer", () => {
         const error = yield* Effect.flip(
           server.handler.handlePull({
             clientGroupId: ClientGroupId.make("g"),
-            subscriptions: [products({ where: Predicate.eq("rating", 5) })],
+            subscriptions: [products({ where: RowPredicate.eq("rating", 5) })],
           })
         );
         expect(causeOf(error).message).toMatch(/field "rating" is not filterable/);
@@ -730,7 +739,7 @@ describe("FilterPolicy: on SyncServer", () => {
       Effect.gen(function* () {
         const { backend, evaluations } = yield* recordingBackend();
         const seen = yield* Ref.make<ReadonlyArray<Subset.Subset>>([]);
-        const tenant = Predicate.eq("rating", 5);
+        const tenant = RowPredicate.eq("rating", 5);
         const server = yield* Server.make({
           backend: {
             ...backend,
@@ -747,19 +756,19 @@ describe("FilterPolicy: on SyncServer", () => {
                 ...request,
                 subscriptions: request.subscriptions.map((subset) => ({
                   ...subset,
-                  where: Predicate.and(tenant, subset.where),
+                  where: RowPredicate.and(tenant, subset.where),
                 })),
               }),
           },
         });
-        const where = Predicate.eq("categoryId", "c-1");
+        const where = RowPredicate.eq("categoryId", "c-1");
         yield* server.handler.handleRead({
           clientGroupId: ClientGroupId.make("g"),
           subsets: [products({ where })],
         });
         expect(yield* Ref.get(evaluations)).toBe(1);
         expect((yield* Ref.get(seen)).map((subset) => subset.where)).toEqual([
-          Predicate.and(tenant, where),
+          RowPredicate.and(tenant, where),
         ]);
       })
     )
@@ -800,17 +809,17 @@ describe("FilterPolicy: on SyncServer", () => {
           clientGroupId: ClientGroupId.make("reader"),
           subscriptions: [
             products({
-              where: Predicate.and(
-                Predicate.eq("categoryId", "c-1"),
-                Predicate.lte("priceCents", 100)
+              where: RowPredicate.and(
+                RowPredicate.eq("categoryId", "c-1"),
+                RowPredicate.lte("priceCents", 100)
               ),
               orderBy: [{ field: "name", direction: "asc" }],
             }),
           ],
         });
-        expect(response.patch.map((op) => (P.isTagged(op, "Put") ? op.id : op._tag))).toEqual([
-          "p-1",
-        ]);
+        expect(
+          response.patch.map((op) => (Predicate.isTagged(op, "Put") ? op.id : op._tag))
+        ).toEqual(["p-1"]);
       })
     )
   );

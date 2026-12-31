@@ -93,6 +93,7 @@ export const requestOf = (requestUrl: string): Effect.Effect<SharedPullRequest, 
         invalid("Invalid shared pull request: the subscription is not a subset", cause)
       )
     );
+
     return {
       subscription,
       ...Defined.fields({

@@ -40,7 +40,7 @@
  */
 
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Mutator from "./Mutator.js";
@@ -117,7 +117,7 @@ const nodeEntries = (node: Node.AnyNode, writes: Option.Option<Writes>): Readonl
       local: (args: WriteArgs, writer) =>
         // An absent row is left absent; a present one is the node's row struct, an object.
         Effect.flatMap(writer.get(type, args.id), (current) =>
-          P.isObject(current)
+          Predicate.isObject(current)
             ? writer.put(type, args.id, { ...current, ...args.attributes, [identity]: args.id })
             : Effect.void
         ),

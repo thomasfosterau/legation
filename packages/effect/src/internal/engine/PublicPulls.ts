@@ -8,19 +8,19 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import type { StoredRow } from "../../ClientStore.js";
 import * as Defined from "../../Defined.js";
 import type { StoreError } from "../../Errors.js";
 import * as Hash from "../../Hash.js";
-import * as Predicate from "../../Predicate.js";
+import * as RowPredicate from "../../Predicate.js";
 import type { PatchOp, PullResponse } from "../../Protocol.js";
 import * as Subset from "../../Subset.js";
 import type { IdentityGate, Session, Superseded } from "../IdentityGate.js";
@@ -70,7 +70,7 @@ export const nothingShared: PublicPlan = { asked: [], own: HashSet.empty(), pull
 
 /** `plan`, with only what it leaves to the public replica. */
 export const publicPart = ({ own, pulled }: PublicPlan): PublicPlan["pulled"] =>
-  Arr.filter(pulled, ({ subset }) => !HashSet.has(own, subset.collection));
+  Array.filter(pulled, ({ subset }) => !HashSet.has(own, subset.collection));
 
 /** The public replica's conversations as last read, with the text they were read from. */
 interface Known {
@@ -79,10 +79,12 @@ interface Known {
 }
 
 const isPut = (op: PatchOp): op is Extract<PatchOp, { readonly _tag: "Put" }> =>
-  P.isTagged(op, "Put");
+  Predicate.isTagged(op, "Put");
 
 const valuesById = (rows: ReadonlyArray<StoredRow>) =>
-  HashMap.fromIterable(Arr.map(rows, ({ id, value }) => [id, Hash.canonicalJson(value)] as const));
+  HashMap.fromIterable(
+    Array.map(rows, ({ id, value }) => [id, Hash.canonicalJson(value)] as const)
+  );
 
 /** The conversations a stored text holds; `None` where they cannot be read. */
 const stateIn = (text: Option.Option<string>) =>
@@ -116,12 +118,13 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
   const conversations = Effect.gen(function* () {
     const text = yield* cookieNow;
     const held = yield* Ref.get(known);
-    if (Option.isSome(held) && Eq.equals(held.value.text, text)) return held.value.state;
+    if (Option.isSome(held) && Equal.equals(held.value.text, text)) return held.value.state;
     const read = stateIn(text);
     if (Option.isNone(read)) yield* SharedRows.clear(rows);
     const state = Option.getOrElse(read, () => SharedMembership.empty);
     yield* apply(Effect.void, [{ _tag: "Clear" }]);
     yield* Ref.set(known, Option.some({ text: yield* cookieNow, state }));
+
     return state;
   });
 
@@ -131,7 +134,7 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
   ) {
     const text = SharedRows.encodeState(state);
     const before = Option.flatMap(yield* Ref.get(known), (held) => held.text);
-    if (Arr.isReadonlyArrayEmpty(ops) && Option.contains(before, text)) return;
+    if (Array.isReadonlyArrayEmpty(ops) && Option.contains(before, text)) return;
     yield* gate.settle(
       session,
       Effect.andThen(
@@ -160,6 +163,7 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
       session,
       SharedMembership.foldShared(state, key, response.cookie, response.patch, () => false)
     );
+
     return { subset, total: Option.fromUndefinedOr(response.total) };
   });
 
@@ -183,7 +187,7 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
                 `ClientEngine: "${subset.collection}" could not be pulled as shared, so the account pulls it`,
                 error
               ).pipe(
-                Effect.andThen(Ref.set(isDown, P.isTagged(error, "TransportError"))),
+                Effect.andThen(Ref.set(isDown, Predicate.isTagged(error, "TransportError"))),
                 Effect.as(Option.none())
               )
           )
@@ -191,7 +195,8 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
       }),
       { concurrency: 1 }
     );
-    return Arr.getSomes(attempts);
+
+    return Array.getSomes(attempts);
   });
 
   // Drop what the replica held of `collections` for subscriptions nobody has now: their rows would
@@ -202,7 +207,7 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
     subsets: ReadonlyArray<Subset.Subset>
   ) {
     const state = yield* conversations;
-    const asked = HashSet.fromIterable(Arr.map(subsets, Subset.hash));
+    const asked = HashSet.fromIterable(Array.map(subsets, Subset.hash));
     const keep = HashMap.filter(
       state.conversations,
       ({ members }, key) => HashSet.has(asked, key) || !isOf(collections, members)
@@ -216,7 +221,7 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
       Effect.all([rows.account.listRows(collection), rows.store.listRows(collection)], {
         concurrency: 1,
       }),
-      ([own, everyone]) => Eq.equals(valuesById(own), valuesById(everyone))
+      ([own, everyone]) => Equal.equals(valuesById(own), valuesById(everyone))
     );
 
   // Refresh the public replica, then settle which collections the pull asks for itself.
@@ -224,29 +229,29 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
     session: Session,
     { subsets, namedCollections }: PublicReads
   ): Effect.fn.Return<PublicPlan, StoreError | Superseded> {
-    const read = Arr.filter(subsets, ({ collection }) => isShared(collection));
-    const asked = Arr.dedupe([
-      ...Arr.map(read, ({ collection }) => collection),
-      ...Arr.filter(namedCollections, isShared),
+    const read = Array.filter(subsets, ({ collection }) => isShared(collection));
+    const asked = Array.dedupe([
+      ...Array.map(read, ({ collection }) => collection),
+      ...Array.filter(namedCollections, isShared),
     ]);
     const barred = HashSet.fromIterable([
       ...(yield* Ref.get(differs)),
       ...(yield* Ref.get(unasked)),
       ...namedCollections,
-      ...Arr.map(
-        Arr.filter(read, ({ where }) => Predicate.hasExists(where)),
+      ...Array.map(
+        Array.filter(read, ({ where }) => RowPredicate.hasExists(where)),
         ({ collection }) => collection
       ),
     ]);
-    const open = Arr.filter(read, ({ collection }) => !HashSet.has(barred, collection));
+    const open = Array.filter(read, ({ collection }) => !HashSet.has(barred, collection));
     const pulled = rows.isKeeper ? yield* pullAll(session, open) : [];
-    const unanswered = Arr.filter(
+    const unanswered = Array.filter(
       open,
-      (subset) => rows.isKeeper && !Arr.some(pulled, (one) => one.subset === subset)
+      (subset) => rows.isKeeper && !Array.some(pulled, (one) => one.subset === subset)
     );
-    const failed = HashSet.fromIterable(Arr.map(unanswered, ({ collection }) => collection));
+    const failed = HashSet.fromIterable(Array.map(unanswered, ({ collection }) => collection));
     const fresh = HashSet.difference(
-      HashSet.fromIterable(Arr.map(open, ({ collection }) => collection)),
+      HashSet.fromIterable(Array.map(open, ({ collection }) => collection)),
       failed
     );
     if (rows.isKeeper) yield* release(session, fresh, open);
@@ -256,7 +261,7 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
       rows.collections,
       (collection) => {
         if (HashSet.has(touched, collection)) return Effect.succeed(true);
-        if (!Arr.contains(asked, collection)) return Effect.succeed(false);
+        if (!Array.contains(asked, collection)) return Effect.succeed(false);
         if (HashSet.has(barred, collection) || HashSet.has(failed, collection)) {
           return Effect.succeed(true);
         }
@@ -267,6 +272,7 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
       },
       { concurrency: 1 }
     );
+
     return { asked, own: HashSet.fromIterable(own), pulled };
   });
 
@@ -279,17 +285,18 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
   ) {
     // A server that does not say cannot tell, so nothing is read as the public has it.
     yield* Ref.set(differs, HashSet.filter(HashSet.fromIterable(notShared ?? asked), isShared));
-    const carried = Arr.filter(
-      Arr.map(Arr.filter(patch, isPut), ({ collection }) => collection),
+    const carried = Array.filter(
+      Array.map(Array.filter(patch, isPut), ({ collection }) => collection),
       (collection) => isShared(collection) && !HashSet.has(own, collection)
     );
     yield* Ref.update(unasked, HashSet.union(HashSet.fromIterable(carried)));
     const touched = (yield* confirms(lastMutationIds))
       ? Option.getOrElse(yield* written, () => all)
       : HashSet.empty<string>();
+
     return HashSet.difference(
       HashSet.fromIterable([
-        ...Arr.filter(asked, (collection) => Arr.contains(notShared ?? asked, collection)),
+        ...Array.filter(asked, (collection) => Array.contains(notShared ?? asked, collection)),
         ...carried,
         ...HashSet.filter(touched, isShared),
       ]),
@@ -300,8 +307,8 @@ export const make = Effect.fnUntraced(function* (deps: PublicPullsDeps) {
   return {
     /** Whether a pull for `reads` reads anything shared. */
     isConcerned: ({ subsets, namedCollections }: PublicReads): boolean =>
-      Arr.some(subsets, ({ collection }) => isShared(collection)) ||
-      Arr.some(namedCollections, isShared),
+      Array.some(subsets, ({ collection }) => isShared(collection)) ||
+      Array.some(namedCollections, isShared),
     plan,
     missing,
     /** Forget what was learned of one user's rows. */

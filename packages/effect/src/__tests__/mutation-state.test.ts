@@ -7,7 +7,7 @@
  * module doc and `overlay-delta-scaling.test.ts`'s sibling scaling proof.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
 import * as MutationState from "../MutationState.js";
@@ -126,12 +126,14 @@ describe("MutationState", () => {
     expect(HashMap.has(map, 2)).toBe(true);
     expect(HashMap.has(map, 3)).toBe(true);
     expect(HashMap.has(map, 4)).toBe(true); // still pending
-    expect([...HashMap.values(map)].filter((s) => s.phase !== "pending")).toHaveLength(2);
+    expect(
+      [...HashMap.values(map)].filter((mutationState) => mutationState.phase !== "pending")
+    ).toHaveLength(2);
   });
 
   it("a mutation storm never exceeds the configured terminal bound", () => {
     const retention = { maxTerminal: 5 };
-    const map = Arr.reduce(Arr.range(1, 500), MutationState.seed([]), (acc, id) =>
+    const map = Array.reduce(Array.range(1, 500), MutationState.seed([]), (acc, id) =>
       MutationState.acknowledged(journal(acc, id), id, id + 1, retention)
     );
     expect(HashMap.size(map)).toBeLessThanOrEqual(5);
@@ -144,28 +146,28 @@ describe("MutationState", () => {
   it("a mix of still-pending and settled mutations stays bounded to pending + maxTerminal", () => {
     const retention = { maxTerminal: 3 };
     // 20 pending mutations never settle...
-    const pending = Arr.reduce(Arr.range(1, 20), MutationState.seed([]), journal);
+    const pending = Array.reduce(Array.range(1, 20), MutationState.seed([]), journal);
     // ...while 50 more journal and immediately settle (a storm on top).
-    const map = Arr.reduce(Arr.range(21, 70), pending, (acc, id) =>
+    const map = Array.reduce(Array.range(21, 70), pending, (acc, id) =>
       MutationState.acknowledged(journal(acc, id), id, id + 1, retention)
     );
     expect(HashMap.size(map)).toBeLessThanOrEqual(20 + 3);
-    Arr.forEach(Arr.range(1, 20), (id) => expect(get(map, id)?.phase).toBe("pending"));
+    Array.forEach(Array.range(1, 20), (id) => expect(get(map, id)?.phase).toBe("pending"));
   });
 
   it("acknowledgedMany folds a batch of ids and evicts exactly once, bounded to maxTerminal", () => {
-    const map = Arr.reduce(Arr.range(1, 10), MutationState.seed([]), journal);
+    const map = Array.reduce(Array.range(1, 10), MutationState.seed([]), journal);
     // A single ack sweep settles all ten at once (they share one settledAt,
     // as a real push-ack batch does) — the batch exceeds maxTerminal, so
     // eviction must still bring it down to the bound in one pass.
     const next = MutationState.acknowledgedMany(
       map,
-      Array.from({ length: 10 }, (_, i) => i + 1),
+      globalThis.Array.from({ length: 10 }, (_, index) => index + 1),
       100,
       { maxTerminal: 4 }
     );
     expect(HashMap.size(next)).toBe(4);
-    Arr.forEach(HashMap.values(next), (state) => {
+    Array.forEach(HashMap.values(next), (state) => {
       expect(state.phase).toBe("acknowledged");
     });
 

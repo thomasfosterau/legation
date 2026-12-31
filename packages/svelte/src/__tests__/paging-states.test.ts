@@ -3,7 +3,7 @@
  * `more` paging state (Effect UI's `Query.More`), `dropPrevious` and
  * `debounce` on the live hooks.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
@@ -35,9 +35,13 @@ afterEach(() => {
 const seed = (runtime: ClientWorldRuntime, count: number, authorId = "u1") =>
   run(runtime, (engine) =>
     Effect.forEach(
-      Arr.range(1, count),
-      (i) =>
-        engine.mutate("todo/set", { id: `${authorId}-${i}`, title: `${authorId}-${i}`, authorId }),
+      Array.range(1, count),
+      (index) =>
+        engine.mutate("todo/set", {
+          id: `${authorId}-${index}`,
+          title: `${authorId}-${index}`,
+          authorId,
+        }),
       { concurrency: 1, discard: true }
     )
   );
@@ -283,7 +287,7 @@ describe("useQueryMany", () => {
     await run(runtime, (engine) =>
       Effect.forEach(
         ["a", "b", "b", "c"],
-        (title, i) => engine.mutate("todo/set", { id: `m${i}`, title }),
+        (title, index) => engine.mutate("todo/set", { id: `m${index}`, title }),
         { concurrency: 1, discard: true }
       )
     );

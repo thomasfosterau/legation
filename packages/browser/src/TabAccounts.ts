@@ -15,7 +15,7 @@
  */
 import { type Accounts, type Identity, SealError, type Unlock } from "@thomasfosterau/legation";
 import { HostRequest } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -234,7 +234,7 @@ export const handlers = (
     act: Effect.Effect<A, { readonly message: string }>
   ) =>
     Effect.flatMap(accounts.list, (all) =>
-      Arr.some(all, (account) => account.state === "active" && account.identity === identity)
+      Array.some(all, (account) => account.state === "active" && account.identity === identity)
         ? Effect.catch(act, (error) => Effect.succeed(refusedAs(error)))
         : Effect.succeed(OTHER_ACCOUNT)
     );
@@ -275,7 +275,7 @@ export const handlers = (
               name,
               enrol: () => Effect.fail(noKey),
               open: (_secret, params) =>
-                Arr.findFirst(keys, (given) => given.params === params).pipe(
+                Array.findFirst(keys, (given) => given.params === params).pipe(
                   Option.match({
                     onNone: () => Effect.fail(noKey),
                     onSome: ({ key }) => Effect.succeed(Redacted.make(key)),
@@ -336,10 +336,10 @@ export const unlockingOver = (
     unlock: Effect.fn("legation-browser/TabAccounts.unlock")(function* (method, secret) {
       const own = yield* identity;
       const all = yield* Effect.mapError(request(requests.list, {}), errorOf);
-      const kept = Arr.flatMap(all, (account) =>
+      const kept = Array.flatMap(all, (account) =>
         account.identity === own
-          ? Arr.flatMap(account.sealed ?? [], ({ methods }) =>
-              Arr.filter(methods, ({ name }) => name === method.name)
+          ? Array.flatMap(account.sealed ?? [], ({ methods }) =>
+              Array.filter(methods, ({ name }) => name === method.name)
             )
           : []
       );
@@ -355,6 +355,7 @@ export const unlockingOver = (
       const { released, isPartly } = yield* done(
         request(requests.unlock, { identity: own, name: method.name, keys })
       );
+
       return { released, isPartly };
     }),
   };

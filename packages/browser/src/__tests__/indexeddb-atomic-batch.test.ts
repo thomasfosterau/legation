@@ -7,12 +7,12 @@
 import { BrowserKeyValueStore, IndexedDb } from "@effect/platform-browser";
 import { ClientStore, Hydration } from "@thomasfosterau/legation";
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { KeyValueStore } from "effect/persistence";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import * as IndexedDbClientStore from "../IndexedDbClientStore.js";
@@ -32,12 +32,12 @@ const decodeJson = Schema.decodeSync(JsonText);
 const failure = { armed: false, puts: 0, failAt: 2 };
 
 /** What the proxied factory saw: each readwrite and readonly transaction opened, and each key a put wrote. */
-const tally = { readwrite: 0, readonly: 0, putKeys: Arr.empty<string>() };
+const tally = { readwrite: 0, readonly: 0, putKeys: Array.empty<string>() };
 
 /** A property read a trap does not intercept: the target's own, with methods bound to it. */
 const passThrough: NonNullable<ProxyHandler<object>["get"]> = (target, prop) => {
-  const value = P.hasProperty(target, prop) ? target[prop] : undefined;
-  return P.isFunction(value) ? value.bind(target) : value;
+  const value = Predicate.hasProperty(target, prop) ? target[prop] : undefined;
+  return Predicate.isFunction(value) ? value.bind(target) : value;
 };
 
 const wrapStore = (store: IDBObjectStore): IDBObjectStore =>
@@ -48,8 +48,8 @@ const wrapStore = (store: IDBObjectStore): IDBObjectStore =>
           if (failure.armed && ++failure.puts === failure.failAt) {
             throw new DOMException("simulated write failure", "DataError");
           }
-          const key = P.hasProperty(value, "key") ? value.key : undefined;
-          if (P.isString(key)) tally.putKeys.push(key);
+          const key = Predicate.hasProperty(value, "key") ? value.key : undefined;
+          if (Predicate.isString(key)) tally.putKeys.push(key);
           return target.put(value);
         };
       }
@@ -111,13 +111,13 @@ const storeLayer = (database: string, factory: IDBFactory = indexedDB) =>
 const platformLayer = (database: string) =>
   BrowserKeyValueStore.layerIndexedDb({ database }).pipe(Layer.provide(fakeIndexedDb(indexedDB)));
 
-const put = (id: string, n: number) =>
+const put = (id: string, count: number) =>
   ({
     _tag: "Put" as const,
     collection: "counters",
     id: Protocol.RowId.make(id),
     version: 1,
-    value: { id, n },
+    value: { id, n: count },
   }) as const;
 
 const rowKey = (id: string) => `legation/row/counters/${id}`;
@@ -259,9 +259,9 @@ describe("IndexedDbClientStore's atomic batch", () => {
         // A restart shows the tail still parked, so the overlay keeps the acknowledged effect.
         yield* Effect.gen(function* () {
           const store = yield* ClientStore.ClientStore;
-          expect((yield* store.unpulled).map((m) => `${m.clientId}#${m.mutationId}`)).toEqual([
-            "c#1",
-          ]);
+          expect(
+            (yield* store.unpulled).map((match) => `${match.clientId}#${match.mutationId}`)
+          ).toEqual(["c#1"]);
           expect(yield* store.pendingMutations).toEqual([]);
           expect(yield* store.getCookie).toBeUndefined();
         }).pipe(withLayer(storeLayer(database)));
@@ -293,7 +293,7 @@ describe("IndexedDbClientStore's atomic batch", () => {
 
       expect(tally.readwrite).toBe(1);
       expect(tally.putKeys).toContain(rowKey("a"));
-      expect(tally.putKeys).toHaveLength(Arr.dedupe(tally.putKeys).length);
+      expect(tally.putKeys).toHaveLength(Array.dedupe(tally.putKeys).length);
       expect(tally.putKeys.filter((key) => key === rowKey("a"))).toHaveLength(1);
     })
   );
@@ -369,7 +369,7 @@ describe("IndexedDbClientStore's atomic batch", () => {
             })
           );
           const attempts: ReadonlyArray<Exit.Exit<unknown, unknown>> = [read, write, batch];
-          Arr.forEach(attempts, (attempt) => {
+          Array.forEach(attempts, (attempt) => {
             expect(Exit.isFailure(attempt)).toBe(true);
             expect(String(attempt)).toContain(
               "the IndexedDB database was upgraded by another connection; reload to continue"
@@ -449,15 +449,15 @@ describe("IndexedDbClientStore's atomic batch", () => {
         expect(tally.readwrite).toBe(0);
         expect(state.rows.map((entry) => entry.row.id)).toEqual(["a"]);
         expect(state.cookie).toBe("cookie-1");
-        expect(state.journal.map((m) => m.mutationId)).toEqual([2]);
-        expect(state.unpulled.map((m) => m.mutationId)).toEqual([1]);
+        expect(state.journal.map((match) => match.mutationId)).toEqual([2]);
+        expect(state.unpulled.map((match) => match.mutationId)).toEqual([1]);
 
         // Dehydrate takes the same single read, so the snapshot it returns is the same state.
         tally.readonly = 0;
         const snapshot = yield* Hydration.dehydrate(store);
         expect(tally.readonly).toBe(1);
-        expect(snapshot.journal.map((m) => m.mutationId)).toEqual([2]);
-        expect(snapshot.unpulled?.map((m) => m.mutationId)).toEqual([1]);
+        expect(snapshot.journal.map((match) => match.mutationId)).toEqual([2]);
+        expect(snapshot.unpulled?.map((match) => match.mutationId)).toEqual([1]);
       }).pipe(withLayer(storeLayer(database, failingIndexedDb)));
     })
   );
@@ -493,10 +493,10 @@ describe("IndexedDbClientStore's atomic batch", () => {
     (count) =>
       Effect.gen(function* () {
         const database = `atomic-prefix-read-${count}`;
-        const ids = Arr.makeBy(count, (i) => `r${i}`);
+        const ids = Array.makeBy(count, (index) => `r${index}`);
         yield* Effect.gen(function* () {
           const store = yield* ClientStore.ClientStore;
-          yield* store.applyRowOps(ids.map((id, i) => put(id, i)));
+          yield* store.applyRowOps(ids.map((id, index) => put(id, index)));
           // A deleted row, and a collection whose keys share the prefix `row/counters/`.
           yield* store.applyRowOps([
             { _tag: "Del", collection: "counters", id: Protocol.RowId.make("r1") },

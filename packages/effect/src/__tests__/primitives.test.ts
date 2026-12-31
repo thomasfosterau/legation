@@ -71,7 +71,7 @@ describe("Subset.apply", () => {
       orderBy: [{ field: "rank", direction: "desc" }],
       limit: 2,
     });
-    expect(Subset.apply(rows, subset).map((r) => r.id)).toEqual(["c", "a"]);
+    expect(Subset.apply(rows, subset).map((result) => result.id)).toEqual(["c", "a"]);
   });
 
   it("applies the cursor as 'strictly after this row id'", () => {
@@ -81,15 +81,15 @@ describe("Subset.apply", () => {
       cursor: "b",
       limit: 1,
     });
-    expect(Subset.apply(rows, subset).map((r) => r.id)).toEqual(["a"]);
+    expect(Subset.apply(rows, subset).map((result) => result.id)).toEqual(["a"]);
   });
 
   it("seeks past an unknown cursor to nothing over the whole relation, not to the first page", () => {
     const subset = Subset.make({ collection: "items", cursor: "gone", limit: 2 });
     // Over held rows (the client's, a remote backend's) the cursor row is absent by design.
-    expect(Subset.apply(rows, subset).map((r) => r.id)).toEqual(["a", "b"]);
+    expect(Subset.apply(rows, subset).map((result) => result.id)).toEqual(["a", "b"]);
     expect(Subset.seekCounted(rows, subset)).toEqual({ rows: [], total: 3 });
-    expect(Subset.seekCounted(rows, { ...subset, cursor: "a" }).rows.map((r) => r.id)).toEqual([
+    expect(Subset.seekCounted(rows, { ...subset, cursor: "a" }).rows.map((row) => row.id)).toEqual([
       "b",
       "c",
     ]);
@@ -216,7 +216,9 @@ describe("Hash", () => {
   it.effect("agrees with the runtime's SHA-256 at every padding boundary", () =>
     Effect.gen(function* () {
       const texts = [
-        ...[0, 1, 53, 54, 55, 61, 62, 63, 64, 117, 118, 126, 1000].map((n) => "a".repeat(n)),
+        ...[0, 1, 53, 54, 55, 61, 62, 63, 64, 117, 118, 126, 1000].map((count) =>
+          "a".repeat(count)
+        ),
         "\u00e9\u{1f600}",
       ];
       const expected = yield* Effect.forEach(

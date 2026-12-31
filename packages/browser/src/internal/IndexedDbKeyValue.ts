@@ -10,10 +10,10 @@
 import { IndexedDb } from "@effect/platform-browser";
 import { StoreError } from "@thomasfosterau/legation";
 import { AtomicKeyValue, Defined } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import type * as Scope from "effect/Scope";
 import { KeyValueStore } from "effect/persistence";
@@ -221,7 +221,7 @@ const keyValueOver = (connection: Connection): KeyValueStore.KeyValueStore => {
         "readonly",
         { method: "get", message: "Failed to get value from backing store", key },
         (store) => store.get(key)
-      ).pipe(Effect.map((found) => (P.isString(found?.value) ? found.value : undefined))),
+      ).pipe(Effect.map((found) => (Predicate.isString(found?.value) ? found.value : undefined))),
     getUint8Array: (key) =>
       runRequest<StoredRecord>(
         connection,
@@ -267,7 +267,7 @@ const keyValueOver = (connection: Connection): KeyValueStore.KeyValueStore => {
       "readonly",
       { method: "keys", message: "Failed to list keys in backing store" },
       (store) => store.getAllKeys()
-    ).pipe(Effect.map((keys) => keys.filter(P.isString))),
+    ).pipe(Effect.map((keys) => keys.filter(Predicate.isString))),
   };
   // Passed as a variable, not a literal: effect 4.0's `MakeOptions` has no `keys`, and only a
   // literal is checked for excess properties.
@@ -297,8 +297,8 @@ const commitOps = (
         new StoreError({ message: "Failed to commit an atomic batch to IndexedDB", cause }),
     },
     (entries) => {
-      Arr.forEach(ops, (op) => {
-        if (P.isTagged(op, "Set")) entries.put({ key: op.key, value: op.value });
+      Array.forEach(ops, (op) => {
+        if (Predicate.isTagged(op, "Set")) entries.put({ key: op.key, value: op.value });
         else entries.delete(op.key);
       });
       return () => undefined;
@@ -326,6 +326,7 @@ export const keyValueLayer = (
   Layer.effect(KeyValueStore.KeyValueStore)(
     Effect.gen(function* () {
       const connection = yield* acquireConnection(database);
+
       return keyValueOver(connection);
     })
   );
@@ -335,7 +336,7 @@ const stringEntries = (
   records: ReadonlyArray<{ readonly key: string; readonly value: unknown }>
 ): ReadonlyArray<AtomicKeyValue.KeyValueEntry> =>
   records.flatMap((record) =>
-    P.isString(record.value) ? [{ key: record.key, value: record.value }] : []
+    Predicate.isString(record.value) ? [{ key: record.key, value: record.value }] : []
   );
 
 /**
@@ -385,8 +386,10 @@ export const atomicKeyValueLayer = (
     Effect.gen(function* () {
       const keyRange = (yield* IndexedDb.IndexedDb).IDBKeyRange;
       const connection = yield* acquireConnection(database);
+
       return AtomicKeyValue.AtomicKeyValue.of({
-        apply: (ops) => (Arr.isReadonlyArrayEmpty(ops) ? Effect.void : commitOps(connection, ops)),
+        apply: (ops) =>
+          Array.isReadonlyArrayEmpty(ops) ? Effect.void : commitOps(connection, ops),
         readAll: readEntries(connection),
         readPrefix: (prefix) => readEntries(connection, prefixRange(keyRange, prefix)),
       });

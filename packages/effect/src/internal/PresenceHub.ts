@@ -3,7 +3,7 @@
  * and a frame feed per member. The reference semantics a fan-out shard must match.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -13,7 +13,7 @@ import * as HashMap from "effect/HashMap";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -125,7 +125,7 @@ const stateOf = (
   );
 
 const entriesOf = (peers: HashMap.HashMap<string, Peer>, now: number): Array<PresencePeer> =>
-  Arr.map(Arr.fromIterable(peers), ([peer, entry]) => ({
+  Array.map(Array.fromIterable(peers), ([peer, entry]) => ({
     peer,
     clock: entry.clock,
     state: entry.state,
@@ -166,7 +166,7 @@ const refuse = (instance: Instance, member: string, refusal: SyncRejectedError):
     changed: HashMap.isEmpty(gone)
       ? Option.none()
       : Option.some(
-          Arr.map(Arr.fromIterable(gone), ([peer, entry]) => ({ peer, clock: entry.clock + 1 }))
+          Array.map(Array.fromIterable(gone), ([peer, entry]) => ({ peer, clock: entry.clock + 1 }))
         ),
     refusal: Option.some(refusal),
   };
@@ -257,7 +257,7 @@ export const make = (
     });
 
     // Drop what expired in instances nobody asks about any more, at most once per shortest ttl.
-    const sweepEvery = Arr.reduce(channels, Number.POSITIVE_INFINITY, (least, channel) =>
+    const sweepEvery = Array.reduce(channels, Number.POSITIVE_INFINITY, (least, channel) =>
       Math.min(least, Duration.toMillis(channel.ttl))
     );
     const lastSweep = yield* Ref.make(Number.NEGATIVE_INFINITY);
@@ -275,12 +275,12 @@ export const make = (
     });
 
     const handle: PresenceHub["handle"] = Effect.fnUntraced(function* (request, session, readable) {
-      const found = Arr.findFirst(channels, (candidate) => candidate.name === request.channel);
+      const found = Array.findFirst(channels, (candidate) => candidate.name === request.channel);
       if (Option.isNone(found)) {
         return yield* invalid(`Unknown presence channel "${request.channel}"`);
       }
       const channel = found.value;
-      const op: PresenceOp = P.isTagged(request.op, "Set")
+      const op: PresenceOp = Predicate.isTagged(request.op, "Set")
         ? { _tag: "Set", state: yield* stateOf(channel, request.op) }
         : request.op;
       const member = memberKey(session);
@@ -336,6 +336,7 @@ export const make = (
           ),
       });
       if (Option.isSome(outcome.refusal)) return yield* outcome.refusal.value;
+
       return { self: peer, peers: entriesOf(outcome.instance.peers, now) };
     });
 
@@ -346,6 +347,7 @@ export const make = (
           Effect.gen(function* () {
             const subscription = yield* PubSub.subscribe(feed);
             const member = memberKey(yield* session);
+
             return Stream.fromSubscription(subscription).pipe(
               Stream.filter((addressed) => addressed.to === member),
               Stream.map((addressed) => addressed.frame)

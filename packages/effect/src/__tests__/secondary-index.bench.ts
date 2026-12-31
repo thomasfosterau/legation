@@ -15,20 +15,20 @@
  * numbers read slightly high. See
  * https://vitest.dev/guide/benchmarking#module-runner-overhead.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "../Defined.js";
 import { describe, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ClientEngineModule from "../ClientEngine.js";
 import { ClientStore, type StoredRow } from "../ClientStore.js";
 import * as Mutator from "../Mutator.js";
 import type { Mutation, PatchOp } from "../Protocol.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Subset from "../Subset.js";
 import { layerInMemory, ServerHandler } from "../Transport.js";
 import { awaitPromise } from "./await-promise.js";
@@ -87,14 +87,14 @@ const makeBulkSeededStore = (
       clearRows: Effect.sync(() => collections.clear()),
       applyRowOps: (ops: ReadonlyArray<PatchOp>) =>
         Effect.sync(() => {
-          Arr.forEach(ops, (op) => {
-            if (P.isTagged(op, "Put"))
+          Array.forEach(ops, (op) => {
+            if (Predicate.isTagged(op, "Put"))
               collectionOf(op.collection).set(op.id, {
                 id: op.id,
                 version: op.version,
                 value: op.value,
               });
-            else if (P.isTagged(op, "Del")) collections.get(op.collection)?.delete(op.id);
+            else if (Predicate.isTagged(op, "Del")) collections.get(op.collection)?.delete(op.id);
             else collections.clear();
           });
         }),
@@ -104,7 +104,9 @@ const makeBulkSeededStore = (
       acknowledge: (clientId, upTo) =>
         Effect.sync(
           () =>
-            void (journal = journal.filter((m) => m.clientId !== clientId || m.mutationId > upTo))
+            void (journal = journal.filter(
+              (match) => match.clientId !== clientId || match.mutationId > upTo
+            ))
         ),
       // Paced compaction plays no part in a query-path benchmark.
       compactPending: () => Effect.succeed({ dropped: [], renumbered: [] }),
@@ -123,10 +125,10 @@ const makeBulkSeededStore = (
           counters.set(clientId, next);
           return next;
         }),
-      mutationCounters: Effect.sync(() => R.fromEntries(counters)),
+      mutationCounters: Effect.sync(() => Record.fromEntries(counters)),
       raiseMutationCounters: (raise) =>
         Effect.forEach(
-          R.toEntries(raise),
+          Record.toEntries(raise),
           ([clientId, id]) =>
             Effect.sync(() => {
               if ((counters.get(clientId) ?? 0) < id) counters.set(clientId, id);
@@ -142,7 +144,7 @@ const makeBulkSeededStore = (
         Effect.sync(
           () =>
             void (unpulled = unpulled.filter(
-              (m) => !(m.mutationId <= (lastMutationIds[m.clientId] ?? 0))
+              (match) => !(match.mutationId <= (lastMutationIds[match.clientId] ?? 0))
             ))
         ),
       finishRelease: Effect.void,
@@ -177,7 +179,8 @@ const makeBulkSeededStore = (
 const mutators = Mutator.registry([
   {
     mutator: Mutator.make("item/set", Schema.Unknown),
-    local: (a: { id: string }, w) => w.put("items", RowId.make(a.id), a),
+    local: (value: { id: string }, localWriter) =>
+      localWriter.put("items", RowId.make(value.id), value),
   },
 ]);
 
@@ -188,10 +191,10 @@ const noopHandler: ServerHandler = {
   pokes: () => Stream.empty,
 };
 
-const rows = Array.from({ length: ROWS }, (_, i) => ({
-  id: `r${i}`,
-  priority: i % 100, // a selective point predicate matches ~1/100th of the collection
-  done: i % 2 === 0,
+const rows = globalThis.Array.from({ length: ROWS }, (_, index) => ({
+  id: `r${index}`,
+  priority: index % 100, // a selective point predicate matches ~1/100th of the collection
+  done: index % 2 === 0,
 }));
 
 // Each engine is built inside the test, in the test's scope, so engine setup (seeding 50k rows)
@@ -213,11 +216,14 @@ const buildEngine = (indexed: boolean) =>
     // Prime the index (or, for the unindexed engine, just the overlay cache)
     // once outside the timed loop, matching how a long-lived app's first
     // rebuild pays the one-time cost and steady-state rebuilds don't.
-    yield* engine.query(Subset.make({ collection: "items", where: Predicate.eq("priority", 0) }));
+    yield* engine.query(
+      Subset.make({ collection: "items", where: RowPredicate.eq("priority", 0) })
+    );
+
     return engine;
   });
 
-const pointPredicate = Subset.make({ collection: "items", where: Predicate.eq("priority", 42) });
+const pointPredicate = Subset.make({ collection: "items", where: RowPredicate.eq("priority", 42) });
 
 describe(`point-predicate query over ${ROWS} rows`, () => {
   // One test, both cases: `bench.compare` runs them under the same budget and

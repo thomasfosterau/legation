@@ -3,7 +3,7 @@
  * cause, only when an enabled log is provided.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -106,7 +106,7 @@ const ofTag = <T extends ActivityLog.Entry["_tag"]>(
   entries: ReadonlyArray<ActivityLog.Entry>,
   tag: T
 ): ReadonlyArray<Extract<ActivityLog.Entry, { readonly _tag: T }>> =>
-  Arr.filter(
+  Array.filter(
     entries,
     (entry): entry is Extract<ActivityLog.Entry, { readonly _tag: T }> => entry._tag === tag
   );
@@ -148,7 +148,7 @@ describe("ActivityLog", () => {
         const record = ActivityLog.recordTo(log, () => ({ _tag: "PokeReceived" }));
         yield* Effect.replicateEffect(record, 3);
         expect(seen).toEqual([1, 2, 3]);
-        expect(Arr.map(yield* small.entries, (entry) => entry.seq)).toEqual([2, 3]);
+        expect(Array.map(yield* small.entries, (entry) => entry.seq)).toEqual([2, 3]);
       })
     )
   );
@@ -174,8 +174,8 @@ describe("ActivityLog", () => {
         yield* engine.pull;
         const entries = yield* entriesOf(memory);
 
-        expect(Arr.map(entries, (entry) => entry.seq)).toEqual(
-          Arr.makeBy(entries.length, (i) => i + 1)
+        expect(Array.map(entries, (entry) => entry.seq)).toEqual(
+          Array.makeBy(entries.length, (index) => index + 1)
         );
         const journaled = ofTag(entries, "MutationJournaled");
         expect(journaled).toHaveLength(1);
@@ -227,7 +227,7 @@ describe("ActivityLog", () => {
         yield* client.unsubscribe(read);
         yield* client.unsubscribe(read);
         const held = yield* entriesOf(memory);
-        expect(Arr.map(ofTag(held, "ReadRegistered"), (entry) => entry.collection)).toEqual([
+        expect(Array.map(ofTag(held, "ReadRegistered"), (entry) => entry.collection)).toEqual([
           "todos",
         ]);
         expect(ofTag(held, "ReadHeld")[0]?.idleTimeToLive).toBe(1000);
@@ -249,7 +249,7 @@ describe("ActivityLog", () => {
         yield* TestClock.adjust(0);
         yield* ActivityLog.record(() => ({ _tag: "PokeReceived", reason: "b" }));
         const taken = yield* Fiber.join(fiber);
-        expect(Arr.map(taken, (entry) => entry.seq)).toEqual([1, 2]);
+        expect(Array.map(taken, (entry) => entry.seq)).toEqual([1, 2]);
       })
     )
   );
@@ -263,15 +263,15 @@ describe("ActivityLog", () => {
         yield* engine.push;
         yield* engine.pull;
         const entries = yield* entriesOf(memory);
-        const frames = Arr.map(entries, (entry): ActivityLog.Wire => ({
+        const frames = Array.map(entries, (entry): ActivityLog.Wire => ({
           _tag: "Frame",
           session: "s",
           entry,
         }));
-        const decoded = Arr.map(frames, (frame) =>
+        const decoded = Array.map(frames, (frame) =>
           ActivityLog.decodeWire(ActivityLog.encodeWire(frame))
         );
-        expect(decoded).toEqual(Arr.map(frames, Option.some));
+        expect(decoded).toEqual(Array.map(frames, Option.some));
         expect(
           ActivityLog.decodeWire('{"_tag":"Hello","version":1,"session":"s","host":"test"}')
         ).toEqual(Option.none());
@@ -301,9 +301,9 @@ describe("ActivityLog", () => {
         yield* engine.mutate("todo/set", { id: "1", title: "a" });
         yield* engine.push;
         yield* engine.pull;
-        const entries = Arr.drop(yield* entriesOf(memory), before);
+        const entries = Array.drop(yield* entriesOf(memory), before);
 
-        expect(Arr.map(entries, (entry) => entry._tag)).toEqual([
+        expect(Array.map(entries, (entry) => entry._tag)).toEqual([
           "MutationJournaled",
           "RowsRevealed",
           "PushStarted",
@@ -316,7 +316,7 @@ describe("ActivityLog", () => {
         ]);
         expect(ofTag(entries, "PullCompleted")[0]?.confirmed).toEqual([1]);
         const all = yield* memory.entries;
-        Arr.forEach(entries, (entry) => {
+        Array.forEach(entries, (entry) => {
           expect(ActivityLog.chain(all, entry.seq)).toEqual(entries);
         });
       })
@@ -333,12 +333,12 @@ describe("ActivityLog", () => {
         const entries = yield* entriesOf(memory);
         const [first, second] = ofTag(entries, "MutationJournaled");
         const chain = ActivityLog.chain(entries, first?.seq ?? 0);
-        expect(Arr.map(chain, (entry) => entry.seq)).toContain(
+        expect(Array.map(chain, (entry) => entry.seq)).toContain(
           ofTag(entries, "PushStarted")[0]?.seq
         );
-        expect(Arr.map(chain, (entry) => entry.seq)).not.toContain(second?.seq);
+        expect(Array.map(chain, (entry) => entry.seq)).not.toContain(second?.seq);
         expect(
-          Arr.filter(chain, (entry) => "mutationId" in entry && entry.mutationId === 2)
+          Array.filter(chain, (entry) => "mutationId" in entry && entry.mutationId === 2)
         ).toEqual([]);
         expect(ActivityLog.chain(entries, 10_000)).toEqual([]);
       })
@@ -360,7 +360,7 @@ describe("ActivityLog", () => {
           const entries = yield* entriesOf(memory);
           const [rejected] = ofTag(entries, "MutationRejected");
           const chain = ActivityLog.chain(entries, rejected?.seq ?? 0);
-          expect(Arr.map(chain, (entry) => entry._tag)).toEqual([
+          expect(Array.map(chain, (entry) => entry._tag)).toEqual([
             "MutationJournaled",
             "RowsRevealed",
             "PushStarted",
@@ -369,7 +369,7 @@ describe("ActivityLog", () => {
             "RowsRevealed",
             "PushCompleted",
           ]);
-          expect(Arr.every(chain, (entry) => entry.seq > before)).toBe(true);
+          expect(Array.every(chain, (entry) => entry.seq > before)).toBe(true);
         })
       )
   );

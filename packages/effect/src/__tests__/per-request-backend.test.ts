@@ -23,8 +23,9 @@ interface Ledger {
 /** A per-request backend over one shared memory store, counting its acquisitions. */
 const countedOver = (shared: Backend.Backend, ledger: Ledger) =>
   Backend.perRequest(
-    Effect.acquireRelease(Ref.update(ledger.opened, (n) => n + 1).pipe(Effect.as(shared)), () =>
-      Ref.update(ledger.released, (n) => n + 1)
+    Effect.acquireRelease(
+      Ref.update(ledger.opened, (count) => count + 1).pipe(Effect.as(shared)),
+      () => Ref.update(ledger.released, (count) => count + 1)
     )
   );
 
@@ -115,14 +116,15 @@ layer(BackendContract.layerParkGates)("Backend.perRequest", (it) => {
         const backend = yield* Backend.perRequest(
           Effect.acquireRelease(
             Effect.gen(function* () {
-              yield* Ref.update(opened, (n) => n + 1);
-              if ((yield* Ref.updateAndGet(live, (n) => n + 1)) === 2) {
+              yield* Ref.update(opened, (count) => count + 1);
+              if ((yield* Ref.updateAndGet(live, (count) => count + 1)) === 2) {
                 yield* Deferred.succeed(bothOpen, undefined);
               }
               yield* Deferred.await(bothOpen);
+
               return shared;
             }),
-            () => Ref.update(live, (n) => n - 1)
+            () => Ref.update(live, (count) => count - 1)
           )
         );
         const server = yield* Server.make({ backend, auth: { policy } });

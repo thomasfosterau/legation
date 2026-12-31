@@ -43,6 +43,7 @@ export const make = Effect.fnUntraced(function* <A>(capacity?: number): Effect.f
     PubSub.dropping<A>({ capacity: capacity ?? DEFAULT_CAPACITY }),
     (hub) => PubSub.shutdown(hub)
   );
+
   return {
     pubsub,
     publish: (value) => PubSub.publish(pubsub, value).pipe(Effect.flatMap(countIfDropped)),

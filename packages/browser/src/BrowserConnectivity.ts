@@ -54,7 +54,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -108,7 +108,8 @@ const signalChanges = (signal: Query.Signal, current: boolean): Stream.Stream<bo
 
 /** The global `navigator` when it reports `onLine`, else `None` (SSR, or a runtime without it). */
 const globalNavigator = (): Option.Option<Navigator> =>
-  P.isObjectOrArray(globalThis.navigator) && P.isBoolean(globalThis.navigator.onLine)
+  Predicate.isObjectOrArray(globalThis.navigator) &&
+  Predicate.isBoolean(globalThis.navigator.onLine)
     ? Option.some(globalThis.navigator)
     : Option.none();
 
@@ -122,12 +123,12 @@ const toStatus = (online: boolean): Transport.ConnectionStatus =>
 
 /** The pessimistic combination of two status signals. */
 const worst = (
-  a: Transport.ConnectionStatus,
-  b: Transport.ConnectionStatus
+  left: Transport.ConnectionStatus,
+  right: Transport.ConnectionStatus
 ): Transport.ConnectionStatus =>
-  a === "disconnected" || b === "disconnected"
+  left === "disconnected" || right === "disconnected"
     ? "disconnected"
-    : a === "connecting" || b === "connecting"
+    : left === "connecting" || right === "connecting"
       ? "connecting"
       : "connected";
 
@@ -239,7 +240,7 @@ export const withBrowserConnectivity: (
           return [Option.some(navigatorStatus), [emitted]] as const;
         }
       ),
-      Stream.changesWith((a, b) => a === b)
+      Stream.changesWith((left, right) => left === right)
     ),
   };
 });

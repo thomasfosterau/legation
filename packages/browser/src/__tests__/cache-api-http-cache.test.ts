@@ -264,6 +264,7 @@ describe("one user's responses", () => {
         const { handler, calls } = answering(CacheApiHttpCache.make(makeFakeCache()), headers);
         yield* handler(new Request(url, { headers: request }));
         yield* handler(new Request(url, { headers: request }));
+
         return calls();
       });
       expect(yield* networkCalls({})).toBe(1);

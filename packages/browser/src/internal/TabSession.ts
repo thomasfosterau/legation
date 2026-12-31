@@ -19,7 +19,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
@@ -149,12 +149,13 @@ export const make = Effect.fnUntraced(function* (
       yield* Effect.forkScoped(
         Stream.runForEach(inbox, (raw) =>
           Effect.flatMap(MirrorProtocol.decodeHostMessage(raw), (message) =>
-            P.isTagged(message, "HostReady")
+            Predicate.isTagged(message, "HostReady")
               ? Effect.andThen(served, Queue.offer(starts, undefined))
               : Effect.void
           )
         )
       );
+
       return {
         scope: own,
         identity: tenancy.identity,
@@ -213,6 +214,7 @@ export const make = Effect.fnUntraced(function* (
       // The view first: a move replaces the session before it.
       const current = yield* SubscriptionRef.get(viewRef);
       const isSame = (yield* Ref.get(running)).service === service;
+
       return isSame && Option.contains(known, "served") ? yield* use(current) : yield* notServed;
     });
   const view: ClientView.ClientView = {
@@ -244,6 +246,7 @@ export const make = Effect.fnUntraced(function* (
     yield* Scope.close(previous.scope, Exit.void);
     yield* SubscriptionRef.set(undecided, Option.none());
     yield* start(next);
+
     return next;
   }, Effect.uninterruptible);
 
@@ -255,6 +258,7 @@ export const make = Effect.fnUntraced(function* (
           const now = yield* Ref.get(running);
           const isThere =
             (yield* SubscriptionRef.get(now.service)) === "served" && (yield* now.current);
+
           return isThere ? Option.none<Running>() : Option.some(yield* enter(last));
         })
       );

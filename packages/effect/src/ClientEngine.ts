@@ -19,7 +19,7 @@
 
 import { constTrue } from "effect/Function";
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
@@ -31,7 +31,7 @@ import * as HashSet from "effect/HashSet";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -392,16 +392,17 @@ const withExistsWindows = (
     )
   );
   const asked = new Set(raw.map(Subset.hash));
-  const extra = Arr.dedupeWith(
+  const extra = Array.dedupeWith(
     windows.filter((window) => !asked.has(Subset.hash(window))),
-    (a, b) => Subset.hash(a) === Subset.hash(b)
+    (left, right) => Subset.hash(left) === Subset.hash(right)
   );
-  return Arr.isReadonlyArrayEmpty(extra) ? raw : [...raw, ...extra];
+  return Array.isReadonlyArrayEmpty(extra) ? raw : [...raw, ...extra];
 };
 
 /** Whether two row lists hold the same ids and values in the same order. */
-const sameResult = (a: ReadonlyArray<LocalRow>, b: ReadonlyArray<LocalRow>): boolean =>
-  a.length === b.length && a.every((row, i) => row.id === b[i]?.id && row.value === b[i]?.value);
+const sameResult = (left: ReadonlyArray<LocalRow>, right: ReadonlyArray<LocalRow>): boolean =>
+  left.length === right.length &&
+  left.every((row, index) => row.id === right[index]?.id && row.value === right[index]?.value);
 
 /**
  * A local-view change. `Patch` carries per-row deltas that drive incremental
@@ -1372,7 +1373,7 @@ const infoOf = (error: VersionNotSupportedError) => ({
 // errors, would fail the same way again, so they go straight to the failure
 // surface.
 const isTransient = (error: unknown): boolean =>
-  P.isTagged(error, "TransportError") ||
+  Predicate.isTagged(error, "TransportError") ||
   (error instanceof SyncRejectedError && error.reason === "Unavailable");
 
 // Each leg's policy, limited to the failures it retries and counting the
@@ -1382,7 +1383,7 @@ const isTransient = (error: unknown): boolean =>
 const counted = (
   policy: Schedule.Schedule<unknown>,
   operation: SyncFailure["operation"],
-  retries: P.Predicate<unknown>
+  retries: Predicate.Predicate<unknown>
 ): Schedule.Schedule<unknown> => {
   const series = Telemetry.syncRetries(operation);
   return policy.pipe(
@@ -1399,10 +1400,10 @@ const applyOps = (
   collection: string,
   ops: ReadonlyArray<PatchOp | OverlayOp>
 ): LiveView.LiveView =>
-  Arr.reduce(ops, view, (next, op) =>
+  Array.reduce(ops, view, (next, op) =>
     isClear(op) || op.collection !== collection
       ? next
-      : P.isTagged(op, "Put")
+      : Predicate.isTagged(op, "Put")
         ? LiveView.put(next, { id: op.id, value: op.value })
         : LiveView.del(next, op.id)
   );
@@ -1411,7 +1412,7 @@ const applyOps = (
 // moved it, so the observer keeps its page (and `changesWith` dedups the
 // re-emit). An unscoped rebuild (collections undefined) always recomputes.
 const rebuildSkips = (change: ViewChange, collection: string): boolean =>
-  P.isTagged(change, "Rebuild") &&
+  Predicate.isTagged(change, "Rebuild") &&
   change.collections !== undefined &&
   !change.collections.has(collection);
 
@@ -1428,10 +1429,10 @@ const applyAggregatePatch = (
   subset: Subset.Subset,
   ops: ReadonlyArray<PatchOp | OverlayOp>
 ): Aggregate.State =>
-  Arr.reduce(ops, state, (next, op) =>
+  Array.reduce(ops, state, (next, op) =>
     isClear(op) || op.collection !== subset.collection
       ? next
-      : P.isTagged(op, "Put")
+      : Predicate.isTagged(op, "Put")
         ? Aggregate.applyPut(next, agg, subset.where, op.id, op.value)
         : Aggregate.applyDel(next, agg, op.id)
   );
@@ -1443,10 +1444,10 @@ const applyAggregateGroupedPatch = (
   groupBy: string,
   ops: ReadonlyArray<PatchOp | OverlayOp>
 ): Aggregate.GroupedState =>
-  Arr.reduce(ops, state, (next, op) =>
+  Array.reduce(ops, state, (next, op) =>
     isClear(op) || op.collection !== subset.collection
       ? next
-      : P.isTagged(op, "Put")
+      : Predicate.isTagged(op, "Put")
         ? Aggregate.applyGroupedPut(next, agg, subset.where, groupBy, op.id, op.value)
         : Aggregate.applyGroupedDel(next, agg, op.id)
   );
@@ -1456,7 +1457,7 @@ const invalidArgs = (mutator: string) => (cause: unknown) =>
 
 const isVersionNotSupported = (error: {
   readonly _tag: string;
-}): error is VersionNotSupportedError => P.isTagged(error, "VersionNotSupportedError");
+}): error is VersionNotSupportedError => Predicate.isTagged(error, "VersionNotSupportedError");
 
 const isRejection = Schema.is(SyncRejectedError);
 
@@ -1490,8 +1491,8 @@ const openWith =
               ? undefined
               : (pending: ReadonlyArray<Mutation>) =>
                   Effect.succeed(
-                    Arr.takeWhile(pending, ({ args }) =>
-                      Arr.isReadonlyArrayEmpty(Attachment.idsIn(args))
+                    Array.takeWhile(pending, ({ args }) =>
+                      Array.isReadonlyArrayEmpty(Attachment.idsIn(args))
                     )
                   ),
         }),
@@ -1512,8 +1513,8 @@ const attachTo = ({ accounts }: ClientEngineOptions, engine: AttachedEngine) =>
 /** Everything the app keeps beside the replica, as one. */
 const besideOf = ({ identityScoped = [] }: ClientEngineOptions): Required<IdentityScoped> => {
   const each = (act: (kept: IdentityScoped) => Effect.Effect<void, StoreError>) =>
-    Effect.forEach(Arr.ensure(identityScoped), act, { concurrency: 1, discard: true });
-  const unsents = Arr.filterMap(Arr.ensure(identityScoped), ({ unsent }) =>
+    Effect.forEach(Array.ensure(identityScoped), act, { concurrency: 1, discard: true });
+  const unsents = Array.filterMap(Array.ensure(identityScoped), ({ unsent }) =>
     unsent === undefined ? Result.failVoid : Result.succeed(unsent)
   );
   const eachUnsent = <E>(act: (unsent: UnsentBeside) => Effect.Effect<void, E>) =>
@@ -1526,7 +1527,7 @@ const besideOf = ({ identityScoped = [] }: ClientEngineOptions): Required<Identi
       exists: (identity) =>
         Effect.map(
           Effect.forEach(unsents, (unsent) => unsent.exists(identity), { concurrency: 1 }),
-          Arr.some((exists) => exists)
+          Array.some((exists) => exists)
         ),
       seal: (identity, sealer) => eachUnsent((unsent) => unsent.seal(identity, sealer)),
       unseal: (identity, sealer) => eachUnsent((unsent) => unsent.unseal(identity, sealer)),
@@ -1619,7 +1620,7 @@ export const make: (
   const transport = checkedBefore(yield* ClientTransport, (request) =>
     Effect.flatMap(
       Ref.get(checks),
-      Effect.forEach((check) => (P.isFunction(check) ? check(request) : check), {
+      Effect.forEach((check) => (Predicate.isFunction(check) ? check(request) : check), {
         concurrency: 1,
         discard: true,
       })
@@ -1864,6 +1865,7 @@ export const make: (
     yield* indexes.noteAutoIndexFields(subset);
     const rowsById = yield* collectionRows(subset.collection);
     const index = yield* indexes.indexForCollection(subset.collection);
+
     return Subset.applyIndexed(rowsById, subset, index);
   });
 
@@ -1899,7 +1901,7 @@ export const make: (
     Clock.currentTimeMillis.pipe(
       Effect.flatMap((now) =>
         SubscriptionRef.modify(mutationStates, (map) => {
-          const settledIds = Arr.flatMap(Arr.fromIterable(map), ([id, state]) =>
+          const settledIds = Array.flatMap(Array.fromIterable(map), ([id, state]) =>
             id > lastId || state.phase !== "pending" ? [] : [id]
           );
           // Fold every transition first, evict once (as for the
@@ -1973,7 +1975,7 @@ export const make: (
   ): Effect.fn.Return<void> {
     const mine = yield* currentClientId;
     yield* Effect.forEach(
-      Arr.filter(response.rejected ?? [], (entry) => entry.clientId === mine),
+      Array.filter(response.rejected ?? [], (entry) => entry.clientId === mine),
       (entry) => rejectAck(entry.mutationId, entry.reason),
       { concurrency: 1, discard: true }
     );
@@ -2009,7 +2011,7 @@ export const make: (
   // fallback since the dropped mutations' collections aren't known without
   // re-decoding args already gone from the journal.
   const dropIfPending: ClientEngine["dropIfPending"] = Effect.fnUntraced(function* (mutationIds) {
-    if (Arr.isReadonlyArrayEmpty(mutationIds)) return NO_COMPACTION;
+    if (Array.isReadonlyArrayEmpty(mutationIds)) return NO_COMPACTION;
     const clientId = yield* currentClientId;
     // Uninterruptible from the store's commit to the last re-key: the store has renumbered the journal by the time
     // `compactPending` returns, so an interrupt before the acks, states and
@@ -2023,23 +2025,23 @@ export const make: (
         Effect.gen(function* () {
           if ((yield* Ref.get(pushInFlight)) > 0) return NO_COMPACTION;
           const compaction = yield* store.compactPending(clientId, mutationIds);
-          if (Arr.isReadonlyArrayEmpty(compaction.dropped)) return NO_COMPACTION;
+          if (Array.isReadonlyArrayEmpty(compaction.dropped)) return NO_COMPACTION;
           // Move the `mutateWithAck` deferreds: detach every old key first, so
           // a survivor landing on a slot a dropped entry vacated cannot clash.
           const orphans = yield* Ref.modify(acks, (map) => {
             const next = new Map(map);
-            const dropped = Arr.flatMap(compaction.dropped, (id) => {
+            const dropped = Array.flatMap(compaction.dropped, (id) => {
               const deferred = next.get(id);
               next.delete(id);
               return deferred === undefined ? [] : [deferred];
             });
-            const moved = Arr.flatMap(compaction.renumbered, ({ from, to }) => {
+            const moved = Array.flatMap(compaction.renumbered, ({ from, to }) => {
               const deferred = next.get(from);
               if (deferred === undefined) return [];
               next.delete(from);
               return [[to, deferred] as const];
             });
-            Arr.forEach(moved, ([to, deferred]) => next.set(to, deferred));
+            Array.forEach(moved, ([to, deferred]) => next.set(to, deferred));
             return [dropped, next] as const;
           });
           // Fold the drop and the moves into `mutationStates` — without
@@ -2074,6 +2076,7 @@ export const make: (
           yield* Ref.set(overlayCache, Option.none());
           yield* sampleJournalDepth;
           yield* publishChange(REBUILD);
+
           return compaction;
         })
       )
@@ -2086,6 +2089,7 @@ export const make: (
   ) {
     if (options.accounts !== undefined) return yield* options.accounts.plan(next, resetOptions);
     const current = (yield* store.getIdentity) ?? Identity.unstamped;
+
     return {
       current,
       transition: Identity.transitionOf(
@@ -2199,7 +2203,7 @@ export const make: (
   // Read from the stamp for each request, as a reset and an account switch move it.
   const signedIn = Effect.map(store.getIdentity, (stamp) =>
     Defined.fields({
-      signedIn: stamp !== undefined && !Arr.contains(NOBODY, stamp) ? true : undefined,
+      signedIn: stamp !== undefined && !Array.contains(NOBODY, stamp) ? true : undefined,
     })
   );
 
@@ -2242,7 +2246,7 @@ export const make: (
     const collections = new Set<string>();
     const rows: Array<{ readonly collection: string; readonly id: RowId }> = [];
     let cleared = false;
-    Arr.forEach(patch, (op) => {
+    Array.forEach(patch, (op) => {
       if (isClear(op)) {
         cleared = true;
         return;
@@ -2251,29 +2255,31 @@ export const make: (
       rows.push({ collection: op.collection, id: op.id });
     });
     if (cleared) {
-      Arr.forEach(yield* store.listCollections, (collection) => collections.add(collection));
+      Array.forEach(yield* store.listCollections, (collection) => collections.add(collection));
     }
+
     return { collections: [...collections], rows };
   });
 
   const isSharedCollection = ({ collection }: { readonly collection: string }) =>
-    Option.exists(sharedRows, ({ collections }) => Arr.contains(collections, collection));
+    Option.exists(sharedRows, ({ collections }) => Array.contains(collections, collection));
   // The rows an account's replica still holds of a collection it no longer reads there. The server
   // deletes the ones it sent; the others (a server's render, an earlier build's) it does not know.
   const ownRowsLeft = Effect.fnUntraced(function* (own: Option.Option<HashSet.HashSet<string>>) {
     if (Option.isNone(sharedRows) || Option.isNone(own)) return [];
     const { account, collections } = sharedRows.value;
-    const left = Arr.filter(collections, (collection) => !HashSet.has(own.value, collection));
+    const left = Array.filter(collections, (collection) => !HashSet.has(own.value, collection));
     const dels = yield* Effect.forEach(
       left,
       (collection) =>
         Effect.map(
           account.listRows(collection),
-          Arr.map(({ id }): PatchOp => ({ _tag: "Del", collection, id }))
+          Array.map(({ id }): PatchOp => ({ _tag: "Del", collection, id }))
         ),
       { concurrency: 1 }
     );
-    return Arr.flatten(dels);
+
+    return Array.flatten(dels);
   });
   // Read `own` from the account's replica, now that its rows are in: the collections that moved.
   const takeOwnLocked = (own: Option.Option<HashSet.HashSet<string>>) =>
@@ -2284,7 +2290,7 @@ export const make: (
           .take(next)
           .pipe(
             Effect.tap((moved) =>
-              Arr.isReadonlyArrayEmpty(moved)
+              Array.isReadonlyArrayEmpty(moved)
                 ? Effect.void
                 : Effect.andThen(overlay.forgetConfirmedLocked(moved), indexes.invalidateAll)
             )
@@ -2310,7 +2316,7 @@ export const make: (
     const visible = Option.match(own, {
       onNone: () => response.patch,
       onSome: (kept) =>
-        Arr.filter(
+        Array.filter(
           response.patch,
           (op) => isClear(op) || HashSet.has(kept, op.collection) || !isSharedCollection(op)
         ),
@@ -2375,10 +2381,11 @@ export const make: (
             const moved = yield* takeOwnLocked(own);
             yield* settleOwnApplied(response.lastMutationIds);
             yield* Ref.update(unpulled, (tail) =>
-              tail.filter((m) => !isCoveredBy(response.lastMutationIds, m))
+              tail.filter((match) => !isCoveredBy(response.lastMutationIds, match))
             );
             yield* Ref.set(overlayCache, Option.none());
             yield* sampleJournalDepth;
+
             return { before, beforeWrites, moved };
           }).pipe(Effect.onError(() => rollForward(response.lastMutationIds)));
         }
@@ -2405,16 +2412,17 @@ export const make: (
           yield* overlay.foldPullLocked(visible, response.cookie);
           const moved = yield* takeOwnLocked(own);
           yield* acknowledgeLocked(response.lastMutationIds);
+
           return { before, beforeWrites, moved };
         }).pipe(Effect.onError(() => rollForward(response.lastMutationIds)));
       })
     );
     const { before: journalBefore, beforeWrites, moved } = section;
-    const hadPending = Arr.isReadonlyArrayNonEmpty(journalBefore);
+    const hadPending = Array.isReadonlyArrayNonEmpty(journalBefore);
     let change: ViewChange;
     if (hasClear) {
       change = REBUILD;
-    } else if (Arr.isReadonlyArrayNonEmpty(moved)) {
+    } else if (Array.isReadonlyArrayNonEmpty(moved)) {
       // Read from the other replica from now on, whose rows no patch describes.
       const written = yield* collectionsTouchedByMutations(journalBefore);
       change = rebuildFor(
@@ -2439,6 +2447,7 @@ export const make: (
     // Atomic reveal: one change event after patch + ack (rebase is
     // recomputation in `materialize`).
     yield* publishChange(change);
+
     return touched;
   });
 
@@ -2449,13 +2458,14 @@ export const make: (
     const held = yield* store.getReads ?? Effect.succeedNone;
     if (Option.isNone(held)) return { subsets: [], entries: [] };
     const entries = yield* Effect.filter(
-      Arr.map(held.value.named, ({ name, args }): NamedEntry => ({ name, argsEncoded: args })),
+      Array.map(held.value.named, ({ name, args }): NamedEntry => ({ name, argsEncoded: args })),
       (entry) => Effect.map(named.resolve(entry), Option.isSome),
       { concurrency: 1 }
     );
-    const subsets = Arr.filter(
+
+    const subsets = Array.filter(
       held.value.subsets,
-      ({ collection }) => !Arr.contains(localCollections, collection)
+      ({ collection }) => !Array.contains(localCollections, collection)
     );
     return { subsets, entries };
   });
@@ -2463,10 +2473,10 @@ export const make: (
   const keepReads = Effect.fnUntraced(
     function* (subsets: ReadonlyArray<Subset.Subset>, entries: ReadonlyArray<NamedEntry>) {
       if (store.setReads === undefined) return;
-      if (Arr.isReadonlyArrayEmpty(subsets) && Arr.isReadonlyArrayEmpty(entries)) return;
+      if (Array.isReadonlyArrayEmpty(subsets) && Array.isReadonlyArrayEmpty(entries)) return;
       yield* store.setReads({
         subsets,
-        named: Arr.map(entries, ({ name, argsEncoded }) => ({ name, args: argsEncoded })),
+        named: Array.map(entries, ({ name, argsEncoded }) => ({ name, args: argsEncoded })),
       });
     },
     // The rows are in place, and only an engine with nothing subscribed reads this.
@@ -2482,17 +2492,19 @@ export const make: (
       { subsets: Ref.get(subscriptions), entries: named.entries },
       { concurrency: 1 }
     );
-    const isIdle = Arr.isReadonlyArrayEmpty(now.subsets) && Arr.isReadonlyArrayEmpty(now.entries);
+    const isIdle =
+      Array.isReadonlyArrayEmpty(now.subsets) && Array.isReadonlyArrayEmpty(now.entries);
     const { subsets, entries } = isIdle ? yield* lastReads() : now;
     const resolved = yield* Effect.forEach(entries, named.resolve, { concurrency: 1 });
+
     return {
       named: entries,
-      subsets: withExistsWindows(subsets, Arr.getSomes(resolved)),
-      shareable: Arr.filter(
+      subsets: withExistsWindows(subsets, Array.getSomes(resolved)),
+      shareable: Array.filter(
         subsets,
         (subset) => !PredicateModule.hasExists(subset.where) && !isSharedCollection(subset)
       ),
-      namedCollections: Arr.map(Arr.getSomes(resolved), ({ collection }) => collection),
+      namedCollections: Array.map(Array.getSomes(resolved), ({ collection }) => collection),
       keep: keepReads(subsets, entries),
     };
   });
@@ -2507,12 +2519,13 @@ export const make: (
       journalEmpty: Effect.gen(function* () {
         const pending = yield* store.pendingCount;
         const tail = yield* Ref.get(unpulled);
-        return pending === 0 && Arr.isReadonlyArrayEmpty(tail);
+
+        return pending === 0 && Array.isReadonlyArrayEmpty(tail);
       }),
       startOver: Effect.suspend(() => clearRows).pipe(Effect.andThen(store.clearCookie)),
       apply: (ops) =>
         Effect.gen(function* () {
-          if (Arr.isReadonlyArrayEmpty(ops)) return;
+          if (Array.isReadonlyArrayEmpty(ops)) return;
           const journal = yield* Semaphore.withPermit(
             overlayLock,
             Effect.gen(function* () {
@@ -2520,12 +2533,13 @@ export const make: (
               yield* applyPatch(ops);
               yield* overlay.foldConfirmedLocked(ops);
               yield* Ref.set(overlayCache, Option.none());
+
               return before;
             }).pipe(Effect.onError(() => overlay.discardLocked))
           );
           // Over a pending overlay the rows' effective values need the replay: rebuild.
           yield* publishChange(
-            Arr.isReadonlyArrayEmpty(journal) ? { _tag: "Patch", ops } : REBUILD
+            Array.isReadonlyArrayEmpty(journal) ? { _tag: "Patch", ops } : REBUILD
           );
         }),
     }))
@@ -2534,13 +2548,14 @@ export const make: (
   // The collections the overlay's mutations write to, from the rows their replay wrote: a handler
   // that writes only to a row it finds names none to a caller with no rows.
   const writtenNow = Effect.gen(function* () {
-    if (Arr.isReadonlyArrayEmpty(yield* overlayJournal)) {
+    if (Array.isReadonlyArrayEmpty(yield* overlayJournal)) {
       return Option.some(HashSet.empty<string>());
     }
     const view = yield* overlay.materialize;
+
     return Option.some(
       HashSet.fromIterable(
-        Arr.map(Arr.fromIterable(writesOf(view).values()), ({ collection }) => collection)
+        Array.map(Array.fromIterable(writesOf(view).values()), ({ collection }) => collection)
       )
     );
   }).pipe(Effect.catchTag("MutatorError", () => Effect.succeedNone));
@@ -2555,25 +2570,26 @@ export const make: (
         confirms: (lastMutationIds) =>
           Effect.map(
             overlayJournal,
-            Arr.some((mutation) => isCoveredBy(lastMutationIds, mutation))
+            Array.some((mutation) => isCoveredBy(lastMutationIds, mutation))
           ),
         apply: Effect.fnUntraced(function* (write, ops) {
-          const visible = Arr.filter(ops, (op) => isClear(op) || rows.isPublic(op.collection));
+          const visible = Array.filter(ops, (op) => isClear(op) || rows.isPublic(op.collection));
           const journalNow = yield* Semaphore.withPermit(
             overlayLock,
             Effect.gen(function* () {
               const before = yield* overlayJournalLocked;
               yield* write;
-              if (Arr.isReadonlyArrayEmpty(visible)) return before;
+              if (Array.isReadonlyArrayEmpty(visible)) return before;
               yield* overlay.foldConfirmedLocked(visible);
               yield* indexes.update(visible);
               yield* Ref.set(overlayCache, Option.none());
+
               return before;
             }).pipe(Effect.onError(() => overlay.discardLocked))
           );
-          if (Arr.isReadonlyArrayEmpty(visible)) return;
+          if (Array.isReadonlyArrayEmpty(visible)) return;
           yield* publishChange(
-            Arr.isReadonlyArrayEmpty(journalNow) && !Arr.some(visible, isClear)
+            Array.isReadonlyArrayEmpty(journalNow) && !Array.some(visible, isClear)
               ? { _tag: "Patch", ops: visible }
               : REBUILD
           );
@@ -2637,10 +2653,10 @@ export const make: (
 
   // A local collection is never pulled, so subscribing to one holds nothing.
   const subscribeSubset = (subset: Subset.Subset): Effect.Effect<void> =>
-    Arr.contains(localCollections, subset.collection)
+    Array.contains(localCollections, subset.collection)
       ? Effect.void
       : Ref.update(subscriptions, (current) =>
-          current.some((s) => Subset.hash(s) === Subset.hash(subset))
+          current.some((state) => Subset.hash(state) === Subset.hash(subset))
             ? current
             : [...current, subset]
         );
@@ -2650,14 +2666,15 @@ export const make: (
   const seedable = Effect.fnUntraced(function* (rows: Parameters<ClientEngine["seed"]>[0]) {
     if (Option.isNone(sharedRows)) return rows;
     const { own, isPublic, store: publicRows, take } = sharedRows.value;
-    const publicly = Arr.filter(Arr.dedupe(Arr.map(rows, (row) => row.collection)), isPublic);
+    const publicly = Array.filter(Array.dedupe(Array.map(rows, (row) => row.collection)), isPublic);
     const bare = yield* Effect.filter(
       publicly,
-      (collection) => Effect.map(publicRows.listRows(collection), Arr.isReadonlyArrayEmpty),
+      (collection) => Effect.map(publicRows.listRows(collection), Array.isReadonlyArrayEmpty),
       { concurrency: 1 }
     );
     yield* take(HashSet.union(yield* own, HashSet.fromIterable(bare)));
-    return Arr.filter(rows, ({ collection }) => !isPublic(collection));
+
+    return Array.filter(rows, ({ collection }) => !isPublic(collection));
   });
 
   // Seed confirmed rows and reveal them with one scoped rebuild, so observers
@@ -2814,7 +2831,7 @@ export const make: (
   )(function* (subset) {
     yield* subscribeSubset(subset);
     const rows = yield* query(subset);
-    if (Arr.isReadonlyArrayNonEmpty(rows) || Arr.contains(localCollections, subset.collection))
+    if (Array.isReadonlyArrayNonEmpty(rows) || Array.contains(localCollections, subset.collection))
       return;
     yield* dedupedPull(subset);
   });
@@ -3081,6 +3098,7 @@ export const make: (
     );
     yield* Ref.set(viewRef, next);
     yield* Ref.set(lastSeenRef, latest);
+
     return { before, after: LiveView.result(next), reset: true };
   });
 
@@ -3125,6 +3143,7 @@ export const make: (
       )
     );
     const lastSeenRef = yield* Ref.make(startSeq);
+
     return { subscription, viewRef, lastSeenRef };
   });
 
@@ -3133,6 +3152,7 @@ export const make: (
       Effect.gen(function* () {
         const { subscription, viewRef, lastSeenRef } = yield* initSubsetView(subset);
         const initial = LiveView.result(yield* Ref.get(viewRef));
+
         // Emit the page on each change, dropping re-emits when it didn't move
         // (e.g. a change outside the limit window, or a skipped stale seq).
         const readSubset = Effect.succeed(subset);
@@ -3156,7 +3176,7 @@ export const make: (
         Effect.map((rows) =>
           PredicateModule.existsValues(
             node,
-            Arr.map(Arr.fromIterable(rows.values()), (row) => row.value)
+            Array.map(Array.fromIterable(rows.values()), (row) => row.value)
           )
         )
       )
@@ -3174,6 +3194,7 @@ export const make: (
     Stream.unwrap(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changes);
+
         return Stream.concat(
           Stream.fromEffect(queryResolved(subset)),
           Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => queryResolved(subset)))
@@ -3189,10 +3210,11 @@ export const make: (
       Effect.gen(function* () {
         const { subscription, viewRef, lastSeenRef } = yield* initSubsetView(subset);
         const initialRows = LiveView.result(yield* Ref.get(viewRef));
+
         // `includeInitial` emits the current window as `enter`s in its own
         // batch — no `reset` marker, since there is nothing to reset from.
         const initial: ReadonlyArray<ReadonlyArray<RowChange.RowChange<LocalRow>>> =
-          changeOptions?.includeInitial === true && Arr.isReadonlyArrayNonEmpty(initialRows)
+          changeOptions?.includeInitial === true && Array.isReadonlyArrayNonEmpty(initialRows)
             ? [RowChange.enters(initialRows)]
             : [];
         const readSubset = Effect.succeed(subset);
@@ -3200,7 +3222,7 @@ export const make: (
           Stream.fromIterable(initial),
           Stream.fromSubscription(subscription).pipe(
             Stream.mapEffect((item) => stepViewChanges(viewRef, lastSeenRef, readSubset, item)),
-            Stream.filter((batch) => Arr.isReadonlyArrayNonEmpty(batch))
+            Stream.filter((batch) => Array.isReadonlyArrayNonEmpty(batch))
           )
         );
       })
@@ -3243,9 +3265,9 @@ export const make: (
       // are already synced.
       const previousHash = Subset.hash(previous);
       yield* Ref.update(subscriptions, (current) =>
-        current.map((s) => (Subset.hash(s) === previousHash ? nextSubset : s))
+        current.map((state) => (Subset.hash(state) === previousHash ? nextSubset : state))
       );
-      yield* SubscriptionRef.update(retargetTick, (n) => n + 1);
+      yield* SubscriptionRef.update(retargetTick, (count) => count + 1);
     });
 
     const readSubset = Ref.get(subsetRef);
@@ -3276,7 +3298,7 @@ export const make: (
   ): Stream.Stream<B | ReadonlyArray<LocalRow>, StoreError | MutatorError> => {
     const base = observeSubset(subset);
     if (observeOptions === undefined) return base;
-    const equals = observeOptions.equals ?? ((a: B, b: B) => a === b);
+    const equals = observeOptions.equals ?? ((left: B, right: B) => left === right);
     return base.pipe(Stream.map(observeOptions.select), Stream.changesWith(equals));
   };
 
@@ -3326,10 +3348,11 @@ export const make: (
         ): Effect.fn.Return<V, StoreError | MutatorError> {
           const state = yield* Ref.get(stateRef);
           if (rebuildSkips(change, subset.collection)) return reducer.value(state);
-          const next = P.isTagged(change, "Rebuild")
+          const next = Predicate.isTagged(change, "Rebuild")
             ? reducer.init(yield* collectionRowsArray(subset.collection))
             : reducer.applyOps(state, change.ops);
           yield* Ref.set(stateRef, next);
+
           return reducer.value(next);
         });
 
@@ -3342,6 +3365,7 @@ export const make: (
           const next = reducer.init(yield* collectionRowsArray(subset.collection));
           yield* Ref.set(stateRef, next);
           yield* Ref.set(lastSeenRef, latest);
+
           return reducer.value(next);
         });
 
@@ -3431,7 +3455,7 @@ export const make: (
               store,
               localCollections
             );
-            if (Arr.isReadonlyArrayNonEmpty(ops)) {
+            if (Array.isReadonlyArrayNonEmpty(ops)) {
               yield* store.applyLocalOps(ops).pipe(Effect.onError(() => overlay.discardLocked));
               yield* overlay.foldConfirmedLocked(ops);
               yield* indexes.update(ops);
@@ -3490,6 +3514,7 @@ export const make: (
             const change = yield* applyMutationToOverlayLocked(mutator, encoded, decodedArgs, base);
             yield* publishChange(change).pipe(ActivityLog.causedBy(journaled));
             yield* signalPush; // the sync loop auto-pushes this unless `pushDebounce: false`
+
             return mutationId;
           })
         );
@@ -3546,7 +3571,8 @@ export const make: (
     ReadonlyArray<Subset.Subset>
   > {
     const raw = yield* Ref.get(subscriptions);
-    return [...raw, ...Arr.getSomes(yield* named.subsets)];
+
+    return [...raw, ...Array.getSomes(yield* named.subsets)];
   });
 
   // Fallthrough reads made in the same tick go to the server as one read (ADR-0025).
@@ -3578,6 +3604,7 @@ export const make: (
   const discardQuarantine: ClientEngine["discardQuarantine"] = (identity) =>
     Effect.andThen(beside.discard(identity), store.discardQuarantine(identity));
   yield* attachTo(options, { reset, discardQuarantine, push, beside, open: openWith(options) });
+
   return ClientEngine.of({
     mutate: (mutator, args) =>
       encodeFor(mutator, args).pipe(
@@ -3594,6 +3621,7 @@ export const make: (
       const encoded = yield* encodeFor(mutator, args);
       const deferred = yield* Deferred.make<MutationOutcome>();
       const mutationId = yield* journal(mutator, encoded, args, deferred);
+
       return { mutationId, acknowledged: Deferred.await(deferred) };
     }),
     beginFormMutation: (form, mutator, args) =>
@@ -3614,7 +3642,7 @@ export const make: (
     ensureSubset,
     unsubscribe: (subset) =>
       Ref.update(subscriptions, (current) =>
-        current.filter((s) => Subset.hash(s) !== Subset.hash(subset))
+        current.filter((state) => Subset.hash(state) !== Subset.hash(subset))
       ),
     subscribeQuery: (name, args) =>
       named.subscribe(name, args).pipe(Effect.andThen(publishChange(REBUILD))),

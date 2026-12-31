@@ -5,15 +5,15 @@
  * Postgres over a generated corpus; this file pins the specification's own
  * examples so a regression names the rule it broke.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import * as Predicate from "../Predicate.js";
 
-const T = Option.some(true);
-const F = Option.some(false);
-const U = Option.none<boolean>();
+const firstOption = Option.some(true);
+const secondOption = Option.some(false);
+const thirdOption = Option.none<boolean>();
 
 /** Render a verdict as the ADR's `T`/`F`/`U`. */
 const verdict = (predicate: Predicate.Predicate, row: unknown): "T" | "F" | "U" =>
@@ -26,9 +26,9 @@ describe("Predicate.evaluate (ADR-0028)", () => {
   describe("worked NULL example", () => {
     // Three rows in a `tasks` table: `n` has an explicit null, `a` lacks the
     // attribute, `c` is the control. "returned" means `test` is true.
-    const n = { status: null };
-    const a = {};
-    const c = { status: "open" };
+    const node = { status: null };
+    const first = {};
+    const third = { status: "open" };
 
     const table: ReadonlyArray<
       [name: string, predicate: Predicate.Predicate, n: string, a: string, c: string]
@@ -43,16 +43,16 @@ describe("Predicate.evaluate (ADR-0028)", () => {
       ["ne(status, null) desugars to negated IsNull", Predicate.ne("status", null), "F", "F", "T"],
     ];
 
-    Arr.forEach(table, ([name, predicate, onN, onA, onC]) => {
+    Array.forEach(table, ([name, predicate, onN, onA, onC]) => {
       it(`${name}: n=${onN} a=${onA} c=${onC}`, () => {
-        expect([verdict(predicate, n), verdict(predicate, a), verdict(predicate, c)]).toEqual([
-          onN,
-          onA,
-          onC,
-        ]);
+        expect([
+          verdict(predicate, node),
+          verdict(predicate, first),
+          verdict(predicate, third),
+        ]).toEqual([onN, onA, onC]);
         // `test` returns a row iff the verdict is T.
-        expect([n, a, c].map((row) => Predicate.test(predicate, row))).toEqual(
-          [onN, onA, onC].map((v) => v === "T")
+        expect([node, first, third].map((row) => Predicate.test(predicate, row))).toEqual(
+          [onN, onA, onC].map((value) => value === "T")
         );
       });
     });
@@ -82,107 +82,126 @@ describe("Predicate.evaluate (ADR-0028)", () => {
     const NOT: Record<V, V> = { T: "F", U: "U", F: "T" };
 
     it("AND and OR follow the tables; unknown is not absorbing", () => {
-      Arr.forEach(values, (l) => {
-        Arr.forEach(values, (r) => {
+      Array.forEach(values, (value) => {
+        Array.forEach(values, (raw) => {
           expect({
-            and: `${l} AND ${r} = ${verdict(Predicate.and(leaf[l], leaf[r]), row)}`,
-            or: `${l} OR ${r} = ${verdict(Predicate.or(leaf[l], leaf[r]), row)}`,
-          }).toEqual({ and: `${l} AND ${r} = ${AND[l][r]}`, or: `${l} OR ${r} = ${OR[l][r]}` });
+            and: `${value} AND ${raw} = ${verdict(Predicate.and(leaf[value], leaf[raw]), row)}`,
+            or: `${value} OR ${raw} = ${verdict(Predicate.or(leaf[value], leaf[raw]), row)}`,
+          }).toEqual({
+            and: `${value} AND ${raw} = ${AND[value][raw]}`,
+            or: `${value} OR ${raw} = ${OR[value][raw]}`,
+          });
         });
       });
     });
 
     it("NOT maps over the option", () => {
-      expect(values.map((v) => `NOT ${v} = ${verdict(Predicate.not(leaf[v]), row)}`)).toEqual(
-        values.map((v) => `NOT ${v} = ${NOT[v]}`)
-      );
+      expect(
+        values.map((value) => `NOT ${value} = ${verdict(Predicate.not(leaf[value]), row)}`)
+      ).toEqual(values.map((value) => `NOT ${value} = ${NOT[value]}`));
     });
 
     it("the empty And is true and the empty Or is false", () => {
-      expect(Predicate.evaluate({ _tag: "And", predicates: [] }, row)).toEqual(T);
-      expect(Predicate.evaluate({ _tag: "Or", predicates: [] }, row)).toEqual(F);
+      expect(Predicate.evaluate({ _tag: "And", predicates: [] }, row)).toEqual(firstOption);
+      expect(Predicate.evaluate({ _tag: "Or", predicates: [] }, row)).toEqual(secondOption);
     });
   });
 
   describe("per-operator table", () => {
     it("True and Exists are Some(true)", () => {
-      expect(Predicate.evaluate(Predicate.always, {})).toEqual(T);
+      expect(Predicate.evaluate(Predicate.always, {})).toEqual(firstOption);
       expect(
         Predicate.evaluate(
           Predicate.exists({ collection: "m", localField: "id", foreignField: "pid" }),
           {}
         )
-      ).toEqual(T);
+      ).toEqual(firstOption);
     });
 
     it("Compare is unknown on a NULL/absent field or a null literal", () => {
-      expect(Predicate.evaluate(Predicate.eq("s", "x"), { s: null })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.gt("s", "x"), {})).toEqual(U);
-      expect(Predicate.evaluate(Predicate.compare("eq", "s", null), { s: "x" })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.compare("ne", "s", null), { s: "x" })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.compare("lt", "s", null), { s: null })).toEqual(U);
+      expect(Predicate.evaluate(Predicate.eq("s", "x"), { s: null })).toEqual(thirdOption);
+      expect(Predicate.evaluate(Predicate.gt("s", "x"), {})).toEqual(thirdOption);
+      expect(Predicate.evaluate(Predicate.compare("eq", "s", null), { s: "x" })).toEqual(
+        thirdOption
+      );
+      expect(Predicate.evaluate(Predicate.compare("ne", "s", null), { s: "x" })).toEqual(
+        thirdOption
+      );
+      expect(Predicate.evaluate(Predicate.compare("lt", "s", null), { s: null })).toEqual(
+        thirdOption
+      );
     });
 
     it("Compare is unknown on a type mismatch and definite otherwise", () => {
-      expect(Predicate.evaluate(Predicate.gt("n", "1"), { n: 2 })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.eq("n", "1"), { n: 1 })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.eq("n", 1), { n: { nested: true } })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.eq("n", 1), { n: 1 })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.eq("n", 0), { n: -0 })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.ne("n", 1), { n: 2 })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.lte("n", 1), { n: 2 })).toEqual(F);
+      expect(Predicate.evaluate(Predicate.gt("n", "1"), { n: 2 })).toEqual(thirdOption);
+      expect(Predicate.evaluate(Predicate.eq("n", "1"), { n: 1 })).toEqual(thirdOption);
+      expect(Predicate.evaluate(Predicate.eq("n", 1), { n: { nested: true } })).toEqual(
+        thirdOption
+      );
+      expect(Predicate.evaluate(Predicate.eq("n", 1), { n: 1 })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.eq("n", 0), { n: -0 })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.ne("n", 1), { n: 2 })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.lte("n", 1), { n: 2 })).toEqual(secondOption);
     });
 
     it("orders text by code point and booleans false < true", () => {
-      expect(Predicate.evaluate(Predicate.gt("s", "￿"), { s: "😀" })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.lt("s", "😀"), { s: "￿" })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.gt("b", false), { b: true })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.gte("b", true), { b: false })).toEqual(F);
-      expect(Predicate.evaluate(Predicate.lte("b", false), { b: false })).toEqual(T);
+      expect(Predicate.evaluate(Predicate.gt("s", "￿"), { s: "😀" })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.lt("s", "😀"), { s: "￿" })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.gt("b", false), { b: true })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.gte("b", true), { b: false })).toEqual(secondOption);
+      expect(Predicate.evaluate(Predicate.lte("b", false), { b: false })).toEqual(firstOption);
     });
 
     it("In: match, null-in-list, miss, empty", () => {
-      expect(Predicate.evaluate(Predicate.isIn("s", ["a", null]), { s: "a" })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.isIn("s", ["b", null]), { s: "a" })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.isIn("s", ["b"]), { s: "a" })).toEqual(F);
-      expect(Predicate.evaluate(Predicate.isIn("s", []), { s: "a" })).toEqual(F);
+      expect(Predicate.evaluate(Predicate.isIn("s", ["a", null]), { s: "a" })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.isIn("s", ["b", null]), { s: "a" })).toEqual(thirdOption);
+      expect(Predicate.evaluate(Predicate.isIn("s", ["b"]), { s: "a" })).toEqual(secondOption);
+      expect(Predicate.evaluate(Predicate.isIn("s", []), { s: "a" })).toEqual(secondOption);
       // An empty list is definite even on a NULL field: SQL renders it `1 = 0`.
-      expect(Predicate.evaluate(Predicate.isIn("s", []), { s: null })).toEqual(F);
-      expect(Predicate.evaluate(Predicate.isIn("s", ["a"]), {})).toEqual(U);
+      expect(Predicate.evaluate(Predicate.isIn("s", []), { s: null })).toEqual(secondOption);
+      expect(Predicate.evaluate(Predicate.isIn("s", ["a"]), {})).toEqual(thirdOption);
     });
 
     it("NotIn: match, null-in-list, miss, empty", () => {
-      expect(Predicate.evaluate(Predicate.notIn("s", ["a", null]), { s: "a" })).toEqual(F);
-      expect(Predicate.evaluate(Predicate.notIn("s", ["b", null]), { s: "a" })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.notIn("s", ["b"]), { s: "a" })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.notIn("s", []), { s: "a" })).toEqual(T);
+      expect(Predicate.evaluate(Predicate.notIn("s", ["a", null]), { s: "a" })).toEqual(
+        secondOption
+      );
+      expect(Predicate.evaluate(Predicate.notIn("s", ["b", null]), { s: "a" })).toEqual(
+        thirdOption
+      );
+      expect(Predicate.evaluate(Predicate.notIn("s", ["b"]), { s: "a" })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.notIn("s", []), { s: "a" })).toEqual(firstOption);
       // An empty list is definite even on a NULL field: SQL renders it `1 = 1`.
-      expect(Predicate.evaluate(Predicate.notIn("s", []), { s: null })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.notIn("s", ["a"]), {})).toEqual(U);
+      expect(Predicate.evaluate(Predicate.notIn("s", []), { s: null })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.notIn("s", ["a"]), {})).toEqual(thirdOption);
     });
 
     it("In/NotIn are unknown on a type mismatch, like Compare (rule d)", () => {
       // No listed literal has the field's type: unknown, so `Not(In)` and
       // `Not(eq)` agree instead of one flipping a definite false to true.
-      expect(Predicate.evaluate(Predicate.isIn("n", ["1"]), { n: 1 })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.notIn("n", ["1"]), { n: 1 })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.not(Predicate.isIn("n", ["1"])), { n: 1 })).toEqual(U);
-      expect(Predicate.evaluate(Predicate.isIn("n", [true]), { n: { nested: 1 } })).toEqual(U);
+      expect(Predicate.evaluate(Predicate.isIn("n", ["1"]), { n: 1 })).toEqual(thirdOption);
+      expect(Predicate.evaluate(Predicate.notIn("n", ["1"]), { n: 1 })).toEqual(thirdOption);
+      expect(Predicate.evaluate(Predicate.not(Predicate.isIn("n", ["1"])), { n: 1 })).toEqual(
+        thirdOption
+      );
+      expect(Predicate.evaluate(Predicate.isIn("n", [true]), { n: { nested: 1 } })).toEqual(
+        thirdOption
+      );
       // One same-typed literal is enough to make the miss definite.
-      expect(Predicate.evaluate(Predicate.isIn("n", ["1", 2]), { n: 1 })).toEqual(F);
-      expect(Predicate.evaluate(Predicate.notIn("n", ["1", 2]), { n: 1 })).toEqual(T);
+      expect(Predicate.evaluate(Predicate.isIn("n", ["1", 2]), { n: 1 })).toEqual(secondOption);
+      expect(Predicate.evaluate(Predicate.notIn("n", ["1", 2]), { n: 1 })).toEqual(firstOption);
       // A match is definite regardless of the other literals' types.
-      expect(Predicate.evaluate(Predicate.isIn("n", ["1", 1]), { n: 1 })).toEqual(T);
+      expect(Predicate.evaluate(Predicate.isIn("n", ["1", 1]), { n: 1 })).toEqual(firstOption);
     });
 
     it("IsNull is always definite", () => {
-      expect(Predicate.evaluate(Predicate.isNull("s"), { s: null })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.isNull("s"), {})).toEqual(T);
-      expect(Predicate.evaluate(Predicate.isNull("s"), { s: "" })).toEqual(F);
-      expect(Predicate.evaluate(Predicate.isNotNull("s"), { s: null })).toEqual(F);
-      expect(Predicate.evaluate(Predicate.isNotNull("s"), {})).toEqual(F);
-      expect(Predicate.evaluate(Predicate.isNotNull("s"), { s: 0 })).toEqual(T);
-      expect(Predicate.evaluate(Predicate.isNull("s"), "not an object")).toEqual(T);
+      expect(Predicate.evaluate(Predicate.isNull("s"), { s: null })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.isNull("s"), {})).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.isNull("s"), { s: "" })).toEqual(secondOption);
+      expect(Predicate.evaluate(Predicate.isNotNull("s"), { s: null })).toEqual(secondOption);
+      expect(Predicate.evaluate(Predicate.isNotNull("s"), {})).toEqual(secondOption);
+      expect(Predicate.evaluate(Predicate.isNotNull("s"), { s: 0 })).toEqual(firstOption);
+      expect(Predicate.evaluate(Predicate.isNull("s"), "not an object")).toEqual(firstOption);
     });
   });
 

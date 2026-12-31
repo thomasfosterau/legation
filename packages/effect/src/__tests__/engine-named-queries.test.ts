@@ -31,7 +31,7 @@ describe("NamedQueries", () => {
       expect(yield* named.entries).toHaveLength(2);
 
       yield* named.unsubscribe("todos/byDone", { limit: 5, isDone: true });
-      expect((yield* named.entries).map((e) => e.argsEncoded)).toEqual([
+      expect((yield* named.entries).map((entry) => entry.argsEncoded)).toEqual([
         { isDone: false, limit: 5 },
       ]);
     })
@@ -53,7 +53,7 @@ describe("NamedQueries", () => {
       yield* named.subscribe("todos/byDone", { isDone: true, limit: 5 });
       const [subset] = yield* named.subsets;
       expect(
-        Option.map(Option.fromUndefinedOr(subset).pipe(Option.flatten), (s) => s.limit)
+        Option.map(Option.fromUndefinedOr(subset).pipe(Option.flatten), (state) => state.limit)
       ).toEqual(Option.some(5));
       expect(yield* named.resolve({ name: "todos/byDone", argsEncoded: { isDone: 1 } })).toEqual(
         Option.none()

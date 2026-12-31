@@ -278,6 +278,7 @@ const host = Effect.fnUntraced(function* (
     ...Defined.fields({ registry: options.registry, urls: options.urls }),
   });
   yield* Effect.forkScoped(engine.runSync);
+
   return engine;
 });
 
@@ -376,6 +377,7 @@ export const run: <Graph extends Node.NodeRegistry>(
   }
 
   const view = yield* SwitchingView.make(viewRef);
+
   const client = Client.fromView(
     options.nodes,
     view,
@@ -476,6 +478,7 @@ export const runAccounts: <Graph extends Node.NodeRegistry>(
             : Effect.as(session.notLocked(error.identity, TabAccounts.failureOf(error)), false),
       })
     );
+
     return isHosting ? yield* Effect.never : false;
   });
 

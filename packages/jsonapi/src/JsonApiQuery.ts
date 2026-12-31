@@ -78,25 +78,25 @@
 
 import { type ClientEngine, Defined, Subset } from "@thomasfosterau/legation/internal";
 import { Filter, Query as UrlQuery, Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import { identity } from "effect/Function";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import {
   type Client,
   Edge,
   FilterPolicy,
   type Node,
-  Predicate,
+  Predicate as RowPredicate,
   Query,
   QueryError,
 } from "@thomasfosterau/legation";
@@ -118,9 +118,12 @@ const showJson = (value: unknown): string =>
  * open-ended, so this is the one place that type meets `Predicate.Literal`'s
  * closed wire-scalar union and can fail.
  */
-const literalOf = (field: string, value: unknown): Result.Result<Predicate.Literal, QueryError> =>
+const literalOf = (
+  field: string,
+  value: unknown
+): Result.Result<RowPredicate.Literal, QueryError> =>
   Match.value(value).pipe(
-    Match.withReturnType<Result.Result<Predicate.Literal, QueryError>>(),
+    Match.withReturnType<Result.Result<RowPredicate.Literal, QueryError>>(),
     Match.whenOr(Match.string, Match.number, Match.boolean, (scalar) => Result.succeed(scalar)),
     Match.orElse((other) =>
       other instanceof Date
@@ -158,41 +161,45 @@ const literalOf = (field: string, value: unknown): Result.Result<Predicate.Liter
  * attribute type (a `Date`-valued one aside, which is handled) — not for
  * either call site here.
  */
-export const fromFilterAst = (ast: Filter.Node): Result.Result<Predicate.Predicate, QueryError> =>
+export const fromFilterAst = (
+  ast: Filter.Node
+): Result.Result<RowPredicate.Predicate, QueryError> =>
   Match.value(ast).pipe(
     Match.tag("Compare", (node) =>
       Result.map(literalOf(node.field, node.value), (value) =>
-        Predicate.compare(node.op, node.field, value)
+        RowPredicate.compare(node.op, node.field, value)
       )
     ),
     Match.tag("In", (node) =>
       Result.map(Result.all(node.values.map((value) => literalOf(node.field, value))), (values) =>
-        Predicate.isIn(node.field, values)
+        RowPredicate.isIn(node.field, values)
       )
     ),
     Match.tag("NotIn", (node) =>
       Result.map(Result.all(node.values.map((value) => literalOf(node.field, value))), (values) =>
-        Predicate.notIn(node.field, values)
+        RowPredicate.notIn(node.field, values)
       )
     ),
     Match.tag("IsNull", (node) =>
-      Result.succeed(node.negated ? Predicate.isNotNull(node.field) : Predicate.isNull(node.field))
+      Result.succeed(
+        node.negated ? RowPredicate.isNotNull(node.field) : RowPredicate.isNull(node.field)
+      )
     ),
     Match.tag("And", (node) =>
-      Arr.isReadonlyArrayEmpty(node.members)
-        ? Result.succeed(Predicate.always)
+      Array.isReadonlyArrayEmpty(node.members)
+        ? Result.succeed(RowPredicate.always)
         : Result.map(
             Result.all(node.members.map(fromFilterAst)),
-            (predicates): Predicate.Predicate => ({ _tag: "And", predicates })
+            (predicates): RowPredicate.Predicate => ({ _tag: "And", predicates })
           )
     ),
     Match.tag("Or", (node) =>
       Result.map(
         Result.all(node.members.map(fromFilterAst)),
-        (predicates): Predicate.Predicate => ({ _tag: "Or", predicates })
+        (predicates): RowPredicate.Predicate => ({ _tag: "Or", predicates })
       )
     ),
-    Match.tag("Not", (node) => Result.map(fromFilterAst(node.member), Predicate.not)),
+    Match.tag("Not", (node) => Result.map(fromFilterAst(node.member), RowPredicate.not)),
     Match.tag("Text", "Custom", (node) =>
       Result.fail(
         new QueryError({
@@ -206,8 +213,8 @@ export const fromFilterAst = (ast: Filter.Node): Result.Result<Predicate.Predica
 
 /** A non-empty list of non-null literals, or `None` (the grammar has neither an empty list nor a `NULL` literal). */
 const literalList = (
-  values: ReadonlyArray<Predicate.Literal>
-): Option.Option<readonly [Predicate.Literal, ...Array<Predicate.Literal>]> => {
+  values: ReadonlyArray<RowPredicate.Literal>
+): Option.Option<readonly [RowPredicate.Literal, ...Array<RowPredicate.Literal>]> => {
   const [head, ...tail] = values;
   return head === undefined || head === null || tail.includes(null)
     ? Option.none()
@@ -222,7 +229,7 @@ const literalList = (
  * `fromFilterAst ∘ toFilterAst` is the identity on every constructor-built
  * predicate it accepts.
  */
-export const toFilterAst = (predicate: Predicate.Predicate): Option.Option<Filter.Node> =>
+export const toFilterAst = (predicate: RowPredicate.Predicate): Option.Option<Filter.Node> =>
   Match.value(predicate).pipe(
     Match.tag("True", () => Option.some(Filter.and())),
     Match.tag("Compare", (node) =>
@@ -256,31 +263,32 @@ export const toFilterAst = (predicate: Predicate.Predicate): Option.Option<Filte
 // ─── Constant folding ────────────────────────────────────────────────────────
 
 /** The definite-false predicate: the empty disjunction (`Some(false)` for every row). */
-const FALSE: Predicate.Predicate = { _tag: "Or", predicates: [] };
+const FALSE: RowPredicate.Predicate = { _tag: "Or", predicates: [] };
 
-const isTrue = (predicate: Predicate.Predicate): boolean => P.isTagged(predicate, "True");
-const isFalse = (predicate: Predicate.Predicate): boolean =>
-  P.isTagged(predicate, "Or") && Arr.isReadonlyArrayEmpty(predicate.predicates);
+const isTrue = (predicate: RowPredicate.Predicate): boolean =>
+  Predicate.isTagged(predicate, "True");
+const isFalse = (predicate: RowPredicate.Predicate): boolean =>
+  Predicate.isTagged(predicate, "Or") && Array.isReadonlyArrayEmpty(predicate.predicates);
 
 /** Kleene `And` over folded members: any false is false; true members vanish. */
-const foldAnd = (members: ReadonlyArray<Predicate.Predicate>): Predicate.Predicate => {
+const foldAnd = (members: ReadonlyArray<RowPredicate.Predicate>): RowPredicate.Predicate => {
   const folded = members.map(foldConstants);
   if (folded.some(isFalse)) return FALSE;
   const kept = folded.filter((member) => !isTrue(member));
-  return Arr.isReadonlyArrayEmpty(kept) ? Predicate.always : Predicate.and(...kept);
+  return Array.isReadonlyArrayEmpty(kept) ? RowPredicate.always : RowPredicate.and(...kept);
 };
 
 /** Kleene `Or` over folded members: any true is true; false members vanish. */
-const foldOr = (members: ReadonlyArray<Predicate.Predicate>): Predicate.Predicate => {
+const foldOr = (members: ReadonlyArray<RowPredicate.Predicate>): RowPredicate.Predicate => {
   const folded = members.map(foldConstants);
-  if (folded.some(isTrue)) return Predicate.always;
+  if (folded.some(isTrue)) return RowPredicate.always;
   const kept = folded.filter((member) => !isFalse(member));
-  return Arr.isReadonlyArrayEmpty(kept) ? FALSE : Predicate.or(...kept);
+  return Array.isReadonlyArrayEmpty(kept) ? FALSE : RowPredicate.or(...kept);
 };
 
-const foldNot = (inner: Predicate.Predicate): Predicate.Predicate => {
+const foldNot = (inner: RowPredicate.Predicate): RowPredicate.Predicate => {
   const folded = foldConstants(inner);
-  return isTrue(folded) ? FALSE : isFalse(folded) ? Predicate.always : Predicate.not(folded);
+  return isTrue(folded) ? FALSE : isFalse(folded) ? RowPredicate.always : RowPredicate.not(folded);
 };
 
 /**
@@ -292,10 +300,12 @@ const foldNot = (inner: Predicate.Predicate): Predicate.Predicate => {
  * literal stays where it is. The result is `Predicate.always`, the empty
  * `Or` (false), or a predicate free of empty lists.
  */
-export const foldConstants = (predicate: Predicate.Predicate): Predicate.Predicate =>
+export const foldConstants = (predicate: RowPredicate.Predicate): RowPredicate.Predicate =>
   Match.value(predicate).pipe(
-    Match.tag("In", (node) => (Arr.isReadonlyArrayEmpty(node.values) ? FALSE : node)),
-    Match.tag("NotIn", (node) => (Arr.isReadonlyArrayEmpty(node.values) ? Predicate.always : node)),
+    Match.tag("In", (node) => (Array.isReadonlyArrayEmpty(node.values) ? FALSE : node)),
+    Match.tag("NotIn", (node) =>
+      Array.isReadonlyArrayEmpty(node.values) ? RowPredicate.always : node
+    ),
     Match.tag("And", (node) => foldAnd(node.predicates)),
     Match.tag("Or", (node) => foldOr(node.predicates)),
     Match.tag("Not", (node) => foldNot(node.predicate)),
@@ -306,7 +316,7 @@ export const foldConstants = (predicate: Predicate.Predicate): Predicate.Predica
 
 /** A check that a decoded literal is a value of the kind (`FilterPolicy.matchesKind`). */
 const kindCheck = (kind: FilterPolicy.LiteralKind) =>
-  Schema.makeFilter<Predicate.Literal>((value) => FilterPolicy.matchesKind(kind, value), {
+  Schema.makeFilter<RowPredicate.Literal>((value) => FilterPolicy.matchesKind(kind, value), {
     identifier: `LiteralKind.${kind}`,
     title: kind,
     description: `a literal of kind "${kind}"`,
@@ -337,8 +347,8 @@ const literalSchema = (kind: FilterPolicy.LiteralKind): Schema.Top =>
  * refuses it since 0.19): it is the resource's id, see {@link idOf}.
  */
 const attributesOf = (node: Node.AnyNode) => {
-  const filterable: Record<string, Schema.Top> = R.map(
-    R.filter(node.filterable, (_, field) => field !== RESOURCE_ID),
+  const filterable: Record<string, Schema.Top> = Record.map(
+    Record.filter(node.filterable, (_, field) => field !== RESOURCE_ID),
     (declared) =>
       literalSchema(declared.kind).pipe(
         Filter.able([...declared.operators, ...(declared.text ?? [])])
@@ -347,10 +357,10 @@ const attributesOf = (node: Node.AnyNode) => {
   // Declared filterable fields first, then the other attributes, untyped.
   return {
     ...filterable,
-    ...R.map(
-      R.filter(
+    ...Record.map(
+      Record.filter(
         node.attributes,
-        (_, field) => field !== RESOURCE_ID && !R.has(node.filterable, field)
+        (_, field) => field !== RESOURCE_ID && !Record.has(node.filterable, field)
       ),
       (): Schema.Top => Schema.Unknown
     ),
@@ -413,9 +423,10 @@ const relationshipsOf = (
   node: Node.AnyNode,
   resources: ReadonlyMap<string, Resource.Any>
 ): Record<string, Relationship.Descriptor> => {
-  return R.map(node.edges, (edge, name): Relationship.Descriptor => {
+  return Record.map(node.edges, (edge, name): Relationship.Descriptor => {
     const target = targetIn(resources, `${node.type}-${name}`, Edge.targetsOf(edge));
-    if (!P.isTagged(edge, "one") && !P.isTagged(edge, "oneOf")) return Relationship.many(target);
+    if (!Predicate.isTagged(edge, "one") && !Predicate.isTagged(edge, "oneOf"))
+      return Relationship.many(target);
     return edge.optional ? Relationship.optional(target) : Relationship.one(target);
   });
 };
@@ -578,7 +589,7 @@ const memoised = <A>(
 
 /** The `include` option of a node's query codecs: single-level paths only (ADR-0028 D1); no edges, no `include` at all. */
 const includeOption = (node: Node.AnyNode) =>
-  !R.isEmptyReadonlyRecord(node.edges) ? ({ depth: 1 } as const) : false;
+  !Record.isEmptyReadonlyRecord(node.edges) ? ({ depth: 1 } as const) : false;
 
 const queryCodecs = new WeakMap<
   Node.NodeRegistry,
@@ -719,7 +730,7 @@ const recordOf = (
     record[key] =
       existing === undefined
         ? value
-        : P.isString(existing)
+        : Predicate.isString(existing)
           ? [existing, value]
           : [...existing, value];
   });
@@ -727,14 +738,14 @@ const recordOf = (
 };
 
 /** The `page[…]` members the engine's read can carry ({@link PageWindow}). */
-const pageMembers: ReadonlySet<string> = new Set(R.keys(PageWindow));
+const pageMembers: ReadonlySet<string> = new Set(Record.keys(PageWindow));
 const coreOperators: ReadonlySet<string> = new Set(Filter.coreOperators);
 
 /** The operators a node's filter may name: the core, plus every text operator one of its fields declares. */
 const admittedOperators = (node: Option.Option<Node.AnyNode>): ((operator: string) => boolean) => {
   const text = Option.match(node, {
     onNone: (): ReadonlyArray<string> => [],
-    onSome: (declared) => R.values(declared.filterable).flatMap((field) => field.text ?? []),
+    onSome: (declared) => Record.values(declared.filterable).flatMap((field) => field.text ?? []),
   });
   return (operator) =>
     coreOperators.has(operator) || text.some((declared) => declared === operator);
@@ -742,7 +753,7 @@ const admittedOperators = (node: Option.Option<Node.AnyNode>): ((operator: strin
 
 /** A parameter's values, one or many. */
 const valuesOf = (value: string | ReadonlyArray<string>): ReadonlyArray<string> =>
-  P.isString(value) ? [value] : value;
+  Predicate.isString(value) ? [value] : value;
 
 /** Whether a field path goes through a relationship (`author.name`). */
 const isPath = (field: string): boolean => field.includes(".");
@@ -797,7 +808,7 @@ export const foreignParameter = (
   node?: Node.AnyNode
 ): Option.Option<string> => {
   const admitted = admittedOperators(Option.fromUndefinedOr(node));
-  return Arr.findFirst(R.toEntries(recordOf(params)), ([key, value]) =>
+  return Array.findFirst(Record.toEntries(recordOf(params)), ([key, value]) =>
     isForeign(key, value, admitted)
   ).pipe(Option.map(([key]) => key));
 };
@@ -841,7 +852,7 @@ const includeTokens = (
   Option.match(value, {
     onNone: () => [],
     onSome: (present) =>
-      (P.isString(present) ? [present] : present).flatMap((item) => item.split(",")),
+      (Predicate.isString(present) ? [present] : present).flatMap((item) => item.split(",")),
   });
 
 /**
@@ -868,7 +879,7 @@ const checkInclude = (
             invalid(
               node.type,
               "include",
-              `"${token}" is not an edge of "${node.type}" (edges: ${R.keys(node.edges).join(", ")})`
+              `"${token}" is not an edge of "${node.type}" (edges: ${Record.keys(node.edges).join(", ")})`
             )
           )
         : Option.none()
@@ -879,17 +890,17 @@ const failFirst = <A>(
   items: Iterable<A>,
   errorOf: (item: A) => Option.Option<QueryError>
 ): Effect.Effect<void, QueryError> =>
-  Option.match(Arr.findFirst(items, errorOf), { onNone: () => Effect.void, onSome: Effect.fail });
+  Option.match(Array.findFirst(items, errorOf), { onNone: () => Effect.void, onSome: Effect.fail });
 
 /** One segment of a Standard Schema issue path: a key, or an object carrying one. */
 type PathSegment = PropertyKey | { readonly key: PropertyKey };
 
 const keyOf = (segment: PathSegment): PropertyKey =>
-  P.isObjectOrArray(segment) ? segment.key : segment;
+  Predicate.isObjectOrArray(segment) ? segment.key : segment;
 
 /** The types a read on the node can carry: its own and its edge targets'. */
 const carriedTypes = (node: Node.AnyNode): ReadonlyArray<string> =>
-  Arr.dedupe([node.type, ...R.values(node.edges).flatMap(Edge.targetsOf)]);
+  Array.dedupe([node.type, ...Record.values(node.edges).flatMap(Edge.targetsOf)]);
 
 /**
  * The rejection of a `fields[type]` projection the read cannot carry, or
@@ -915,7 +926,7 @@ const checkFields = (
   node: Node.AnyNode,
   record: Readonly<Record<string, string | ReadonlyArray<string>>>
 ): Effect.Effect<void, QueryError> =>
-  failFirst(R.keys(record), (key) => {
+  failFirst(Record.keys(record), (key) => {
     const match = /^fields\[(.*)\]$/.exec(key);
     return match === null ? Option.none() : projectionError(node, match[1] ?? "");
   });
@@ -955,9 +966,11 @@ const checkPage = (
 /** The query-string parameter an issue path names: the flat key itself, or `family[member]` for the nested families. */
 const parameterOf = (path: Option.Option<ReadonlyArray<PathSegment>>): Option.Option<string> => {
   const [head, second] = Option.getOrElse(path, () => []).map(keyOf);
-  if (!P.isString(head)) return Option.none();
+  if (!Predicate.isString(head)) return Option.none();
   return Option.some(
-    (head === "fields" || head === "page") && P.isString(second) ? `${head}[${second}]` : head
+    (head === "fields" || head === "page") && Predicate.isString(second)
+      ? `${head}[${second}]`
+      : head
   );
 };
 
@@ -1003,7 +1016,7 @@ const containsText = (filter: Filter.Node): boolean =>
 
 /** The top-level conjuncts of a filter: nested `And`s flattened. */
 const conjunctsOf = (filter: Filter.Node): ReadonlyArray<Filter.Node> =>
-  P.isTagged(filter, "And") ? filter.members.flatMap(conjunctsOf) : [filter];
+  Predicate.isTagged(filter, "And") ? filter.members.flatMap(conjunctsOf) : [filter];
 
 /**
  * A filter split into its top-level text conjuncts and the rest. A filter
@@ -1012,11 +1025,13 @@ const conjunctsOf = (filter: Filter.Node): ReadonlyArray<Filter.Node> =>
  */
 const splitResidual = (filter: Filter.Node) => {
   const conjuncts = conjunctsOf(filter);
-  const residual = conjuncts.filter((node): node is Filter.Text => P.isTagged(node, "Text"));
-  if (Arr.isReadonlyArrayEmpty(residual)) return { rest: Option.some(filter), residual } as const;
-  const rest = conjuncts.filter((node) => !P.isTagged(node, "Text"));
+  const residual = conjuncts.filter((node): node is Filter.Text =>
+    Predicate.isTagged(node, "Text")
+  );
+  if (Array.isReadonlyArrayEmpty(residual)) return { rest: Option.some(filter), residual } as const;
+  const rest = conjuncts.filter((node) => !Predicate.isTagged(node, "Text"));
   return {
-    rest: Arr.match(rest, {
+    rest: Array.match(rest, {
       onEmpty: () => Option.none(),
       onNonEmpty: (members) =>
         Option.some<Filter.Node>(members.length === 1 ? members[0] : Filter.and(...members)),
@@ -1048,8 +1063,8 @@ export const meetsResidual = (
   row: ClientEngine.LocalRow
 ): boolean =>
   residual.every((text) => {
-    const field = P.hasProperty(row.value, text.field) ? row.value[text.field] : undefined;
-    return P.isString(field) && matchesText(text, field);
+    const field = Predicate.hasProperty(row.value, text.field) ? row.value[text.field] : undefined;
+    return Predicate.isString(field) && matchesText(text, field);
   });
 
 /**
@@ -1081,7 +1096,7 @@ const readOf = (
       );
     }
     const whereResult = Option.match(split.rest, {
-      onNone: () => Result.succeed(Option.none<Predicate.Predicate>()),
+      onNone: () => Result.succeed(Option.none<RowPredicate.Predicate>()),
       onSome: (filter) => Result.map(fromFilterAst(filter), Option.some),
     });
     const where = yield* whereResult;
@@ -1100,10 +1115,14 @@ const readOf = (
           );
     const after = yield* afterResult;
     const order =
-      decoded.sort === undefined || Arr.isReadonlyArrayEmpty(decoded.sort)
+      decoded.sort === undefined || Array.isReadonlyArrayEmpty(decoded.sort)
         ? undefined
         : orderOf(decoded.sort);
-    if (!P.isString(after) && after !== undefined && after.values.length !== (order?.length ?? 0)) {
+    if (
+      !Predicate.isString(after) &&
+      after !== undefined &&
+      after.values.length !== (order?.length ?? 0)
+    ) {
       return yield* Result.fail(
         new QueryError({
           message: `page[after] must carry one value per sort term (${order?.length ?? 0})`,
@@ -1112,14 +1131,15 @@ const readOf = (
         })
       );
     }
+
     const read: Query.Read = {
       collection,
       ...Option.match(where, { onNone: () => ({}), onSome: (predicate) => ({ where: predicate }) }),
       ...Defined.fields({
         include:
-          decoded.include === undefined || Arr.isReadonlyArrayEmpty(decoded.include)
+          decoded.include === undefined || Array.isReadonlyArrayEmpty(decoded.include)
             ? undefined
-            : R.fromEntries(decoded.include.map((edge) => [edge, true as const])),
+            : Record.fromEntries(decoded.include.map((edge) => [edge, true as const])),
         order,
         first: decoded.page?.size ?? decoded.page?.limit,
         after,
@@ -1152,6 +1172,7 @@ export const parseParams: (
       Effect.mapError(decodeError(collection))
     );
     const { read, residual } = yield* Effect.fromResult(readOf(collection, decoded));
+
     return { read, residual, fields: Option.fromUndefinedOr(decoded.fields), id: Option.none() };
   }
 );
@@ -1179,7 +1200,7 @@ const locate = (
   { readonly collection: string; readonly id: Option.Option<string> },
   QueryError
 > => {
-  const segments = url.pathname.split("/").filter((segment) => Str.isNonEmpty(segment));
+  const segments = url.pathname.split("/").filter((segment) => String.isNonEmpty(segment));
   const last = segments.at(-1);
   const previous = segments.at(-2);
   if (previous !== undefined && last !== undefined && nodes.nodes.has(previous)) {
@@ -1212,7 +1233,7 @@ export const singleRowParams = (
   id: string,
   params: URLSearchParams
 ): Effect.Effect<URLSearchParams, QueryError> => {
-  const extra = Arr.findFirst(
+  const extra = Array.findFirst(
     params.keys(),
     (key) => key !== "include" && !key.startsWith("fields[")
   );
@@ -1243,13 +1264,14 @@ export const parseRead: (
   nodes: Node.NodeRegistry,
   url: string | URL
 ) => Effect.Effect<ParsedRead, QueryError> = Effect.fnUntraced(function* (nodes, url) {
-  const parsed = P.isString(url) ? new URL(url, "http://localhost") : url;
+  const parsed = Predicate.isString(url) ? new URL(url, "http://localhost") : url;
   const located = yield* locate(nodes, parsed);
   const params = yield* Option.match(located.id, {
     onNone: () => Effect.succeed(parsed.searchParams),
     onSome: (id) => singleRowParams(located.collection, id, parsed.searchParams),
   });
   const result = yield* parseParams(nodes, located.collection, params);
+
   return { ...result, id: located.id };
 });
 
@@ -1277,11 +1299,13 @@ const includeOf = (
             )
           )
     )
-  ).pipe(Result.map((paths) => paths.toSorted((a, b) => Predicate.compareText(a, b))));
+  ).pipe(
+    Result.map((paths) => paths.toSorted((path, right) => RowPredicate.compareText(path, right)))
+  );
 
 const astOf = (
   collection: string,
-  predicate: Predicate.Predicate
+  predicate: RowPredicate.Predicate
 ): Result.Result<Filter.Node, QueryError> =>
   Result.fromOption(toFilterAst(predicate), () =>
     noUrlForm(collection, `"${predicate._tag}" carries an Exists node or a null literal`)
@@ -1303,10 +1327,10 @@ const NORMAL_FORM_PASSES = 8;
 const filterOf = (
   collection: string,
   declaration: Filter.LiteralCodecs,
-  where: Predicate.Predicate
+  where: RowPredicate.Predicate
 ): Result.Result<Option.Option<Filter.Node>, QueryError> => {
   const settle = (
-    predicate: Predicate.Predicate,
+    predicate: RowPredicate.Predicate,
     pass: number
   ): Result.Result<Option.Option<Filter.Node>, QueryError> => {
     if (pass >= NORMAL_FORM_PASSES) return Result.map(astOf(collection, predicate), Option.some);
@@ -1333,7 +1357,7 @@ const withResidual = (
   residual: ReadonlyArray<Filter.Text>,
   declaration: Filter.LiteralCodecs
 ): Option.Option<Filter.Node> =>
-  Arr.isReadonlyArrayEmpty(residual)
+  Array.isReadonlyArrayEmpty(residual)
     ? filter
     : Option.some(
         Filter.normalise(
@@ -1377,21 +1401,28 @@ const decodedOf = (
         }
       : { ...Defined.fields({ limit: read.first }), offset: read.offset };
   return Result.succeed({
-    ...Defined.fields({ include: Arr.isReadonlyArrayEmpty(include) ? undefined : include }),
+    ...Defined.fields({ include: Array.isReadonlyArrayEmpty(include) ? undefined : include }),
     ...Option.match(fields, {
       onNone: () => ({}),
       onSome: (projection) => ({ fields: projectionOf(projection) }),
     }),
     ...Option.match(filter, { onNone: () => ({}), onSome: (node) => ({ filter: node }) }),
-    ...Defined.fields({ sort: Arr.isReadonlyArrayEmpty(root.orderBy) ? undefined : root.orderBy }),
-    ...Defined.fields({ page: R.isEmptyReadonlyRecord<string, unknown>(page) ? undefined : page }),
+    ...Defined.fields({
+      sort: Array.isReadonlyArrayEmpty(root.orderBy) ? undefined : root.orderBy,
+    }),
+    ...Defined.fields({
+      page: Record.isEmptyReadonlyRecord<string, unknown>(page) ? undefined : page,
+    }),
   });
 };
 
 /** A projection with each type's field list in code-point order (a set). */
 const projectionOf = (fields: Projection): Projection =>
-  R.fromEntries(
-    R.toEntries(fields).map(([type, names]) => [type, names.toSorted(Predicate.compareText)])
+  Record.fromEntries(
+    Record.toEntries(fields).map(([type, names]) => [
+      type,
+      names.toSorted(RowPredicate.compareText),
+    ])
   );
 
 /**
@@ -1435,7 +1466,9 @@ export const canonicalResult = (
           query: read.collection,
         })
     );
-    const refused = Arr.findFirst(R.keys(fields ?? {}), (type) => projectionError(node, type));
+    const refused = Array.findFirst(Record.keys(fields ?? {}), (type) =>
+      projectionError(node, type)
+    );
     if (Option.isSome(refused)) return yield* Result.fail(refused.value);
     const declaration = Resource.filterable(resourceIn(resourcesOf(nodes), node.type));
     const decoded = yield* decodedOf(
@@ -1450,11 +1483,12 @@ export const canonicalResult = (
       try: () => codecOf(nodes, node).canonical(decoded),
       catch: (cause) =>
         new QueryError({
-          message: `Read on "${read.collection}" has no URL form: ${P.isError(cause) ? cause.message : String(cause)}`,
+          message: `Read on "${read.collection}" has no URL form: ${Predicate.isError(cause) ? cause.message : globalThis.String(cause)}`,
           query: read.collection,
           cause,
         }),
     });
+
     return query === "" ? `/${read.collection}` : `/${read.collection}?${query}`;
   });
 
@@ -1509,7 +1543,7 @@ const collectLiteralTypes = (
     const set = Option.getOrElse(MutableHashMap.get(types, field), () =>
       MutableHashSet.empty<string>()
     );
-    MutableHashSet.add(set, Predicate.typeName(value));
+    MutableHashSet.add(set, RowPredicate.typeName(value));
     MutableHashMap.set(types, field, set);
   };
   Match.value(ast).pipe(
@@ -1535,7 +1569,7 @@ const literalTypesOf = (
 ): Result.Result<MutableHashMap.MutableHashMap<string, string>, QueryError> => {
   const types = MutableHashMap.empty<string, MutableHashSet.MutableHashSet<string>>();
   collectLiteralTypes(ast, types);
-  const mixed = Arr.findFirst(types, ([, kinds]) => MutableHashSet.size(kinds) > 1);
+  const mixed = Array.findFirst(types, ([, kinds]) => MutableHashSet.size(kinds) > 1);
   if (Option.isSome(mixed)) {
     const [field, kinds] = mixed.value;
     return Result.fail(
@@ -1582,7 +1616,7 @@ const flatFilterCodecFor = (
 ): FlatFilterCodec => {
   const signature = [...types]
     .map(([field, type]) => `${field}:${type}`)
-    .toSorted(Predicate.compareText)
+    .toSorted(RowPredicate.compareText)
     .join("\n");
   const cached = flatFilterCodecs.get(signature);
   if (cached !== undefined) {
@@ -1590,7 +1624,7 @@ const flatFilterCodecFor = (
     flatFilterCodecs.set(signature, cached);
     return cached;
   }
-  const attributes = R.fromIterableWith(
+  const attributes = Record.fromIterableWith(
     [...types].filter(([field]) => field !== RESOURCE_ID),
     ([field, type]): [string, Schema.Top] => [field, scalarSchema(type).pipe(Filter.able())]
   );
@@ -1653,7 +1687,7 @@ const encodeSort = (terms: ReadonlyArray<SortTerm>): string => {
   const encoded = Schema.encodeSync(UrlQuery.Sort(terms.map((term) => term.field)))(
     terms.map((term) => ({ field: term.field, direction: term.direction }))
   );
-  return P.isString(encoded) ? encoded : encoded.join(",");
+  return Predicate.isString(encoded) ? encoded : encoded.join(",");
 };
 
 /**
@@ -1677,10 +1711,10 @@ export const buildQueryStringResult = (
 ): Result.Result<string, QueryError> => {
   if (options === undefined) return Result.succeed("");
   const pairs: Array<UrlQuery.Pair> = [];
-  if (options.include && Arr.isReadonlyArrayNonEmpty(options.include))
+  if (options.include && Array.isReadonlyArrayNonEmpty(options.include))
     pairs.push(["include", options.include.join(",")]);
   pairs.push(
-    ...R.toEntries(options.fields ?? {}).map(([type, names]): UrlQuery.Pair => [
+    ...Record.toEntries(options.fields ?? {}).map(([type, names]): UrlQuery.Pair => [
       `fields[${type}]`,
       names.join(","),
     ])
@@ -1688,14 +1722,14 @@ export const buildQueryStringResult = (
   if (options.filter !== undefined) {
     const filter = flatFilterResult(options.filter);
     if (Result.isFailure(filter)) return Result.fail(filter.failure);
-    pairs.push(...R.toEntries(filter.success));
+    pairs.push(...Record.toEntries(filter.success));
   }
-  if (options.sort && Arr.isReadonlyArrayNonEmpty(options.sort))
+  if (options.sort && Array.isReadonlyArrayNonEmpty(options.sort))
     pairs.push(["sort", encodeSort(options.sort)]);
   const page: Readonly<Partial<Record<string, string | number>>> = options.page ?? {};
   pairs.push(
-    ...R.toEntries(page).flatMap(([key, value]): Array<UrlQuery.Pair> =>
-      value === undefined ? [] : [[`page[${key}]`, String(value)]]
+    ...Record.toEntries(page).flatMap(([key, value]): Array<UrlQuery.Pair> =>
+      value === undefined ? [] : [[`page[${key}]`, globalThis.String(value)]]
     )
   );
   const query = UrlQuery.serialise(pairs);
@@ -1736,7 +1770,7 @@ export const toRequestOptionsResult = (
   const options = (filter: Option.Option<Filter.Node>): Option.Option<JsonApiRequestOptions> =>
     Option.some({
       ...Option.match(filter, { onNone: () => ({}), onSome: (node) => ({ filter: node }) }),
-      ...Defined.fields({ sort: Arr.isReadonlyArrayEmpty(sort) ? undefined : sort }),
+      ...Defined.fields({ sort: Array.isReadonlyArrayEmpty(sort) ? undefined : sort }),
     });
   if (isTrue(where)) return Result.succeed(options(Option.none()));
   return Result.fromOption(toFilterAst(where), () =>

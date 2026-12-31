@@ -7,7 +7,7 @@
  * attachment that has not uploaded yet is held in the journal ({@link Queue.gate}),
  * so no other client receives a row whose file does not exist.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Brand from "effect/Brand";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -15,13 +15,13 @@ import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as SyncRef from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import * as Headers from "effect/http/Headers";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -55,7 +55,7 @@ export const make = <const Name extends string>(
   name: Name,
   options?: { readonly maxBytes?: number; readonly mediaTypes?: ReadonlyArray<string> }
 ): AttachmentType<Name> => {
-  if (Str.isEmpty(name) || name.includes(":")) {
+  if (String.isEmpty(name) || name.includes(":")) {
     throw new AttachmentError({
       reason: "InvalidType",
       message: `Attachment type name "${name}" must be non-empty and contain no ":"`,
@@ -102,7 +102,7 @@ export const Ref = (type: AttachmentType) =>
  * Whether `value` has the form of an attachment id.
  */
 export const isId = (value: unknown): value is Id =>
-  P.isString(value) && value.startsWith(ID_PREFIX) && ID_FORM.test(value);
+  Predicate.isString(value) && value.startsWith(ID_PREFIX) && ID_FORM.test(value);
 
 /**
  * The type name an id was issued for.
@@ -242,8 +242,8 @@ export const memoryRemote: Effect.Effect<
     upload: (id, blob) => SyncRef.update(objects, HashMap.set(id, blob)),
     download: (id) =>
       SyncRef.get(objects).pipe(
-        Effect.flatMap((m) =>
-          Effect.fromOption(HashMap.get(m, id)).pipe(
+        Effect.flatMap((hashMap) =>
+          Effect.fromOption(HashMap.get(hashMap, id)).pipe(
             Effect.mapError(
               () => new RemoteBlobError({ transient: false, message: `No object ${id}` })
             )
@@ -360,10 +360,10 @@ export interface QueueOptions {
 export const idsIn = (value: unknown): ReadonlyArray<Id> =>
   isId(value)
     ? [value]
-    : Array.isArray(value)
-      ? Arr.flatMap(value, idsIn)
-      : P.isReadonlyObject(value)
-        ? Arr.flatMap(R.values(value), idsIn)
+    : globalThis.Array.isArray(value)
+      ? Array.flatMap(value, idsIn)
+      : Predicate.isReadonlyObject(value)
+        ? Array.flatMap(Record.values(value), idsIn)
         : [];
 
 /**
@@ -372,8 +372,10 @@ export const idsIn = (value: unknown): ReadonlyArray<Id> =>
  */
 export const accepts = (type: AttachmentType, mediaType: string): boolean =>
   type.mediaTypes === undefined ||
-  Arr.some(type.mediaTypes, (pattern) =>
-    Str.endsWith("/*")(pattern) ? mediaType.startsWith(pattern.slice(0, -1)) : pattern === mediaType
+  Array.some(type.mediaTypes, (pattern) =>
+    String.endsWith("/*")(pattern)
+      ? mediaType.startsWith(pattern.slice(0, -1))
+      : pattern === mediaType
   );
 
 /** Options for {@link httpRemote}. */
@@ -398,7 +400,7 @@ const requestFailure = (message: string, cause: HttpClientError.HttpClientError)
 /** `path` without its trailing slashes (a loop, not a regex: a backtracking `/\/+$/` is quadratic). */
 const withoutTrailingSlashes = (path: string): string =>
   Option.match(
-    Arr.findLastIndex(Str.split(path, ""), (char) => char !== "/"),
+    Array.findLastIndex(String.split(path, ""), (char) => char !== "/"),
     { onNone: () => "", onSome: (last) => path.slice(0, last + 1) }
   );
 
@@ -433,7 +435,7 @@ const bodyWithin = (
   ).pipe(
     Effect.map(({ size, chunks }) => {
       const bytes = new Uint8Array(size);
-      Arr.reduce(chunks, 0, (at, chunk) => {
+      Array.reduce(chunks, 0, (at, chunk) => {
         bytes.set(chunk, at);
         return at + chunk.byteLength;
       });
@@ -533,7 +535,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   );
   const cacheLimit = options.archivedCacheLimit ?? 50_000_000;
   const maxAttempts = options.maxAttempts ?? 5;
-  const typeNamed = (name: string) => Arr.findFirst(options.types, (type) => type.name === name);
+  const typeNamed = (name: string) => Array.findFirst(options.types, (type) => type.name === name);
   const lock = yield* Semaphore.make(1);
   // Stops a round's transfers when the identity changes.
   const boundary = yield* IdentityGate.make;
@@ -543,16 +545,20 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const loadAll = Effect.fnUntraced(function* () {
     const keys = yield* kv.keys.pipe(Effect.mapError(storage("Failed to list attachments")));
     const loaded = yield* Effect.forEach(
-      Arr.map(Arr.filter(keys, Str.startsWith("record/")), (k) => k.slice("record/".length)),
+      Array.map(Array.filter(keys, String.startsWith("record/")), (key) =>
+        key.slice("record/".length)
+      ),
       readRecord,
       { concurrency: 1 }
     );
-    return Arr.getSomes(loaded);
+
+    return Array.getSomes(loaded);
   });
   // Every stored record but those set aside for another identity.
   const load = Effect.fnUntraced(function* () {
-    const mine = Arr.filter(yield* loadAll(), (r) => r.heldFor === undefined);
-    return HashMap.fromIterable(Arr.map(mine, (r) => [r.id, r] as const));
+    const mine = Array.filter(yield* loadAll(), (result) => result.heldFor === undefined);
+
+    return HashMap.fromIterable(Array.map(mine, (result) => [result.id, result] as const));
   });
   // Every write reaches the store before this map, so the store is the authority and the map its
   // copy: another context's queue over the same store may have moved on (see `reload`).
@@ -613,7 +619,9 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     );
   const withState = (state: State) =>
     SyncRef.get(records).pipe(
-      Effect.map((m) => Arr.filter(HashMap.toValues(m), (r) => r.state === state))
+      Effect.map((hashMap) =>
+        Array.filter(HashMap.toValues(hashMap), (toValue) => toValue.state === state)
+      )
     );
 
   const put: Queue["put"] = (type, blob) =>
@@ -647,6 +655,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
         attempts: 0,
         touchedAt: yield* Clock.currentTimeMillis,
       });
+
       return id;
     }).pipe(Semaphore.withPermit(lock));
 
@@ -658,6 +667,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       if (Option.isSome(blob)) {
         yield* save({ ...record.value, touchedAt: yield* Clock.currentTimeMillis });
       }
+
       return blob;
     }).pipe(Semaphore.withPermit(lock));
 
@@ -704,7 +714,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const runUploads = (session: IdentityGate.Session) =>
     withState("queuedUpload").pipe(
       Effect.flatMap((queued) => Effect.forEach(queued, upload(session), { concurrency: 1 })),
-      Effect.map(Arr.some((done) => done))
+      Effect.map(Array.some((done) => done))
     );
 
   const deleteRemote = (session: IdentityGate.Session) => (record: AttachmentRecord) =>
@@ -733,10 +743,11 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     if (maxBytes !== undefined && blob.bytes.byteLength > maxBytes) {
       return yield* refused(`${record.id} exceeds "${record.type}"'s ${maxBytes} bytes`);
     }
-    const essence = Str.toLowerCase(Str.trim(blob.mediaType.split(";")[0] ?? ""));
+    const essence = String.toLowerCase(String.trim(blob.mediaType.split(";")[0] ?? ""));
     if (!accepts(type.value, blob.mediaType) && !accepts(type.value, essence)) {
       return yield* refused(`"${record.type}" does not accept ${blob.mediaType}`);
     }
+
     return blob;
   });
   const download = (session: IdentityGate.Session) => (record: AttachmentRecord) =>
@@ -771,7 +782,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     );
   const runDownloads = (session: IdentityGate.Session) =>
     withState("queuedDownload").pipe(
-      Effect.map(Arr.filter((record) => record.attempts < maxAttempts)),
+      Effect.map(Array.filter((record) => record.attempts < maxAttempts)),
       Effect.flatMap((queued) =>
         Effect.forEach(queued, download(session), { concurrency: 1, discard: true })
       )
@@ -781,13 +792,13 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const byTouched = Order.mapInput(Order.Number, (record: AttachmentRecord) => record.touchedAt);
   const evict = withState("archived").pipe(
     Effect.flatMap((archived) => {
-      const total = Arr.reduce(archived, 0, (n, r) => n + (r.size ?? 0));
-      const [, evicted] = Arr.mapAccum(Arr.sort(archived, byTouched), total, (left, record) =>
+      const total = Array.reduce(archived, 0, (result, value) => result + (value.size ?? 0));
+      const [, evicted] = Array.mapAccum(Array.sort(archived, byTouched), total, (left, record) =>
         left > cacheLimit
           ? [left - (record.size ?? 0), Option.some(record.id)]
           : [left, Option.none<string>()]
       );
-      return Effect.forEach(Arr.getSomes(evicted), forget, { concurrency: 1, discard: true });
+      return Effect.forEach(Array.getSomes(evicted), forget, { concurrency: 1, discard: true });
     })
   );
 
@@ -798,6 +809,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
       yield* runDeletes(session);
       yield* runDownloads(session);
       yield* evict;
+
       return { uploaded };
     }).pipe(Semaphore.withPermit(lock))
   ).pipe(Effect.catchTag("Superseded", () => Effect.succeed({ uploaded: false })));
@@ -807,12 +819,12 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const setAside = Effect.fnUntraced(function* (last: Identity.Fingerprint) {
     const all = yield* loadAll();
     yield* Effect.forEach(
-      Arr.filter(all, (record) => record.heldFor === undefined),
+      Array.filter(all, (record) => record.heldFor === undefined),
       (record) => (isUnsent(record) ? save({ ...record, heldFor: last }) : forget(record.id)),
       { concurrency: 1, discard: true }
     );
     const held = HashSet.fromIterable(
-      Arr.filter(all, (record) => record.heldFor !== undefined || isUnsent(record)).flatMap(
+      Array.filter(all, (record) => record.heldFor !== undefined || isUnsent(record)).flatMap(
         ({ id }) => [blobKey(id), mediaKey(id)]
       )
     );
@@ -835,7 +847,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
           .pipe(Effect.mapError(storage("Failed to read the attachments' identity")))) ?? identity;
       if (Identity.transitionOf(last, identity, rule) === "Reset") yield* setAside(last);
       yield* Effect.forEach(
-        Arr.filter(yield* loadAll(), (record) => record.heldFor === identity),
+        Array.filter(yield* loadAll(), (record) => record.heldFor === identity),
         (record) => save({ ...record, heldFor: undefined }),
         { concurrency: 1, discard: true }
       );
@@ -848,7 +860,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const listed = (prefix: string) =>
     kv.keys.pipe(
       Effect.mapError(storage("Failed to list attachments")),
-      Effect.map(Arr.filter(Str.startsWith(prefix)))
+      Effect.map(Array.filter(String.startsWith(prefix)))
     );
   const drop = (keys: ReadonlyArray<string>) =>
     Effect.forEach(
@@ -860,7 +872,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
   const discard: Queue["discard"] = (identity) =>
     Effect.gen(function* () {
       yield* Effect.forEach(
-        Arr.filter(yield* loadAll(), (record) => record.heldFor === identity),
+        Array.filter(yield* loadAll(), (record) => record.heldFor === identity),
         (record) => forget(record.id),
         { concurrency: 1, discard: true }
       );
@@ -920,7 +932,8 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     const stamp = yield* kv
       .get(IDENTITY_KEY)
       .pipe(Effect.mapError(storage("Failed to read the attachments' identity")));
-    return Arr.filter(
+
+    return Array.filter(
       yield* loadAll(),
       (record) => isUnsent(record) && (record.heldFor ?? stamp) === identity
     );
@@ -935,7 +948,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     ),
     exists: (identity) =>
       ownUnsent(identity).pipe(
-        Effect.map(Arr.isReadonlyArrayNonEmpty),
+        Effect.map(Array.isReadonlyArrayNonEmpty),
         Semaphore.withPermit(lock),
         Effect.mapError(asStoreError)
       ),
@@ -998,7 +1011,7 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
             : record.state === "queuedDownload"
               ? forget(record.id)
               : Effect.void;
-      yield* Effect.forEach(Arr.filter(Arr.fromIterable(referenced), isId), wanted, {
+      yield* Effect.forEach(Array.filter(Array.fromIterable(referenced), isId), wanted, {
         concurrency: 1,
         discard: true,
       });
@@ -1019,23 +1032,24 @@ export const makeQueue = Effect.fn("legation/Attachment.makeQueue")(function* (
     );
   const gate: Queue["gate"] = (pending) =>
     Effect.gen(function* () {
-      const ids = HashSet.fromIterable(Arr.flatMap(pending, (mutation) => idsIn(mutation.args)));
+      const ids = HashSet.fromIterable(Array.flatMap(pending, (mutation) => idsIn(mutation.args)));
       const blocking = HashSet.fromIterable(
         yield* Effect.filter(ids, blocksPush, { concurrency: 1 })
       );
-      return Arr.takeWhile(
+
+      return Array.takeWhile(
         pending,
-        (mutation) => !Arr.some(idsIn(mutation.args), (id) => HashSet.has(blocking, id))
+        (mutation) => !Array.some(idsIn(mutation.args), (id) => HashSet.has(blocking, id))
       );
     });
 
   const failedIn: Queue["failedIn"] = (pending) =>
     SyncRef.get(records).pipe(
-      Effect.map((m) =>
-        Arr.map(
-          Arr.filter(pending, (mutation) =>
-            Arr.some(idsIn(mutation.args), (id) =>
-              Option.exists(HashMap.get(m, id), (r) => r.state === "failed")
+      Effect.map((hashMap) =>
+        Array.map(
+          Array.filter(pending, (mutation) =>
+            Array.some(idsIn(mutation.args), (id) =>
+              Option.exists(HashMap.get(hashMap, id), (result) => result.state === "failed")
             )
           ),
           (mutation) => mutation.mutationId
@@ -1090,10 +1104,11 @@ const referencedIds = (store: RoundDeps["store"]) =>
       concurrency: 1,
     });
     const pending = yield* store.pendingMutations;
+
     return HashSet.fromIterable<string>([
-      ...Arr.flatMap(Arr.flatten(rows), (row) => idsIn(row.value)),
-      ...Arr.flatMap(Arr.flatten(local), (row) => idsIn(row.value)),
-      ...Arr.flatMap(pending, (mutation) => idsIn(mutation.args)),
+      ...Array.flatMap(Array.flatten(rows), (row) => idsIn(row.value)),
+      ...Array.flatMap(Array.flatten(local), (row) => idsIn(row.value)),
+      ...Array.flatMap(pending, (mutation) => idsIn(mutation.args)),
     ]);
   });
 
@@ -1112,11 +1127,11 @@ export const round = (
     yield* queue.reconcile(yield* referencedIds(deps.store));
     const { uploaded } = yield* queue.sync;
     const failed = yield* queue.failedIn(yield* deps.store.pendingMutations);
-    if (Arr.isReadonlyArrayNonEmpty(failed)) {
+    if (Array.isReadonlyArrayNonEmpty(failed)) {
       yield* deps.dropIfPending(failed);
       // A drop skipped by a push in flight leaves the record, so the gate keeps holding them.
       const left = yield* queue.failedIn(yield* deps.store.pendingMutations);
-      if (Arr.isReadonlyArrayEmpty(left)) yield* queue.clearFailed;
+      if (Array.isReadonlyArrayEmpty(left)) yield* queue.clearFailed;
     }
     if (uploaded) yield* deps.push;
   });

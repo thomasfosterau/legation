@@ -26,7 +26,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -151,6 +151,7 @@ const watchLiveness = Effect.fnUntraced(function* (
     return yield* Effect.ignore(ping);
   });
   yield* tick.pipe(Effect.delay(interval), Effect.forever, Effect.forkScoped);
+
   return {
     seen: Effect.flatMap(Clock.currentTimeMillis, (at) =>
       Ref.set(lastSeen, { at, awaiting: false })
@@ -234,7 +235,7 @@ export const make = (options: MakeOptions): RoomClientTransport => {
       call(request).pipe(
         Effect.tap(() => setHttpStatus("connected")),
         Effect.tapError((error) =>
-          setHttpStatus(P.isTagged(error, "TransportError") ? "disconnected" : "connected")
+          setHttpStatus(Predicate.isTagged(error, "TransportError") ? "disconnected" : "connected")
         )
       );
 
@@ -266,6 +267,7 @@ export const make = (options: MakeOptions): RoomClientTransport => {
       const writer = yield* socket.writer;
       yield* setSocketStatus("connected");
       const liveness = yield* watchLiveness(writer.write(pingFrame), pingInterval, pingTimeout);
+
       const frames = Stream.fromPull(
         Effect.succeed(
           Effect.raceAllFirst([reader.pull, liveness.silent, renewed]).pipe(
@@ -279,7 +281,7 @@ export const make = (options: MakeOptions): RoomClientTransport => {
           // A pong is liveness, not a poke.
           Stream.filter((frame) => frame !== pongFrame),
           Stream.map((frame): SocketEvent =>
-            Option.some(P.isString(frame) ? pokeOfFrame(frame) : {})
+            Option.some(Predicate.isString(frame) ? pokeOfFrame(frame) : {})
           )
         )
       );
@@ -311,15 +313,15 @@ export const make = (options: MakeOptions): RoomClientTransport => {
     }),
     pokes,
     renew: Effect.flatMap(statuses, ({ renewals }) =>
-      SubscriptionRef.update(renewals, (n) => n + 1)
+      SubscriptionRef.update(renewals, (count) => count + 1)
     ),
     status: Effect.flatMap(statuses, ({ http }) => SubscriptionRef.get(http)),
     statusChanges: Stream.unwrap(
       Effect.map(statuses, ({ http }) => SubscriptionRef.changes(http))
-    ).pipe(Stream.changesWith((a, b) => a === b)),
+    ).pipe(Stream.changesWith((left, right) => left === right)),
     socketStatus: Effect.flatMap(statuses, ({ socket }) => SubscriptionRef.get(socket)),
     socketStatusChanges: Stream.unwrap(
       Effect.map(statuses, ({ socket }) => SubscriptionRef.changes(socket))
-    ).pipe(Stream.changesWith((a, b) => a === b)),
+    ).pipe(Stream.changesWith((left, right) => left === right)),
   };
 };

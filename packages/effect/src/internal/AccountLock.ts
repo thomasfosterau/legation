@@ -15,7 +15,7 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
@@ -160,8 +160,8 @@ export const make = (options: {
     identity: Identity.Fingerprint,
     works: ReadonlyArray<Pick<SealedWork, "id">>
   ): ReadonlyArray<KeyValueOp> =>
-    Arr.flatMap(works, ({ id }) =>
-      Arr.map(["mutations", "rows", "methods"] as const, (record) => ({
+    Array.flatMap(works, ({ id }) =>
+      Array.map(["mutations", "rows", "methods"] as const, (record) => ({
         _tag: "Remove",
         key: base + recordKey(identity, id, record),
       }))
@@ -178,6 +178,7 @@ export const make = (options: {
       Effect.fnUntraced(function* ({ name, params, key }) {
         const wrapper = yield* sealerFor(kept, { id: sealing.id, key });
         const text = yield* Effect.map(wrapper.seal(wrapKey(name), sealing.key), Seal.encode);
+
         return { name, params, wrapped: text };
       }),
       { concurrency: 1 }
@@ -186,8 +187,9 @@ export const make = (options: {
     const key = recordKey(kept.identity, sealing.id, "methods");
     const text = yield* Effect.orDie(Schema.encodeEffect(EnrolmentsFromJson)(methods));
     const record = yield* Seal.sealText(by, key, text);
+
     // Methods sealed before with nothing else are superseded by these.
-    const [standing, empty] = Arr.partition(sealed, (work) =>
+    const [standing, empty] = Array.partition(sealed, (work) =>
       work.hasUnsent || work.hasRows === true ? Result.succeed(work) : Result.fail(work)
     );
     return {
@@ -213,6 +215,7 @@ export const make = (options: {
       if (Option.isNone(plain)) return [];
       const key = recordKey(identity, sealing.id, record);
       const value = yield* Seal.sealText(by, key, plain.value);
+
       return [
         { _tag: "Set", key: base + key, value },
         { _tag: "Remove", key: prefix + from },
@@ -258,21 +261,22 @@ export const make = (options: {
     yield* Effect.provideService(
       Quarantine.restore(prefix, identity, {
         mutations,
-        rows: Arr.filter(rows, (row) => !HashSet.has(inPlace, Quarantine.localRowKey(row))),
+        rows: Array.filter(rows, (row) => !HashSet.has(inPlace, Quarantine.localRowKey(row))),
       }),
       KeyValueStore.KeyValueStore,
       device
     );
     const own = kept.methods ?? [];
-    const names = HashSet.fromIterable(Arr.map(own, ({ name }) => name));
+    const names = HashSet.fromIterable(Array.map(own, ({ name }) => name));
     const restored: Kept = {
       ...forgetSealing(kept),
-      methods: [...own, ...Arr.filter(methods, ({ name }) => !HashSet.has(names, name))],
-      sealed: Arr.filter(kept.sealed ?? [], ({ id }) => id !== sealing.id),
+      methods: [...own, ...Array.filter(methods, ({ name }) => !HashSet.has(names, name))],
+      sealed: Array.filter(kept.sealed ?? [], ({ id }) => id !== sealing.id),
       restoring: [...(kept.restoring ?? []), sealing],
-      besideOwed: Arr.filter(kept.besideOwed ?? [], ({ id }) => id !== sealing.id),
+      besideOwed: Array.filter(kept.besideOwed ?? [], ({ id }) => id !== sealing.id),
     };
     yield* save(restored);
+
     return restored;
   });
 
@@ -282,7 +286,7 @@ export const make = (options: {
     sealBeside: (kept, sealing, beside) =>
       Effect.flatMap(sealerFor(kept, sealing), (by) => beside.unsent.seal(kept.identity, by)),
     unwrap: Effect.fnUntraced(function* (kept, { id, methods }, name, key) {
-      const method = Arr.findFirst(methods, (held) => held.name === name);
+      const method = Array.findFirst(methods, (held) => held.name === name);
       if (Option.isNone(method)) return yield* refused;
       const wrapper = yield* sealerFor(kept, { id, key: Redacted.value(key) });
       const at = wrapKey(name);

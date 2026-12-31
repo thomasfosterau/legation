@@ -27,13 +27,13 @@ import * as SQLite from "@journeyapps/wa-sqlite";
 import { OPFSCoopSyncVFS } from "@journeyapps/wa-sqlite/src/examples/OPFSCoopSyncVFS.js";
 import { ClientStore, StoreError } from "@thomasfosterau/legation";
 import type { AtomicKeyValue } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -157,8 +157,8 @@ const query = async (
  * with it.
  */
 export const prefixEnd = (prefix: string): Option.Option<string> => {
-  const points = Arr.fromIterable(prefix);
-  const last = Arr.findLastIndex(points, (point) => point !== "\u{10FFFF}");
+  const points = Array.fromIterable(prefix);
+  const last = Array.findLastIndex(points, (point) => point !== "\u{10FFFF}");
   return Option.flatMap(last, (index) =>
     Option.map(Option.fromNullishOr(points[index]?.codePointAt(0)), (code) =>
       [...points.slice(0, index), String.fromCodePoint(code + 1)].join("")
@@ -186,18 +186,20 @@ const encodeKeys = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema
  * a statement per run rather than per operation. Sets apply in order, so a key set twice keeps
  * the later value.
  */
-const runStatement = (run: Arr.NonEmptyReadonlyArray<AtomicKeyValue.KeyValueOp>) =>
-  Arr.headNonEmpty(run)._tag === "Set"
+const runStatement = (run: Array.NonEmptyReadonlyArray<AtomicKeyValue.KeyValueOp>) =>
+  Array.headNonEmpty(run)._tag === "Set"
     ? Effect.map(
         encodeSets(
-          Arr.flatMap(run, (op) => (P.isTagged(op, "Set") ? [[op.key, op.value] as const] : []))
+          Array.flatMap(run, (op) =>
+            Predicate.isTagged(op, "Set") ? [[op.key, op.value] as const] : []
+          )
         ),
         (json) => ({
           sql: "INSERT INTO legation_entries (key, value) SELECT value ->> 0, value ->> 1 FROM json_each(?) WHERE true ON CONFLICT (key) DO UPDATE SET value = excluded.value",
           bindings: [json],
         })
       )
-    : Effect.map(encodeKeys(Arr.map(run, (op) => op.key)), (json) => ({
+    : Effect.map(encodeKeys(Array.map(run, (op) => op.key)), (json) => ({
         sql: "DELETE FROM legation_entries WHERE key IN (SELECT value FROM json_each(?))",
         bindings: [json],
       }));
@@ -225,12 +227,13 @@ export const entries = Effect.fn("legation-browser/OpfsSqliteWorker.entries")(fu
     concurrency: 1,
     discard: true,
   });
-  const transaction = (ops: Arr.NonEmptyReadonlyArray<AtomicKeyValue.KeyValueOp>) =>
+
+  const transaction = (ops: Array.NonEmptyReadonlyArray<AtomicKeyValue.KeyValueOp>) =>
     Effect.gen(function* () {
       const commit = "Failed to commit an atomic batch to SQLite";
       yield* statement(commit, "BEGIN IMMEDIATE");
       yield* Effect.forEach(
-        Arr.groupWith(ops, (a, b) => a._tag === b._tag),
+        Array.groupWith(ops, (left, right) => left._tag === right._tag),
         (run) =>
           Effect.flatMap(Effect.mapError(runStatement(run), failed(commit)), ({ sql, bindings }) =>
             statement(commit, sql, bindings)
@@ -248,10 +251,10 @@ export const entries = Effect.fn("legation-browser/OpfsSqliteWorker.entries")(fu
         key,
       ]).pipe(
         Effect.flatMap((rows) => Effect.mapError(decodeValues(rows), unexpected)),
-        Effect.map((rows) => Option.map(Arr.head(rows), ([value]) => value)),
+        Effect.map((rows) => Option.map(Array.head(rows), ([value]) => value)),
         locked
       ),
-    apply: (ops) => (Arr.isReadonlyArrayNonEmpty(ops) ? locked(transaction(ops)) : Effect.void),
+    apply: (ops) => (Array.isReadonlyArrayNonEmpty(ops) ? locked(transaction(ops)) : Effect.void),
     readPrefix: (prefix) =>
       Option.match(prefixEnd(prefix), {
         onNone: () =>
@@ -268,7 +271,7 @@ export const entries = Effect.fn("legation-browser/OpfsSqliteWorker.entries")(fu
           ),
       }).pipe(
         Effect.flatMap((rows) => Effect.mapError(decodeEntries(rows), unexpected)),
-        Effect.map(Arr.map(([key, value]) => ({ key, value }))),
+        Effect.map(Array.map(([key, value]) => ({ key, value }))),
         locked
       ),
     clear: statement("Failed to clear the entries", "DELETE FROM legation_entries").pipe(

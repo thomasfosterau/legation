@@ -4,10 +4,10 @@
  * in-memory repositories, and clients over loopback transports that sync
  * only when a test pushes or pulls.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import {
   Authorization,
   Client,
@@ -49,8 +49,8 @@ export const makeWorld = Effect.fn("makeWorld")(function* () {
     backend,
     auth: {
       policy: Authorization.policy(
-        R.fromEntries(
-          Arr.map([...collections.nodes.collections.keys()], (name) => [
+        Record.fromEntries(
+          Array.map([...collections.nodes.collections.keys()], (name) => [
             name,
             Authorization.allowAll,
           ])
@@ -61,6 +61,7 @@ export const makeWorld = Effect.fn("makeWorld")(function* () {
     queries: Query.resolver(named),
   });
   const mutations = yield* Mutation.registryFrom([], works.registry, people.registry);
+
   const client = Effect.fnUntraced(function* (group: string) {
     const clientGroupId = Client.ClientGroupId.make(group);
     const { engine } = yield* Client.make({
@@ -71,6 +72,7 @@ export const makeWorld = Effect.fn("makeWorld")(function* () {
       queries: Query.registry(named),
       sync: false,
     });
+
     return engine;
   });
   return { client };

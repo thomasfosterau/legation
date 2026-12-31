@@ -6,7 +6,7 @@
  * group's pokes through `ServerHandler.pokes`.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
@@ -41,8 +41,8 @@ interface Delivery {
   readonly viewer: Viewer;
 }
 
-const sameViewer = (a: Viewer, b: Viewer): boolean =>
-  Option.isSome(a) && Option.isSome(b) && a.value === b.value;
+const sameViewer = (left: Viewer, right: Viewer): boolean =>
+  Option.isSome(left) && Option.isSome(right) && left.value === right.value;
 
 /** A delivery as `viewer` may see it: without its streamed patch, unless that was pulled for them. */
 const seenBy =
@@ -133,7 +133,7 @@ export const make: (
     const viewersOf = (
       all: HashMap.HashMap<ClientGroupId, ReadonlyArray<Viewer>>,
       id: ClientGroupId
-    ) => Option.getOrElse(HashMap.get(all, id), () => Arr.empty<Viewer>());
+    ) => Option.getOrElse(HashMap.get(all, id), () => Array.empty<Viewer>());
     const join = (clientGroupId: ClientGroupId, viewer: Viewer) =>
       Ref.update(listeners, (all) =>
         HashMap.set(all, clientGroupId, [...viewersOf(all, clientGroupId), viewer])
@@ -143,7 +143,7 @@ export const make: (
         const current = viewersOf(all, clientGroupId);
         const at = current.indexOf(viewer);
         const next = current.filter((_, index) => index !== at);
-        return Arr.isReadonlyArrayNonEmpty(next)
+        return Array.isReadonlyArrayNonEmpty(next)
           ? HashMap.set(all, clientGroupId, next)
           : HashMap.remove(all, clientGroupId);
       });
@@ -154,6 +154,7 @@ export const make: (
       if (Option.isNone(hub)) return false;
       yield* Ref.update(hubs, HashMap.remove(clientGroupId));
       yield* PubSub.shutdown(hub.value);
+
       return true;
     });
     // Drop a group's hub once nobody listens for it and the server does not serve it.
@@ -173,6 +174,7 @@ export const make: (
         Effect.asVoid
       )
     );
+
     // Get-or-create a group's `sliding(1)` hub; the lock makes creation
     // single-flight so concurrent publish/subscribe for a new group share one hub.
     const hubFor = (
@@ -191,6 +193,7 @@ export const make: (
             yield* PubSub.publish(hub, first.value);
           }
           yield* Ref.update(hubs, HashMap.set(clientGroupId, hub));
+
           return hub;
         })
       );
@@ -221,7 +224,7 @@ export const make: (
         ),
       listening: (clientGroupId, viewer) =>
         Effect.map(Ref.get(listeners), (all) =>
-          Arr.some(viewersOf(all, clientGroupId), (listener) => sameViewer(listener, viewer))
+          Array.some(viewersOf(all, clientGroupId), (listener) => sameViewer(listener, viewer))
         ),
       subscribed: (clientGroupId) =>
         Effect.map(Ref.get(listeners), (all) => HashMap.has(all, clientGroupId)),

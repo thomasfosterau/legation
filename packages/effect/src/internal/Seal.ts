@@ -85,6 +85,7 @@ export const sealer = Effect.fnUntraced(function* (options: {
   const aead = Context.get(services, Aead.Aead);
   const random = Context.get(services, SecureRandom.SecureRandom);
   const secret = yield* Effect.mapError(Aead.key(Aead.aes256Gcm, options.key), unsupported);
+
   const boundTo = (key: string) => bytesOf(Json.stringify(["legation/seal/1", identity, id, key]));
   return {
     id,
@@ -94,6 +95,7 @@ export const sealer = Effect.fnUntraced(function* (options: {
         aead.encrypt(secret, bytes, { nonce, aad: boundTo(key) }),
         unsupported
       );
+
       const record = new Uint8Array(NONCE_BYTES + sealed.length);
       record.set(nonce);
       record.set(sealed, NONCE_BYTES);

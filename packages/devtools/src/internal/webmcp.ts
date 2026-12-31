@@ -10,8 +10,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tools from "./tools.js";
@@ -43,24 +43,24 @@ export interface ModelContext {
 }
 
 const hasRegisterTool = (value: unknown): value is ModelContext =>
-  P.hasProperty(value, "registerTool") && P.isFunction(value.registerTool);
+  Predicate.hasProperty(value, "registerTool") && Predicate.isFunction(value.registerTool);
 
 /** The page's `document.modelContext`, when the browser offers WebMCP. */
 export const modelContext = (): Option.Option<ModelContext> =>
-  P.isUndefined(globalThis.document)
+  Predicate.isUndefined(globalThis.document)
     ? Option.none()
     : Option.liftPredicate(
-        P.hasProperty(globalThis.document, "modelContext")
+        Predicate.hasProperty(globalThis.document, "modelContext")
           ? globalThis.document.modelContext
           : undefined,
         hasRegisterTool
       );
 
 const messageOf = (error: unknown): string =>
-  P.hasProperty(error, "message") ? String(error.message) : String(error);
+  Predicate.hasProperty(error, "message") ? String(error.message) : String(error);
 
 const resultOf = (output: unknown): unknown =>
-  P.hasProperty(output, "result") ? output.result : undefined;
+  Predicate.hasProperty(output, "result") ? output.result : undefined;
 
 /** An abort, as WebMCP expects a cancelled `execute` to reject. */
 const aborted = () => Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
@@ -110,7 +110,7 @@ export const register: (
   const services = yield* Effect.context();
   const closed = yield* Effect.abortSignal;
   const run = Effect.runPromiseExitWith(services);
-  const tools = R.values(toolkit.tools).filter(
+  const tools = Record.values(toolkit.tools).filter(
     (tool) => actions || !Tools.actionNames.includes(tool.name)
   );
   yield* Effect.forEach(

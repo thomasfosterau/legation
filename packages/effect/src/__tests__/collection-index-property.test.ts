@@ -12,7 +12,7 @@
  * criterion for the index.
  */
 import * as Defined from "../Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "@effect/vitest";
 import * as CollectionIndex from "../CollectionIndex.js";
@@ -28,15 +28,15 @@ import { RowId } from "../Protocol.js";
 const mulberry32 = (seed: number) => () => {
   seed |= 0;
   seed = (seed + 0x6d2b79f5) | 0;
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  let product = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  product = (product + Math.imul(product ^ (product >>> 7), 61 | product)) ^ product;
+  return ((product ^ (product >>> 14)) >>> 0) / 4294967296;
 };
 
 type Rng = () => number;
 const int = (rng: Rng, max: number): number => Math.floor(rng() * max);
 const pick = <A>(rng: Rng, xs: ReadonlyArray<A>): A => defined(xs[int(rng, xs.length)]);
-const chance = (rng: Rng, p: number): boolean => rng() < p;
+const chance = (rng: Rng, position: number): boolean => rng() < position;
 
 // ─── Row generation ──────────────────────────────────────────────────────────
 //
@@ -59,15 +59,15 @@ interface TestRow {
 const INDEXED_FIELDS = ["a", "b", "mixed"];
 
 const makeRows = (rng: Rng, count: number): ReadonlyArray<TestRow> =>
-  Array.from({ length: count }, (_, i) => {
+  globalThis.Array.from({ length: count }, (_, index) => {
     const value: Record<string, Predicate.Literal> = {};
-    value.rank = i;
+    value.rank = index;
     if (!chance(rng, 0.1)) value.a = int(rng, 5);
     value.b = chance(rng, 0.15) ? null : pick(rng, ["x", "y", "z"]);
     value.flag = chance(rng, 0.2) ? null : chance(rng, 0.5);
     if (chance(rng, 0.5)) value.mixed = int(rng, 5);
     else value.mixed = pick(rng, ["p", "q", "r"]);
-    return { id: RowId.make(`r${i}`), value };
+    return { id: RowId.make(`r${index}`), value };
   });
 
 // ─── Predicate generation ────────────────────────────────────────────────────
@@ -99,7 +99,7 @@ const randomConjunct = (rng: Rng): Predicate.Predicate => {
   if (kind === 0) return Predicate.eq(field, pick(rng, COMPARE_VALUES));
   if (kind === 1) return Predicate.ne(field, pick(rng, COMPARE_VALUES));
   if (kind === 2 || kind === 3) {
-    const values = Array.from({ length: int(rng, 4) }, () => pick(rng, COMPARE_VALUES));
+    const values = globalThis.Array.from({ length: int(rng, 4) }, () => pick(rng, COMPARE_VALUES));
     return kind === 2 ? Predicate.isIn(field, values) : Predicate.notIn(field, values);
   }
   // A raw `Compare` may carry `null`: unknown for every row, never a match.
@@ -111,7 +111,7 @@ const randomConjunct = (rng: Rng): Predicate.Predicate => {
  * planner targets), occasionally wrapped in `Or`/`Not` or a bare conjunct. */
 const randomPredicate = (rng: Rng): Predicate.Predicate => {
   const conjunctCount = 1 + int(rng, 4);
-  const conjuncts = Array.from({ length: conjunctCount }, () => randomConjunct(rng));
+  const conjuncts = globalThis.Array.from({ length: conjunctCount }, () => randomConjunct(rng));
   const base = Predicate.and(...conjuncts);
   const wrapper = int(rng, 4);
   if (wrapper === 0) return Predicate.not(base);
@@ -122,7 +122,7 @@ const randomPredicate = (rng: Rng): Predicate.Predicate => {
 // ─── Comparison helpers ──────────────────────────────────────────────────────
 
 const idsOf = (rows: ReadonlyArray<{ readonly id: string }>): ReadonlyArray<string> =>
-  rows.map((r) => r.id).toSorted();
+  rows.map((row) => row.id).toSorted();
 const same = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean =>
   Json.show(left) === Json.show(right);
 
@@ -135,9 +135,9 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
     const rng = mulberry32(SEED);
     const index = CollectionIndex.empty(INDEXED_FIELDS);
 
-    Arr.forEach(Arr.range(1, TRIALS), () => {
+    Array.forEach(Array.range(1, TRIALS), () => {
       const rows = makeRows(rng, ROWS_PER_TRIAL);
-      const rowsById = new Map(rows.map((r) => [r.id, r]));
+      const rowsById = new Map(rows.map((row) => [row.id, row]));
       CollectionIndex.rebuild(index, rows);
 
       const predicate = randomPredicate(rng);
@@ -154,9 +154,9 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
     const rng = mulberry32(SEED + 1);
     const index = CollectionIndex.empty(INDEXED_FIELDS);
 
-    Arr.forEach(Arr.range(1, TRIALS), () => {
+    Array.forEach(Array.range(1, TRIALS), () => {
       const rows = makeRows(rng, ROWS_PER_TRIAL);
-      const rowsById = new Map(rows.map((r) => [r.id, r]));
+      const rowsById = new Map(rows.map((row) => [row.id, row]));
       CollectionIndex.rebuild(index, rows);
 
       const predicate = randomPredicate(rng);
@@ -172,7 +172,7 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
       const expected = Subset.apply(rows, subset);
       const actual = Subset.applyIndexed(rowsById, subset, index);
 
-      expect(actual.map((r) => r.id)).toEqual(expected.map((r) => r.id));
+      expect(actual.map((testRow) => testRow.id)).toEqual(expected.map((testRow) => testRow.id));
     });
   });
 
@@ -182,7 +182,7 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
     /** A conjunction biased to stack several ranges (and sometimes an `eq`) on one field. */
     const rangeConjunction = (): Predicate.Predicate => {
       const field = pick(rng, COMPARE_FIELDS);
-      const ranges = Array.from({ length: 2 + int(rng, 3) }, () =>
+      const ranges = globalThis.Array.from({ length: 2 + int(rng, 3) }, () =>
         Predicate.compare(pick(rng, RANGE_OPS), field, bound())
       );
       const extra = chance(rng, 0.3) ? [Predicate.compare("eq", field, bound())] : [];
@@ -190,19 +190,23 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
       return Predicate.and(...ranges, ...extra, ...other);
     };
 
-    Arr.forEach(Arr.range(1, TRIALS), () => {
+    Array.forEach(Array.range(1, TRIALS), () => {
       const rows = makeRows(rng, ROWS_PER_TRIAL);
       // Repeat some ids so the rebuild's last-value-wins is exercised too.
       const withRepeats = [...rows, ...makeRows(rng, int(rng, 10))];
       const rebuilt = CollectionIndex.empty(INDEXED_FIELDS);
       CollectionIndex.rebuild(rebuilt, withRepeats);
       const incremental = CollectionIndex.empty(INDEXED_FIELDS);
-      Arr.forEach(withRepeats, (r) => CollectionIndex.upsertRow(incremental, r.id, r.value));
+      Array.forEach(withRepeats, (withRepeat) =>
+        CollectionIndex.upsertRow(incremental, withRepeat.id, withRepeat.value)
+      );
       expect(rebuilt).toEqual(incremental);
 
-      const latest = new Map(withRepeats.map((r) => [r.id, r]));
+      const latest = new Map(withRepeats.map((withRepeat) => [withRepeat.id, withRepeat]));
       const where = rangeConjunction();
-      const expected = idsOf([...latest.values()].filter((r) => Predicate.test(where, r.value)));
+      const expected = idsOf(
+        [...latest.values()].filter((testRow) => Predicate.test(where, testRow.value))
+      );
       const viaIndex = CollectionIndex.evaluate(rebuilt, latest, where);
       expect({ where, ids: viaIndex === undefined ? expected : idsOf(viaIndex) }).toEqual({
         where,
@@ -219,7 +223,7 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
       { id: RowId.make("num-2"), value: { rank: 3, a: 2 } },
       { id: RowId.make("str-a"), value: { rank: 4, a: "1" } }, // same-looking value, different type
     ];
-    const rowsById = new Map(rows.map((r) => [r.id, r]));
+    const rowsById = new Map(rows.map((row) => [row.id, row]));
     const index = CollectionIndex.empty(["a"]);
     CollectionIndex.rebuild(index, rows);
 
@@ -301,7 +305,7 @@ describe("CollectionIndex evaluation ≡ full-scan Subset.apply (property)", () 
 
       // Incremental maintenance agrees with the rebuild: move every row through
       // a NULL and back, then re-check a slice of the predicates.
-      Arr.forEach(corpus.rows, (row) => {
+      Array.forEach(corpus.rows, (row) => {
         CollectionIndex.upsertRow(index, RowId.make(row.id), {});
         CollectionIndex.upsertRow(index, RowId.make(row.id), row.value);
       });

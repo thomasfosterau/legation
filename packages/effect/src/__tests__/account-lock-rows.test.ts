@@ -3,7 +3,7 @@
  * unsent work, back without a connection, and never at the cost of that work or of a sign-out.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
@@ -59,7 +59,7 @@ const makeServer = Effect.fnUntraced(function* (size: number) {
       ),
       MemoryBackend.handler(seed, ({ size: count }, writer) =>
         Effect.forEach(
-          Arr.makeBy(count, (n) => row(String(n))),
+          Array.makeBy(count, (index) => row(String(index))),
           (note) => writer.put("notes", RowId.make(note.id), note),
           { concurrency: 1, discard: true }
         )
@@ -81,10 +81,11 @@ const makeServer = Effect.fnUntraced(function* (size: number) {
   const patches = yield* Ref.make<ReadonlyArray<ReadonlyArray<PatchOp>>>([]);
   const transport = Effect.fnUntraced(function* ({ clientGroupId }: Accounts.Connecting) {
     const inner = yield* Transport.makeInMemory(handler, clientGroupId);
+
     const carrier: Transport.ClientTransport = {
       ...inner,
       pull: (request) =>
-        Effect.tap(inner.pull(request), ({ patch }) => Ref.update(patches, Arr.append(patch))),
+        Effect.tap(inner.pull(request), ({ patch }) => Ref.update(patches, Array.append(patch))),
     };
     return carrier;
   });
@@ -93,13 +94,14 @@ const makeServer = Effect.fnUntraced(function* (size: number) {
   const elsewhere = yield* Transport.makeInMemory(handler, clientGroupId);
   const ids = yield* Ref.make(0);
   const push = Effect.fnUntraced(function* (mutator: string, args: unknown) {
-    const mutationId = MutationId.make(yield* Ref.updateAndGet(ids, (n) => n + 1));
+    const mutationId = MutationId.make(yield* Ref.updateAndGet(ids, (count) => count + 1));
     yield* elsewhere.push({
       clientGroupId,
       mutations: [{ clientId: "elsewhere", mutationId, mutator, args, createdAt: 0 }],
     });
   });
   yield* push(seed.name, { size });
+
   return {
     transport,
     patches: Ref.getAndSet(patches, []),
@@ -121,6 +123,7 @@ const start = Effect.fnUntraced(function* (
   });
   const { client, engine, store } = yield* Client.make({ nodes, mutations, accounts, sync: false });
   yield* client.subscribe(notes);
+
   return {
     accounts,
     store,
@@ -141,6 +144,7 @@ const atWork = Effect.fnUntraced(function* (server: Server) {
   yield* app.pull;
   yield* app.accounts.addMethod(quick, "s");
   yield* app.write("mine");
+
   return app;
 });
 
@@ -179,7 +183,7 @@ describe("a locked account that keeps everything", () => {
       expect(yield* server.patches).toEqual([]);
 
       yield* app.pull;
-      const patches = Arr.flatten(yield* server.patches);
+      const patches = Array.flatten(yield* server.patches);
       expect(patches).toMatchObject([{ _tag: "Put", id: row("3").id, value: row("3", "two") }]);
       expect(yield* app.shown).toBe(SYNCED + 1);
     }).pipe(Effect.scoped, onDevice)
@@ -318,21 +322,22 @@ describe("a locked account that keeps everything", () => {
     }) =>
       Effect.gen(function* () {
         const checked = yield* Effect.forEach(
-          Arr.range(0, 60),
-          Effect.fnUntraced(function* (n) {
+          Array.range(0, 60),
+          Effect.fnUntraced(function* (count) {
             const device = yield* failing(hasBatches);
             const server = yield* makeServer(3);
             const before = yield* device.on(atWork(server));
-            const exit = yield* Effect.exit(options.run(before, device.failAfter(n)));
+            const exit = yield* Effect.exit(options.run(before, device.failAfter(count)));
             yield* device.failAfter(Number.POSITIVE_INFINITY);
             const stored = yield* everything;
             if (Exit.isSuccess(exit) || !/"(?:locking|restoring)"/.test(stored)) return 0;
             yield* options.check(yield* device.on(start(server, { identity: options.identity })));
+
             return 1;
           }, onDevice),
           { concurrency: 1 }
         );
-        expect(Arr.reduce(checked, 0, (sum, n) => sum + n)).toBeGreaterThan(3);
+        expect(Array.reduce(checked, 0, (sum, count) => sum + count)).toBeGreaterThan(3);
       }).pipe(Effect.scoped);
 
     /** Her change is back, with all of her rows or, where they could not be kept, none. */

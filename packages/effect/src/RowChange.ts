@@ -28,9 +28,9 @@
  * through, so the two hosts (ADR-0021) emit identical batches from
  * identical page transitions (module the `position`/`move` gap above).
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Data from "effect/Data";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type { RowId } from "./Collection.js";
 
 /** One change in an observed window: a row entered, updated, moved or exited, or a `reset`. */
@@ -74,8 +74,8 @@ interface Identified {
 }
 
 const positionOf = (row: Identified): string | undefined => {
-  const position = P.hasProperty(row, "position") ? row.position : undefined;
-  return P.isString(position) ? position : undefined;
+  const position = Predicate.hasProperty(row, "position") ? row.position : undefined;
+  return Predicate.isString(position) ? position : undefined;
 };
 
 /** One `enter` per row of `rows`, in order, carrying `position` when present. */
@@ -137,12 +137,12 @@ export const diff = <Row extends Identified>(
   const previousById = new Map(previous.map((row) => [row.id, row]));
   const nextIds = new Set<RowId>();
   const changes: Array<RowChange<Row>> = [];
-  Arr.forEach(next, (row) => {
+  Array.forEach(next, (row) => {
     nextIds.add(row.id);
     const change = changeFor(row, previousById.get(row.id));
     if (change !== undefined) changes.push(change);
   });
-  Arr.forEach(previous, (row) => {
+  Array.forEach(previous, (row) => {
     if (!nextIds.has(row.id)) changes.push({ _tag: "exit", id: row.id, previous: row });
   });
   return changes;

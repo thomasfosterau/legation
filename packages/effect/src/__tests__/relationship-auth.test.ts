@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Authorization from "../Authorization.js";
 import { Backend } from "../Backend.js";
@@ -17,7 +17,7 @@ import * as Cvr from "../Cvr.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
@@ -55,8 +55,10 @@ const users: Lookup<string> = { "group-alice": "alice", "group-bob": "bob" };
 // Relationship-scoped auth: visible issues are those whose projectId is one the
 // requesting user is a member of.
 const issuesAuth: Authorization.AuthFilter = (context) => {
-  const projects = P.isString(context.identity) ? (memberships[context.identity] ?? []) : [];
-  return Effect.succeed(Predicate.isIn("projectId", projects));
+  const projects = Predicate.isString(context.identity)
+    ? (memberships[context.identity] ?? [])
+    : [];
+  return Effect.succeed(RowPredicate.isIn("projectId", projects));
 };
 
 const identityResolver: Authorization.IdentityResolver = {
@@ -94,7 +96,7 @@ const makeClient = (server: ServerHandler, user: string) =>
   });
 
 const allIssues = Subset.make({ collection: "issues" });
-const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id).toSorted();
+const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id).toSorted();
 
 describe("relationship-scoped read auth", () => {
   it.effect("each identity sees only its projects' issues", () =>

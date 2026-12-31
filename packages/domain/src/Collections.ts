@@ -15,11 +15,11 @@
  * so a client serves any locale from its replica with {@link Collections.resolve}.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import { FilterPolicy, Node } from "@thomasfosterau/legation";
@@ -47,15 +47,15 @@ export type FieldSchema = JsonCodec.Json;
 
 /** The JSON codec of one row of a type's collection. */
 export type RowSchema = Schema.Codec<
-  R.ReadonlyRecord<string, unknown>,
-  R.ReadonlyRecord<string, unknown>
+  Record.ReadonlyRecord<string, unknown>,
+  Record.ReadonlyRecord<string, unknown>
 >;
 
 /** One row an instance is stored as: its collection, its id and its encoded value. */
 export interface Row {
   readonly collection: string;
   readonly id: string;
-  readonly value: R.ReadonlyRecord<string, unknown>;
+  readonly value: Record.ReadonlyRecord<string, unknown>;
 }
 
 /** The collections of an ontology, as {@link make} derives them. */
@@ -118,23 +118,23 @@ const RowLocales = Schema.Struct({
 const decodeRowLocales = Schema.decodeUnknownOption(RowLocales);
 
 const resolve = <Value>(row: Value, preferences: ReadonlyArray<string>): Resolved<Value> => {
-  const locales = P.hasProperty(row, localisationField)
+  const locales = Predicate.hasProperty(row, localisationField)
     ? decodeRowLocales(row[localisationField])
     : Option.none();
   return Option.match(locales, {
     onNone: () => ({ locale: Option.none(), value: row }),
     onSome: ({ base, facets }) => {
       const served = Option.getOrElse(
-        LanguageRange.lookup(preferences, [base, ...R.keys(facets)]),
+        LanguageRange.lookup(preferences, [base, ...Record.keys(facets)]),
         () => base
       );
       return {
         locale: Option.some(served),
-        value: Option.match(R.get(facets, served), {
+        value: Option.match(Record.get(facets, served), {
           onNone: () => row,
           onSome: (facet) => ({
             ...row,
-            ...R.filter(facet.fields, (_, name) => P.hasProperty(row, name)),
+            ...Record.filter(facet.fields, (_, name) => Predicate.hasProperty(row, name)),
           }),
         }),
       };
@@ -150,9 +150,9 @@ const optionValue = (schema: Schema.Top): Option.Option<Schema.Top> => {
   const ast = schema.ast;
   return SchemaAST.isDeclaration(ast) &&
     ast.annotations?.["representation"] !== undefined &&
-    P.hasProperty(ast.annotations["representation"], "id") &&
+    Predicate.hasProperty(ast.annotations["representation"], "id") &&
     ast.annotations["representation"].id === optionRepresentation
-    ? Option.fromUndefinedOr(Arr.head(ast.typeParameters).pipe(Option.getOrUndefined)).pipe(
+    ? Option.fromUndefinedOr(Array.head(ast.typeParameters).pipe(Option.getOrUndefined)).pipe(
         Option.map((inner) => Schema.make(inner))
       )
     : Option.none();
@@ -169,42 +169,42 @@ const jsonField = (schema: Schema.Top): FieldSchema =>
   });
 
 /** The fields a row of `type`'s collection holds beside its id. */
-const rowFields = (type: Type.Any): R.ReadonlyRecord<string, FieldSchema> => {
+const rowFields = (type: Type.Any): Record.ReadonlyRecord<string, FieldSchema> => {
   const exposed: Schema.Struct.Fields = FieldRole.exposedFields(type);
-  if (R.has(exposed, localisationField)) {
+  if (Record.has(exposed, localisationField)) {
     throw new globalThis.Error(
       `legation-domain: ${type.name} declares a field "${localisationField}", which its rows hold its locales in`
     );
   }
-  const fields: R.ReadonlyRecord<string, FieldSchema> = {
+  const fields: Record.ReadonlyRecord<string, FieldSchema> = {
     type: Schema.String,
-    ...R.map(exposed, (field) => jsonField(Schema.make(field.ast))),
+    ...Record.map(exposed, (field) => jsonField(Schema.make(field.ast))),
   };
   return Option.match(localisationCodec(type), {
     onNone: () => fields,
-    onSome: (codec) => R.set(fields, localisationField, codec),
+    onSome: (codec) => Record.set(fields, localisationField, codec),
   });
 };
 
 /** The JSON codec of the `localisation` field of `type`'s rows, `none` without translatable fields. */
 const localisationCodec = (type: Type.Any) => {
   const exposed: Schema.Struct.Fields = FieldRole.exposedFields(type);
-  const translatable = R.filter(exposed, (field) => FieldRole.has(field, "translatable"));
-  return R.isEmptyRecord(translatable)
+  const translatable = Record.filter(exposed, (field) => FieldRole.has(field, "translatable"));
+  return Record.isEmptyRecord(translatable)
     ? Option.none()
     : Option.some(Schema.OptionFromNullOr(Schema.toCodecJson(Locale.schemaFor(translatable))));
 };
 
 /** `localisation` with each facet narrowed to the translatable fields a row holds. */
 const localisationFor = (
-  fields: R.ReadonlyRecord<string, FieldSchema>,
+  fields: Record.ReadonlyRecord<string, FieldSchema>,
   instance: Type.Instance<Type.Any>
 ): Option.Option<Locale.Localisation> =>
   Option.map(Option.fromUndefinedOr(instance.localisation), (locales) => ({
     ...locales,
-    facets: R.map(locales.facets, (facet) => ({
+    facets: Record.map(locales.facets, (facet) => ({
       ...facet,
-      fields: R.filter(facet.fields, (_, name) => R.has(fields, name)),
+      fields: Record.filter(facet.fields, (_, name) => Record.has(fields, name)),
     })),
   }));
 
@@ -213,11 +213,14 @@ const localisationFor = (
  * kind `FilterPolicy` derives from the encoded schema, where it can.
  */
 const filterable = (
-  fields: R.ReadonlyRecord<string, FieldSchema>
+  fields: Record.ReadonlyRecord<string, FieldSchema>
 ): Readonly<Record<string, FilterPolicy.FilterableInput>> =>
-  R.fromEntries(
-    Arr.map(
-      Arr.filter(R.toEntries(fields), ([, schema]) => FilterPolicy.kindOf(schema) !== undefined),
+  Record.fromEntries(
+    Array.map(
+      Array.filter(
+        Record.toEntries(fields),
+        ([, schema]) => FilterPolicy.kindOf(schema) !== undefined
+      ),
       ([field]) => [field, FilterPolicy.operators] as const
     )
   );
@@ -242,18 +245,21 @@ const filterable = (
  */
 export const make = <Types extends Type.Any>(ontology: Ontology.Ontology<Types>): Collections => {
   const view: OntologyView = ontology;
-  const fieldsOf: R.ReadonlyRecord<string, R.ReadonlyRecord<string, FieldSchema>> = R.fromEntries(
-    Arr.map(view.types, (type) => [type.name, rowFields(type)] as const)
+  const fieldsOf: Record.ReadonlyRecord<
+    string,
+    Record.ReadonlyRecord<string, FieldSchema>
+  > = Record.fromEntries(Array.map(view.types, (type) => [type.name, rowFields(type)] as const));
+  const schemas = Record.map(fieldsOf, (fields) =>
+    JsonCodec.record({ id: Schema.String, ...fields })
   );
-  const schemas = R.map(fieldsOf, (fields) => JsonCodec.record({ id: Schema.String, ...fields }));
   const registry = Node.registry(
-    Arr.map(view.types, (type) => {
+    Array.map(view.types, (type) => {
       const fields = fieldsOf[type.name] ?? {};
       const kinds = filterable(fields);
       return Node.make(type.name, {
         attributes: fields,
         filterable: kinds,
-        sortable: R.keys(kinds),
+        sortable: Record.keys(kinds),
       });
     })
   );
@@ -264,21 +270,21 @@ export const make = <Types extends Type.Any>(ontology: Ontology.Ontology<Types>)
     Option.match(view.get(instanceType), {
       onNone: () => [],
       onSome: (type) =>
-        Arr.filter(view.types, (candidate) => Arr.contains(type.ancestors, candidate.name)),
+        Array.filter(view.types, (candidate) => Array.contains(type.ancestors, candidate.name)),
     });
   const rowsOf = (id: string, instance: Type.Instance<Type.Any>) =>
     Effect.forEach(
       ancestry(instance.type),
       (type) => {
         const fields = fieldsOf[type.name] ?? {};
-        const plain: R.ReadonlyRecord<string, unknown> = {
+        const plain: Record.ReadonlyRecord<string, unknown> = {
           id,
-          ...R.filter(instance.fields, (_, name) => R.has(fields, name)),
+          ...Record.filter(instance.fields, (_, name) => Record.has(fields, name)),
           type: instance.type,
         };
         return Schema.encodeEffect(rowSchema(type))(
-          R.has(fields, localisationField)
-            ? R.set(plain, localisationField, localisationFor(fields, instance))
+          Record.has(fields, localisationField)
+            ? Record.set(plain, localisationField, localisationFor(fields, instance))
             : plain
         ).pipe(Effect.map((value): Row => ({ collection: type.name, id, value })));
       },
@@ -286,7 +292,7 @@ export const make = <Types extends Type.Any>(ontology: Ontology.Ontology<Types>)
     ).pipe(Effect.orDie);
   const instanceOf = (row: unknown) =>
     Effect.gen(function* () {
-      if (!P.hasProperty(row, "type") || !P.isString(row.type)) {
+      if (!Predicate.hasProperty(row, "type") || !Predicate.isString(row.type)) {
         return Option.none<Type.Instance<Type.Any>>();
       }
       const type = view.get(row.type);
@@ -298,14 +304,15 @@ export const make = <Types extends Type.Any>(ontology: Ontology.Ontology<Types>)
         onNone: () => Effect.succeed(Option.none<Locale.Localisation>()),
         onSome: (codec) =>
           Schema.decodeUnknownEffect(codec)(
-            P.hasProperty(row, localisationField) ? row[localisationField] : null
+            Predicate.hasProperty(row, localisationField) ? row[localisationField] : null
           ).pipe(Effect.orElseSucceed(Option.none<Locale.Localisation>)),
       });
+
       return Option.map(
         decoded,
         ({ id: _id, type: instanceType, [localisationField]: _locales, ...fields }) => {
           const instance: Type.Instance<Type.Any> = {
-            type: P.isString(instanceType) ? instanceType : type.value.name,
+            type: Predicate.isString(instanceType) ? instanceType : type.value.name,
             fields,
             statements: OpenStatement.empty,
           };

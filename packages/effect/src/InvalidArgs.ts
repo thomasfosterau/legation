@@ -7,7 +7,7 @@
  * client does not retry it.
  */
 
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { BackendError } from "./Errors.js";
 
 /** The `cause` of a {@link BackendError} raised for args that fail their mutator's schema. */
@@ -32,8 +32,8 @@ export const make = (mutator: string, error: unknown, detail?: string): BackendE
  * the typed invalid-args cause, whatever its message says.
  */
 export const isError = (error: unknown): boolean => {
-  if (!P.isObjectOrArray(error) || !P.isTagged(error, "BackendError")) return false;
+  if (!Predicate.isObjectOrArray(error) || !Predicate.isTagged(error, "BackendError")) return false;
   if (!("cause" in error)) return false;
   const cause = error.cause;
-  return P.isObjectOrArray(cause) && P.isTagged(cause, "InvalidArgs");
+  return Predicate.isObjectOrArray(cause) && Predicate.isTagged(cause, "InvalidArgs");
 };

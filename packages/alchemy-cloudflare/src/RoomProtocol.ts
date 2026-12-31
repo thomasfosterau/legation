@@ -16,7 +16,7 @@
  */
 
 import type * as Effect from "effect/Effect";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { ProtocolError } from "@thomasfosterau/legation";
@@ -121,7 +121,7 @@ export const groupTag = (clientGroupId: string): Option.Option<string> =>
 
 /** The client group a socket's hibernation tags name, if any. */
 export const groupOfTags = (tags: ReadonlyArray<string>): Option.Option<Protocol.ClientGroupId> =>
-  Arr.findFirst(tags, (tag) => tag.startsWith(groupTagPrefix)).pipe(
+  Array.findFirst(tags, (tag) => tag.startsWith(groupTagPrefix)).pipe(
     Option.map((tag) => Protocol.ClientGroupId.make(tag.slice(groupTagPrefix.length)))
   );
 
@@ -137,7 +137,7 @@ export const viewerTag = (viewer: string): string => `${viewerTagPrefix}${viewer
 
 /** The viewer a socket's hibernation tags name; none, and it gets no streamed patch. */
 export const viewerOfTags = (tags: ReadonlyArray<string>): Option.Option<string> =>
-  Arr.findFirst(tags, (tag) => tag.startsWith(viewerTagPrefix)).pipe(
+  Array.findFirst(tags, (tag) => tag.startsWith(viewerTagPrefix)).pipe(
     Option.map((tag) => tag.slice(viewerTagPrefix.length))
   );
 
@@ -181,7 +181,7 @@ export const openedTag = (at: number): string => `${openedTagPrefix}${at}`;
 
 /** When a socket's tags say it was opened: `None` for one that does not say. */
 export const openedOfTags = (tags: ReadonlyArray<string>): Option.Option<number> =>
-  Arr.findFirst(tags, (tag) => tag.startsWith(openedTagPrefix)).pipe(
+  Array.findFirst(tags, (tag) => tag.startsWith(openedTagPrefix)).pipe(
     Option.map((tag) => Number(tag.slice(openedTagPrefix.length))),
     Option.filter(Number.isFinite)
   );

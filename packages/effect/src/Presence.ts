@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -120,7 +120,7 @@ interface Seen<A> {
 }
 
 const Forbidden = (error: CallError): boolean =>
-  P.isTagged(error, "SyncRejectedError") && error.reason === "Forbidden";
+  Predicate.isTagged(error, "SyncRejectedError") && error.reason === "Forbidden";
 
 /**
  * Join a channel instance for the scope's life: the join is sent at once, and refused with
@@ -204,7 +204,7 @@ export const join: <C extends AnyChannel>(
 
     const request = (op: PresenceOp) =>
       Effect.gen(function* () {
-        const next = yield* Ref.updateAndGet(clock, (n) => n + 1);
+        const next = yield* Ref.updateAndGet(clock, (count) => count + 1);
         const message: PresenceRequest = {
           clientGroupId,
           channel: channel.name,

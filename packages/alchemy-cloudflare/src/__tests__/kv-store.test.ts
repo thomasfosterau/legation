@@ -6,7 +6,7 @@
 import type { ReadWriteNamespaceClient } from "@alchemy.run/cloudflare/KV";
 import { describe, expect, it } from "@effect/vitest";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -40,7 +40,7 @@ const fake = (options: { readonly pageSize?: number; readonly failGet?: boolean 
     delete: (key: string) => Effect.sync(() => void MutableHashMap.remove(values, key)),
     list: (listOptions?: { cursor?: string }) =>
       Effect.sync(() => {
-        const all = Arr.sort(MutableHashMap.keys(values), Order.String);
+        const all = Array.sort(MutableHashMap.keys(values), Order.String);
         const start = Number(listOptions?.cursor ?? 0);
         const names = all.slice(start, start + pageSize);
         const keys = names.map((name) => ({ name }));
@@ -105,8 +105,8 @@ describe("KvStore", () => {
       yield* cache.page("posts", "k", Schema.String, Effect.succeed("page"));
       yield* cache.invalidate({ collections: ["posts"], rows: [] });
       const ttlOf = (token: boolean) =>
-        Arr.findFirst(
-          Arr.fromIterable(namespace.ttls),
+        Array.findFirst(
+          Array.fromIterable(namespace.ttls),
           ([key]) => ReadThroughCache.isTokenKey(key) === token
         ).pipe(Option.map(([, ttl]) => ttl));
       expect(ttlOf(false)).toEqual(Option.some(Option.some(60)));

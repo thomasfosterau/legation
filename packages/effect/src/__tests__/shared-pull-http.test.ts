@@ -39,8 +39,8 @@ const base = "https://sync.example.com/sync-shared";
 const server = Effect.fn("server")(function* () {
   const backend = yield* MemoryBackend.make(
     MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(put, (args, w) =>
-        w.put("posts", RowId.make(args.id), { id: args.id, published: true })
+      MemoryBackend.handler(put, (args, backendWriter) =>
+        backendWriter.put("posts", RowId.make(args.id), { id: args.id, published: true })
       ),
     ])
   );
@@ -80,6 +80,7 @@ const server = Effect.fn("server")(function* () {
       },
     ],
   });
+
   return handler;
 });
 

@@ -5,7 +5,7 @@
  */
 import { ClientStore, type StoreError } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -64,10 +64,10 @@ const conformance = Effect.forEach(
         conformanceCase.name,
         conformanceCase.run(IndexedDbClientStore.layerWindow({ database: `conformance-${index}` }))
       ),
-      Arr.make
+      Array.make
     ),
   { concurrency: 1 }
-).pipe(Effect.map(Arr.flatten));
+).pipe(Effect.map(Array.flatten));
 
 const RowId = (id: string) => Protocol.RowId.make(id);
 
@@ -79,12 +79,12 @@ const durability = Effect.fn("durability")(function* () {
       Effect.gen(function* () {
         const store = yield* ClientStore.ClientStore;
         yield* store.applyRowOps(
-          Arr.makeBy(100, (n) => ({
+          Array.makeBy(100, (index) => ({
             _tag: "Put" as const,
             collection: "todo",
-            id: RowId(`${n}`),
+            id: RowId(`${index}`),
             version: "1",
-            value: { n },
+            value: { n: index },
           }))
         );
         yield* store.setCookie("after-100");
@@ -95,6 +95,7 @@ const durability = Effect.fn("durability")(function* () {
     Effect.flatMap(spawn(file), (worker) =>
       Effect.gen(function* () {
         const store = yield* ClientStore.ClientStore;
+
         return { rows: (yield* store.listRows("todo")).length, cookie: yield* store.getCookie };
       }).pipe(withLayer(over(worker)))
     )
@@ -105,16 +106,16 @@ const durability = Effect.fn("durability")(function* () {
 
 const WORDS = ["alpha", "bravo", "charlie", "Ångström", "naïve", "𝒳-ray", "東京"];
 
-const row = (n: number, version: number): Protocol.PatchOp => ({
+const row = (count: number, version: number): Protocol.PatchOp => ({
   _tag: "Put",
   collection: "items",
-  id: RowId(`item-${String(n).padStart(6, "0")}`),
+  id: RowId(`item-${String(count).padStart(6, "0")}`),
   version: String(version),
   value: {
-    name: `${WORDS[n % WORDS.length] ?? ""} ${n}`,
-    qty: n % 1000,
-    tags: [WORDS[(n * 7) % WORDS.length] ?? ""],
-    updatedAt: 1_700_000_000_000 + n,
+    name: `${WORDS[count % WORDS.length] ?? ""} ${count}`,
+    qty: count % 1000,
+    tags: [WORDS[(count * 7) % WORDS.length] ?? ""],
+    updatedAt: 1_700_000_000_000 + count,
   },
 });
 
@@ -124,7 +125,7 @@ const millis = <A, E, R>(self: Effect.Effect<A, E, R>) =>
 
 const median = (samples: ReadonlyArray<number>) =>
   Option.getOrElse(
-    Arr.get(Arr.sort(samples, Order.Number), Math.floor(samples.length / 2)),
+    Array.get(Array.sort(samples, Order.Number), Math.floor(samples.length / 2)),
     () => Number.NaN
   );
 
@@ -147,16 +148,17 @@ const pulls = (size: number, times: number, start: number) =>
   Effect.gen(function* () {
     const store = yield* ClientStore.ClientStore;
     const samples = yield* Effect.forEach(
-      Arr.range(1, times),
+      Array.range(1, times),
       (round) =>
         millis(
           pull(
             store,
-            Arr.makeBy(size, (n) => row((n * 37 + round) % start, round + 1))
+            Array.makeBy(size, (index) => row((index * 37 + round) % start, round + 1))
           )
         ),
       { concurrency: 1 }
     );
+
     return median(samples);
   });
 
@@ -166,7 +168,7 @@ const measureOne = (subject: Subject, rows: number) =>
       Effect.flatMap(ClientStore.ClientStore, (store) =>
         pull(
           store,
-          Arr.makeBy(rows, (n) => row(n, 1))
+          Array.makeBy(rows, (index) => row(index, 1))
         )
       ).pipe(withLayer(subject.open))
     );
@@ -177,19 +179,22 @@ const measureOne = (subject: Subject, rows: number) =>
     );
     const [one, hundred, thousand, point] = yield* Effect.gen(function* () {
       const store = yield* ClientStore.ClientStore;
+
       return [
         yield* pulls(1, 21, rows),
         yield* pulls(100, 9, rows),
         yield* pulls(1000, 5, rows),
         median(
           yield* Effect.forEach(
-            Arr.range(1, 51),
-            (n) => millis(store.getRow("items", RowId(`item-${String(n * 13).padStart(6, "0")}`))),
+            Array.range(1, 51),
+            (count) =>
+              millis(store.getRow("items", RowId(`item-${String(count * 13).padStart(6, "0")}`))),
             { concurrency: 1 }
           )
         ),
       ] as const;
     }).pipe(withLayer(subject.open));
+
     return {
       store: subject.label,
       rows,
@@ -226,6 +231,7 @@ const measure = (rows: number) =>
         )
       )
     );
+
     return [indexedDb, { ...sqlite, "new worker + listRows ms": workerStart }];
   });
 

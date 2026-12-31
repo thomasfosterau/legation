@@ -58,6 +58,7 @@ const empty: PullResponse = { cookie: "cvr-1", patch: [], lastMutationIds: {} };
 const makeGated = Effect.fn("makeGated")(function* () {
   const issued = yield* Deferred.make<PullRequest>();
   const release = yield* Deferred.make<PullResponse, TransportError>();
+
   let calls = 0;
   const transport: ClientTransport = {
     push: () => Effect.die(new TestFailure({ message: "push is not part of this test" })),
@@ -111,6 +112,7 @@ const engineOver = (transport: ClientTransport) =>
 const makeEngine = Effect.fn("makeEngine")(function* () {
   const gated = yield* makeGated();
   const engine = yield* engineOver(gated.transport);
+
   return { engine, gated };
 });
 

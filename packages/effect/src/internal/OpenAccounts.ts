@@ -7,7 +7,7 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -15,7 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
@@ -57,7 +57,7 @@ type Status =
     };
 
 const isRefusal = (error: CallError) =>
-  P.isTagged(error, "SyncRejectedError") && error.reason === "Unauthorized";
+  Predicate.isTagged(error, "SyncRejectedError") && error.reason === "Unauthorized";
 
 /** `transport`, telling `refused` when the server does not accept its credentials. */
 const watched = (transport: ClientTransport, refused: Effect.Effect<unknown>): ClientTransport => {
@@ -165,7 +165,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** Sync the open accounts of the list as it is now, and those alone. */
   const follow = Effect.gen(function* () {
     const { others } = yield* options.book;
-    yield* Effect.forEach(Arr.filter(others, maySync), start, { concurrency: 1, discard: true });
+    yield* Effect.forEach(Array.filter(others, maySync), start, { concurrency: 1, discard: true });
   });
 
   const run = (open: AttachedEngine["open"]) =>
@@ -210,10 +210,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         Effect.forEach(
           HashMap.toValues(held),
           (status) =>
-            P.isTagged(status, "Syncing") ? Deferred.await(status.engine) : Effect.succeedNone,
+            Predicate.isTagged(status, "Syncing")
+              ? Deferred.await(status.engine)
+              : Effect.succeedNone,
           { concurrency: 1 }
         ),
-        Arr.getSomes
+        Array.getSomes
       )
     ),
     failures: Stream.fromPubSub(failures),

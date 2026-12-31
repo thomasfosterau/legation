@@ -9,13 +9,13 @@
  * SQLite compiler exact against `Subset.apply` (ADR-0028) on a real engine.
  */
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -152,6 +152,7 @@ const contractHandlers = (gates: BackendContract.ParkGates) =>
           text: `INSERT OR REPLACE INTO ${table} (id, n, rank, tag) VALUES (?, ?, ?, ?)`,
           params: [args.id, value?.n ?? null, value?.rank ?? null, value?.tag ?? null],
         });
+
         return [{ collection: args.collection, ids: [args.id] }];
       }),
     [BackendContract.delRow.name]: (raw, tx) =>
@@ -159,6 +160,7 @@ const contractHandlers = (gates: BackendContract.ParkGates) =>
         const args = decodeDelRow(raw);
         const table = yield* tableFor(args.collection);
         yield* tx.run({ text: `DELETE FROM ${table} WHERE id = ?`, params: [args.id] });
+
         return [{ collection: args.collection, ids: [args.id] }];
       }),
     [BackendContract.failAlways.name]: () =>
@@ -191,6 +193,7 @@ const contractHandlers = (gates: BackendContract.ParkGates) =>
           text: `UPDATE ${table} SET n = ? WHERE id = ?`,
           params: [Number(rows[0]?.n ?? 0) + 1, args.id],
         });
+
         return [{ collection: args.collection, ids: [args.id] }];
       }),
     [BackendContract.rejectAlways.name]: (raw, tx) =>
@@ -216,6 +219,7 @@ const makeContractDatabase = Effect.fn("makeContractDatabase")(function* () {
     concurrency: 1,
     discard: true,
   });
+
   return sql;
 });
 
@@ -242,6 +246,7 @@ const makeContractBackend = (
 ) =>
   Effect.gen(function* () {
     const sql = yield* makeContractDatabase();
+
     return SqlBackend.make({
       executor: makeExecutor(sql),
       tables: {
@@ -290,7 +295,7 @@ layer(BackendContract.layerParkGates)("SqlBackend", (gated) => {
         // not pass the write-then-fail rule.
         const name = BackendContract.writeThenFail.name;
         const backend = yield* makeContractBackend(
-          R.remove(contractHandlers(yield* BackendContract.ParkGates), name),
+          Record.remove(contractHandlers(yield* BackendContract.ParkGates), name),
           new Map([...contractMutators].filter(([key]) => key !== name))
         );
         const failure = yield* Effect.flip(BackendContract.verifyBackendContract(backend));
@@ -328,14 +333,15 @@ const makePerRequestContractBackend = Effect.fn("makePerRequestContractBackend")
   const log = yield* Ref.make<ReadonlyArray<readonly [number, string]>>([]);
   const backend = yield* Backend.perRequest(
     Effect.acquireRelease(
-      Ref.updateAndGet(opened, (n) => n + 1).pipe(
+      Ref.updateAndGet(opened, (count) => count + 1).pipe(
         Effect.map((acquisition) =>
           contractBackendOver(recordingExecutor(sql, acquisition, log), gates)
         )
       ),
-      () => Ref.update(released, (n) => n + 1)
+      () => Ref.update(released, (count) => count + 1)
     )
   );
+
   return { backend, opened, released, log };
 });
 
@@ -415,6 +421,7 @@ layer(BackendContract.layerParkGates)("Server.mutate over SqlBackend", (gated) =
               text: `INSERT INTO __contract (id, n) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1`,
               params: [id],
             });
+
             return [{ collection: "__contract", ids: [RowId.make(id)] }];
           }),
       },
@@ -429,6 +436,7 @@ layer(BackendContract.layerParkGates)("Server.mutate over SqlBackend", (gated) =
         ),
       },
     });
+
     return { backend, server };
   });
 
@@ -532,6 +540,7 @@ const todoHandlers = {
         text: `INSERT OR REPLACE INTO todos (id, title, done) VALUES (?, ?, ?)`,
         params: [args.id, args.title, doneOf(raw) ? 1 : 0],
       });
+
       return [{ collection: "todos", ids: [RowId.make(args.id)] }];
     }),
 } satisfies Record<string, SqlBackend.SqlHandler>;
@@ -588,14 +597,15 @@ describe("paced compaction against SqlBackend", () => {
         yield* engine.subscribe(allTodos);
 
         const paced = yield* Paced.coalesce(engine, "todo/set");
-        const edit = (n: number) => paced.call("1", { id: "1", title: `e${n}`, done: false });
-        yield* Effect.forEach(Arr.range(1, 3), edit, { concurrency: 1, discard: true });
+        const edit = (count: number) =>
+          paced.call("1", { id: "1", title: `e${count}`, done: false });
+        yield* Effect.forEach(Array.range(1, 3), edit, { concurrency: 1, discard: true });
         yield* paced.call("2", { id: "2", title: "other", done: true });
-        yield* Effect.forEach(Arr.range(4, 5), edit, { concurrency: 1, discard: true });
+        yield* Effect.forEach(Array.range(4, 5), edit, { concurrency: 1, discard: true });
 
         // Two survivors, contiguous from 1, in journal order (todo 2, then todo 1).
         const pending = yield* store.pendingMutations;
-        expect(pending.map((m) => m.mutationId)).toEqual([1, 2]);
+        expect(pending.map((match) => match.mutationId)).toEqual([1, 2]);
 
         const exit = yield* Effect.exit(engine.push);
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -662,6 +672,7 @@ const pgHandlers = (gates: BackendContract.ParkGates) =>
           text: `INSERT INTO ${table} (id, n, rank, tag) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n, rank = EXCLUDED.rank, tag = EXCLUDED.tag`,
           params: [args.id, value?.n ?? null, value?.rank ?? null, value?.tag ?? null],
         });
+
         return [{ collection: args.collection, ids: [args.id] }];
       }),
     [BackendContract.delRow.name]: (raw, tx) =>
@@ -669,6 +680,7 @@ const pgHandlers = (gates: BackendContract.ParkGates) =>
         const args = decodeDelRow(raw);
         const table = yield* tableFor(args.collection);
         yield* tx.run({ text: `DELETE FROM ${table} WHERE id = $1`, params: [args.id] });
+
         return [{ collection: args.collection, ids: [args.id] }];
       }),
     [BackendContract.failAlways.name]: () =>
@@ -686,6 +698,7 @@ const pgHandlers = (gates: BackendContract.ParkGates) =>
           text: `UPDATE ${table} SET n = $1 WHERE id = $2`,
           params: [Number(rows[0]?.n ?? 0) + 1, args.id],
         });
+
         return [{ collection: args.collection, ids: [args.id] }];
       }),
     [BackendContract.rejectAlways.name]: (raw, tx) =>
@@ -759,7 +772,7 @@ const countingRefusals = (
   const counted = <A, R>(effect: Effect.Effect<A, BackendError, R>) =>
     effect.pipe(
       Effect.tapError((error) =>
-        isSerializationRefusal(error) ? Ref.update(refusals, (n) => n + 1) : Effect.void
+        isSerializationRefusal(error) ? Ref.update(refusals, (count) => count + 1) : Effect.void
       )
     );
   // Over `PgExecutor`, which has it.
@@ -783,7 +796,7 @@ const peerBlockedOnLock = (sql: SqlClient) =>
         `AND strpos(query, '__contract') > 0 LIMIT 1`
     )
     .unprepared.pipe(
-      Effect.map((rows) => Arr.isReadonlyArrayNonEmpty(rows)),
+      Effect.map((rows) => Array.isReadonlyArrayNonEmpty(rows)),
       Effect.orDie
     );
 
@@ -833,6 +846,7 @@ const lockingCountUp =
         text: `UPDATE ${table} SET n = $1 WHERE id = $2`,
         params: [Number(rows[0]?.n ?? 0) + 1, args.id],
       });
+
       return [{ collection: args.collection, ids: [args.id] }];
     });
 

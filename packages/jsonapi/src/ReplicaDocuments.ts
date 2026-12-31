@@ -64,11 +64,11 @@
  * the façade routes the request to the network.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import type { Relationship, Resource } from "@thomasfosterau/effect-jsonapi";
 import { type Node, Query, QueryError } from "@thomasfosterau/legation";
 import { type ClientEngine, type ClientView, Subset } from "@thomasfosterau/legation/internal";
@@ -218,7 +218,7 @@ const descriptorsOf = (resource: Resource.Any): Readonly<Record<string, Relation
 /** The types a resource's document can carry: its own and its relationships' targets. */
 const carriedTypes = (resource: Resource.Any): ReadonlyArray<string> => [
   resource.type,
-  ...R.values(descriptorsOf(resource)).map((descriptor) => descriptor.ref().type),
+  ...Record.values(descriptorsOf(resource)).map((descriptor) => descriptor.ref().type),
 ];
 
 /**
@@ -234,7 +234,7 @@ const undeclared = (
 ): Option.Option<QueryError> => {
   const { resource } = binding;
   const relationships = descriptorsOf(resource);
-  const name = R.keys(parsed.read.include ?? {}).find(
+  const name = Record.keys(parsed.read.include ?? {}).find(
     (included) => relationships[included] === undefined
   );
   if (name !== undefined) {
@@ -242,12 +242,12 @@ const undeclared = (
       JsonApiQuery.invalidParameter(
         resource.type,
         "include",
-        `"${name}" is not a relationship the "${resource.type}" resource declares (relationships: ${R.keys(relationships).join(", ")})`
+        `"${name}" is not a relationship the "${resource.type}" resource declares (relationships: ${Record.keys(relationships).join(", ")})`
       )
     );
   }
   const types = carriedTypes(resource);
-  const type = R.keys(Option.getOrElse(parsed.fields, () => ({}))).find(
+  const type = Record.keys(Option.getOrElse(parsed.fields, () => ({}))).find(
     (projected) => !types.includes(projected)
   );
   if (type !== undefined) {
@@ -336,7 +336,7 @@ export const make = (options: Options): ReplicaDocuments => {
           read: parsed.read,
           ...(parsed.self !== undefined && { self: parsed.self }),
           ...(parsed.residual !== undefined &&
-            Arr.isReadonlyArrayNonEmpty(parsed.residual) && { residual: parsed.residual }),
+            Array.isReadonlyArrayNonEmpty(parsed.residual) && { residual: parsed.residual }),
           rows: resolved.rows,
           linkage: resolved.linkage,
           ...Option.match(parsed.fields, { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
@@ -359,11 +359,12 @@ export const make = (options: Options): ReplicaDocuments => {
     view: ClientView.Reader,
     parsed: JsonApiQuery.ParsedRead
   ): Effect.Effect<ClientView.Reader, QueryError> =>
-    parsed.residual === undefined || Arr.isReadonlyArrayEmpty(parsed.residual)
+    parsed.residual === undefined || Array.isReadonlyArrayEmpty(parsed.residual)
       ? Effect.succeed(view)
       : Effect.gen(function* () {
           const { root } = yield* Query.tryPlan(nodes, parsed.read);
           const { rows } = yield* Effect.orDie(residualRows(view, root, parsed.residual ?? []));
+
           return pinned(view, root, rows);
         });
 

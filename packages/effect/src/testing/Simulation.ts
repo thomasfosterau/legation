@@ -4,15 +4,15 @@
  * convergence invariants checked after every run.
  */
 import * as Arbitrary from "effect/Arbitrary";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -133,9 +133,9 @@ const clientIndex = (clients: number): Arbitrary.Arbitrary<number> =>
 
 /** The definitions of `mutations`, from a registry or from classes. */
 const definitions = (mutations: Client.Mutations): ReadonlyArray<Mutation.AnyMutator> =>
-  P.hasProperty(mutations, "mutators")
-    ? Arr.fromIterable(mutations.mutators.values())
-    : Arr.map(mutations, (mutation) => mutation.definition);
+  Predicate.hasProperty(mutations, "mutators")
+    ? Array.fromIterable(mutations.mutators.values())
+    : Array.map(mutations, (mutation) => mutation.definition);
 
 /** The args `given` generates for `client`, or the args schema's own. */
 const argsOf = (
@@ -160,14 +160,14 @@ export const commands = <Graph extends Node.NodeRegistry, M extends Client.Mutat
   options?: CommandsOptions
 ): Arbitrary.Arbitrary<Scenario> => {
   const clients = options?.clients ?? 2;
-  const issued = Arr.filter(
+  const issued = Array.filter(
     definitions(app.mutations),
     (definition) => app.issue === undefined || app.issue.includes(definition.name)
   );
   // One record of args per client, built once: `flatMap` reruns its callback while shrinking.
-  const byClient = Arr.makeBy(clients, (client) =>
-    R.fromEntries(
-      Arr.map(issued, (definition) => [
+  const byClient = Array.makeBy(clients, (client) =>
+    Record.fromEntries(
+      Array.map(issued, (definition) => [
         definition.name,
         argsOf(definition, client, app.args?.[definition.name]),
       ])
@@ -176,11 +176,11 @@ export const commands = <Graph extends Node.NodeRegistry, M extends Client.Mutat
   const mutate = Arbitrary.flatMap(
     Arbitrary.all([
       clientIndex(clients),
-      Arbitrary.schema(Schema.Literals(Arr.map(issued, (definition) => definition.name))),
+      Arbitrary.schema(Schema.Literals(Array.map(issued, (definition) => definition.name))),
     ]),
     ([client, mutator]) =>
       Arbitrary.map(
-        Option.getOrElse(Option.flatMap(Arr.get(byClient, client), R.get(mutator)), () =>
+        Option.getOrElse(Option.flatMap(Array.get(byClient, client), Record.get(mutator)), () =>
           Arbitrary.Constant(undefined)
         ),
         (args): Command => ({ _tag: "Mutate", client, mutator, args })
@@ -222,27 +222,27 @@ interface Row {
 
 /** Rows sorted by id, as the comparison needs them. */
 const byId = (rows: ReadonlyArray<Row>): ReadonlyArray<Row> =>
-  Arr.sort(
+  Array.sort(
     rows,
     Order.mapInput(Order.String, (row: Row) => row.id)
   );
 
 /** The ids `ours` and `theirs` disagree on: missing from ours, extra in ours, or valued differently. */
 const differences = (ours: ReadonlyArray<Row>, theirs: ReadonlyArray<Row>): string => {
-  const has = (rows: ReadonlyArray<Row>, id: string) => Arr.some(rows, (row) => row.id === id);
+  const has = (rows: ReadonlyArray<Row>, id: string) => Array.some(rows, (row) => row.id === id);
   const parts: ReadonlyArray<readonly [string, ReadonlyArray<Row>]> = [
-    ["missing", Arr.filter(theirs, (row) => !has(ours, row.id))],
-    ["extra", Arr.filter(ours, (row) => !has(theirs, row.id))],
+    ["missing", Array.filter(theirs, (row) => !has(ours, row.id))],
+    ["extra", Array.filter(ours, (row) => !has(theirs, row.id))],
     [
       "different",
-      Arr.filter(ours, (row) =>
-        Arr.some(theirs, (other) => other.id === row.id && !Eq.equals(other.value, row.value))
+      Array.filter(ours, (row) =>
+        Array.some(theirs, (other) => other.id === row.id && !Equal.equals(other.value, row.value))
       ),
     ],
   ];
-  return Arr.flatMap(parts, ([label, rows]) =>
-    Arr.isReadonlyArrayNonEmpty(rows)
-      ? [`${label} [${Arr.map(rows, (row) => row.id).join(", ")}]`]
+  return Array.flatMap(parts, ([label, rows]) =>
+    Array.isReadonlyArrayNonEmpty(rows)
+      ? [`${label} [${Array.map(rows, (row) => row.id).join(", ")}]`]
       : []
   ).join(", ");
 };
@@ -274,7 +274,7 @@ const round = (clients: ReadonlyArray<Simulated>): Effect.Effect<number> =>
       })
     ),
     Effect.andThen(Effect.forEach(clients, pendingOf, { concurrency: 1 })),
-    Effect.map(Arr.reduce(0, (total, left) => total + left))
+    Effect.map(Array.reduce(0, (total, left) => total + left))
   );
 
 /** Sync rounds until no journal holds anything, at most `rounds` of them. */
@@ -285,9 +285,9 @@ const settle = (clients: ReadonlyArray<Simulated>, rounds: number): Effect.Effec
 
 /** The invariant a reported problem breaks, if it is one the harness checks. */
 const invariantOf = (problem: Problems.Any): Option.Option<"Replayable" | "Covered"> =>
-  P.isTagged(problem, "UncoveredWrite")
+  Predicate.isTagged(problem, "UncoveredWrite")
     ? Option.some("Covered")
-    : P.isTagged(problem, "HandlerNotReplayable")
+    : Predicate.isTagged(problem, "HandlerNotReplayable")
       ? Option.some("Replayable")
       : Option.none();
 
@@ -304,7 +304,7 @@ const problemsSince = (
   step: number
 ): Effect.Effect<void, Violation> =>
   Option.match(
-    Arr.findFirst(reported, (entry) =>
+    Array.findFirst(reported, (entry) =>
       entry.step >= step
         ? Option.map(invariantOf(entry.problem), (invariant) => ({ entry, invariant }))
         : Option.none()
@@ -316,7 +316,7 @@ const problemsSince = (
           new Violation({
             invariant,
             step: entry.step,
-            client: Option.match(Arr.get(scenario.steps, entry.step), {
+            client: Option.match(Array.get(scenario.steps, entry.step), {
               onNone: () => -1,
               onSome: (command) => command.client,
             }),
@@ -352,7 +352,7 @@ export const run = <Graph extends Node.NodeRegistry, const M extends Client.Muta
   const credentialsOf = (index: number) =>
     app.credentials?.(index) ?? Option.none<Authorization.RequestCredentials>();
   const reads = (index: number): ReadonlyArray<Subset.Subset> =>
-    Arr.map(app.subscriptions(index), (read) => Query.plan(app.nodes, read).root);
+    Array.map(app.subscriptions(index), (read) => Query.plan(app.nodes, read).root);
 
   const body = Effect.fnUntraced(function* () {
     const server = yield* app.server;
@@ -376,6 +376,7 @@ export const run = <Graph extends Node.NodeRegistry, const M extends Client.Muta
         sync: false,
       }).pipe(Scope.provide(own));
       yield* Effect.forEach(reads(index), made.engine.subscribe, { concurrency: 1, discard: true });
+
       const opened: Opened = { engine: made.engine, scope: own };
       return opened;
     });
@@ -389,11 +390,12 @@ export const run = <Graph extends Node.NodeRegistry, const M extends Client.Muta
       const opened = yield* Ref.make(
         yield* open(index, clientId(index), groupId, store, transport)
       );
+
       const simulated: Simulated = { index, groupId, store, transport, opened };
       return simulated;
     });
     const clients = yield* Effect.forEach(
-      Arr.makeBy(scenario.clients, (index) => index),
+      Array.makeBy(scenario.clients, (index) => index),
       simulate,
       {
         concurrency: 1,
@@ -430,7 +432,7 @@ export const run = <Graph extends Node.NodeRegistry, const M extends Client.Muta
       (command, index) =>
         Effect.suspend(() => {
           position.step = index;
-          return Option.match(Arr.get(clients, command.client), {
+          return Option.match(Array.get(clients, command.client), {
             onNone: () => Effect.void,
             onSome: (client) => apply(command, client),
           });
@@ -483,7 +485,7 @@ export const run = <Graph extends Node.NodeRegistry, const M extends Client.Muta
         Effect.fnUntraced(function* (subset) {
           const ours = byId(yield* Effect.orDie(engine.query(subset)));
           const theirs = byId(yield* Effect.orDie(oracle.engine.query(subset)));
-          yield* Eq.equals(ours, theirs)
+          yield* Equal.equals(ours, theirs)
             ? Effect.void
             : Effect.fail(
                 new Violation({
@@ -512,10 +514,10 @@ const encodeStep = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /** The report of a falsified check: the violation, the shrunk steps and the replay token. */
 const falsified = (result: Arbitrary.Falsified<Scenario, unknown>): SimulationFailed => {
-  const error = P.isTagged(result.failure, "PropertyError")
+  const error = Predicate.isTagged(result.failure, "PropertyError")
     ? Option.some(result.failure.error)
     : Option.none();
-  const steps = Arr.map(
+  const steps = Array.map(
     result.shrunkInput.steps,
     (step, index) => `  ${index}: ${encodeStep(step)}`
   );

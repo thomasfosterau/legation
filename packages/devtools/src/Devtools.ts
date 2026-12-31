@@ -28,11 +28,11 @@
  * {@link hostRequests} to it. Neither reaches into `Mirror` internals: the
  * envelope is public substrate.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -259,6 +259,7 @@ const collectionSummaries = Effect.fnUntraced(function* (
         ),
     { concurrency: 1 }
   );
+
   return [...synced, ...local];
 });
 
@@ -267,7 +268,9 @@ const storedRowsOf =
   (store: ClientStore.ClientStore) =>
   (collection: string): Effect.Effect<ReadonlyArray<ClientStore.StoredRow>, StoreError> =>
     Effect.flatMap(store.listLocalCollections, (local) =>
-      Arr.contains(local, collection) ? store.listLocalRows(collection) : store.listRows(collection)
+      Array.contains(local, collection)
+        ? store.listLocalRows(collection)
+        : store.listRows(collection)
     );
 
 /** A value as JSON text, or none when it holds something JSON can't carry. */
@@ -302,18 +305,18 @@ const rowsOf =
         concurrency: 1,
       }),
       ([confirmed, current]) => {
-        const confirmedById = R.fromIterableBy(confirmed, (row) => row.id);
-        const currentById = R.fromIterableBy(current, (row) => row.id);
-        const ids = Arr.sort(
-          Arr.dedupe([...R.keys(confirmedById), ...R.keys(currentById)]),
+        const confirmedById = Record.fromIterableBy(confirmed, (row) => row.id);
+        const currentById = Record.fromIterableBy(current, (row) => row.id);
+        const ids = Array.sort(
+          Array.dedupe([...Record.keys(confirmedById), ...Record.keys(currentById)]),
           Order.String
         );
-        return Arr.map(ids, (id): RowView => ({
+        return Array.map(ids, (id): RowView => ({
           id,
-          confirmed: Option.flatMap(R.get(confirmedById, id), (row) =>
+          confirmed: Option.flatMap(Record.get(confirmedById, id), (row) =>
             displayOf(registry, collection, row)
           ),
-          current: Option.flatMap(R.get(currentById, id), (row) =>
+          current: Option.flatMap(Record.get(currentById, id), (row) =>
             displayOf(registry, collection, row)
           ),
         }));
@@ -332,17 +335,17 @@ const rowsAtOf =
   ) =>
   (rows: ReadonlyArray<RowRef>): Effect.Effect<ReadonlyArray<RowAt>, StoreError | MutatorError> =>
     Effect.forEach(
-      Arr.dedupe(Arr.map(rows, (row) => row.collection)),
+      Array.dedupe(Array.map(rows, (row) => row.collection)),
       (collection) =>
         Effect.map(engine.query(Subset.make({ collection })), (current) =>
-          Arr.map(current, (row): readonly [string, ClientEngine.LocalRow] => [
+          Array.map(current, (row): readonly [string, ClientEngine.LocalRow] => [
             `${collection}\u0000${row.id}`,
             row,
           ])
         ),
       { concurrency: 1 }
     ).pipe(
-      Effect.map((lists) => R.fromEntries(Arr.flatten(lists))),
+      Effect.map((lists) => Record.fromEntries(Array.flatten(lists))),
       Effect.flatMap((currentByKey) =>
         Effect.forEach(
           rows,
@@ -356,7 +359,7 @@ const rowsAtOf =
                   displayOf(registry, row.collection, stored)
                 ),
                 current: Option.flatMap(
-                  R.get(currentByKey, `${row.collection}\u0000${row.id}`),
+                  Record.get(currentByKey, `${row.collection}\u0000${row.id}`),
                   (local) => displayOf(registry, row.collection, local)
                 ),
               })

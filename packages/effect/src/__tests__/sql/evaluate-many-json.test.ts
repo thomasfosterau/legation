@@ -36,7 +36,7 @@ const makeBackend = (
   SqlBackend.make({
     executor: {
       query: (fragment) =>
-        Ref.update(statements, (n) => n + 1).pipe(
+        Ref.update(statements, (count) => count + 1).pipe(
           Effect.as(fragment.text.includes("row_to_json") ? jsonRows(batched) : driver)
         ),
       run: () => Effect.void,

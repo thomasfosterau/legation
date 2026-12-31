@@ -48,6 +48,7 @@ const recordingBackend = Effect.fnUntraced(function* () {
     mutators: inspected.registry.mutators,
     operations: inspected.operations,
   }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
   return { backend, urls };
 });
 

@@ -8,7 +8,7 @@
  * This module is private.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
@@ -58,7 +58,7 @@ const activityOf = (
     })),
     Match.tag("PullStarted", (): ActivityLog.Input => ({ _tag: "PullStarted", trigger })),
     Match.tag("PullCompleted", (completed): ActivityLog.Input =>
-      Arr.isReadonlyArrayNonEmpty(mutationIds)
+      Array.isReadonlyArrayNonEmpty(mutationIds)
         ? { ...completed, confirmed: mutationIds }
         : completed
     ),
@@ -130,10 +130,10 @@ export const make = Effect.fnUntraced(function* (deps: EventsDeps) {
   const revealedOf: (change: ViewChange) => RevealedChange = Match.type<ViewChange>().pipe(
     Match.withReturnType<RevealedChange>(),
     Match.tag("Patch", ({ ops }): RevealedChange => {
-      const rows = Arr.flatMap(ops, (op) =>
+      const rows = Array.flatMap(ops, (op) =>
         isClear(op) ? [] : [{ collection: op.collection, id: op.id }]
       );
-      return { collections: Arr.dedupe(Arr.map(rows, (row) => row.collection)), rows };
+      return { collections: Array.dedupe(Array.map(rows, (row) => row.collection)), rows };
     }),
     Match.tag("Rebuild", ({ collections }): RevealedChange => ({
       ...Defined.fields({ collections: collections === undefined ? undefined : [...collections] }),
@@ -146,7 +146,10 @@ export const make = Effect.fnUntraced(function* (deps: EventsDeps) {
   const publishRevealed = (change: ViewChange): Effect.Effect<void> =>
     Effect.suspend(() => {
       const revealed = revealedOf(change);
-      if (revealed.collections === undefined || Arr.isReadonlyArrayNonEmpty(revealed.collections)) {
+      if (
+        revealed.collections === undefined ||
+        Array.isReadonlyArrayNonEmpty(revealed.collections)
+      ) {
         PubSub.publishUnsafe(revealedHub, revealed);
         return Effect.asVoid(
           ActivityLog.recordTo(activity, () => ({ _tag: "RowsRevealed", ...revealed }))
@@ -155,7 +158,7 @@ export const make = Effect.fnUntraced(function* (deps: EventsDeps) {
       return Effect.void;
     });
   const publishChange = (change: ViewChange): Effect.Effect<void> =>
-    Ref.updateAndGet(changeSeq, (n) => n + 1).pipe(
+    Ref.updateAndGet(changeSeq, (count) => count + 1).pipe(
       Effect.flatMap((seq) => PubSub.publish(changes, { seq, change })),
       Effect.andThen(viewRebuiltEvent(change)),
       Effect.andThen(publishRevealed(change)),
@@ -231,22 +234,34 @@ export const make = Effect.fnUntraced(function* (deps: EventsDeps) {
   const toMutationEvent: (event: EngineEvent) => Option.Option<MutationEvent> =
     Match.type<EngineEvent>().pipe(
       Match.withReturnType<Option.Option<MutationEvent>>(),
-      Match.tag("MutationJournaled", (e) =>
-        Option.some({ clientId: e.clientId, mutationId: e.mutationId, phase: "journaled" })
-      ),
-      Match.tag("MutationAcknowledged", (e) =>
-        Option.some({ clientId: e.clientId, mutationId: e.mutationId, phase: "acknowledged" })
-      ),
-      Match.tag("MutationRejected", (e) =>
+      Match.tag("MutationJournaled", (mutationJournaled) =>
         Option.some({
-          clientId: e.clientId,
-          mutationId: e.mutationId,
-          phase: "rejected",
-          reason: e.reason,
+          clientId: mutationJournaled.clientId,
+          mutationId: mutationJournaled.mutationId,
+          phase: "journaled",
         })
       ),
-      Match.tag("MutationDropped", (e) =>
-        Option.some({ clientId: e.clientId, mutationId: e.mutationId, phase: "dropped" })
+      Match.tag("MutationAcknowledged", (mutationAcknowledged) =>
+        Option.some({
+          clientId: mutationAcknowledged.clientId,
+          mutationId: mutationAcknowledged.mutationId,
+          phase: "acknowledged",
+        })
+      ),
+      Match.tag("MutationRejected", (mutationRejected) =>
+        Option.some({
+          clientId: mutationRejected.clientId,
+          mutationId: mutationRejected.mutationId,
+          phase: "rejected",
+          reason: mutationRejected.reason,
+        })
+      ),
+      Match.tag("MutationDropped", (mutationDropped) =>
+        Option.some({
+          clientId: mutationDropped.clientId,
+          mutationId: mutationDropped.mutationId,
+          phase: "dropped",
+        })
       ),
       Match.orElse(() => Option.none())
     );

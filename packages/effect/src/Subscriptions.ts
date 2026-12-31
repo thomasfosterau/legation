@@ -158,6 +158,7 @@ export const make = (
     yield* engine.subscribe(subset);
     const currentRef = yield* Ref.make(subset);
     const observation = yield* engine.observeWindow(subset);
+
     const retarget: WindowHandle["retarget"] = (window) =>
       observation
         .retarget(window)

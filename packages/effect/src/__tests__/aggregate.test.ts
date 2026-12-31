@@ -5,11 +5,11 @@
  * must re-emit on a relevant write and, crucially, stay silent when a write
  * leaves the aggregate value unchanged.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -24,7 +24,7 @@ import * as Cvr from "../Cvr.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import { ClientTransport, makeInMemory, type ServerHandler } from "../Transport.js";
@@ -35,7 +35,7 @@ import { ClientGroupId, RowId } from "../Protocol.js";
 import { eventually } from "./wait.js";
 
 const rowsOf = (...values: ReadonlyArray<unknown>) =>
-  values.map((value, i) => ({ id: `${i}`, value }));
+  values.map((value, index) => ({ id: `${index}`, value }));
 
 describe("Aggregate.compute", () => {
   it("Count counts rows regardless of field content", () => {
@@ -124,7 +124,7 @@ const handlers = { "todo/set": put("todos") } satisfies Record<
 const mutators = Mutator.registry([
   {
     mutator: Mutator.make("todo/set", Schema.Unknown),
-    local: (a: Todo, w) => w.put("todos", RowId.make(a.id), a),
+    local: (todo: Todo, localWriter) => localWriter.put("todos", RowId.make(todo.id), todo),
   },
 ]);
 
@@ -161,7 +161,7 @@ const makeClient = (handler: ServerHandler, group: string) =>
   });
 
 const allTodos = Subset.make({ collection: "todos" });
-const activeTodos = Subset.make({ collection: "todos", where: Predicate.eq("done", false) });
+const activeTodos = Subset.make({ collection: "todos", where: RowPredicate.eq("done", false) });
 
 describe("observeAggregate over a synced collection", () => {
   it.effect("re-emits on a relevant write and stays silent on a no-op write", () =>
@@ -228,7 +228,7 @@ describe("observeAggregate over a synced collection", () => {
           (value) => Ref.set(latest, value)
         )
       );
-      expect(yield* eventually(Ref.get(latest), (value) => !R.isEmptyRecord(value))).toEqual({
+      expect(yield* eventually(Ref.get(latest), (value) => !Record.isEmptyRecord(value))).toEqual({
         false: 1,
         true: 2,
       });
@@ -253,10 +253,12 @@ describe("observeAggregate over a synced collection", () => {
             (value) => Ref.set(latest, value)
           )
         );
-        expect(yield* eventually(Ref.get(latest), (value) => !R.isEmptyRecord(value))).toEqual({
-          false: 1,
-          true: 1,
-        });
+        expect(yield* eventually(Ref.get(latest), (value) => !Record.isEmptyRecord(value))).toEqual(
+          {
+            false: 1,
+            true: 1,
+          }
+        );
 
         // A new row joins a group, then an existing row moves between groups:
         // each arrives as a row-level delta the grouped state folds in place.
@@ -287,13 +289,13 @@ const mulberry32 = (seed: number): (() => number) => {
   let state = seed;
   return () => {
     state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    let product = Math.imul(state ^ (state >>> 15), 1 | state);
+    product = (product + Math.imul(product ^ (product >>> 7), 61 | product)) ^ product;
+    return ((product ^ (product >>> 14)) >>> 0) / 4294967296;
   };
 };
 
-const IDS = Array.from({ length: 8 }, (_, i) => `r${i}`);
+const IDS = globalThis.Array.from({ length: 8 }, (_, index) => `r${index}`);
 // Mixes number and string group keys on purpose (type-mismatched fields).
 const TEAMS: ReadonlyArray<string | number | undefined> = ["a", "b", 1, 2, undefined];
 
@@ -304,13 +306,13 @@ interface RandomRowValue {
 }
 
 const randomRowValue = (rand: () => number): RandomRowValue => {
-  const r = rand();
+  const randValue = rand();
   const score =
-    r < 0.55
+    randValue < 0.55
       ? Math.floor(rand() * 21) - 5 // includes negatives/zero, filtered by `where`
-      : r < 0.7
+      : randValue < 0.7
         ? null
-        : r < 0.85
+        : randValue < 0.85
           ? "not-a-number"
           : undefined;
   return { score, team: TEAMS[Math.floor(rand() * TEAMS.length)] };
@@ -322,15 +324,15 @@ interface RandomOp {
   readonly value?: unknown;
 }
 
-const randomOps = (rand: () => number, n: number): ReadonlyArray<RandomOp> =>
-  Array.from({ length: n }, () => {
+const randomOps = (rand: () => number, count: number): ReadonlyArray<RandomOp> =>
+  globalThis.Array.from({ length: count }, () => {
     const id = defined(IDS[Math.floor(rand() * IDS.length)]);
     return rand() < 0.25
       ? { _tag: "Del" as const, id }
       : { _tag: "Put" as const, id, value: randomRowValue(rand) };
   });
 
-const INCREMENTAL_WHERE = Predicate.gt("score", 0);
+const INCREMENTAL_WHERE = RowPredicate.gt("score", 0);
 const INCREMENTAL_GROUP_BY = "team";
 const INCREMENTAL_AGGS: ReadonlyArray<Aggregate.Aggregate> = [
   Aggregate.count,
@@ -344,7 +346,7 @@ const matchingRows = (
   truth: MutableHashMap.MutableHashMap<string, unknown>
 ): ReadonlyArray<{ readonly id: string; readonly value: unknown }> =>
   [...truth]
-    .filter(([, value]) => Predicate.test(INCREMENTAL_WHERE, value))
+    .filter(([, value]) => RowPredicate.test(INCREMENTAL_WHERE, value))
     .map(([id, value]) => ({ id, value }));
 
 /** Fold one op into `agg`'s incremental state (mutated in place, per `Aggregate.applyPut`/`applyDel`). */
@@ -353,7 +355,7 @@ const applyOpToState = (
   agg: Aggregate.Aggregate,
   op: RandomOp
 ): Aggregate.State =>
-  P.isTagged(op, "Del")
+  Predicate.isTagged(op, "Del")
     ? Aggregate.applyDel(state, agg, op.id)
     : Aggregate.applyPut(state, agg, INCREMENTAL_WHERE, op.id, op.value);
 
@@ -363,7 +365,7 @@ const applyOpToGroupedState = (
   agg: Aggregate.Aggregate,
   op: RandomOp
 ): Aggregate.GroupedState =>
-  P.isTagged(op, "Del")
+  Predicate.isTagged(op, "Del")
     ? Aggregate.applyGroupedDel(state, agg, op.id)
     : Aggregate.applyGroupedPut(
         state,
@@ -402,17 +404,17 @@ const checkIncrementalSeed = (seed: number): void => {
     grouped: Aggregate.initGroupedState(agg, [], INCREMENTAL_GROUP_BY),
   }));
 
-  Arr.forEach(ops, (op) => {
-    if (P.isTagged(op, "Del")) MutableHashMap.remove(truth, op.id);
+  Array.forEach(ops, (op) => {
+    if (Predicate.isTagged(op, "Del")) MutableHashMap.remove(truth, op.id);
     else MutableHashMap.set(truth, op.id, op.value);
 
-    Arr.forEach(tracked, (entry) => {
+    Array.forEach(tracked, (entry) => {
       entry.state = applyOpToState(entry.state, entry.agg, op);
       entry.grouped = applyOpToGroupedState(entry.grouped, entry.agg, op);
     });
 
     const rows = matchingRows(truth);
-    Arr.forEach(tracked, (entry) => {
+    Array.forEach(tracked, (entry) => {
       expectAggMatches(entry.agg, entry.state, entry.grouped, rows);
     });
   });
@@ -420,6 +422,6 @@ const checkIncrementalSeed = (seed: number): void => {
 
 describe("Aggregate incremental state", () => {
   it("matches compute/computeGrouped from scratch after every prefix of a randomized delta sequence", () => {
-    Arr.forEach(Arr.range(0, 39), (seed) => checkIncrementalSeed(seed));
+    Array.forEach(Array.range(0, 39), (seed) => checkIncrementalSeed(seed));
   });
 });

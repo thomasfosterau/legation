@@ -38,7 +38,7 @@
 import type { ClientEngine } from "@thomasfosterau/legation/internal";
 import { Problems } from "@thomasfosterau/legation";
 import { HttpCache, Telemetry } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Metric from "effect/Metric";
@@ -106,8 +106,8 @@ export const collectionChanges = (
     Stream.map(touchedBy),
     Stream.filter(
       (touched) =>
-        Arr.isReadonlyArrayNonEmpty(touched.collections) ||
-        Arr.isReadonlyArrayNonEmpty(touched.rows)
+        Array.isReadonlyArrayNonEmpty(touched.collections) ||
+        Array.isReadonlyArrayNonEmpty(touched.rows)
     )
   );
 
@@ -144,7 +144,7 @@ export const invalidateOnChanges: (
       // half is not redundant (see its doc comment), so do not narrow it to
       // the fine tags.
       const tags = HttpCache.evictionTags(touched, { tagFor, fineTagFor });
-      return Arr.isReadonlyArrayEmpty(tags)
+      return Array.isReadonlyArrayEmpty(tags)
         ? Effect.void
         : options.store
             .invalidateTags(tags)
@@ -248,5 +248,6 @@ export const tagsForObserved: (
     );
     yield* Metric.update(Telemetry.cacheTagBudgetExceededTotal, 1);
   }
+
   return result;
 });

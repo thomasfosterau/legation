@@ -4,7 +4,7 @@
  * refused, and a request is answered with the rows its own evaluation admitted.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
@@ -75,7 +75,8 @@ const backendOver = Effect.fnUntraced(function* (options: {
     operations,
     ...Defined.fields({ atomic: options.atomic === true ? { path: "/operations" } : undefined }),
   }).pipe(Effect.provideService(HttpClient.HttpClient, client));
-  return { backend, requests, writes: Effect.map(Ref.get(requests), Arr.filter(isWrite)) };
+
+  return { backend, requests, writes: Effect.map(Ref.get(requests), Array.filter(isWrite)) };
 });
 
 const mallory: Backend.SyncContext = {

@@ -9,7 +9,7 @@
  */
 import * as Defined from "../Defined.js";
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -87,7 +87,7 @@ interface Counters {
 // has completed, so a count the tests wait on means the leg's effects
 // (a drained journal, rows in the store) are already visible.
 const count = (counter?: Ref.Ref<number>) =>
-  counter ? Ref.update(counter, (n) => n + 1) : Effect.void;
+  counter ? Ref.update(counter, (total) => total + 1) : Effect.void;
 
 const makeClient = (
   handler: ServerHandler,
@@ -123,6 +123,7 @@ const makeClient = (
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store };
   });
 
@@ -162,8 +163,8 @@ const advanceUntil = <E>(
 const settle = <E>(condition: Effect.Effect<boolean, E>, maxSteps = 200) =>
   advanceUntil(condition, Duration.millis(0), maxSteps);
 
-const atLeast = (counter: Ref.Ref<number>, n: number) =>
-  Effect.map(Ref.get(counter), (current) => current >= n);
+const atLeast = (counter: Ref.Ref<number>, total: number) =>
+  Effect.map(Ref.get(counter), (current) => current >= total);
 
 describe("sync-loop scheduling", () => {
   it.effect("auto-pushes a mutation with no app-level push call", () =>
@@ -205,8 +206,8 @@ describe("sync-loop scheduling", () => {
   // "before the loop's fibres have run" to "long after they settled". On the
   // TestClock the debounce only elapses when the case advances it, so a
   // missed trigger fails deterministically instead of after a live timeout.
-  Arr.forEach([true, false], (forked) => {
-    Arr.forEach(Arr.range(0, 8), (turns) => {
+  Array.forEach([true, false], (forked) => {
+    Array.forEach(Array.range(0, 8), (turns) => {
       it.effect(
         `auto-pushes a mutation journaled ${turns} turn${turns === 1 ? "" : "s"} after ${forked ? "forking" : "running"} runSync`,
         () =>
@@ -291,8 +292,8 @@ describe("sync-loop scheduling", () => {
       const started = yield* Ref.make(0);
       const release = yield* Deferred.make<void>();
       // The first push waits for `release`; later ones go straight through.
-      const beforePush = Ref.getAndUpdate(started, (n) => n + 1).pipe(
-        Effect.flatMap((n) => (n === 0 ? Deferred.await(release) : Effect.void))
+      const beforePush = Ref.getAndUpdate(started, (total) => total + 1).pipe(
+        Effect.flatMap((total) => (total === 0 ? Deferred.await(release) : Effect.void))
       );
       const { engine, store } = yield* makeClient(handler, "a", undefined, {
         counters: { push, pull },
@@ -383,29 +384,29 @@ describe("sync-loop scheduling", () => {
       const handler = yield* makeServer();
       const push = yield* Ref.make(0);
       const pull = yield* Ref.make(0);
-      const a = yield* makeClient(handler, "a");
-      const b = yield* makeClient(
+      const firstClient = yield* makeClient(handler, "a");
+      const secondClient = yield* makeClient(
         handler,
         "b",
         { pullInterval: Duration.millis(25) },
         { pokes: Stream.empty, counters: { push, pull } }
       );
-      yield* a.engine.subscribe(allTodos);
-      yield* b.engine.subscribe(allTodos);
-      yield* b.engine.runSync;
+      yield* firstClient.engine.subscribe(allTodos);
+      yield* secondClient.engine.subscribe(allTodos);
+      yield* secondClient.engine.runSync;
       // The connect pull and the interval's first pull settle.
       yield* advanceUntil(atLeast(pull, 2), Duration.millis(1));
 
       // A commits a write; B receives no pokes, so only its interval pull can
       // converge it.
-      yield* a.engine.mutate("todo/set", { id: "x", title: "remote", done: false });
-      yield* a.engine.push;
+      yield* firstClient.engine.mutate("todo/set", { id: "x", title: "remote", done: false });
+      yield* firstClient.engine.push;
 
-      const titles = Effect.map(b.engine.query(allTodos), (rows) =>
+      const titles = Effect.map(secondClient.engine.query(allTodos), (rows) =>
         rows.map((row) => titleOf(row.value))
       );
       yield* advanceUntil(
-        Effect.map(titles, (seen) => Arr.isReadonlyArrayNonEmpty(seen)),
+        Effect.map(titles, (seen) => Array.isReadonlyArrayNonEmpty(seen)),
         Duration.millis(25)
       );
       expect(yield* titles).toEqual(["remote"]);
@@ -471,7 +472,7 @@ layer(ErrorReporter.layer([reporter]))("sync-loop failure reporting", (reporting
         pokes: Stream.die(new TestFailure({ message: "the poke stream broke" })),
       });
       yield* engine.runSync;
-      yield* settle(Effect.sync(() => Arr.isReadonlyArrayNonEmpty(reported)));
+      yield* settle(Effect.sync(() => Array.isReadonlyArrayNonEmpty(reported)));
       const stopped = lines.filter(
         (line) => line.level === "Error" && line.message.includes("poke leg stopped")
       );

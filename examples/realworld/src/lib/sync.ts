@@ -354,6 +354,7 @@ const appLayer = (options: WorldOptions) =>
       yield* Effect.forEach(shellReads, (read) => client.subscribe(read), { discard: true }).pipe(
         Effect.orDie
       );
+
       return client;
     })
   ).pipe(

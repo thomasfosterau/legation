@@ -3,10 +3,10 @@
  * placeholder, and trims results to a size budget as Effect UI's devtools
  * tools do. It walks values of any shape, so it reads them untyped.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -17,10 +17,11 @@ export const redacted = { "~redacted": true } as const;
 /** A value that is JSON on its own, without walking into it. */
 const scalar = (value: unknown): Option.Option<Schema.Json> => {
   if (Redacted.isRedacted(value)) return Option.some(redacted);
-  if (P.isNull(value) || P.isString(value) || P.isBoolean(value)) return Option.some(value);
-  if (P.isNumber(value)) return Option.some(Number.isFinite(value) ? value : String(value));
-  if (P.isBigInt(value)) return Option.some(String(value));
-  if (P.isDate(value)) {
+  if (Predicate.isNull(value) || Predicate.isString(value) || Predicate.isBoolean(value))
+    return Option.some(value);
+  if (Predicate.isNumber(value)) return Option.some(Number.isFinite(value) ? value : String(value));
+  if (Predicate.isBigInt(value)) return Option.some(String(value));
+  if (Predicate.isDate(value)) {
     return Option.some(Number.isNaN(value.getTime()) ? null : value.toISOString());
   }
   return Option.none();
@@ -38,17 +39,17 @@ const compound = (
       onSome: (inner) => ({ _tag: "Some", value: item(inner) }),
     });
   }
-  if (Array.isArray(value)) return Arr.map(value, item);
-  if (P.isMap(value)) {
-    return Arr.map(Arr.fromIterable(value), ([key, inner]) => [item(key), item(inner)]);
+  if (globalThis.Array.isArray(value)) return Array.map(value, item);
+  if (Predicate.isMap(value)) {
+    return Array.map(Array.fromIterable(value), ([key, inner]) => [item(key), item(inner)]);
   }
-  if (P.isSet(value)) return Arr.map(Arr.fromIterable(value), item);
-  return R.filterMap(value, (inner) => Result.fromOption(field(inner), () => undefined));
+  if (Predicate.isSet(value)) return Array.map(Array.fromIterable(value), item);
+  return Record.filterMap(value, (inner) => Result.fromOption(field(inner), () => undefined));
 };
 
 const plain = (value: unknown, seen: Set<object>): Option.Option<Schema.Json> =>
   Option.orElse(scalar(value), () => {
-    if (!P.isObjectOrArray(value)) return Option.none();
+    if (!Predicate.isObjectOrArray(value)) return Option.none();
     if (seen.has(value)) return Option.some("~cycle");
     seen.add(value);
     const field = (inner: unknown) => plain(inner, seen);
@@ -74,26 +75,32 @@ export const stringify = (json: Schema.Json): string => Schema.encodeSync(JsonTe
 
 const sizeOf = (value: Schema.Json): number => stringify(value).length;
 
-const isJsonArray = (json: Schema.Json): json is Schema.JsonArray => Array.isArray(json);
+const isJsonArray = (json: Schema.Json): json is Schema.JsonArray => globalThis.Array.isArray(json);
 
-const isJsonObject = (json: Schema.Json): json is Schema.JsonObject => P.isObject(json);
+const isJsonObject = (json: Schema.Json): json is Schema.JsonObject => Predicate.isObject(json);
 
 /** The JSON kind of a value that is neither an array nor an object. */
 const kindOf = (json: Schema.Json): string =>
-  P.isNull(json) ? "null" : P.isString(json) ? "string" : P.isNumber(json) ? "number" : "boolean";
+  Predicate.isNull(json)
+    ? "null"
+    : Predicate.isString(json)
+      ? "string"
+      : Predicate.isNumber(json)
+        ? "number"
+        : "boolean";
 
 const summary = (child: Schema.Json): Schema.Json => {
   const bytes = sizeOf(child);
   if (isJsonArray(child)) return { type: "array", bytes, size: child.length };
-  if (isJsonObject(child)) return { type: "object", bytes, size: R.size(child) };
+  if (isJsonObject(child)) return { type: "object", bytes, size: Record.size(child) };
   return bytes > 200 ? { type: kindOf(child), bytes } : child;
 };
 
 const outline = (value: Schema.Json): Schema.Json =>
   isJsonArray(value)
-    ? Arr.map(value, summary)
+    ? Array.map(value, summary)
     : isJsonObject(value)
-      ? R.map(value, summary)
+      ? Record.map(value, summary)
       : { type: kindOf(value), bytes: sizeOf(value) };
 
 /** The subtree of `value` at `path`, or a message naming the missing key. */
@@ -102,14 +109,14 @@ const select = (
   path: ReadonlyArray<string | number>
 ): Result.Result<Schema.Json, string> => {
   const start: Result.Result<Schema.Json, string> = Result.succeed(value);
-  return Arr.reduce(path, start, (at, key) =>
+  return Array.reduce(path, start, (at, key) =>
     Result.flatMap(at, (json) => {
       const child: Option.Option<Schema.Json> = isJsonArray(json)
-        ? P.isNumber(key)
-          ? Arr.get(json, key)
+        ? Predicate.isNumber(key)
+          ? Array.get(json, key)
           : Option.none()
         : isJsonObject(json)
-          ? R.get<string, Schema.Json>(json, String(key))
+          ? Record.get<string, Schema.Json>(json, String(key))
           : Option.none();
       return Result.fromOption(
         child,

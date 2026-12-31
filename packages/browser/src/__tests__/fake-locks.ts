@@ -2,7 +2,7 @@
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { defined } from "./defined.js";
 import { TestFailure } from "./test-failure.js";
 
@@ -33,8 +33,8 @@ export const makeFakeLockManager = (): LockManager => {
     optionsOrCallback: LockOptions | LockGrantedCallback<unknown>,
     maybeCallback?: LockGrantedCallback<unknown>
   ) {
-    const options: LockOptions = P.isFunction(optionsOrCallback) ? {} : optionsOrCallback;
-    const callback = P.isFunction(optionsOrCallback) ? optionsOrCallback : maybeCallback;
+    const options: LockOptions = Predicate.isFunction(optionsOrCallback) ? {} : optionsOrCallback;
+    const callback = Predicate.isFunction(optionsOrCallback) ? optionsOrCallback : maybeCallback;
     return new Promise<unknown>((resolve, reject) => {
       let settled = false;
       const attempt = () => {

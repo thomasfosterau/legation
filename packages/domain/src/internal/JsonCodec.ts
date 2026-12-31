@@ -9,7 +9,7 @@
  * are off for it alone, in the root `vite.config.ts`.
  */
 
-import type * as R from "effect/Record";
+import type * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
 /** A JSON codec whose decoded and encoded forms are not tracked. */
@@ -27,8 +27,8 @@ export const nullable = (schema: Schema.Top): Json =>
 
 /** The struct of JSON `fields`, as a codec of records to records. */
 export const record = (
-  fields: R.ReadonlyRecord<string, Json>
-): Schema.Codec<R.ReadonlyRecord<string, unknown>, R.ReadonlyRecord<string, unknown>> =>
+  fields: Record.ReadonlyRecord<string, Json>
+): Schema.Codec<Record.ReadonlyRecord<string, unknown>, Record.ReadonlyRecord<string, unknown>> =>
   // SAFETY: a struct of service-free JSON codecs decodes a record of their
   // values from a record of their JSON forms.
   Schema.Struct(fields);

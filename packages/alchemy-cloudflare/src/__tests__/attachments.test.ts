@@ -6,7 +6,7 @@
 import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2";
 import { describe, expect, it } from "@effect/vitest";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
@@ -88,6 +88,7 @@ const remote = (options: { readonly failing?: boolean; readonly allowed?: boolea
     const store = yield* Attachment.httpRemote({ url: "https://worker/attachments/" }).pipe(
       Effect.provideService(HttpClient.HttpClient, client)
     );
+
     return { store, objects: fake.objects };
   }).pipe(Effect.provideService(RuntimeContext, runtimeContext));
 
@@ -163,6 +164,7 @@ describe("Attachments", () => {
         );
       const served = Effect.fnUntraced(function* (mediaType: string) {
         yield* answer({ method: "PUT", body: "<svg/>", headers: { "content-type": mediaType } });
+
         return (yield* answer()).headers;
       });
       // `image/*` admits SVG, which can carry script.
@@ -207,6 +209,7 @@ describe("Attachments", () => {
             HttpServerRequest.fromWeb(new Request(`https://worker/attachments/${attachment}`, init))
           )
         );
+
         return { status: Option.getOrUndefined(answer)?.status, chunks: read.chunks };
       });
       const limited = yield* upload(id);
@@ -233,8 +236,8 @@ describe("Attachments", () => {
         "image/",
       ];
       const answers = yield* Effect.forEach(refused, upload, { concurrency: 1 });
-      expect(Arr.map(answers, (answer) => answer?.message.includes("415"))).toEqual(
-        Arr.map(refused, () => true)
+      expect(Array.map(answers, (answer) => answer?.message.includes("415"))).toEqual(
+        Array.map(refused, () => true)
       );
       expect(yield* upload('IMAGE/PNG; name="a b"; q=1')).toBeNull();
       // A file stored before the check goes out as bytes to download.

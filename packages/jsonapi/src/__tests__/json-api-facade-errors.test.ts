@@ -11,12 +11,12 @@
  * (`categories.notes`) for the unsupported-relationship cell.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -80,8 +80,8 @@ const api = HttpApi.make("notebook")
 const GROUP = "group-e";
 const crud = CrudMutation.entries(nodes);
 
-const serverHandlers = R.fromEntries(
-  Arr.map(
+const serverHandlers = Record.fromEntries(
+  Array.map(
     crud,
     (entry) =>
       [
@@ -126,6 +126,7 @@ const makeFixture = (
       Effect.provideService(ClientStore.ClientStore, store),
       Effect.provideService(Transport.ClientTransport, transport)
     );
+
     const client = Client.fromView(nodes, ClientView.fromEngine(engine), {
       urls: JsonApiQuery.urlReads(nodes),
     });
@@ -191,8 +192,8 @@ const answer = (handler: JsonApiFacade.FetchHandler, request: Request): Effect.E
     })
   );
 
-const each = <A>(items: ReadonlyArray<A>, f: (item: A) => Effect.Effect<unknown>) =>
-  Effect.forEach(items, f, { concurrency: 1, discard: true });
+const each = <A>(items: ReadonlyArray<A>, transform: (item: A) => Effect.Effect<unknown>) =>
+  Effect.forEach(items, transform, { concurrency: 1, discard: true });
 
 /** Check a synthesised error: its status, headers, and the error objects' `code` / `source`. */
 const expectErrors = (
@@ -206,15 +207,16 @@ const expectErrors = (
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get(JsonApiFacade.servedAtHeader)).not.toBeNull();
     const document = yield* body(response);
+
     const { errors } = decodeErrorDocument(document);
     expect(
-      Arr.map(errors, (error) =>
+      Array.map(errors, (error) =>
         error.source === undefined
           ? { status: error.status, code: error.code }
           : { status: error.status, code: error.code, pointer: error.source.pointer }
       )
     ).toEqual(
-      Arr.map(expected, (error) =>
+      Array.map(expected, (error) =>
         error.pointer === undefined
           ? { status: String(status), code: error.code }
           : { status: String(status), code: error.code, pointer: error.pointer }
@@ -348,8 +350,8 @@ describe("JsonApiFacade writes: the offline error documents", () => {
   it.effect("a mutation the engine refuses is 503 offline plus not_journalable", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { handler, journaled } = yield* makeFixture((w) =>
-          Option.some({ mutator: `${w.type}/unknown`, args: {} })
+        const { handler, journaled } = yield* makeFixture((writer) =>
+          Option.some({ mutator: `${writer.type}/unknown`, args: {} })
         );
         const document = yield* expectErrors(
           yield* answer(handler, write("POST", "/jsonapi/notes", note({ title: "a" }))),
@@ -386,7 +388,7 @@ describe("JsonApiFacade writes: the offline error documents", () => {
             Effect.gen(function* () {
               const request = cell.request();
               const withHeaders = new Request(request, {
-                headers: { ...R.fromEntries([...request.headers]), ...headers },
+                headers: { ...Record.fromEntries([...request.headers]), ...headers },
               });
               expect(yield* handler.handle(withHeaders)).toEqual(Option.none());
               expect(withHeaders.bodyUsed).toBe(false);

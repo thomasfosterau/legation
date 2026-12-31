@@ -32,7 +32,7 @@ import { ClientGroupId, RowId } from "../Protocol.js";
 
 // The ids from `from` to `to`, comma-separated, as a log line shows them.
 const range = (from: number, to: number): string =>
-  Array.from({ length: to - from + 1 }, (_, i) => String(from + i)).join(",");
+  Array.from({ length: to - from + 1 }, (_, index) => String(from + index)).join(",");
 
 // A non-idempotent counter: a double application shows as an extra count.
 const counterWrite = <E>(
@@ -103,7 +103,7 @@ const logged = (
   push: (request) =>
     Effect.gen(function* () {
       const tail = (yield* store.unpulled.pipe(Effect.orDie)).length;
-      const ids = request.mutations.map((m) => m.mutationId).join(",");
+      const ids = request.mutations.map((mutation) => mutation.mutationId).join(",");
       log.push(`push ${ids} tail=${tail}`);
       return yield* inner.push(request);
     }),
@@ -142,10 +142,10 @@ const counterValue = (engine: ClientEngineModule.ClientEngine) =>
     .pipe(Effect.map((rows) => optionalCountOf(rows.find((row) => row.id === "c")?.value)));
 
 const journalIds = (store: ClientStore) =>
-  store.pendingMutations.pipe(Effect.map((ms) => ms.map((m) => m.mutationId)));
+  store.pendingMutations.pipe(Effect.map((ms) => ms.map((match) => match.mutationId)));
 
 const tailIds = (store: ClientStore) =>
-  store.unpulled.pipe(Effect.map((ms) => ms.map((m) => m.mutationId)));
+  store.unpulled.pipe(Effect.map((ms) => ms.map((match) => match.mutationId)));
 
 // The engine over a fresh in-memory server, with `count` increments journaled and nothing pushed.
 const journaled = (count: number, unpulledLimit?: number) =>
@@ -159,6 +159,7 @@ const journaled = (count: number, unpulledLimit?: number) =>
     yield* Effect.replicateEffect(engine.mutate("counter/inc", { id: "c" }), count, {
       discard: true,
     });
+
     return { engine, store, log };
   });
 
@@ -239,9 +240,9 @@ describe("a push larger than the pull-ahead threshold", () => {
       const failSecond: ClientTransport = {
         ...inner,
         push: (request) =>
-          Ref.updateAndGet(pushes, (n) => n + 1).pipe(
-            Effect.flatMap((n) =>
-              n === 2
+          Ref.updateAndGet(pushes, (count) => count + 1).pipe(
+            Effect.flatMap((count) =>
+              count === 2
                 ? Effect.fail(new TransportError({ message: "second chunk lost" }))
                 : inner.push(request)
             )
@@ -526,9 +527,9 @@ describe("a push larger than the pull-ahead threshold", () => {
         const lostFirstTwo: ClientTransport = {
           ...inner,
           push: (request) =>
-            Ref.updateAndGet(requests, (n) => n + 1).pipe(
-              Effect.flatMap((n) =>
-                n <= 2
+            Ref.updateAndGet(requests, (count) => count + 1).pipe(
+              Effect.flatMap((count) =>
+                count <= 2
                   ? Effect.fail(new TransportError({ message: "chunk lost" }))
                   : inner.push(request)
               )
@@ -581,9 +582,9 @@ describe("a push larger than the pull-ahead threshold", () => {
               Effect.flatMap((on) =>
                 on
                   ? inner.push(request)
-                  : Ref.updateAndGet(parked, (n) => n + 1).pipe(
-                      Effect.flatMap((n) =>
-                        (n === 2 ? Deferred.succeed(twoParked, undefined) : Effect.void).pipe(
+                  : Ref.updateAndGet(parked, (count) => count + 1).pipe(
+                      Effect.flatMap((count) =>
+                        (count === 2 ? Deferred.succeed(twoParked, undefined) : Effect.void).pipe(
                           Effect.andThen(Effect.never)
                         )
                       )
@@ -640,11 +641,12 @@ describe("a push larger than the pull-ahead threshold", () => {
             Effect.gen(function* () {
               const size = request.mutations.length;
               const tail = (yield* store.unpulled.pipe(Effect.orDie)).length;
-              const now = yield* Ref.updateAndGet(inFlight, (n) => n + size);
-              yield* Ref.update(widest, (w) => Math.max(w, tail + now));
+              const now = yield* Ref.updateAndGet(inFlight, (count) => count + size);
+              yield* Ref.update(widest, (weight) => Math.max(weight, tail + now));
               yield* Deferred.await(gate);
               const response = yield* inner.push(request);
-              yield* Ref.update(inFlight, (n) => n - size);
+              yield* Ref.update(inFlight, (count) => count - size);
+
               return response;
             }),
         };
@@ -669,7 +671,7 @@ describe("a push larger than the pull-ahead threshold", () => {
           SMALL_LIMIT
         );
         expect(yield* tailIds(store)).toEqual(
-          Array.from({ length: SMALL_LIMIT / 2 }, (_, i) => i + 1)
+          Array.from({ length: SMALL_LIMIT / 2 }, (_, index) => index + 1)
         );
       }).pipe(Effect.scoped)
   );

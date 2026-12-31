@@ -4,12 +4,12 @@
  * answered from the replica offline. They are written with the cookie and cleared with it.
  */
 import { describe, expect, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
-import * as P from "effect/Predicate";
+import * as Array from "effect/Array";
+import * as Predicate from "effect/Predicate";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { KeyValueStore } from "effect/persistence";
@@ -84,6 +84,7 @@ const engineOver = (store: ClientStore, transport: ClientTransport) =>
 const clientOver = (store: ClientStore, transport: ClientTransport) =>
   Effect.gen(function* () {
     const engine = yield* engineOver(store, transport);
+
     const client = Client.fromView(nodes, ClientView.fromEngine(engine));
     return { engine, client };
   });
@@ -94,7 +95,7 @@ const sequentialBatch = (kv: KeyValueStore.KeyValueStore) =>
     apply: (ops) =>
       Effect.forEach(
         ops,
-        (op) => (P.isTagged(op, "Set") ? kv.set(op.key, op.value) : kv.remove(op.key)),
+        (op) => (Predicate.isTagged(op, "Set") ? kv.set(op.key, op.value) : kv.remove(op.key)),
         { concurrency: 1, discard: true }
       ).pipe(Effect.mapError((cause) => new StoreError({ message: "batch failed", cause }))),
   });
@@ -112,7 +113,7 @@ const openStore = (path: "batch" | "record", options?: ClientStoreModule.KeyValu
 const productWindow = Subset.hash(Subset.make(products));
 
 describe("windows restored across a restart", () => {
-  Arr.forEach(["batch", "record"] as const, (path) => {
+  Array.forEach(["batch", "record"] as const, (path) => {
     layer(KeyValueStore.layerMemory)((scoped) => {
       scoped.effect(
         `a restarted client counts the stored cookie's windows as pulled (${path} path)`,
@@ -209,7 +210,7 @@ describe("the stored windows", () => {
     memory: ClientStoreModule.makeMemory,
     keyValue: openStore("record"),
   };
-  Arr.forEach(R.toEntries(stores), ([name, open]) => {
+  Array.forEach(Record.toEntries(stores), ([name, open]) => {
     layer(KeyValueStore.layerMemory)((scoped) => {
       scoped.effect(`go with the cookie, the rows and a patch's Clear (${name})`, () =>
         Effect.gen(function* () {

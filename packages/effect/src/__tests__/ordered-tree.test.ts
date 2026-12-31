@@ -4,12 +4,13 @@
  * plain-array reference, plus the "same reference on no-op" contract.
  */
 import { describe, expect, it } from "vite-plus/test";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Order from "effect/Order";
 import * as OrderedTree from "../OrderedTree.js";
 import { defined } from "./defined.js";
 
-const numberCompare = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
+const numberCompare = (left: number, right: number): number =>
+  left < right ? -1 : left > right ? 1 : 0;
 
 describe("OrderedTree", () => {
   it("builds from a sorted array and reads back in order", () => {
@@ -21,7 +22,7 @@ describe("OrderedTree", () => {
 
   it("inserts maintain sorted order", () => {
     let tree: OrderedTree.Tree<number> = undefined;
-    Arr.forEach([5, 3, 8, 1, 4, 7, 9, 2, 6], (value) => {
+    Array.forEach([5, 3, 8, 1, 4, 7, 9, 2, 6], (value) => {
       tree = OrderedTree.insert(tree, value, numberCompare);
     });
     expect(OrderedTree.toArray(tree)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
@@ -90,19 +91,19 @@ describe("OrderedTree", () => {
       state ^= state << 5;
       return (state >>> 0) / 0xffffffff;
     };
-    Arr.forEach(Arr.range(1, 2000), () => {
-      if (Arr.isReadonlyArrayEmpty(reference) || next() < 0.6) {
+    Array.forEach(Array.range(1, 2000), () => {
+      if (Array.isReadonlyArrayEmpty(reference) || next() < 0.6) {
         const value = Math.floor(next() * 10_000);
         if (!reference.includes(value)) {
           tree = OrderedTree.insert(tree, value, numberCompare);
           reference.push(value);
-          reference = Arr.sort(reference, Order.Number);
+          reference = Array.sort(reference, Order.Number);
         }
       } else {
         const index = Math.floor(next() * reference.length);
         const value = defined(reference[index]);
         tree = OrderedTree.remove(tree, value, numberCompare);
-        reference = reference.filter((v) => v !== value);
+        reference = reference.filter((amount) => amount !== value);
       }
       expect(OrderedTree.toArray(tree)).toEqual(reference);
       expect(OrderedTree.size(tree)).toBe(reference.length);

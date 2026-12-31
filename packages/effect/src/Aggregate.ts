@@ -12,12 +12,12 @@
  * {@link compute} / {@link computeGrouped}.
  */
 
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as RowDispatch from "./internal/RowDispatch.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 
 /**
  * An aggregate descriptor.
@@ -33,7 +33,7 @@ export type Aggregate =
 
 /** Narrows an aggregate to `Count`, the one variant without a field. */
 const isCount = (agg: Aggregate): agg is Extract<Aggregate, { readonly _tag: "Count" }> =>
-  P.isTagged(agg, "Count");
+  Predicate.isTagged(agg, "Count");
 
 const aggregateCodec = Schema.Union([
   Schema.Struct({ _tag: Schema.tag("Count") }),
@@ -75,8 +75,8 @@ export type AggregateValue = number | undefined;
 
 /** A row's field as a finite number, or `undefined` if absent/non-numeric. */
 const numericField = (value: unknown, field: string): number | undefined => {
-  const raw = Predicate.fieldValue(value, field);
-  return P.isNumber(raw) && Number.isFinite(raw) ? raw : undefined;
+  const raw = RowPredicate.fieldValue(value, field);
+  return Predicate.isNumber(raw) && Number.isFinite(raw) ? raw : undefined;
 };
 
 /** The numeric values of `field` across `rows`, skipping absent/non-numeric ones. */
@@ -104,7 +104,7 @@ export const compute = (
 
 /** A row's group key: `String(row.value[groupBy])` (so `undefined` → `"undefined"`). */
 const groupKey = (value: unknown, groupBy: string): string =>
-  String(Predicate.fieldValue(value, groupBy));
+  String(RowPredicate.fieldValue(value, groupBy));
 
 /** Partition `rows` by {@link groupKey}, preserving each group's row order. */
 const bucketByGroup = <R extends { readonly value: unknown }>(
@@ -136,17 +136,18 @@ export const computeGrouped = (
 };
 
 /** Value equality for a scalar aggregate (`Object.is`, so `NaN` is stable). */
-export const sameValue = (a: AggregateValue, b: AggregateValue): boolean => Object.is(a, b);
+export const sameValue = (left: AggregateValue, right: AggregateValue): boolean =>
+  Object.is(left, right);
 
 /** Structural equality for a grouped aggregate: same keys, same values. */
 export const sameGroupedValue = (
-  a: Record<string, AggregateValue>,
-  b: Record<string, AggregateValue>
+  left: Record<string, AggregateValue>,
+  right: Record<string, AggregateValue>
 ): boolean => {
-  const keys = R.keys(a);
+  const keys = Record.keys(left);
   return (
-    keys.length === R.keys(b).length &&
-    keys.every((key) => Object.hasOwn(b, key) && Object.is(a[key], b[key]))
+    keys.length === Record.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && Object.is(left[key], right[key]))
   );
 };
 
@@ -181,15 +182,15 @@ type Bucket = RowDispatch.Bucket;
 
 /** Fold one row's value into `bucket` (an insertion, or an update's "add" half). */
 const addToBucket = (bucket: Bucket, value: unknown, field: string | undefined): void => {
-  if (P.isTagged(bucket, "Count")) {
+  if (Predicate.isTagged(bucket, "Count")) {
     bucket.count += 1;
     return;
   }
   // Only `Count` has no field, and it returned above.
   if (field === undefined) return;
-  const n = numericField(value, field);
-  if (n === undefined) return;
-  RowDispatch.addNumber(bucket, n);
+  const total = numericField(value, field);
+  if (total === undefined) return;
+  RowDispatch.addNumber(bucket, total);
 };
 
 /**
@@ -205,15 +206,15 @@ const removeFromBucket = (
   field: string | undefined,
   remainingValues: () => ReadonlyArray<number>
 ): void => {
-  if (P.isTagged(bucket, "Count")) {
+  if (Predicate.isTagged(bucket, "Count")) {
     bucket.count -= 1;
     return;
   }
   // Only `Count` has no field, and it returned above.
   if (field === undefined) return;
-  const n = numericField(value, field);
-  if (n === undefined) return;
-  RowDispatch.removeNumber(bucket, n, remainingValues);
+  const total = numericField(value, field);
+  if (total === undefined) return;
+  RowDispatch.removeNumber(bucket, total, remainingValues);
 };
 
 /** The numeric values of `byId`'s field, skipping absent/non-numeric ones. */
@@ -223,8 +224,8 @@ const numericValuesOf = (
 ): ReadonlyArray<number> => {
   const values: Array<number> = [];
   for (const value of byId.values()) {
-    const n = numericField(value, field);
-    if (n !== undefined) values.push(n);
+    const total = numericField(value, field);
+    if (total !== undefined) values.push(total);
   }
   return values;
 };
@@ -266,13 +267,13 @@ export const initState = (agg: Aggregate, rows: ReadonlyArray<Row>): State => {
 export const applyPut = (
   state: State,
   agg: Aggregate,
-  where: Predicate.Predicate,
+  where: RowPredicate.Predicate,
   id: string,
   value: unknown
 ): State => {
   const field = fieldOf(agg);
   const existing = state.byId.get(id);
-  const matches = Predicate.test(where, value);
+  const matches = RowPredicate.test(where, value);
   if (existing === undefined && !matches) return state;
   if (existing !== undefined) {
     state.byId.delete(id);
@@ -338,12 +339,12 @@ export const initGroupedState = (
 export const applyGroupedPut = (
   state: GroupedState,
   agg: Aggregate,
-  where: Predicate.Predicate,
+  where: RowPredicate.Predicate,
   groupBy: string,
   id: string,
   value: unknown
 ): GroupedState => {
-  const matches = Predicate.test(where, value);
+  const matches = RowPredicate.test(where, value);
   const existingKey = state.groupKeyOf.get(id);
   const newKey = matches ? groupKey(value, groupBy) : undefined;
   if (existingKey === undefined && newKey === undefined) return state;

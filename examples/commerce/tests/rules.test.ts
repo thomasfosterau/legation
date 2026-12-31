@@ -24,6 +24,7 @@ const makeShop = Effect.gen(function* () {
   const context = yield* Layer.build(SqliteClient.layer({ filename: ":memory:" }));
   const sql = Context.get(context, SqlClient);
   yield* migrate.pipe(Effect.provideService(SqlClient, sql));
+
   /** Run a rule as its caller does, for the detail it refuses with, or `"ok"`. */
   const outcome = <A>(rule: Effect.Effect<A, RuleRejected | SqlError, SqlClient>) =>
     rule.pipe(

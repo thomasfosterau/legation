@@ -242,22 +242,31 @@ describe("rule 3: canonical conjuncts", () => {
   });
 
   it("each conjunct carries its member and its key, sorted by key", () => {
-    const a = Predicate.eq("categoryId", "c-audio");
-    const b = Predicate.gt("priceCents", 100);
-    const conjuncts = Coverage.canonicalConjuncts(Predicate.and(b, a));
-    expect(conjuncts.map((conjunct) => conjunct.predicate)).toEqual([a, b]);
+    const firstRowPredicate = Predicate.eq("categoryId", "c-audio");
+    const secondRowPredicate = Predicate.gt("priceCents", 100);
+    const conjuncts = Coverage.canonicalConjuncts(
+      Predicate.and(secondRowPredicate, firstRowPredicate)
+    );
+    expect(conjuncts.map((conjunct) => conjunct.predicate)).toEqual([
+      firstRowPredicate,
+      secondRowPredicate,
+    ]);
     expect(conjuncts.map((conjunct) => conjunct.key)).toEqual([
-      Coverage.structuralKey(a),
-      Coverage.structuralKey(b),
+      Coverage.structuralKey(firstRowPredicate),
+      Coverage.structuralKey(secondRowPredicate),
     ]);
   });
 
   it("flattens nested And and sorts structurally, so member order is irrelevant", () => {
-    const a = Predicate.eq("categoryId", "c-audio");
-    const b = Predicate.gt("priceCents", 100);
-    const c = Predicate.isNull("sellerId");
-    expect(keys(Predicate.and(a, Predicate.and(b, c)))).toEqual(keys(Predicate.and(c, b, a)));
-    expect(keys(Predicate.and(a, a, b))).toEqual(keys(Predicate.and(b, a)));
+    const firstRowPredicate = Predicate.eq("categoryId", "c-audio");
+    const secondRowPredicate = Predicate.gt("priceCents", 100);
+    const thirdRowPredicate = Predicate.isNull("sellerId");
+    expect(
+      keys(Predicate.and(firstRowPredicate, Predicate.and(secondRowPredicate, thirdRowPredicate)))
+    ).toEqual(keys(Predicate.and(thirdRowPredicate, secondRowPredicate, firstRowPredicate)));
+    expect(keys(Predicate.and(firstRowPredicate, firstRowPredicate, secondRowPredicate))).toEqual(
+      keys(Predicate.and(secondRowPredicate, firstRowPredicate))
+    );
   });
 
   it("In and NotIn literal lists compare in canonical order, duplicates dropped", () => {
@@ -294,17 +303,29 @@ describe("rule 3: canonical conjuncts", () => {
   });
 
   it("Or and Not are whole conjuncts: equal structurally, nothing inferred through them", () => {
-    const a = Predicate.eq("categoryId", "c-audio");
-    const b = Predicate.eq("categoryId", "c-video");
-    expect(Coverage.structuralKey(Predicate.or(a, b))).toBe(
-      Coverage.structuralKey(Predicate.or(b, a))
+    const firstRowPredicate = Predicate.eq("categoryId", "c-audio");
+    const secondRowPredicate = Predicate.eq("categoryId", "c-video");
+    expect(Coverage.structuralKey(Predicate.or(firstRowPredicate, secondRowPredicate))).toBe(
+      Coverage.structuralKey(Predicate.or(secondRowPredicate, firstRowPredicate))
     );
     // The same Or as a whole conjunct is covered ...
-    expect(Coverage.subsumes(Predicate.or(a, b), Predicate.and(Predicate.or(b, a), a))).toBe(true);
+    expect(
+      Coverage.subsumes(
+        Predicate.or(firstRowPredicate, secondRowPredicate),
+        Predicate.and(Predicate.or(secondRowPredicate, firstRowPredicate), firstRowPredicate)
+      )
+    ).toBe(true);
     // ... but a branch of it is not, even though it implies the Or.
-    expect(Coverage.subsumes(Predicate.or(a, b), a)).toBe(false);
-    expect(Coverage.subsumes(Predicate.not(a), Predicate.and(Predicate.not(a), b))).toBe(true);
-    expect(Coverage.subsumes(Predicate.not(a), b)).toBe(false);
+    expect(
+      Coverage.subsumes(Predicate.or(firstRowPredicate, secondRowPredicate), firstRowPredicate)
+    ).toBe(false);
+    expect(
+      Coverage.subsumes(
+        Predicate.not(firstRowPredicate),
+        Predicate.and(Predicate.not(firstRowPredicate), secondRowPredicate)
+      )
+    ).toBe(true);
+    expect(Coverage.subsumes(Predicate.not(firstRowPredicate), secondRowPredicate)).toBe(false);
   });
 
   it("an Exists node compares as a whole conjunct", () => {
@@ -321,12 +342,26 @@ describe("rule 3: canonical conjuncts", () => {
   });
 
   it("subsumes is subset; sameConjuncts is equality", () => {
-    const a = Predicate.eq("categoryId", "c-audio");
-    const b = Predicate.gt("priceCents", 100);
-    expect(Coverage.subsumes(a, Predicate.and(a, b))).toBe(true);
-    expect(Coverage.subsumes(Predicate.and(a, b), a)).toBe(false);
-    expect(Coverage.sameConjuncts(Predicate.and(a, b), Predicate.and(b, a))).toBe(true);
-    expect(Coverage.sameConjuncts(a, Predicate.and(a, b))).toBe(false);
+    const firstRowPredicate = Predicate.eq("categoryId", "c-audio");
+    const secondRowPredicate = Predicate.gt("priceCents", 100);
+    expect(
+      Coverage.subsumes(firstRowPredicate, Predicate.and(firstRowPredicate, secondRowPredicate))
+    ).toBe(true);
+    expect(
+      Coverage.subsumes(Predicate.and(firstRowPredicate, secondRowPredicate), firstRowPredicate)
+    ).toBe(false);
+    expect(
+      Coverage.sameConjuncts(
+        Predicate.and(firstRowPredicate, secondRowPredicate),
+        Predicate.and(secondRowPredicate, firstRowPredicate)
+      )
+    ).toBe(true);
+    expect(
+      Coverage.sameConjuncts(
+        firstRowPredicate,
+        Predicate.and(firstRowPredicate, secondRowPredicate)
+      )
+    ).toBe(false);
   });
 
   it("full implication is deliberately not built", () => {
@@ -340,14 +375,14 @@ describe("rule 3: canonical conjuncts", () => {
   });
 
   it("under a windowed subscription the conjunct sets must be the same", () => {
-    const a = Predicate.eq("categoryId", "c-audio");
+    const rowPredicate = Predicate.eq("categoryId", "c-audio");
     const windowed = Subset.make({
       collection: "products",
-      where: a,
+      where: rowPredicate,
       orderBy: [{ field: "id", direction: "asc" }],
       limit: 100,
     });
-    const narrower = Predicate.and(a, Predicate.gt("priceCents", 100));
+    const narrower = Predicate.and(rowPredicate, Predicate.gt("priceCents", 100));
     expect(Coverage.covers(windowed, { ...windowed, limit: 12 })).toBe(true);
     expect(Coverage.covers(windowed, { ...windowed, where: narrower, limit: 12 })).toBe(false);
     const cursored = { ...windowed, limit: undefined, cursor: "p-50" };

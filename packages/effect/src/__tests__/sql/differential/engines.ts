@@ -28,7 +28,7 @@
  */
 import { PGlite } from "@electric-sql/pglite";
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import type { Predicate } from "@thomasfosterau/legation";
+import type { Predicate as RowPredicate } from "@thomasfosterau/legation";
 import { FilterCorpus, type Subset } from "@thomasfosterau/legation/internal";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -36,8 +36,8 @@ import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import { awaitPromise } from "../../await-promise.js";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import type * as Scope from "effect/Scope";
 import { SqlClient } from "effect/sql/SqlClient";
 import * as Sql from "../../../sql/Sql.js";
@@ -50,12 +50,12 @@ export interface Engine {
   readonly name: string;
   readonly load: (rows: ReadonlyArray<FilterCorpus.CorpusRow>) => Effect.Effect<void>;
   /** Ids matching the predicate over the loaded rows, sorted ascending. */
-  readonly where: (predicate: Predicate.Predicate) => Effect.Effect<ReadonlyArray<string>>;
+  readonly where: (predicate: RowPredicate.Predicate) => Effect.Effect<ReadonlyArray<string>>;
   /** Ids of every loaded row in `ORDER BY <terms>, id` order. */
   readonly order: (orderBy: ReadonlyArray<Subset.OrderBy>) => Effect.Effect<ReadonlyArray<string>>;
   /** The predicate's three-valued verdict for every loaded row, keyed by id. */
   readonly verdicts: (
-    predicate: Predicate.Predicate
+    predicate: RowPredicate.Predicate
   ) => Effect.Effect<HashMap.HashMap<string, Verdict>>;
 }
 
@@ -63,7 +63,7 @@ const TABLE = "corpus";
 const columns = FilterCorpus.corpusColumns;
 
 /** The corpus columns' declared kinds, handed to the compiler (`kinds`). */
-export const corpusKinds: Sql.Kinds = R.fromEntries(
+export const corpusKinds: Sql.Kinds = Record.fromEntries(
   columns.map((column) => [column.name, column.kind])
 );
 
@@ -73,11 +73,11 @@ const collatedColumns = HashSet.fromIterable(
 );
 
 /** A corpus value as the engine's driver binds it: a literal, or `NULL` for an absent field. */
-type Encoder = (value: Predicate.Literal | undefined) => Predicate.Literal;
+type Encoder = (value: RowPredicate.Literal | undefined) => RowPredicate.Literal;
 
 const encodePostgres: Encoder = (value) => value ?? null;
 const encodeSqlite: Encoder = (value) =>
-  value === undefined ? null : P.isBoolean(value) ? (value ? 1 : 0) : value;
+  value === undefined ? null : Predicate.isBoolean(value) ? (value ? 1 : 0) : value;
 
 /**
  * Decode a `(<where>)` column: Postgres yields `true`/`false`/`null`, SQLite
@@ -87,7 +87,7 @@ const decodeVerdict = (raw: unknown): Verdict =>
   raw === null || raw === undefined ? "U" : raw === true || raw === 1 ? "T" : "F";
 
 /** Column types per dialect, keyed by literal kind, so the DDL follows `corpusColumns`. */
-const columnTypes: Record<"sqlite" | "postgres", Record<Predicate.LiteralKind, string>> = {
+const columnTypes: Record<"sqlite" | "postgres", Record<RowPredicate.LiteralKind, string>> = {
   sqlite: {
     text: "TEXT",
     integer: "INTEGER",
@@ -104,7 +104,10 @@ const columnTypes: Record<"sqlite" | "postgres", Record<Predicate.LiteralKind, s
   },
 };
 
-const createText = (dialect: Sql.Dialect, types: Record<Predicate.LiteralKind, string>): string => {
+const createText = (
+  dialect: Sql.Dialect,
+  types: Record<RowPredicate.LiteralKind, string>
+): string => {
   const id = `${dialect.quote("id")} ${types.text} PRIMARY KEY`;
   const rest = columns.map((column) => `${dialect.quote(column.name)} ${types[column.kind]}`);
   return `CREATE TABLE ${dialect.quote(TABLE)} (${[id, ...rest].join(", ")})`;
@@ -137,7 +140,10 @@ const orderText = (orderBy: ReadonlyArray<Subset.OrderBy>, dialect: Sql.Dialect)
     const nulls = direction === "asc" ? "NULLS LAST" : "NULLS FIRST";
     return `${column}${collation} ${direction.toUpperCase()} ${nulls}`;
   };
-  const terms = [...orderBy.map((t) => term(t.field, t.direction)), term("id", "asc")];
+  const terms = [
+    ...orderBy.map((target) => term(target.field, target.direction)),
+    term("id", "asc"),
+  ];
   return `SELECT ${dialect.quote("id")} FROM ${dialect.quote(TABLE)} ORDER BY ${terms.join(", ")}`;
 };
 
@@ -217,6 +223,7 @@ export const makeSqlite = Effect.fn("makeSqlite")(function* (
       sql.unsafe<Row>(text, params).pipe(Effect.orDie),
   };
   yield* runner.exec(createText(dialect, columnTypes.sqlite));
+
   return makeEngine("sqlite", dialect, encodeSqlite, runner);
 });
 
@@ -243,5 +250,6 @@ export const makePostgres = Effect.fn("makePostgres")(function* (): Effect.fn.Re
       ),
   };
   yield* runner.exec(createText(Sql.postgres, columnTypes.postgres));
+
   return makeEngine("postgres", Sql.postgres, encodePostgres, runner);
 });

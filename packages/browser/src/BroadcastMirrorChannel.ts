@@ -22,6 +22,7 @@ export const make: (
     Effect.sync(() => new BroadcastChannel(name)),
     (ch) => Effect.sync(() => ch.close())
   );
+
   return {
     post: (message) =>
       Effect.try({

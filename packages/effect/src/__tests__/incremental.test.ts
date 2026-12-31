@@ -37,11 +37,13 @@ const handlers = {
 const mutators = Mutator.registry([
   {
     mutator: Mutator.make("todo/set", Schema.Unknown),
-    local: (a: { id: string }, w) => w.put("todos", RowId.make(a.id), a),
+    local: (value: { id: string }, localWriter) =>
+      localWriter.put("todos", RowId.make(value.id), value),
   },
   {
     mutator: Mutator.make("user/set", Schema.Unknown),
-    local: (a: { id: string }, w) => w.put("users", RowId.make(a.id), a),
+    local: (value: { id: string }, localWriter) =>
+      localWriter.put("users", RowId.make(value.id), value),
   },
 ]);
 
@@ -80,7 +82,7 @@ const makeClient = (handler: ServerHandler, group: string) =>
 const todos = Subset.make({ collection: "todos" });
 const users = Subset.make({ collection: "users" });
 
-const page = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id);
+const page = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id);
 
 describe("selective live-query re-evaluation", () => {
   // Each observer's emissions are recorded as the ids it saw. An observer

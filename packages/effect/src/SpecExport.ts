@@ -27,13 +27,13 @@
  * by a thin REST adapter.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as JsonSchema from "effect/JsonSchema";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import { SyncRejectedReason } from "./Errors.js";
 import type * as Collection from "./Collection.js";
 import type * as Mutator from "./Mutator.js";
@@ -112,7 +112,7 @@ export interface SyncSpec {
 /** Coerce an arbitrary name into a `$ref`-safe component identifier fragment. */
 const sanitize = (name: string): string => {
   const cleaned = name.replace(/[^A-Za-z0-9_]/g, "_").replace(/^_+|_+$/g, "");
-  if (Str.isEmpty(cleaned)) return "x";
+  if (String.isEmpty(cleaned)) return "x";
   return /^[0-9]/.test(cleaned) ? `n${cleaned}` : cleaned;
 };
 
@@ -122,8 +122,9 @@ const uniqueNamer = () => {
   return (prefix: string, name: string): string => {
     const base = `${prefix}${sanitize(name)}`;
     // `base`, then `base_2`, `base_3`, … until one is free.
-    const at = (n: number): string => (n < 2 ? base : `${base}_${n}`);
-    const free = (n: number): string => (MutableHashSet.has(seen, at(n)) ? free(n + 1) : at(n));
+    const at = (count: number): string => (count < 2 ? base : `${base}_${count}`);
+    const free = (count: number): string =>
+      MutableHashSet.has(seen, at(count)) ? free(count + 1) : at(count);
     const candidate = free(1);
     MutableHashSet.add(seen, candidate);
     return candidate;
@@ -171,12 +172,21 @@ const specialize = (api: SyncApi) => {
   const queries = api.queries ?? [];
   const name = uniqueNamer();
 
-  const collectionNames = collections.map((c) => ({ def: c, schema: name("Row_", c.name) }));
-  const mutatorNames = mutators.map((m) => ({ def: m, schema: name("MutatorArgs_", m.name) }));
-  const queryNames = queries.map((q) => ({ def: q, schema: name("QueryArgs_", q.name) }));
+  const collectionNames = collections.map((collection) => ({
+    def: collection,
+    schema: name("Row_", collection.name),
+  }));
+  const mutatorNames = mutators.map((mutator) => ({
+    def: mutator,
+    schema: name("MutatorArgs_", mutator.name),
+  }));
+  const queryNames = queries.map((query) => ({
+    def: query,
+    schema: name("QueryArgs_", query.name),
+  }));
 
   // Mutation: one variant per mutator, discriminated by `mutator` name.
-  const mutation = Arr.isReadonlyArrayEmpty(mutatorNames)
+  const mutation = Array.isReadonlyArrayEmpty(mutatorNames)
     ? id(Mutation, "Mutation")
     : id(
         Schema.Union(
@@ -197,7 +207,7 @@ const specialize = (api: SyncApi) => {
       );
 
   // PatchOp: a `Put` variant per collection (its row schema), plus Del/Clear.
-  const patchOp = Arr.isReadonlyArrayEmpty(collectionNames)
+  const patchOp = Array.isReadonlyArrayEmpty(collectionNames)
     ? id(PatchOp, "PatchOp")
     : id(
         Schema.Union([
@@ -224,7 +234,7 @@ const specialize = (api: SyncApi) => {
       );
 
   // NamedSubscription: one variant per query (its args schema).
-  const namedSubscription = Arr.isReadonlyArrayEmpty(queryNames)
+  const namedSubscription = Array.isReadonlyArrayEmpty(queryNames)
     ? id(NamedSubscription, "NamedSubscription")
     : id(
         Schema.Union(

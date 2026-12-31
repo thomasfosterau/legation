@@ -11,7 +11,7 @@
  * would fire.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -87,7 +87,7 @@ const ranked = Subset.make({
   limit: 3,
 });
 
-const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id);
+const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id);
 
 describe("ClientEngine.observeWindow", () => {
   it.effect(
@@ -102,8 +102,8 @@ describe("ClientEngine.observeWindow", () => {
         // Seed 6 rows on the server, then pull them all locally before ever
         // observing — retargeting from here on is a pure local reslice.
         yield* Effect.forEach(
-          Arr.range(0, 5),
-          (i) => writer.mutate("item/set", { id: `i${i}`, rank: i }),
+          Array.range(0, 5),
+          (index) => writer.mutate("item/set", { id: `i${index}`, rank: index }),
           { concurrency: 1, discard: true }
         );
         yield* writer.push;
@@ -125,10 +125,10 @@ describe("ClientEngine.observeWindow", () => {
         const pages = yield* Ref.make<Array<ReadonlyArray<{ readonly id: string }>>>([]);
         yield* Effect.forkScoped(
           Stream.runForEach(observation.rows, (page) =>
-            Ref.update(pages, (a) => [...a, page])
+            Ref.update(pages, (lower) => [...lower, page])
           ).pipe(Effect.ignore)
         );
-        const initial = yield* eventually(Ref.get(pages), Arr.isReadonlyArrayNonEmpty);
+        const initial = yield* eventually(Ref.get(pages), Array.isReadonlyArrayNonEmpty);
         expect(ids(defined(initial[initial.length - 1]))).toEqual(["i0", "i1", "i2"]);
 
         yield* observation.retarget({ limit: 6 });
@@ -170,8 +170,8 @@ describe("ClientEngine.observeWindow", () => {
         yield* reader.subscribe(Subset.make({ collection: "items" }));
 
         yield* Effect.forEach(
-          Arr.range(0, 5),
-          (i) => writer.mutate("item/set", { id: `i${i}`, rank: i }),
+          Array.range(0, 5),
+          (index) => writer.mutate("item/set", { id: `i${index}`, rank: index }),
           { concurrency: 1, discard: true }
         );
         yield* writer.push;
@@ -185,10 +185,10 @@ describe("ClientEngine.observeWindow", () => {
         const pages = yield* Ref.make<Array<ReadonlyArray<{ readonly id: string }>>>([]);
         yield* Effect.forkScoped(
           Stream.runForEach(observation.rows, (page) =>
-            Ref.update(pages, (a) => [...a, page])
+            Ref.update(pages, (lower) => [...lower, page])
           ).pipe(Effect.ignore)
         );
-        const initial = yield* eventually(Ref.get(pages), Arr.isReadonlyArrayNonEmpty);
+        const initial = yield* eventually(Ref.get(pages), Array.isReadonlyArrayNonEmpty);
         expect(ids(defined(initial[initial.length - 1]))).toEqual(["i0", "i1", "i2"]);
 
         // Advance the cursor past "i2" — the window slides to the next 3.
@@ -221,8 +221,8 @@ describe("ClientEngine.observeWindow", () => {
         yield* reader.subscribe(Subset.make({ collection: "items" }));
 
         yield* Effect.forEach(
-          Arr.range(0, 3),
-          (i) => writer.mutate("item/set", { id: `i${i}`, rank: i }),
+          Array.range(0, 3),
+          (index) => writer.mutate("item/set", { id: `i${index}`, rank: index }),
           { concurrency: 1, discard: true }
         );
         yield* writer.push;
@@ -236,10 +236,10 @@ describe("ClientEngine.observeWindow", () => {
         const pages = yield* Ref.make<Array<ReadonlyArray<{ readonly id: string }>>>([]);
         yield* Effect.forkScoped(
           Stream.runForEach(observation.rows, (page) =>
-            Ref.update(pages, (a) => [...a, page])
+            Ref.update(pages, (lower) => [...lower, page])
           ).pipe(Effect.ignore)
         );
-        yield* eventually(Ref.get(pages), Arr.isReadonlyArrayNonEmpty);
+        yield* eventually(Ref.get(pages), Array.isReadonlyArrayNonEmpty);
 
         yield* observation.retarget({ limit: 10 }); // widen past the current 4 rows
         yield* eventually(
@@ -277,9 +277,9 @@ describe("Subscriptions.acquireWindow", () => {
           Effect.gen(function* () {
             const handle = yield* subs.acquireWindow(ranked);
             const activeAfterAcquire = yield* engine.activeSubscriptions;
-            expect(activeAfterAcquire.some((s) => Subset.hash(s) === Subset.hash(ranked))).toBe(
-              true
-            );
+            expect(
+              activeAfterAcquire.some((state) => Subset.hash(state) === Subset.hash(ranked))
+            ).toBe(true);
 
             yield* handle.retarget({ limit: 9 });
             const widened = Subset.make({
@@ -288,18 +288,18 @@ describe("Subscriptions.acquireWindow", () => {
               limit: 9,
             });
             const activeAfterRetarget = yield* engine.activeSubscriptions;
-            expect(activeAfterRetarget.some((s) => Subset.hash(s) === Subset.hash(widened))).toBe(
-              true
-            );
-            expect(activeAfterRetarget.some((s) => Subset.hash(s) === Subset.hash(ranked))).toBe(
-              false
-            );
+            expect(
+              activeAfterRetarget.some((state) => Subset.hash(state) === Subset.hash(widened))
+            ).toBe(true);
+            expect(
+              activeAfterRetarget.some((state) => Subset.hash(state) === Subset.hash(ranked))
+            ).toBe(false);
 
             yield* handle.release;
             const activeAfterRelease = yield* engine.activeSubscriptions;
-            expect(activeAfterRelease.some((s) => Subset.hash(s) === Subset.hash(widened))).toBe(
-              false
-            );
+            expect(
+              activeAfterRelease.some((state) => Subset.hash(state) === Subset.hash(widened))
+            ).toBe(false);
           })
         );
       }),

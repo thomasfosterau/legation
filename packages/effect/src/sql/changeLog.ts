@@ -3,15 +3,15 @@
  * for every collection its hints name. A position is the counts it saw; a collection whose count
  * has moved since was written.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import type { Backend, BackendError } from "../index.js";
 import type * as Sql from "./Sql.js";
 import type { SqlExecutor } from "./SqlBackend.js";
@@ -44,9 +44,9 @@ const collectionOf = (key: string): string => key.replace(/^\d+#/, "");
 const countsOf = (
   rows: ReadonlyArray<{ readonly key: string; readonly version: string }>
 ): Readonly<Record<string, string>> =>
-  R.map(
-    Arr.groupBy(rows, (row) => collectionOf(row.key)),
-    (own) => String(Arr.reduce(own, 0n, (sum, row) => sum + BigInt(row.version)))
+  Record.map(
+    Array.groupBy(rows, (row) => collectionOf(row.key)),
+    (own) => globalThis.String(Array.reduce(own, 0n, (sum, row) => sum + BigInt(row.version)))
   );
 
 const Counters = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
@@ -59,15 +59,16 @@ const changedSince = (
   now: Readonly<Record<string, string>>
 ): Option.Option<HashSet.HashSet<string>> => {
   const reset =
-    !Eq.equals(R.get(before, epochKey), R.get(now, epochKey)) ||
-    Arr.some(R.keys(before), (collection) => !R.has(now, collection));
+    !Equal.equals(Record.get(before, epochKey), Record.get(now, epochKey)) ||
+    Array.some(Record.keys(before), (collection) => !Record.has(now, collection));
   if (reset) return Option.none();
   return Option.some(
     HashSet.fromIterable(
-      Arr.filter(
-        R.keys(now),
+      Array.filter(
+        Record.keys(now),
         (collection) =>
-          collection !== epochKey && !Eq.equals(R.get(before, collection), R.get(now, collection))
+          collection !== epochKey &&
+          !Equal.equals(Record.get(before, collection), Record.get(now, collection))
       )
     )
   );
@@ -80,13 +81,21 @@ export const make = (options: {
   readonly table: string;
 }) => {
   const { executor, dialect, table } = options;
-  const q = dialect.quote;
+  const quote = dialect.quote;
 
   const counters = executor
-    .query({ text: `SELECT ${q("collection")}, ${q("version")} FROM ${q(table)}`, params: [] })
+    .query({
+      text: `SELECT ${quote("collection")}, ${quote("version")} FROM ${quote(table)}`,
+      params: [],
+    })
     .pipe(
       Effect.map((rows) =>
-        countsOf(rows.map((row) => ({ key: String(row.collection), version: String(row.version) })))
+        countsOf(
+          rows.map((row) => ({
+            key: globalThis.String(row.collection),
+            version: globalThis.String(row.version),
+          }))
+        )
       )
     );
 
@@ -98,12 +107,12 @@ export const make = (options: {
   ): Effect.fn.Return<void, BackendError> {
     const shard = yield* Random.nextIntBetween(0, SHARDS);
     yield* Effect.forEach(
-      Arr.sort(Arr.dedupe(Arr.fromIterable(collections)), Str.Order),
+      Array.sort(Array.dedupe(Array.fromIterable(collections)), String.Order),
       (collection) =>
         executor.run({
           text:
-            `INSERT INTO ${q(table)} (${q("collection")}, ${q("version")}) VALUES (${dialect.placeholder(1)}, 1) ` +
-            `ON CONFLICT (${q("collection")}) DO UPDATE SET ${q("version")} = ${q(table)}.${q("version")} + 1`,
+            `INSERT INTO ${quote(table)} (${quote("collection")}, ${quote("version")}) VALUES (${dialect.placeholder(1)}, 1) ` +
+            `ON CONFLICT (${quote("collection")}) DO UPDATE SET ${quote("version")} = ${quote(table)}.${quote("version")} + 1`,
           params: [dialect.serializable === undefined ? collection : shardKey(collection, shard)],
         }),
       { concurrency: 1, discard: true }
@@ -114,7 +123,7 @@ export const make = (options: {
     position: () => Effect.map(counters, (now) => `${prefix}${encodeCounters(now)}`),
     changedSince: (_context, position) =>
       Option.match(
-        Str.startsWith(prefix)(position)
+        String.startsWith(prefix)(position)
           ? decodeCounters(position.slice(prefix.length))
           : Option.none(),
         {

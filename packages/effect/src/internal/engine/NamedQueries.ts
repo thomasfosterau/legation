@@ -9,7 +9,7 @@
  * This module is private.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -103,14 +103,18 @@ export const make = Effect.fnUntraced(function* (
       keyed(name, args).pipe(
         Effect.flatMap((entry) =>
           Ref.update(registry, (current) =>
-            Arr.some(current, (e) => e.key === entry.key) ? current : [...current, entry]
+            Array.some(current, (keyedEntry) => keyedEntry.key === entry.key)
+              ? current
+              : [...current, entry]
           )
         )
       ),
     unsubscribe: (name, args) =>
       keyed(name, args).pipe(
         Effect.flatMap((entry) =>
-          Ref.update(registry, (current) => Arr.filter(current, (e) => e.key !== entry.key))
+          Ref.update(registry, (current) =>
+            Array.filter(current, (keyedEntry) => keyedEntry.key !== entry.key)
+          )
         )
       ),
     clear: Ref.set(registry, []),

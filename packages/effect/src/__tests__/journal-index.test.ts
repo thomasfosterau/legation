@@ -5,9 +5,9 @@
  * is read and split at the next write.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { KeyValueStore } from "effect/persistence";
 import { AtomicKeyValue } from "../AtomicKeyValue.js";
@@ -48,8 +48,8 @@ const device = (data = new Map<string, string>(), writes = Infinity) => {
   const atomic = AtomicKeyValue.of({
     apply: (ops) =>
       change(() =>
-        Arr.forEach(ops, (op) => {
-          if (P.isTagged(op, "Set")) data.set(op.key, op.value);
+        Array.forEach(ops, (op) => {
+          if (Predicate.isTagged(op, "Set")) data.set(op.key, op.value);
           else data.delete(op.key);
         })
       ),
@@ -70,21 +70,22 @@ const entry = (mutationId: number, clientId = "c1"): Mutation => ({
 const next = (store: ClientStore, clientId = "c1") =>
   store.appendNext({ clientId, mutator: "noop", args: {}, createdAt: 0 });
 const appendMany = (store: ClientStore, count: number, clientId = "c1") =>
-  Effect.forEach(Arr.range(1, count), () => next(store, clientId), {
+  Effect.forEach(Array.range(1, count), () => next(store, clientId), {
     concurrency: 1,
     discard: true,
   });
 /** A write in three from another client. */
 const interleaved = (count: number) => (store: ClientStore) =>
-  Effect.forEach(Arr.range(1, count), (n) => next(store, n % 3 === 0 ? "c2" : "c1"), {
+  Effect.forEach(Array.range(1, count), (total) => next(store, total % 3 === 0 ? "c2" : "c1"), {
     concurrency: 1,
   });
 const keysOf = (store: ClientStore) =>
   Effect.map(
     store.pendingMutations,
-    Arr.map(({ clientId, mutationId }) => `${clientId}#${mutationId}`)
+    Array.map(({ clientId, mutationId }) => `${clientId}#${mutationId}`)
   );
-const range = (from: number, to: number) => Arr.map(Arr.range(from, to), (n) => `c1#${n}`);
+const range = (from: number, to: number) =>
+  Array.map(Array.range(from, to), (count) => `c1#${count}`);
 
 describe("the journal index", () => {
   it.effect("an append to a long journal writes no more than one to a short one", () =>
@@ -109,7 +110,7 @@ describe("the journal index", () => {
       expect(Json.parse(data.get(HEAD) ?? "")).toHaveLength(128);
       expect(bucketsIn(data)).toEqual([]);
       yield* next(store);
-      expect(Json.parse(data.get(HEAD) ?? "")).not.toBeInstanceOf(Array);
+      expect(Json.parse(data.get(HEAD) ?? "")).not.toBeInstanceOf(globalThis.Array);
       // Short again, it goes back to the array, and leaves no bucket behind.
       yield* store.acknowledge("c1", 128);
       expect(Json.parse(data.get(HEAD) ?? "")).toEqual([{ clientId: "c1", mutationId: 129 }]);
@@ -119,12 +120,14 @@ describe("the journal index", () => {
 
   it.effect("a long array an earlier engine left is read, and split at the next write", () =>
     Effect.gen(function* () {
-      const old = Arr.makeBy(500, (n) => entry(n + 1));
+      const old = Array.makeBy(500, (index) => entry(index + 1));
       const { data, open } = device(
         new Map([
           ["legation/__layout", "3"],
           [HEAD, Json.stringify(old.map(({ clientId, mutationId }) => ({ clientId, mutationId })))],
-          ...old.map((m) => [`legation/journal/c1/${m.mutationId}`, Json.stringify(m)] as const),
+          ...old.map(
+            (match) => [`legation/journal/c1/${match.mutationId}`, Json.stringify(match)] as const
+          ),
         ])
       );
       const store = yield* open;
@@ -141,7 +144,7 @@ describe("the journal index", () => {
     Effect.gen(function* () {
       const { data, open } = device();
       const store = yield* open;
-      yield* Effect.forEach(Arr.range(1, 128), (n) => store.appendMutation(entry(n)), {
+      yield* Effect.forEach(Array.range(1, 128), (count) => store.appendMutation(entry(count)), {
         concurrency: 1,
         discard: true,
       });
@@ -215,7 +218,7 @@ describe("the journal index", () => {
       const after = yield* keysOf(store);
       const steps = full.seen.writes - start;
       yield* Effect.forEach(
-        Arr.makeBy(steps, (n) => n),
+        Array.makeBy(steps, (index) => index),
         Effect.fnUntraced(function* (cut) {
           const opening = device(new Map(seed.data));
           yield* opening.open;
@@ -224,9 +227,9 @@ describe("the journal index", () => {
           const reopened = yield* device(cutShort.data).open;
           const found = yield* keysOf(reopened);
           // An acknowledgement cut short may have dropped only some of what it was to drop.
-          const kept = Arr.intersection(before, after);
-          expect(Arr.intersection(found, kept)).toEqual(kept);
-          expect(Arr.difference(found, Arr.union(before, after))).toEqual([]);
+          const kept = Array.intersection(before, after);
+          expect(Array.intersection(found, kept)).toEqual(kept);
+          expect(Array.difference(found, Array.union(before, after))).toEqual([]);
           expect(yield* reopened.pendingCount).toBe(found.length);
           const last = Number(found.at(-1)?.slice("c1#".length));
           expect((yield* next(reopened)).mutationId).toBe(last + 1);

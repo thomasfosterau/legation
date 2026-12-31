@@ -7,7 +7,7 @@
  * through a `Client` instead, since the two do not share an error channel.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 import * as Ref from "effect/Ref";
@@ -96,6 +96,7 @@ const makeManaged = (transport: CT, name: string) =>
       Effect.provideService(ClientTransport, transport)
     );
     const manager = yield* Undo.make(engine);
+
     return { engine, store, manager };
   });
 
@@ -181,7 +182,7 @@ describe("Undo", () => {
 
       // Capture the pre-delete value from the local view, then delete with an
       // undo that re-creates exactly that captured row.
-      const row = defined((yield* engine.query(allTodos)).find((r) => r.id === "1"));
+      const row = defined((yield* engine.query(allTodos)).find((localRow) => localRow.id === "1"));
       const captured = row.value;
       yield* manager.run({
         execute: { mutator: "todo/remove", args: { id: "1" } },
@@ -259,7 +260,7 @@ describe("Undo", () => {
           concurrency: 1,
         })
       );
-      expect(Arr.sort(titles(yield* engine.query(allTodos)), Order.String)).toEqual([
+      expect(Array.sort(titles(yield* engine.query(allTodos)), Order.String)).toEqual([
         "a",
         "b",
         "c",
@@ -274,7 +275,7 @@ describe("Undo", () => {
 
       // One redo re-applies all three.
       yield* manager.redo;
-      expect(Arr.sort(titles(yield* engine.query(allTodos)), Order.String)).toEqual([
+      expect(Array.sort(titles(yield* engine.query(allTodos)), Order.String)).toEqual([
         "a",
         "b",
         "c",

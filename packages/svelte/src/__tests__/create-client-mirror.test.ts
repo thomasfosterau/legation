@@ -55,6 +55,7 @@ const startHost = Effect.fn("startHost")(function* () {
   );
   const pair = yield* MirrorChannel.makeLoopbackPair;
   yield* EngineHost.run({ channel: pair.host, engine, store });
+
   return { store, channel: pair.mirror };
 });
 

@@ -4,10 +4,10 @@
  * in, out-of-page changes don't disturb the visible page).
  */
 import { describe, expect, it } from "vite-plus/test";
-import * as P from "effect/Predicate";
-import * as Str from "effect/String";
+import * as Predicate from "effect/Predicate";
+import * as String from "effect/String";
 import * as LiveView from "../LiveView.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Subset from "../Subset.js";
 import { defined } from "./defined.js";
 import { RowId } from "../Protocol.js";
@@ -16,7 +16,7 @@ const row = (id: string, rank: number, open = true): LiveView.Row => ({
   id: RowId.make(id),
   value: { rank, open },
 });
-const ids = (rows: ReadonlyArray<LiveView.Row>) => rows.map((r) => r.id);
+const ids = (rows: ReadonlyArray<LiveView.Row>) => rows.map((result) => result.id);
 
 const ranked = Subset.make({ collection: "items", orderBy: [{ field: "rank", direction: "asc" }] });
 const top2 = Subset.make({
@@ -29,7 +29,7 @@ describe("LiveView", () => {
   it("filters and sorts the initial snapshot", () => {
     const onlyOpen = Subset.make({
       collection: "items",
-      where: Predicate.eq("open", true),
+      where: RowPredicate.eq("open", true),
       orderBy: [{ field: "rank", direction: "asc" }],
     });
     const view = LiveView.make(onlyOpen, [row("a", 3), row("b", 1, false), row("c", 2)]);
@@ -69,7 +69,7 @@ describe("LiveView", () => {
   it("removes a row that no longer matches the predicate", () => {
     const open = Subset.make({
       collection: "items",
-      where: Predicate.eq("open", true),
+      where: RowPredicate.eq("open", true),
       orderBy: [{ field: "rank", direction: "asc" }],
     });
     let view = LiveView.make(open, [row("a", 1), row("b", 2)]);
@@ -124,43 +124,51 @@ describe("LiveView", () => {
     it("assigns every in-window row a stable position key on the initial snapshot", () => {
       const view = LiveView.make(top2, [row("a", 1), row("b", 2), row("c", 3)]);
       const rows = LiveView.result(view);
-      expect(rows.map((r) => r.position).every((p) => P.isString(p) && Str.isNonEmpty(p))).toBe(
-        true
-      );
+      expect(
+        rows
+          .map((positionedRow) => positionedRow.position)
+          .every((path) => Predicate.isString(path) && String.isNonEmpty(path))
+      ).toBe(true);
       // Positions sort the same way the rows are already sorted.
       expect(defined(rows[0]).position < defined(rows[1]).position).toBe(true);
     });
 
     it("keeps an unmoved row's position across an unrelated delta", () => {
       const view = LiveView.make(ranked, [row("a", 1), row("b", 2), row("c", 3)]);
-      const before = defined(LiveView.result(view).find((r) => r.id === "a")).position;
+      const before = defined(
+        LiveView.result(view).find((positionedRow) => positionedRow.id === "a")
+      ).position;
       // Updating "c" (elsewhere in the order) doesn't touch "a"'s neighbors.
       const after = LiveView.put(view, row("c", 30));
-      const afterPosition = defined(LiveView.result(after).find((r) => r.id === "a")).position;
+      const afterPosition = defined(
+        LiveView.result(after).find((positionedRow) => positionedRow.id === "a")
+      ).position;
       expect(afterPosition).toBe(before);
     });
 
     it("assigns a fresh position to a row entering the window and drops it on exit", () => {
       let view = LiveView.make(top2, [row("a", 1), row("c", 3)]);
-      expect(LiveView.result(view).map((r) => r.id)).toEqual(["a", "c"]);
+      expect(LiveView.result(view).map((positionedRow) => positionedRow.id)).toEqual(["a", "c"]);
 
       // "b" enters the window, pushing "c" out.
       view = LiveView.put(view, row("b", 2));
       const rows = LiveView.result(view);
-      expect(rows.map((r) => r.id)).toEqual(["a", "b"]);
+      expect(rows.map((positionedRow) => positionedRow.id)).toEqual(["a", "b"]);
       expect(view.positions.has("c")).toBe(false); // left the window: no stale position kept
-      expect(rows.every((r) => P.isString(r.position))).toBe(true);
+      expect(rows.every((positionedRow) => Predicate.isString(positionedRow.position))).toBe(true);
     });
 
     it("reassigns a moved row's position between its new neighbors", () => {
       let view = LiveView.make(ranked, [row("a", 1), row("b", 2), row("c", 3)]);
-      const aBefore = defined(LiveView.result(view).find((r) => r.id === "a")).position;
+      const aBefore = defined(
+        LiveView.result(view).find((positionedRow) => positionedRow.id === "a")
+      ).position;
       view = LiveView.put(view, row("a", 2.5)); // "a" moves between "b" and "c"
       const rows = LiveView.result(view);
-      expect(rows.map((r) => r.id)).toEqual(["b", "a", "c"]);
-      const aAfter = defined(rows.find((r) => r.id === "a")).position;
-      const bPos = defined(rows.find((r) => r.id === "b")).position;
-      const cPos = defined(rows.find((r) => r.id === "c")).position;
+      expect(rows.map((positionedRow) => positionedRow.id)).toEqual(["b", "a", "c"]);
+      const aAfter = defined(rows.find((positionedRow) => positionedRow.id === "a")).position;
+      const bPos = defined(rows.find((positionedRow) => positionedRow.id === "b")).position;
+      const cPos = defined(rows.find((positionedRow) => positionedRow.id === "c")).position;
       expect(aAfter).not.toBe(aBefore);
       expect(bPos < aAfter && aAfter < cPos).toBe(true);
     });

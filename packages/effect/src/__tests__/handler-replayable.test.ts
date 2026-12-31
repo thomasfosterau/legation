@@ -40,6 +40,7 @@ const engineWith = (
     );
     // Held, so the writes are covered and only the replay check reports.
     yield* engine.subscribe(Subset.make({ collection: "items" }));
+
     return engine;
   });
 

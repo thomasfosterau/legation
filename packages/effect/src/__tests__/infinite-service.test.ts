@@ -4,7 +4,7 @@
  * its page count, and `changesWithMore` reports Effect UI's `More` states.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -53,10 +53,11 @@ const makeClient = Effect.fn("makeClient")(function* (count: number) {
     transport: Transport.offline,
   }).pipe(Effect.provideContext(bodies));
   yield* Effect.forEach(
-    Arr.range(1, count),
-    (i) => client.mutate(SetTodo.make({ id: `t${i}`, listId: "l1" })),
+    Array.range(1, count),
+    (index) => client.mutate(SetTodo.make({ id: `t${index}`, listId: "l1" })),
     { concurrency: 1, discard: true }
   );
+
   return client;
 });
 
@@ -106,6 +107,7 @@ const loadTwice = Effect.fn("loadTwice")(function* () {
   while (data.items.length < 5 || data.more._tag === "Loading")
     data = record(yield* Queue.take(seen));
   yield* Fiber.interrupt(fiber);
+
   return { states, items: titles(data.items) };
 });
 

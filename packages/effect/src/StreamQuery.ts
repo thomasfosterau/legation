@@ -2,12 +2,12 @@
  * A Legation read class as an Effect UI stream query, so a component lists it
  * in `queries` and every watcher of one args shares one `Client.observe`.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Query as UiQuery } from "effect/ui";
@@ -79,7 +79,7 @@ export interface Options {
 
 /** Rows a read class gives no Schema for: passed through, encoded as they are. */
 const opaqueRows = (name: string): Schema.Codec<unknown, unknown> =>
-  Schema.declare((u: unknown): u is unknown => P.isNotUndefined(u), {
+  Schema.declare((input: unknown): input is unknown => Predicate.isNotUndefined(input), {
     identifier: `${name}/Rows`,
   });
 
@@ -114,10 +114,10 @@ const gate = <A, E, R>(
     Stream.mapAccum(
       (): GateState<A> => ({ open: false, held: Option.none() }),
       (state, event): readonly [GateState<A>, ReadonlyArray<A>] => {
-        if (P.isTagged(event, "Answer")) {
+        if (Predicate.isTagged(event, "Answer")) {
           // An answer that is not an array (rows decoded by `success`) always holds rows.
           const { rows, completeness } = event.answer;
-          const holdsRows = !Arr.isArray(rows) || Arr.isReadonlyArrayNonEmpty(rows);
+          const holdsRows = !Array.isArray(rows) || Array.isReadonlyArrayNonEmpty(rows);
           return state.open || completeness === "complete" || holdsRows
             ? [{ open: true, held: Option.none() }, [rows]]
             : [{ open: false, held: Option.some(rows) }, []];

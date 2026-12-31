@@ -2,7 +2,7 @@
  * A subset as an agent may see it. A filter's literals and a cursor's values are stored row values,
  * so each is shown only when its field's Schema says it is not `Redacted`.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -17,7 +17,7 @@ type Mask = (field: string, value: Predicate.Literal) => Schema.Json;
 const fieldAst = (schema: Schema.Top, field: string): Option.Option<SchemaAST.AST> =>
   SchemaAST.isObjects(schema.ast)
     ? Option.map(
-        Arr.findFirst(schema.ast.propertySignatures, (property) => property.name === field),
+        Array.findFirst(schema.ast.propertySignatures, (property) => property.name === field),
         (property) => property.type
       )
     : Option.none();
@@ -77,7 +77,7 @@ export const maskSubset = (
     where: maskWhere(collections, subset.collection, subset.where),
     after: after && {
       ...after,
-      values: after.values.map((value, i) => mask(subset.orderBy[i]?.field ?? "", value)),
+      values: after.values.map((value, index) => mask(subset.orderBy[index]?.field ?? "", value)),
     },
   });
 };

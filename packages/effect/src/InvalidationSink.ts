@@ -19,7 +19,7 @@
  * `cache.purge` in `@thomasfosterau/legation-alchemy-cloudflare` (`EdgeInvalidation`).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -42,21 +42,21 @@ export interface InvalidationSink {
  * collections it names no row of.
  */
 export const touchedBy = (hints: ReadonlyArray<ChangeHint>): Touched => {
-  const unnamed = hints.filter((hint) => Arr.isReadonlyArrayEmpty(hint.ids));
+  const unnamed = hints.filter((hint) => Array.isReadonlyArrayEmpty(hint.ids));
   return {
-    collections: Arr.dedupe(hints.map((hint) => hint.collection)),
+    collections: Array.dedupe(hints.map((hint) => hint.collection)),
     rows: hints.flatMap((hint) => hint.ids.map((id) => ({ collection: hint.collection, id }))),
     ...Defined.fields({
-      anyRowOf: Arr.isReadonlyArrayEmpty(unnamed)
+      anyRowOf: Array.isReadonlyArrayEmpty(unnamed)
         ? undefined
-        : Arr.dedupe(unnamed.map((hint) => hint.collection)),
+        : Array.dedupe(unnamed.map((hint) => hint.collection)),
     }),
   };
 };
 
 /** Whether a change touched nothing. */
 const isEmpty = (touched: Touched): boolean =>
-  Arr.isReadonlyArrayEmpty(touched.collections) && Arr.isReadonlyArrayEmpty(touched.rows);
+  Array.isReadonlyArrayEmpty(touched.collections) && Array.isReadonlyArrayEmpty(touched.rows);
 
 /**
  * One sink over several, run concurrently: a KV cache and the edge cache

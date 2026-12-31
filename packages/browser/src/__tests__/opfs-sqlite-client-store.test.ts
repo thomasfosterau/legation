@@ -7,7 +7,7 @@ import { ClientStore } from "@thomasfosterau/legation";
 import { IndexedDb } from "@effect/platform-browser";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -34,7 +34,7 @@ const openMemory = Effect.fn("openMemory")(function* () {
 
 layer(NodeFileSystem.layer)("OpfsSqliteClientStore", (withFs) => {
   describe("in the database's thread", () => {
-    Arr.forEach(cases, (conformance) => {
+    Array.forEach(cases, (conformance) => {
       withFs.effect(conformance.name, () =>
         Effect.scoped(
           Effect.gen(function* () {
@@ -57,13 +57,14 @@ layer(NodeFileSystem.layer)("OpfsSqliteClientStore", (withFs) => {
         })
       );
       yield* OpfsSqliteWorker.listen(openMemory(), control.port1);
+
       control.port1.start();
       return Layer.unwrap(
         Effect.sync(() => OpfsSqliteClientStore.layer(OpfsSqliteClientStore.connect(control.port2)))
       );
     });
 
-    Arr.forEach(cases, (conformance) => {
+    Array.forEach(cases, (conformance) => {
       withFs.effect(conformance.name, () =>
         Effect.scoped(Effect.flatMap(overChannel(), (open) => conformance.run(open)))
       );
@@ -72,7 +73,7 @@ layer(NodeFileSystem.layer)("OpfsSqliteClientStore", (withFs) => {
 });
 
 describe("the memory and key-value stores (the same cases)", () => {
-  Arr.forEach(cases, (conformance) => {
+  Array.forEach(cases, (conformance) => {
     it.effect(`memory: ${conformance.name}`, () =>
       Effect.flatMap(ClientStore.makeMemory, (held) =>
         conformance.run(Layer.succeed(ClientStore.ClientStore)(held))
@@ -94,7 +95,7 @@ describe("IndexedDbClientStore (the same cases)", () => {
   const fakeIndexedDb = Layer.succeed(IndexedDb.IndexedDb)(
     IndexedDb.make({ indexedDB, IDBKeyRange })
   );
-  Arr.forEach(cases, (conformance, index) => {
+  Array.forEach(cases, (conformance, index) => {
     it.effect(conformance.name, () =>
       conformance.run(
         IndexedDbClientStore.layer({ database: `conformance-${index}` }).pipe(

@@ -72,6 +72,7 @@ const makeIndexes = (options: {
       journal: options.journal ?? Effect.succeed([]),
       collectionsTouchedByMutations: () => Effect.succeed(options.touched ?? Option.none()),
     });
+
     return { store, indexes };
   });
 

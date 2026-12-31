@@ -3,7 +3,7 @@
  * subscription, so every anonymous reader at a generation gets the same patch,
  * computed once.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -12,7 +12,7 @@ import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import { type Backend, evaluateCountedAll, type SyncContext } from "../Backend.js";
@@ -99,7 +99,7 @@ export interface SharedOptions {
 
 /** The rows a conversation holds: its generation's, and its cached answers' operations. */
 const weightOf = (conversation: Conversation): number =>
-  Arr.reduce(Arr.fromIterable(conversation.rows.values()), 0, (sum, rows) => sum + rows.size) +
+  Array.reduce(Array.fromIterable(conversation.rows.values()), 0, (sum, rows) => sum + rows.size) +
   HashMap.reduce(conversation.answers, 0, (sum, answer) => sum + answer.patch.length);
 
 const byLastPulled = Order.mapInput(
@@ -111,7 +111,7 @@ const byLastPulled = Order.mapInput(
 const existsCollections = (predicate: Predicate): ReadonlyArray<string> =>
   Match.value(predicate).pipe(
     Match.tag("Exists", (node) => [node.collection, ...existsCollections(node.where)]),
-    Match.tag("And", "Or", (node) => Arr.flatMap(node.predicates, existsCollections)),
+    Match.tag("And", "Or", (node) => Array.flatMap(node.predicates, existsCollections)),
     Match.tag("Not", (node) => existsCollections(node.predicate)),
     Match.orElse(() => [])
   );
@@ -223,9 +223,9 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     const pulled = HashMap.toEntries(all).filter(
       ([, conversation]) => conversation.lastPulled !== UNPULLED
     );
-    return Arr.match(pulled, {
+    return Array.match(pulled, {
       onEmpty: () => HashMap.empty<string, Conversation>(),
-      onNonEmpty: (some) => HashMap.fromIterable([Arr.min(some, byLastPulled)]),
+      onNonEmpty: (some) => HashMap.fromIterable([Array.min(some, byLastPulled)]),
     });
   });
 
@@ -236,13 +236,16 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
       const weighed = HashMap.toEntries(all).map(
         ([key, conversation]) => [key, conversation, weightOf(conversation)] as const
       );
-      let excess = Arr.reduce(weighed, 0, (sum, [, , weight]) => sum + weight) - maxRows;
+      let excess = Array.reduce(weighed, 0, (sum, [, , weight]) => sum + weight) - maxRows;
       if (excess <= 0) return HashMap.empty();
       const oldest = weighed
         .filter(([key]) => key !== current)
-        .toSorted(([, a], [, b]) => a.lastPulled - b.lastPulled);
+        .toSorted(
+          ([, firstConversation], [, secondConversation]) =>
+            firstConversation.lastPulled - secondConversation.lastPulled
+        );
       return HashMap.fromIterable(
-        Arr.takeWhile(oldest, ([, , weight]) => {
+        Array.takeWhile(oldest, ([, , weight]) => {
           const take = excess > 0;
           excess -= weight;
           return take;
@@ -277,8 +280,8 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
       ).pipe(Effect.tap(evictExcess));
     });
 
-  const update = (key: string, f: (conversation: Conversation) => Conversation) =>
-    Ref.update(conversations, (all) => HashMap.modify(all, key, f));
+  const update = (key: string, transform: (conversation: Conversation) => Conversation) =>
+    Ref.update(conversations, (all) => HashMap.modify(all, key, transform));
   // Store an evaluation's outcome, keeping what other fibers moved meanwhile:
   // the writes counted since it started, and the last pull.
   const settle = (key: string, next: Conversation) =>
@@ -300,14 +303,14 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     const rows = Cvr.rowsOf([
       [
         subset.collection,
-        Arr.map(answer?.entries ?? [], (entry) => [entry.id, entry.version] as const),
+        Array.map(answer?.entries ?? [], (entry) => [entry.id, entry.version] as const),
       ],
     ]);
     const difference = Cvr.diff({ rows: conversation.rows }, { rows });
     const unchanged =
       conversation.cookie !== "" &&
-      Arr.isReadonlyArrayEmpty(difference.puts) &&
-      Arr.isReadonlyArrayEmpty(difference.dels);
+      Array.isReadonlyArrayEmpty(difference.puts) &&
+      Array.isReadonlyArrayEmpty(difference.dels);
     if (unchanged) {
       const settled = { ...conversation, evaluatedAt: now, evaluatedWrites: writes };
       yield* settle(key, settled);
@@ -335,6 +338,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     if (!HashMap.has(yield* Ref.get(conversations), key)) {
       yield* removeGenerations(key, next.generations);
     }
+
     return next;
   });
 
@@ -343,6 +347,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     const generation = generationOf(options.namespace, presented.value);
     if (Option.isNone(generation)) return fromUnknown;
     const stored = yield* cvrStore.get(storeKey(key, generation.value));
+
     return stored === undefined
       ? fromUnknown
       : { key: `from:${generation.value}`, previous: Option.some(stored), isReset: false };
@@ -355,25 +360,25 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
     conversation: Conversation,
     { previous, isReset }: Start
   ) {
-    yield* Ref.update(computed, (n) => n + 1);
+    yield* Ref.update(computed, (count) => count + 1);
     const difference = Cvr.diff(
       Option.getOrElse(previous, () => Cvr.empty),
       { rows: conversation.rows }
     );
-    const puts = Arr.groupBy(difference.puts, (put) => put.collection);
+    const puts = Array.groupBy(difference.puts, (put) => put.collection);
     const evaluated = (collection: string, id: RowId) => conversation.rows.get(collection)?.get(id);
     const fetched = yield* Effect.forEach(
-      R.toEntries(puts),
+      Record.toEntries(puts),
       ([collection, refs]) =>
         backend
           .getRows(
             context,
             collection,
-            Arr.map(refs, (ref) => ref.id)
+            Array.map(refs, (ref) => ref.id)
           )
           .pipe(
             Effect.map((rows) =>
-              Arr.map(rows, (row) => ({
+              Array.map(rows, (row) => ({
                 put: {
                   _tag: "Put",
                   collection,
@@ -388,12 +393,13 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
           ),
       { concurrency: 1 }
     );
+
     const patch: ReadonlyArray<PatchOp> = [
       ...(isReset ? [{ _tag: "Clear" } as const] : []),
-      ...Arr.flatMap(Arr.flatten(fetched), ({ put, isCurrent }) => (isCurrent ? [put] : [])),
-      ...Arr.map(difference.dels, (del): PatchOp => ({ _tag: "Del", ...del })),
+      ...Array.flatMap(Array.flatten(fetched), ({ put, isCurrent }) => (isCurrent ? [put] : [])),
+      ...Array.map(difference.dels, (del): PatchOp => ({ _tag: "Del", ...del })),
     ];
-    const moved = Arr.some(Arr.flatten(fetched), ({ isCurrent }) => !isCurrent);
+    const moved = Array.some(Array.flatten(fetched), ({ isCurrent }) => !isCurrent);
     const answer: SharedAnswer = {
       // An incomplete answer names no generation, so the reader's next pull starts over.
       cookie: moved ? `${conversation.cookie}${INCOMPLETE}` : conversation.cookie,
@@ -438,6 +444,7 @@ export const make = Effect.fnUntraced(function* (cvrStore: Cvr.CvrStore, options
           ? { ...entry, answers: HashMap.set(entry.answers, start.key, answer) }
           : entry
       );
+
       return answer;
     });
 

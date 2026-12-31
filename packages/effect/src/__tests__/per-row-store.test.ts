@@ -100,7 +100,7 @@ describe("ClientStore per-row layout", () => {
           { _tag: "Del", collection: "todos", id: RowId.make("1") },
         ]);
         const third = yield* ClientStoreModule.makeKeyValue();
-        expect((yield* third.listRows("todos")).map((r) => r.id)).toEqual(["3"]);
+        expect((yield* third.listRows("todos")).map((row) => row.id)).toEqual(["3"]);
       })
     );
   });
@@ -114,7 +114,7 @@ describe("ClientStore per-row layout", () => {
           { _tag: "Clear" },
           { _tag: "Put", collection: "todos", id: RowId.make("fresh"), version: 1, value: {} },
         ]);
-        expect((yield* store.listRows("todos")).map((r) => r.id)).toEqual(["fresh"]);
+        expect((yield* store.listRows("todos")).map((row) => row.id)).toEqual(["fresh"]);
       })
     );
   });
@@ -169,18 +169,18 @@ describe("ClientStore per-row layout", () => {
       Effect.gen(function* () {
         const { store, sets } = countingStore();
         yield* Effect.gen(function* () {
-          const s = yield* ClientStoreModule.makeKeyValue();
-          yield* s.appendMutation(mutation(1));
-          yield* s.appendMutation(mutation(2));
+          const keyValue = yield* ClientStoreModule.makeKeyValue();
+          yield* keyValue.appendMutation(mutation(1));
+          yield* keyValue.appendMutation(mutation(2));
           // Each large body is written exactly once.
           expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/journal/c1/1"))).toBe(1);
           expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/journal/c1/2"))).toBe(1);
 
           // Acknowledging #1 removes its body and rewrites only the tiny index —
           // the surviving body #2 is never touched again.
-          yield* s.acknowledge("c1", 1);
+          yield* keyValue.acknowledge("c1", 1);
           expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/journal/c1/2"))).toBe(1);
-          expect(yield* s.pendingMutations).toHaveLength(1);
+          expect(yield* keyValue.pendingMutations).toHaveLength(1);
         }).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store));
       })
     );
@@ -191,25 +191,29 @@ describe("ClientStore per-row layout", () => {
       Effect.gen(function* () {
         const { store, sets } = countingStore();
         yield* Effect.gen(function* () {
-          const s = yield* ClientStoreModule.makeKeyValue();
-          yield* s.appendMutation(mutation(1));
-          yield* s.appendMutation(mutation(2));
-          yield* s.appendMutation(mutation(3));
+          const keyValue = yield* ClientStoreModule.makeKeyValue();
+          yield* keyValue.appendMutation(mutation(1));
+          yield* keyValue.appendMutation(mutation(2));
+          yield* keyValue.appendMutation(mutation(3));
 
           // Dropping the superseded tail entry (the usual paced-coalescing shape:
           // the newest call supersedes nothing behind it) renumbers nothing, so
           // no surviving body is rewritten — only the tiny index.
-          yield* s.compactPending("c1", [3]);
+          yield* keyValue.compactPending("c1", [3]);
           expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/journal/c1/1"))).toBe(1);
           expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/journal/c1/2"))).toBe(1);
-          expect((yield* s.pendingMutations).map((m) => m.mutationId)).toEqual([1, 2]);
+          expect(
+            (yield* keyValue.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+          ).toEqual([1, 2]);
 
           // Dropping #1 keeps the ids contiguous: #2 becomes #1. Exactly that one
           // survivor body is rewritten (at its new id), never the whole journal.
-          yield* s.compactPending("c1", [1]);
+          yield* keyValue.compactPending("c1", [1]);
           expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/journal/c1/1"))).toBe(2);
           expect(Option.getOrUndefined(MutableHashMap.get(sets, "legation/journal/c1/2"))).toBe(1);
-          expect((yield* s.pendingMutations).map((m) => m.mutationId)).toEqual([1]);
+          expect(
+            (yield* keyValue.pendingMutations).map((pendingMutation) => pendingMutation.mutationId)
+          ).toEqual([1]);
         }).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store));
       })
     );
@@ -220,20 +224,20 @@ describe("ClientStore per-row layout", () => {
       Effect.gen(function* () {
         const { store, sets } = countingStore();
         yield* Effect.gen(function* () {
-          const s = yield* ClientStoreModule.makeKeyValue();
+          const keyValue = yield* ClientStoreModule.makeKeyValue();
           // A large confirmed collection.
-          const seed: Array<PatchOp> = Array.from({ length: 500 }, (_, i) => ({
+          const seed: Array<PatchOp> = Array.from({ length: 500 }, (_, index) => ({
             _tag: "Put" as const,
             collection: "todos",
-            id: RowId.make(`r${i}`),
+            id: RowId.make(`r${index}`),
             version: 1,
-            value: { i },
+            value: { i: index },
           }));
-          yield* s.applyRowOps(seed);
+          yield* keyValue.applyRowOps(seed);
           MutableHashMap.clear(sets);
 
           // A 3-op patch over the 500-row collection.
-          yield* s.applyRowOps([
+          yield* keyValue.applyRowOps([
             { _tag: "Put", collection: "todos", id: RowId.make("r0"), version: 2, value: { i: 0 } },
             { _tag: "Put", collection: "todos", id: RowId.make("r1"), version: 2, value: { i: 1 } },
             { _tag: "Del", collection: "todos", id: RowId.make("r2") },
@@ -241,8 +245,8 @@ describe("ClientStore per-row layout", () => {
           // 2 row-value writes for the puts (dels remove, not set), plus one
           // rewrite of the index bucket the delete changed — a small constant,
           // not the 500-row collection re-serialised per op.
-          const rowValueWrites = [...MutableHashMap.keys(sets)].filter((k) =>
-            k.startsWith("legation/row/todos/")
+          const rowValueWrites = [...MutableHashMap.keys(sets)].filter((key) =>
+            key.startsWith("legation/row/todos/")
           ).length;
           expect(rowValueWrites).toBe(2);
           expect(

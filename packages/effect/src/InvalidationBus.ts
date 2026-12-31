@@ -14,7 +14,7 @@
  * implementing one tiny interface.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -79,8 +79,9 @@ export const makeInProcessWith: (
   "legation/InvalidationBus.makeInProcessWith"
 )(function* (options) {
   const hub = yield* DroppingHub.make<ReadonlyArray<ChangeHint>>(options?.capacity);
+
   return InvalidationBus.of({
-    publish: (hints) => (Arr.isReadonlyArrayEmpty(hints) ? Effect.void : hub.publish(hints)),
+    publish: (hints) => (Array.isReadonlyArrayEmpty(hints) ? Effect.void : hub.publish(hints)),
     subscribe: subscribed(hub.pubsub),
   });
 });
@@ -179,7 +180,10 @@ const payloadWithin = (hints: ReadonlyArray<ChangeHint>, max: number): string =>
   const idsOnly = Json.stringify(hints.map(({ collection, ids }) => ({ collection, ids })));
   if (idsOnly.length <= max) return idsOnly;
   return Json.stringify(
-    Arr.dedupe(hints.map((hint) => hint.collection)).map((collection) => ({ collection, ids: [] }))
+    Array.dedupe(hints.map((hint) => hint.collection)).map((collection) => ({
+      collection,
+      ids: [],
+    }))
   );
 };
 
@@ -200,7 +204,7 @@ export const makeSerialized = <E>(
   const maxPayload = options?.maxPayload ?? DEFAULT_MAX_PAYLOAD;
   return InvalidationBus.of({
     publish: (hints) =>
-      Arr.isReadonlyArrayEmpty(hints)
+      Array.isReadonlyArrayEmpty(hints)
         ? Effect.void
         : broker.publish(payloadWithin(hints, maxPayload)).pipe(
             Effect.catch((error) =>
@@ -255,6 +259,7 @@ export const makeMemoryBrokerWith: (
   "legation/InvalidationBus.makeMemoryBrokerWith"
 )(function* (options) {
   const hub = yield* DroppingHub.make<string>(options?.capacity);
+
   return { publish: hub.publish, subscribe: subscribed(hub.pubsub) };
 });
 

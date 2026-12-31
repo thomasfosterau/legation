@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Authorization from "../Authorization.js";
 import { Backend } from "../Backend.js";
@@ -26,7 +26,7 @@ import * as Mirror from "../Mirror.js";
 import * as MirrorChannel from "../MirrorChannel.js";
 import * as MirrorProtocol from "../MirrorProtocol.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
 import * as Transport from "../Transport.js";
@@ -58,13 +58,13 @@ const backendHandlers = MemoryBackend.validatedHandlers([
   MemoryBackend.handler(refused, () => Effect.fail(new MutationRejected({ reason: "refused" }))),
 ]);
 
-const only = (id: string) => Subset.make({ collection: "notes", where: Predicate.eq("id", id) });
+const only = (id: string) => Subset.make({ collection: "notes", where: RowPredicate.eq("id", id) });
 
 const decodeMessage = Schema.decodeUnknownOption(MirrorProtocol.MirrorMessageSchema);
 
 type MutateMessage = Extract<MirrorProtocol.MirrorMessage, { readonly _tag: "Mutate" }>;
 const isMutate = (message: MirrorProtocol.MirrorMessage): message is MutateMessage =>
-  P.isTagged(message, "Mutate");
+  Predicate.isTagged(message, "Mutate");
 
 const makeHost = Effect.fn("makeHost")(function* () {
   const backend = yield* MemoryBackend.make(backendHandlers);
@@ -94,6 +94,7 @@ const makeHost = Effect.fn("makeHost")(function* () {
   yield* EngineHost.run({ channel: host, engine });
   const tabA = yield* Mirror.make({ channel, mutators });
   const tabB = yield* Mirror.make({ channel, mutators: widerMutators });
+
   return { engine, store, tabA, tabB };
 });
 
@@ -114,19 +115,22 @@ const scriptedHost = <E>(
     );
   });
 
-const both = <A, B, E1, E2>(a: Effect.Effect<A, E1>, b: Effect.Effect<B, E2>) =>
-  Effect.all([Effect.exit(a), Effect.exit(b)], { concurrency: "unbounded" });
+const both = <A, B, E1, E2>(
+  firstEffect: Effect.Effect<A, E1>,
+  secondEffect: Effect.Effect<B, E2>
+) =>
+  Effect.all([Effect.exit(firstEffect), Effect.exit(secondEffect)], { concurrency: "unbounded" });
 
 describe("mirror replies are addressed to the requesting mirror", () => {
   it.effect("each tab's mutate gets its own answer", () =>
     Effect.gen(function* () {
       const { tabA, tabB } = yield* makeHost();
-      const [a, b] = yield* both(
+      const [firstExit, secondExit] = yield* both(
         tabA.mutate(put.name, { id: "a1" }),
         tabB.mutate(unknownToHost.name, { id: "b1" })
       );
-      expect(Exit.isSuccess(a)).toBe(true);
-      expect(Exit.match(b, { onSuccess: () => "", onFailure: String })).toMatch(
+      expect(Exit.isSuccess(firstExit)).toBe(true);
+      expect(Exit.match(secondExit, { onSuccess: () => "", onFailure: String })).toMatch(
         /Unknown mutator: note\/unknown/
       );
     })
@@ -135,14 +139,14 @@ describe("mirror replies are addressed to the requesting mirror", () => {
   it.effect("each tab's mutateWithAck reports its own backend outcome", () =>
     Effect.gen(function* () {
       const { engine, store, tabA, tabB } = yield* makeHost();
-      const a = yield* Effect.forkChild(tabA.mutateWithAck(put.name, { id: "a1" }));
-      const b = yield* Effect.forkChild(tabB.mutateWithAck(refused.name, { id: "b1" }));
+      const firstFiber = yield* Effect.forkChild(tabA.mutateWithAck(put.name, { id: "a1" }));
+      const secondFiber = yield* Effect.forkChild(tabB.mutateWithAck(refused.name, { id: "b1" }));
       yield* store.pendingMutations.pipe(
         Effect.repeat({ until: (pending) => pending.length === 2 })
       );
       yield* engine.push;
-      expect(yield* Fiber.join(a)).toEqual({ _tag: "applied" });
-      expect(yield* Fiber.join(b)).toEqual({ _tag: "rejected", reason: "refused" });
+      expect(yield* Fiber.join(firstFiber)).toEqual({ _tag: "applied" });
+      expect(yield* Fiber.join(secondFiber)).toEqual({ _tag: "rejected", reason: "refused" });
     })
   );
 
@@ -153,14 +157,14 @@ describe("mirror replies are addressed to the requesting mirror", () => {
       yield* engine.mutate(put.name, { id: "b1" });
       yield* engine.push;
       expect((yield* store.pendingMutations).length).toBe(0);
-      const [a, b] = yield* both(tabA.read([only("a1")]), tabB.read([only("b1")]));
-      const ids = (exit: typeof a) =>
+      const [firstExit, secondExit] = yield* both(tabA.read([only("a1")]), tabB.read([only("b1")]));
+      const ids = (exit: typeof firstExit) =>
         Exit.match(exit, {
           onSuccess: (rows) => rows.map((row) => row.id),
           onFailure: (cause) => [String(cause)],
         });
-      expect(ids(a)).toEqual(["a1"]);
-      expect(ids(b)).toEqual(["b1"]);
+      expect(ids(firstExit)).toEqual(["a1"]);
+      expect(ids(secondExit)).toEqual(["b1"]);
     })
   );
 

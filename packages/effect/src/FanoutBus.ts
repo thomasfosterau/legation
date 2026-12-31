@@ -19,7 +19,7 @@
  * the host (a Durable Object alarm), which calls its `renew`.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -102,11 +102,11 @@ export interface MakeOptions {
  * hint for a collection the poke carries none on.
  */
 const hintsOfPoke = (poke: FanoutBroker.Poke): ReadonlyArray<ChangeHint> =>
-  Arr.flatMap(
-    Arr.dedupe(poke.topics.map(FanoutTopics.collectionOf)),
+  Array.flatMap(
+    Array.dedupe(poke.topics.map(FanoutTopics.collectionOf)),
     (collection): ReadonlyArray<ChangeHint> => {
       const on = (poke.hints ?? []).filter((hint) => hint.collection === collection);
-      return Arr.isReadonlyArrayNonEmpty(on) ? on : [{ collection, ids: [] }];
+      return Array.isReadonlyArrayNonEmpty(on) ? on : [{ collection, ids: [] }];
     }
   );
 
@@ -159,7 +159,7 @@ export const makeLeased: (options: MakeOptions) => Effect.Effect<Leased, never, 
       ([subsets, extra]) => {
         const topics = new Set([
           ...subsets.flatMap((subset) =>
-            Arr.fromOption(FanoutTopics.topicForSubset(subset, derivable.get(subset.collection)))
+            Array.fromOption(FanoutTopics.topicForSubset(subset, derivable.get(subset.collection)))
           ),
           ...extra,
         ]);
@@ -237,5 +237,6 @@ export const make: (options: MakeOptions) => Effect.Effect<InvalidationBus, neve
     yield* Effect.forkScoped(
       Effect.forever(Effect.sleep(options.heartbeat ?? "10 seconds").pipe(Effect.andThen(renew)))
     );
+
     return bus;
   });

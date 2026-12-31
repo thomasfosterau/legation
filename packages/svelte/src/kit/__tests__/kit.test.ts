@@ -5,7 +5,7 @@
  * only), reading rows with no transport call and converging on the first pull
  * without a reset.
  */
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "@effect/vitest";
 import type { Cookies } from "@sveltejs/kit";
 import * as Effect from "effect/Effect";
@@ -270,7 +270,7 @@ describe("loadSnapshot + clientRuntime", () => {
         cookie: loaded.snapshot.cookie,
         subscriptions: [allTodosSubset],
       });
-      expect(patch.patch.some((op) => P.isTagged(op, "Clear"))).toBe(false);
+      expect(patch.patch.some((op) => Predicate.isTagged(op, "Clear"))).toBe(false);
       expect(patch.patch).toEqual([]);
     })
   );
@@ -353,6 +353,7 @@ const makeTallyServer = Effect.fn("makeTallyServer")(function* () {
       ),
     },
   });
+
   return { backend, server };
 });
 
@@ -392,6 +393,7 @@ describe("form-action Mutations", () => {
             expect(target).toEqual({ clientGroupId: group, ...form });
             if (target === undefined) return yield* Effect.die("unroutable");
             const receipt = yield* runFormMutation(server, target, tallyUp, tallyArgsOf(data));
+
             return { [RECEIPT_KEY]: receipt };
           });
         const first = yield* action(postedForm(form, "t1"));
@@ -550,9 +552,9 @@ describe("form-action Mutations", () => {
             update: () => Promise.resolve(),
           })
         );
-        expect(receipts.map((r) => (r.phase === "rejected" ? r.reason : r.phase))).toEqual([
-          "tally is locked",
-        ]);
+        expect(
+          receipts.map((result) => (result.phase === "rejected" ? result.reason : result.phase))
+        ).toEqual(["tally is locked"]);
         expect(yield* query).toEqual([]);
         return yield* awaitPromise(() => runtime.dispose());
       })
@@ -586,6 +588,7 @@ describe("request credentials (ADR-0035)", () => {
         },
       },
     });
+
     return { server, seen };
   });
 

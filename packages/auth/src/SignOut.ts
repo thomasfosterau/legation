@@ -46,7 +46,7 @@ import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
@@ -90,6 +90,7 @@ export const fingerprintOf: (
     Digest.sha256,
     new TextEncoder().encode(`${fingerprintDomain}${userId}`)
   );
+
   return `legation-auth:sha256:${hex}`;
 });
 
@@ -256,8 +257,9 @@ const signOutsOn = Effect.fnUntraced(function* (
     Effect.sync(() => new BroadcastChannel(name)),
     (opened) => Effect.sync(() => opened.close())
   );
+
   channel.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
-    if (P.isString(data)) heard(data);
+    if (Predicate.isString(data)) heard(data);
   });
   return (identity) => Effect.sync(() => channel.postMessage(identity));
 });
@@ -343,6 +345,7 @@ export const follow: (
       );
       yield* Ref.set(isSigningOut, false);
       yield* SubscriptionRef.set(sessionEnded, false);
+
       return Option.some(change);
     });
     const signOut = Effect.andThen(Ref.set(isSigningOut, true), adopt(Option.none()));
@@ -353,6 +356,7 @@ export const follow: (
         Option.isSome(yield* ownerOf(client));
       if (!isKept) return yield* adopt(next);
       yield* SubscriptionRef.set(sessionEnded, true);
+
       return Option.none();
     });
     const signOutHere = Effect.flatMap(
@@ -380,6 +384,7 @@ export const follow: (
           })
         );
       }
+
       return exit;
     });
     // The replica is shut until an adoption succeeds, so a failed one is tried again.
@@ -397,6 +402,7 @@ export const follow: (
       const { data, isPending } = store.get();
       const isBehind = Option.isSome(data) && Option.isNone(yield* Ref.get(previous));
       const isEnded = yield* SubscriptionRef.get(sessionEnded);
+
       return Queue.sizeUnsafe(changes) === 0 && !isPending && !isBehind && !isEnded;
     });
     yield* Effect.forkScoped(
@@ -418,6 +424,7 @@ export const follow: (
       (unsubscribe) => Effect.sync(unsubscribe)
     );
     yield* Effect.sync(notify);
+
     return {
       settled: Effect.suspend(() =>
         Option.match(MutableRef.get(latest), {

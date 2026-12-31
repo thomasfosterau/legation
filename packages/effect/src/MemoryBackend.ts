@@ -42,9 +42,9 @@
  * already requires.
  */
 
-import * as P from "effect/Predicate";
-import * as Arr from "effect/Array";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Array from "effect/Array";
+import * as Record from "effect/Record";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
@@ -52,7 +52,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import {
   Backend,
   buildChangeHints,
@@ -72,7 +72,7 @@ import type { Mutator } from "./Mutator.js";
 import * as Ids from "./internal/Ids.js";
 import * as InvalidArgs from "./InvalidArgs.js";
 import type { Mutation, MutationId, RowId } from "./Protocol.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as RejectionMemory from "./RejectionMemory.js";
 import * as Subset from "./Subset.js";
 
@@ -126,7 +126,7 @@ export const handler = <Args>(
 export const validatedHandlers = (
   entries: ReadonlyArray<HandlerEntry<any>>
 ): Record<string, BackendHandler> =>
-  R.fromEntries(
+  Record.fromEntries(
     entries.map(({ handle, mutator }) => [
       mutator.name,
       ((args, writer, context) =>
@@ -174,15 +174,19 @@ interface MemoryState {
  * total counted before the window.
  */
 const countedOver = Effect.fnUntraced(function* (
-  s: MemoryState,
+  memoryState: MemoryState,
   subset: Subset.Subset
 ): Effect.fn.Return<CountedEntries> {
   const collectionValues = (collection: string) =>
-    Arr.map(Arr.fromIterable(s.rows.get(collection)?.values() ?? []), (r) => r.value);
-  const where = yield* Predicate.resolveExists(subset.where, (node) =>
-    Effect.succeed(Predicate.existsValues(node, collectionValues(node.collection)))
+    Array.map(
+      Array.fromIterable(memoryState.rows.get(collection)?.values() ?? []),
+      (memoryRow) => memoryRow.value
+    );
+  const where = yield* RowPredicate.resolveExists(subset.where, (node) =>
+    Effect.succeed(RowPredicate.existsValues(node, collectionValues(node.collection)))
   );
-  const rows = Arr.fromIterable(s.rows.get(subset.collection)?.values() ?? []);
+
+  const rows = Array.fromIterable(memoryState.rows.get(subset.collection)?.values() ?? []);
   const { rows: windowed, total } = Subset.seekCounted(rows, { ...subset, where });
   return { entries: windowed.map((row) => ({ id: row.id, version: row.version })), total };
 });
@@ -198,18 +202,18 @@ const emptyState: MemoryState = {
 };
 
 // A client group's watermark and remembered rejections in one state, as `context` may see them.
-const ledgerIn = (s: MemoryState, context: SyncContext): Ledger => {
+const ledgerIn = (memoryState: MemoryState, context: SyncContext): Ledger => {
   const { clientGroupId } = context;
-  const owners = Option.getOrElse(HashMap.get(s.owners, clientGroupId), () =>
+  const owners = Option.getOrElse(HashMap.get(memoryState.owners, clientGroupId), () =>
     HashMap.empty<string, string>()
   );
   const visible = ([clientId]: readonly [string, unknown]) =>
     ClientOwner.isVisible(context, HashMap.get(owners, clientId));
   return {
-    lastMutationIds: R.fromEntries(
-      [...(s.lastMutationIds.get(clientGroupId) ?? [])].filter(visible)
+    lastMutationIds: Record.fromEntries(
+      [...(memoryState.lastMutationIds.get(clientGroupId) ?? [])].filter(visible)
     ),
-    rejections: [...(s.rejections.get(clientGroupId) ?? [])]
+    rejections: [...(memoryState.rejections.get(clientGroupId) ?? [])]
       .filter(visible)
       .flatMap(([clientId, ids]) =>
         [...ids].map(([mutationId, reason]): RejectedMutation => ({ clientId, mutationId, reason }))
@@ -219,18 +223,21 @@ const ledgerIn = (s: MemoryState, context: SyncContext): Ledger => {
 
 /** The client's owner, once `principal` is recorded where it had none. */
 const bindOwner = (
-  s: MemoryState,
+  memoryState: MemoryState,
   clientGroupId: string,
   clientId: string,
   principal: Option.Option<string>
 ): readonly [Option.Option<string>, MemoryState] => {
-  const group = Option.getOrElse(HashMap.get(s.owners, clientGroupId), () =>
+  const group = Option.getOrElse(HashMap.get(memoryState.owners, clientGroupId), () =>
     HashMap.empty<string, string>()
   );
   const owner = HashMap.get(group, clientId);
-  if (Option.isSome(owner) || Option.isNone(principal)) return [owner, s];
+  if (Option.isSome(owner) || Option.isNone(principal)) return [owner, memoryState];
   const bound = HashMap.set(group, clientId, principal.value);
-  return [principal, { ...s, owners: HashMap.set(s.owners, clientGroupId, bound) }];
+  return [
+    principal,
+    { ...memoryState, owners: HashMap.set(memoryState.owners, clientGroupId, bound) },
+  ];
 };
 
 /** A write a handler made: a `put` of a value, or a `del`. */
@@ -288,16 +295,16 @@ const recordRead = (
  * longer the one it read. Versions only ever rise, so a row written again never
  * matches an old version, even if it was deleted in between.
  */
-const readsStale = (s: MemoryState, reads: ReadSet): boolean => {
+const readsStale = (memoryState: MemoryState, reads: ReadSet): boolean => {
   return [...reads].some(([collection, ids]) => {
-    const rows = s.rows.get(collection);
+    const rows = memoryState.rows.get(collection);
     return [...ids].some(([id, seen]) => rows?.get(id)?.version !== Option.getOrUndefined(seen));
   });
 };
 
 /** The client's committed `lastMutationId` in a group; 0 before its first mutation. */
-const lastIdOf = (s: MemoryState, clientGroupId: string, clientId: string): number =>
-  s.lastMutationIds.get(clientGroupId)?.get(clientId) ?? 0;
+const lastIdOf = (memoryState: MemoryState, clientGroupId: string, clientId: string): number =>
+  memoryState.lastMutationIds.get(clientGroupId)?.get(clientId) ?? 0;
 
 /**
  * The state after one mutation commits: its `log` applied in order (each put
@@ -306,68 +313,77 @@ const lastIdOf = (s: MemoryState, clientGroupId: string, clientId: string): numb
  * the watermark never falls, even if a caller commits a lower id.
  */
 const commitMutation = (
-  s: MemoryState,
+  memoryState: MemoryState,
   context: SyncContext,
   mutation: Mutation,
   log: ReadonlyArray<StagedEntry>
 ): MemoryState => {
   const working = new Map<string, Map<RowId, MemoryRow>>();
-  let versionCounter = s.versionCounter;
-  Arr.forEach(log, ({ collection, id, write }) => {
+  let versionCounter = memoryState.versionCounter;
+  Array.forEach(log, ({ collection, id, write }) => {
     const collectionRows =
-      working.get(collection) ?? new Map<RowId, MemoryRow>(s.rows.get(collection) ?? []);
+      working.get(collection) ?? new Map<RowId, MemoryRow>(memoryState.rows.get(collection) ?? []);
     working.set(collection, collectionRows);
-    if (P.isTagged(write, "put")) {
+    if (Predicate.isTagged(write, "put")) {
       versionCounter += 1;
       collectionRows.set(id, { id, version: versionCounter, value: write.value });
     } else {
       collectionRows.delete(id);
     }
   });
-  const rows = new Map(s.rows);
-  Arr.forEach(working, ([collection, collectionRows]) => {
+  const rows = new Map(memoryState.rows);
+  Array.forEach(working, ([collection, collectionRows]) => {
     rows.set(collection, collectionRows);
   });
-  const lastIds = new Map(s.lastMutationIds);
+  const lastIds = new Map(memoryState.lastMutationIds);
   const groupIds = new Map(lastIds.get(context.clientGroupId) ?? []);
   groupIds.set(
     mutation.clientId,
     Ids.mutationId(
-      Math.max(lastIdOf(s, context.clientGroupId, mutation.clientId), mutation.mutationId)
+      Math.max(lastIdOf(memoryState, context.clientGroupId, mutation.clientId), mutation.mutationId)
     )
   );
   lastIds.set(context.clientGroupId, groupIds);
-  const writeCommits = Arr.isReadonlyArrayEmpty(log) ? s.writeCommits : s.writeCommits + 1;
-  const writtenAt = Arr.reduce(log, s.writtenAt, (acc, { collection }) =>
+  const writeCommits = Array.isReadonlyArrayEmpty(log)
+    ? memoryState.writeCommits
+    : memoryState.writeCommits + 1;
+  const writtenAt = Array.reduce(log, memoryState.writtenAt, (acc, { collection }) =>
     HashMap.set(acc, collection, writeCommits)
   );
-  return { ...s, rows, versionCounter, lastMutationIds: lastIds, writeCommits, writtenAt };
+  return {
+    ...memoryState,
+    rows,
+    versionCounter,
+    lastMutationIds: lastIds,
+    writeCommits,
+    writtenAt,
+  };
 };
 
 /** The reason a mutation was committed as rejected, while that rejection is remembered. */
 const rejectionOf = (
-  s: MemoryState,
+  memoryState: MemoryState,
   clientGroupId: string,
   clientId: string,
   mutationId: MutationId
 ): Option.Option<string> =>
-  Option.fromUndefinedOr(s.rejections.get(clientGroupId)?.get(clientId)?.get(mutationId));
+  Option.fromUndefinedOr(memoryState.rejections.get(clientGroupId)?.get(clientId)?.get(mutationId));
 
 /** The state with a permanent rejection of one mutation remembered. */
 const withRejection = (
-  s: MemoryState,
+  memoryState: MemoryState,
   clientGroupId: string,
   clientId: string,
   mutationId: MutationId,
   reason: string
 ): MemoryState => {
-  const groups = new Map(s.rejections);
+  const groups = new Map(memoryState.rejections);
   const clients = new Map(groups.get(clientGroupId) ?? []);
   const ids = new Map(clients.get(clientId) ?? []);
   ids.set(mutationId, reason);
   clients.set(clientId, RejectionMemory.newest(ids));
   groups.set(clientGroupId, clients);
-  return { ...s, rejections: groups };
+  return { ...memoryState, rejections: groups };
 };
 
 /**
@@ -375,18 +391,18 @@ const withRejection = (
  * floors, is {@link RejectionMemory.forgetBelow}.
  */
 const forgetRejectionsBelow = (
-  s: MemoryState,
+  memoryState: MemoryState,
   clientGroupId: string,
   floors: ReadonlyMap<string, number>
 ): MemoryState => {
-  const clients = s.rejections.get(clientGroupId);
-  if (clients === undefined) return s;
+  const clients = memoryState.rejections.get(clientGroupId);
+  if (clients === undefined) return memoryState;
   const kept = RejectionMemory.forgetBelow(clients, floors);
-  if (kept === clients) return s;
-  const groups = new Map(s.rejections);
+  if (kept === clients) return memoryState;
+  const groups = new Map(memoryState.rejections);
   if (kept.size === 0) groups.delete(clientGroupId);
   else groups.set(clientGroupId, kept);
-  return { ...s, rejections: groups };
+  return { ...memoryState, rejections: groups };
 };
 
 /**
@@ -423,12 +439,12 @@ const foldStage = (
   touched: Map<string, Set<RowId>>,
   puts: Map<string, Map<RowId, unknown>>
 ): void => {
-  Arr.forEach(stage.overlay, ([collection, writes]) => {
+  Array.forEach(stage.overlay, ([collection, writes]) => {
     const ids = touched.get(collection) ?? new Set<RowId>();
-    Arr.forEach(writes, ([id, write]) => {
+    Array.forEach(writes, ([id, write]) => {
       ids.add(id);
       const values = puts.get(collection) ?? new Map<RowId, unknown>();
-      if (P.isTagged(write, "put")) {
+      if (Predicate.isTagged(write, "put")) {
         values.set(id, write.value);
       } else {
         values.delete(id);
@@ -481,11 +497,11 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
         const id = Ids.rowId(raw);
         const staged = stage.overlay.get(collection)?.get(id);
         if (staged !== undefined) {
-          return Effect.succeed(P.isTagged(staged, "put") ? staged.value : undefined);
+          return Effect.succeed(Predicate.isTagged(staged, "put") ? staged.value : undefined);
         }
         return Ref.get(state).pipe(
-          Effect.map((s) => {
-            const row = s.rows.get(collection)?.get(id);
+          Effect.map((memoryState) => {
+            const row = memoryState.rows.get(collection)?.get(id);
             recordRead(stage, collection, id, Option.fromUndefinedOr(row?.version));
             return row?.value;
           })
@@ -509,21 +525,23 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
     // write are one state update, no other group's commit can land between them.
     // A rejected outcome carries no stage, so none of its writes can commit.
     const commit = (unit: MemoryUnit, outcome: Outcome<Stage>): Effect.Effect<Commit> =>
-      Ref.modify(state, (s): readonly [Commit, MemoryState] => {
+      Ref.modify(state, (memoryState): readonly [Commit, MemoryState] => {
         const { context, mutation } = unit;
-        if (lastIdOf(s, context.clientGroupId, mutation.clientId) >= mutation.mutationId) {
+        if (
+          lastIdOf(memoryState, context.clientGroupId, mutation.clientId) >= mutation.mutationId
+        ) {
           const rejection = rejectionOf(
-            s,
+            memoryState,
             context.clientGroupId,
             mutation.clientId,
             mutation.mutationId
           );
-          return [{ _tag: "Replayed", rejection }, s];
+          return [{ _tag: "Replayed", rejection }, memoryState];
         }
-        if (readsStale(s, unit.reads)) return [{ _tag: "Conflicted" }, s];
-        const log = P.isTagged(outcome, "Applied") ? outcome.staged.log : [];
-        const next = commitMutation(s, context, mutation, log);
-        const committed = P.isTagged(outcome, "Rejected")
+        if (readsStale(memoryState, unit.reads)) return [{ _tag: "Conflicted" }, memoryState];
+        const log = Predicate.isTagged(outcome, "Applied") ? outcome.staged.log : [];
+        const next = commitMutation(memoryState, context, mutation, log);
+        const committed = Predicate.isTagged(outcome, "Rejected")
           ? withRejection(
               next,
               context.clientGroupId,
@@ -544,26 +562,30 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
       atomically: withoutTransaction,
       maxAttempts: MAX_HANDLER_ATTEMPTS,
       bind: (context, clientId, principal) =>
-        Ref.modify(state, (s) => bindOwner(s, context.clientGroupId, clientId, principal)),
+        Ref.modify(state, (memoryState) =>
+          bindOwner(memoryState, context.clientGroupId, clientId, principal)
+        ),
       begin: (context, floors) =>
         // The rejections below this push's floors are ones each client has
         // already seen the outcome of. The snapshot after forgetting is
         // the pre-batch state hints take old values from (ADR-0023).
-        Ref.update(state, (s) => forgetRejectionsBelow(s, context.clientGroupId, floors)).pipe(
+        Ref.update(state, (memoryState) =>
+          forgetRejectionsBelow(memoryState, context.clientGroupId, floors)
+        ).pipe(
           Effect.andThen(Ref.get(state)),
           Effect.map((before) => ({ context, before }))
         ),
       open: ({ context }, mutation) =>
         Ref.get(state).pipe(
-          Effect.map((s): Opened<MemoryUnit> => {
-            const last = lastIdOf(s, context.clientGroupId, mutation.clientId);
+          Effect.map((memoryState): Opened<MemoryUnit> => {
+            const last = lastIdOf(memoryState, context.clientGroupId, mutation.clientId);
             return mutation.mutationId === last + 1
               ? { _tag: "Opened", unit: { context, mutation, reads: new Map() } }
               : {
                   _tag: "Watermark",
                   lastMutationId: last,
                   rejection: rejectionOf(
-                    s,
+                    memoryState,
                     context.clientGroupId,
                     mutation.clientId,
                     mutation.mutationId
@@ -583,7 +605,7 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
           Effect.map((final) => {
             const touched = new Map<string, Set<RowId>>();
             const puts = new Map<string, Map<RowId, unknown>>();
-            Arr.forEach(stages, (stage) => foldStage(stage, touched, puts));
+            Array.forEach(stages, (stage) => foldStage(stage, touched, puts));
             return {
               lastMutationIds: ledgerIn(final, context).lastMutationIds,
               hints: buildChangeHints(touched, puts, oldValuesOf(before, touched)),
@@ -595,31 +617,37 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
     return Backend.of({
       applyMutations,
       lastMutationIds: (context) =>
-        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context).lastMutationIds)),
+        Ref.get(state).pipe(
+          Effect.map((memoryState) => ledgerIn(memoryState, context).lastMutationIds)
+        ),
       rejections: (context) =>
-        Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context).rejections)),
-      ledger: (context) => Ref.get(state).pipe(Effect.map((s) => ledgerIn(s, context))),
+        Ref.get(state).pipe(Effect.map((memoryState) => ledgerIn(memoryState, context).rejections)),
+      ledger: (context) =>
+        Ref.get(state).pipe(Effect.map((memoryState) => ledgerIn(memoryState, context))),
       evaluate: (_context, subset) =>
         Ref.get(state).pipe(
-          Effect.flatMap((s) => countedOver(s, subset)),
+          Effect.flatMap((memoryState) => countedOver(memoryState, subset)),
           Effect.map((answer) => answer.entries)
         ),
       // The total is free here: every matching row is read before the window.
       evaluateCounted: (_context, subsets) =>
-        Effect.flatMap(Ref.get(state), (s) =>
-          Effect.forEach(subsets, (subset) => countedOver(s, subset), { concurrency: 1 })
+        Effect.flatMap(Ref.get(state), (memoryState) =>
+          Effect.forEach(subsets, (subset) => countedOver(memoryState, subset), { concurrency: 1 })
         ),
       changeLog: {
-        position: () => Ref.get(state).pipe(Effect.map((s) => `${epoch}:${s.writeCommits}`)),
+        position: () =>
+          Ref.get(state).pipe(Effect.map((memoryState) => `${epoch}:${memoryState.writeCommits}`)),
         changedSince: (_context, position) =>
           Ref.get(state).pipe(
-            Effect.map((s) => {
-              const [issuedBy, at] = Str.split(position, ":");
+            Effect.map((memoryState) => {
+              const [issuedBy, at] = String.split(position, ":");
               const since = Number(at);
               return issuedBy === epoch && Number.isSafeInteger(since)
                 ? Option.some(
                     HashSet.fromIterable(
-                      HashMap.keys(HashMap.filter(s.writtenAt, (written) => written > since))
+                      HashMap.keys(
+                        HashMap.filter(memoryState.writtenAt, (written) => written > since)
+                      )
                     )
                   )
                 : Option.none();
@@ -628,10 +656,10 @@ export const make: (handlers: Readonly<Record<string, BackendHandler>>) => Effec
       },
       getRows: (_context, collection, ids) =>
         Ref.get(state).pipe(
-          Effect.map((s) => {
-            const collectionRows = s.rows.get(collection);
+          Effect.map((memoryState) => {
+            const collectionRows = memoryState.rows.get(collection);
             const result: Array<MemoryRow> = [];
-            Arr.forEach(ids, (id) => {
+            Array.forEach(ids, (id) => {
               const row = collectionRows?.get(id);
               if (row !== undefined) result.push(row);
             });

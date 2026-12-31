@@ -50,6 +50,7 @@ const setup = Effect.fn("setup")(function* () {
     Effect.provideService(Cvr.CvrStore, yield* Cvr.makeMemoryStore),
     Effect.provideService(InvalidationBus.InvalidationBus, yield* InvalidationBus.makeInProcess)
   );
+
   const client = (name: string) =>
     Effect.gen(function* () {
       const store = yield* ClientStoreModule.makeMemory;
@@ -77,10 +78,11 @@ const counted = (keys: Record<string, ReadonlyArray<string>>) =>
   Effect.gen(function* () {
     const runs = yield* Ref.make(0);
     const results = yield* Reactivity.query(
-      Ref.updateAndGet(runs, (n) => n + 1),
+      Ref.updateAndGet(runs, (count) => count + 1),
       keys
     );
     yield* Queue.take(results);
+
     return runs;
   });
 

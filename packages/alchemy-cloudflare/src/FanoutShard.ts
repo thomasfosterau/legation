@@ -30,7 +30,7 @@
 
 import * as Workers from "@alchemy.run/cloudflare/Workers";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -109,18 +109,21 @@ export const leases = (storage: Workers.DurableObjectStorage): Leases => {
       }),
     live: Effect.fnUntraced(function* (now) {
       const held = yield* loaded;
-      const entries = [...held].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const entries = [...held].toSorted(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0
+      );
       const expired = entries.filter(([, expiresAt]) => expiresAt <= now).map(([room]) => room);
-      if (Arr.isReadonlyArrayNonEmpty(expired)) {
-        Arr.forEach(expired, (room) => MutableHashMap.remove(held, room));
+      if (Array.isReadonlyArrayNonEmpty(expired)) {
+        Array.forEach(expired, (room) => MutableHashMap.remove(held, room));
         yield* storage.delete(expired.map((room) => `${LEASE_PREFIX}${room}`));
       }
+
       return entries.filter(([, expiresAt]) => expiresAt > now).map(([room]) => room);
     }),
     nextExpiry: Effect.map(loaded, (held) => {
-      const expiries = Arr.fromIterable(MutableHashMap.values(held));
-      return Arr.isArrayNonEmpty(expiries)
-        ? Option.some(Arr.max(expiries, Order.Number))
+      const expiries = Array.fromIterable(MutableHashMap.values(held));
+      return Array.isArrayNonEmpty(expiries)
+        ? Option.some(Array.max(expiries, Order.Number))
         : Option.none();
     }),
   };

@@ -19,13 +19,13 @@
  * predicate → SQL WHERE clause) live with the backends that need them.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import { fieldValue } from "./internal/EncodedField.js";
 import * as RowDispatch from "./internal/RowDispatch.js";
 import * as Schema from "effect/Schema";
@@ -50,29 +50,7 @@ export type Comparison = "eq" | "ne" | "gt" | "gte" | "lt" | "lte";
  */
 export type LiteralKind = "text" | "integer" | "double" | "boolean" | "instant";
 
-/**
- * A predicate expression tree.
- *
- * - `True` matches every row (the empty predicate).
- * - `Compare` compares a top-level row field against a literal.
- * - `In` tests field membership in a literal set; `NotIn` is its SQL
- *   `NOT IN` (`x <> a AND x <> b`), not the Kleene negation of `In`.
- * - `IsNull` is the only way to test for NULL (an absent field is NULL too);
- *   `negated` makes it `IS NOT NULL`.
- * - `And` / `Or` / `Not` compose (Kleene connectives).
- * - `Exists` is a correlated relationship test: this row matches if a row
- *   exists in `collection` whose `where` holds and whose `foreignField` equals
- *   this row's `localField`. It is a relational node — a single-row evaluator
- *   can't decide it; a backend resolves it to an `In` over `localField` against
- *   the matching `foreignField` set (`resolveExists`).
- * - `InSet` tests field membership in a **named set** (ADR-0015 amendment):
- *   the node carries the set's name, never its members, so an auth
- *   filter's authored form is stable while the set moves. It is server-authored
- *   only — the wire codec has no case for it — and the sync server binds it to
- *   the resolved values (`bindSets`) before a subset reaches a backend. An
- *   unbound `InSet` matches nothing.
- */
-export type Predicate =
+type RowPredicate =
   | { readonly _tag: "True" }
   | {
       readonly _tag: "Compare";
@@ -83,24 +61,50 @@ export type Predicate =
   | { readonly _tag: "In"; readonly field: string; readonly values: ReadonlyArray<Literal> }
   | { readonly _tag: "NotIn"; readonly field: string; readonly values: ReadonlyArray<Literal> }
   | { readonly _tag: "IsNull"; readonly field: string; readonly negated?: boolean }
-  | { readonly _tag: "And"; readonly predicates: ReadonlyArray<Predicate> }
-  | { readonly _tag: "Or"; readonly predicates: ReadonlyArray<Predicate> }
-  | { readonly _tag: "Not"; readonly predicate: Predicate }
+  | { readonly _tag: "And"; readonly predicates: ReadonlyArray<RowPredicate> }
+  | { readonly _tag: "Or"; readonly predicates: ReadonlyArray<RowPredicate> }
+  | { readonly _tag: "Not"; readonly predicate: RowPredicate }
   | {
       readonly _tag: "Exists";
       readonly collection: string;
       readonly localField: string;
       readonly foreignField: string;
-      readonly where: Predicate;
+      readonly where: RowPredicate;
     }
   | { readonly _tag: "InSet"; readonly field: string; readonly set: string };
+
+export type {
+  /**
+   * A predicate expression tree.
+   *
+   * - `True` matches every row (the empty predicate).
+   * - `Compare` compares a top-level row field against a literal.
+   * - `In` tests field membership in a literal set; `NotIn` is its SQL
+   *   `NOT IN` (`x <> a AND x <> b`), not the Kleene negation of `In`.
+   * - `IsNull` is the only way to test for NULL (an absent field is NULL too);
+   *   `negated` makes it `IS NOT NULL`.
+   * - `And` / `Or` / `Not` compose (Kleene connectives).
+   * - `Exists` is a correlated relationship test: this row matches if a row
+   *   exists in `collection` whose `where` holds and whose `foreignField` equals
+   *   this row's `localField`. It is a relational node — a single-row evaluator
+   *   can't decide it; a backend resolves it to an `In` over `localField` against
+   *   the matching `foreignField` set (`resolveExists`).
+   * - `InSet` tests field membership in a **named set** (ADR-0015 amendment):
+   *   the node carries the set's name, never its members, so an auth
+   *   filter's authored form is stable while the set moves. It is server-authored
+   *   only — the wire codec has no case for it — and the sync server binds it to
+   *   the resolved values (`bindSets`) before a subset reaches a backend. An
+   *   unbound `InSet` matches nothing.
+   */
+  RowPredicate as Predicate,
+};
 
 /** The fields of an {@link Predicate} `Exists` node. */
 export interface ExistsNode {
   readonly collection: string;
   readonly localField: string;
   readonly foreignField: string;
-  readonly where: Predicate;
+  readonly where: RowPredicate;
 }
 
 const Literal = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]);
@@ -115,7 +119,7 @@ const Literal = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Sche
 // SAFETY: the members are `Predicate`'s (less `InSet`); they differ only in
 // that `Schema.optional` types an optional key as `?: T | undefined`, where the
 // type, under `exactOptionalPropertyTypes`, says `?: T`.
-export const PredicateSchema: Schema.Codec<Predicate> = Schema.Union([
+export const PredicateSchema: Schema.Codec<RowPredicate> = Schema.Union([
   Schema.Struct({ _tag: Schema.tag("True") }),
   Schema.Struct({
     _tag: Schema.tag("Compare"),
@@ -140,36 +144,36 @@ export const PredicateSchema: Schema.Codec<Predicate> = Schema.Union([
   }),
   Schema.Struct({
     _tag: Schema.tag("And"),
-    predicates: Schema.Array(Schema.suspend((): Schema.Codec<Predicate> => PredicateSchema)),
+    predicates: Schema.Array(Schema.suspend((): Schema.Codec<RowPredicate> => PredicateSchema)),
   }),
   Schema.Struct({
     _tag: Schema.tag("Or"),
-    predicates: Schema.Array(Schema.suspend((): Schema.Codec<Predicate> => PredicateSchema)),
+    predicates: Schema.Array(Schema.suspend((): Schema.Codec<RowPredicate> => PredicateSchema)),
   }),
   Schema.Struct({
     _tag: Schema.tag("Not"),
-    predicate: Schema.suspend((): Schema.Codec<Predicate> => PredicateSchema),
+    predicate: Schema.suspend((): Schema.Codec<RowPredicate> => PredicateSchema),
   }),
   Schema.Struct({
     _tag: Schema.tag("Exists"),
     collection: Schema.String,
     localField: Schema.String,
     foreignField: Schema.String,
-    where: Schema.suspend((): Schema.Codec<Predicate> => PredicateSchema),
+    where: Schema.suspend((): Schema.Codec<RowPredicate> => PredicateSchema),
   }),
-]) as Schema.Codec<Predicate>;
+]) as Schema.Codec<RowPredicate>;
 
 // ─── Constructors ────────────────────────────────────────────────────────────
 
 /** The predicate every row matches. */
-export const always: Predicate = { _tag: "True" };
+export const always: RowPredicate = { _tag: "True" };
 
 /**
  * The raw `Compare` node. Prefer the named constructors: `eq`/`ne` desugar
  * a `null` literal to `IsNull`, whereas a `Compare` built here with `null`
  * evaluates to unknown for every row (ADR-0028 section 5).
  */
-export const compare = (op: Comparison, field: string, value: Literal): Predicate => ({
+export const compare = (op: Comparison, field: string, value: Literal): RowPredicate => ({
   _tag: "Compare",
   op,
   field,
@@ -177,54 +181,58 @@ export const compare = (op: Comparison, field: string, value: Literal): Predicat
 });
 
 /** `field IS NULL` — true for an explicit `null` and for an absent field alike. */
-export const isNull = (field: string): Predicate => ({ _tag: "IsNull", field });
+export const isNull = (field: string): RowPredicate => ({ _tag: "IsNull", field });
 
 /** `field IS NOT NULL`. */
-export const isNotNull = (field: string): Predicate => ({ _tag: "IsNull", field, negated: true });
+export const isNotNull = (field: string): RowPredicate => ({
+  _tag: "IsNull",
+  field,
+  negated: true,
+});
 
 /** `field = value`; `eq(field, null)` desugars to {@link isNull} (ADR-0028). */
-export const eq = (field: string, value: Literal): Predicate =>
+export const eq = (field: string, value: Literal): RowPredicate =>
   value === null ? isNull(field) : compare("eq", field, value);
 /** `field <> value`; `ne(field, null)` desugars to {@link isNotNull} (ADR-0028). */
-export const ne = (field: string, value: Literal): Predicate =>
+export const ne = (field: string, value: Literal): RowPredicate =>
   value === null ? isNotNull(field) : compare("ne", field, value);
 /** `field > value`; unknown when the field is null or absent (three-valued, ADR-0028). */
-export const gt = (field: string, value: Literal): Predicate => compare("gt", field, value);
+export const gt = (field: string, value: Literal): RowPredicate => compare("gt", field, value);
 /** `field >= value`; unknown when the field is null or absent (three-valued, ADR-0028). */
-export const gte = (field: string, value: Literal): Predicate => compare("gte", field, value);
+export const gte = (field: string, value: Literal): RowPredicate => compare("gte", field, value);
 /** `field < value`; unknown when the field is null or absent (three-valued, ADR-0028). */
-export const lt = (field: string, value: Literal): Predicate => compare("lt", field, value);
+export const lt = (field: string, value: Literal): RowPredicate => compare("lt", field, value);
 /** `field <= value`; unknown when the field is null or absent (three-valued, ADR-0028). */
-export const lte = (field: string, value: Literal): Predicate => compare("lte", field, value);
+export const lte = (field: string, value: Literal): RowPredicate => compare("lte", field, value);
 
 /** `field IN (values)`: unknown on a NULL or absent field; an empty list matches no row. */
-export const isIn = (field: string, values: ReadonlyArray<Literal>): Predicate => ({
+export const isIn = (field: string, values: ReadonlyArray<Literal>): RowPredicate => ({
   _tag: "In",
   field,
   values,
 });
 
 /** `field NOT IN (values)`: SQL's `x <> a AND x <> b`, unknown on a NULL field. */
-export const notIn = (field: string, values: ReadonlyArray<Literal>): Predicate => ({
+export const notIn = (field: string, values: ReadonlyArray<Literal>): RowPredicate => ({
   _tag: "NotIn",
   field,
   values,
 });
 
 /** Conjunction (three-valued); a single predicate is returned unchanged. */
-export const and = (...predicates: ReadonlyArray<Predicate>): Predicate => {
+export const and = (...predicates: ReadonlyArray<RowPredicate>): RowPredicate => {
   const only = predicates[0];
   return predicates.length === 1 && only !== undefined ? only : { _tag: "And", predicates };
 };
 
 /** Disjunction (three-valued); a single predicate is returned unchanged. */
-export const or = (...predicates: ReadonlyArray<Predicate>): Predicate => {
+export const or = (...predicates: ReadonlyArray<RowPredicate>): RowPredicate => {
   const only = predicates[0];
   return predicates.length === 1 && only !== undefined ? only : { _tag: "Or", predicates };
 };
 
 /** Negation (three-valued: `not` of unknown stays unknown). */
-export const not = (predicate: Predicate): Predicate => ({ _tag: "Not", predicate });
+export const not = (predicate: RowPredicate): RowPredicate => ({ _tag: "Not", predicate });
 
 // ─── Typed by row ────────────────────────────────────────────────────────────
 //
@@ -240,7 +248,7 @@ declare const RowTypeId: unique symbol;
  * `and(…)` of predicates over two rows is a compile error; an untyped
  * `Predicate` is assignable to every `Of<Row>`, as the escape hatch.
  */
-export type Of<Row> = Predicate & { readonly [RowTypeId]?: (row: Row) => Row };
+export type Of<Row> = RowPredicate & { readonly [RowTypeId]?: (row: Row) => Row };
 
 /** The fields of `Row` whose value is a filterable {@link Literal} (or absent). */
 export type FieldOf<Row> = {
@@ -304,8 +312,8 @@ export const exists = (options: {
   readonly collection: string;
   readonly localField: string;
   readonly foreignField: string;
-  readonly where?: Predicate;
-}): Predicate => ({
+  readonly where?: RowPredicate;
+}): RowPredicate => ({
   _tag: "Exists",
   collection: options.collection,
   localField: options.localField,
@@ -318,19 +326,19 @@ export const exists = (options: {
  * The predicate refers to the set by name; the sync server binds it to the
  * values the set's resolver produced ({@link bindSets}). Server-authored only.
  */
-export const inSet = (field: string, set: string): Predicate => ({ _tag: "InSet", field, set });
+export const inSet = (field: string, set: string): RowPredicate => ({ _tag: "InSet", field, set });
 
 // ─── Ordering ────────────────────────────────────────────────────────────────
 
 /** Each `typeof` name but `"object"`, with the refinement that recognises it. */
-const typeNames: ReadonlyArray<readonly [P.Predicate<unknown>, string]> = [
-  [P.isString, "string"],
-  [P.isNumber, "number"],
-  [P.isBoolean, "boolean"],
-  [P.isBigInt, "bigint"],
-  [P.isSymbol, "symbol"],
-  [P.isUndefined, "undefined"],
-  [P.isFunction, "function"],
+const typeNames: ReadonlyArray<readonly [Predicate.Predicate<unknown>, string]> = [
+  [Predicate.isString, "string"],
+  [Predicate.isNumber, "number"],
+  [Predicate.isBoolean, "boolean"],
+  [Predicate.isBigInt, "bigint"],
+  [Predicate.isSymbol, "symbol"],
+  [Predicate.isUndefined, "undefined"],
+  [Predicate.isFunction, "function"],
 ];
 
 /**
@@ -349,27 +357,27 @@ export const typeName = (value: unknown): string =>
  * surrogate compares as its own code unit, exactly like iterating
  * `Array.from(s)`.
  */
-export const compareText = (a: string, b: string): number => {
-  if (a === b) return 0;
+export const compareText = (left: string, right: string): number => {
+  if (left === right) return 0;
   // The engine's own comparison is several times faster than a walk in JS. It can only be wrong
   // where the string it puts first has a surrogate at the first difference.
-  const before = a < b;
-  if (SURROGATE.test(before ? a : b)) return compareCodePoints(a, b);
+  const before = left < right;
+  if (SURROGATE.test(before ? left : right)) return compareCodePoints(left, right);
   return before ? -1 : 1;
 };
 
 const SURROGATE = /[\ud800-\udfff]/;
 
 /** {@link compareText}, one code point at a time, without allocating. */
-const compareCodePoints = (a: string, b: string): number => {
-  let i = 0;
-  while (i < a.length && i < b.length) {
-    const x = a.codePointAt(i) ?? 0;
-    const y = b.codePointAt(i) ?? 0;
-    if (x !== y) return x < y ? -1 : 1;
-    i += x > 0xffff ? 2 : 1;
+const compareCodePoints = (left: string, right: string): number => {
+  let index = 0;
+  while (index < left.length && index < right.length) {
+    const codePoint = left.codePointAt(index) ?? 0;
+    const yValue = right.codePointAt(index) ?? 0;
+    if (codePoint !== yValue) return codePoint < yValue ? -1 : 1;
+    index += codePoint > 0xffff ? 2 : 1;
   }
-  return numericOrder(a.length, b.length);
+  return numericOrder(left.length, right.length);
 };
 
 /**
@@ -378,10 +386,12 @@ const compareCodePoints = (a: string, b: string): number => {
  * are not of one comparable type — the "type mismatch" of rule (d).
  */
 export const compareLiterals = (left: unknown, right: unknown): number | undefined => {
-  if (P.isNumber(left)) return P.isNumber(right) ? numericOrder(left, right) : undefined;
-  if (P.isString(left)) return P.isString(right) ? compareText(left, right) : undefined;
-  if (P.isBoolean(left)) {
-    return P.isBoolean(right) ? numericOrder(Number(left), Number(right)) : undefined;
+  if (Predicate.isNumber(left))
+    return Predicate.isNumber(right) ? numericOrder(left, right) : undefined;
+  if (Predicate.isString(left))
+    return Predicate.isString(right) ? compareText(left, right) : undefined;
+  if (Predicate.isBoolean(left)) {
+    return Predicate.isBoolean(right) ? numericOrder(Number(left), Number(right)) : undefined;
   }
   return undefined;
 };
@@ -408,9 +418,9 @@ export const isNullish = (value: unknown): value is null | undefined =>
  * Whether a field value is a non-NULL {@link Literal}: a string, number or
  * boolean (under ADR-0028 NULL is not a literal).
  */
-export const isLiteral: P.Refinement<unknown, string | number | boolean> = P.or(
-  P.isString,
-  P.or(P.isNumber, P.isBoolean)
+export const isLiteral: Predicate.Refinement<unknown, string | number | boolean> = Predicate.or(
+  Predicate.isString,
+  Predicate.or(Predicate.isNumber, Predicate.isBoolean)
 );
 
 const TRUE: Option.Option<boolean> = Option.some(true);
@@ -419,7 +429,7 @@ const UNKNOWN: Option.Option<boolean> = Option.none();
 
 const definite = (value: boolean): Option.Option<boolean> => (value ? TRUE : FALSE);
 
-type CompareNode = Extract<Predicate, { readonly _tag: "Compare" }>;
+type CompareNode = Extract<RowPredicate, { readonly _tag: "Compare" }>;
 
 /** `Compare`: unknown on a NULL field, a `null` literal or a type mismatch; else the operator. */
 const evaluateCompare = (predicate: CompareNode, row: unknown): Option.Option<boolean> => {
@@ -445,9 +455,9 @@ const listOf = (values: ReadonlyArray<Literal>): ListMembers => {
   if (known !== undefined) return known;
   const built: ListMembers = {
     members: new Set<unknown>(values),
-    strings: values.some(P.isString),
-    numbers: values.some(P.isNumber),
-    booleans: values.some(P.isBoolean),
+    strings: values.some(Predicate.isString),
+    numbers: values.some(Predicate.isNumber),
+    booleans: values.some(Predicate.isBoolean),
   };
   listMembers.set(values, built);
   return built;
@@ -455,9 +465,9 @@ const listOf = (values: ReadonlyArray<Literal>): ListMembers => {
 
 /** Whether the list holds a literal of `left`'s type, which {@link compareLiterals} can order it against. */
 const comparable = (left: unknown, list: ListMembers): boolean =>
-  (list.strings && P.isString(left)) ||
-  (list.numbers && P.isNumber(left)) ||
-  (list.booleans && P.isBoolean(left));
+  (list.strings && Predicate.isString(left)) ||
+  (list.numbers && Predicate.isNumber(left)) ||
+  (list.booleans && Predicate.isBoolean(left));
 
 /**
  * `In` / `NotIn` over a present field and a non-empty list: `Some(onMatch)`
@@ -488,14 +498,14 @@ const evaluateMembership = (
   onMatch: boolean,
   row: unknown
 ): Option.Option<boolean> => {
-  if (Arr.isReadonlyArrayEmpty(values)) return definite(!onMatch);
+  if (Array.isReadonlyArrayEmpty(values)) return definite(!onMatch);
   const left = fieldValue(row, field);
   return isNullish(left) ? UNKNOWN : membership(left, values, onMatch);
 };
 
 /** Kleene `And`: `Some(false)` if any operand is, else unknown if any is, else `Some(true)`. */
 const evaluateAnd = (
-  predicates: ReadonlyArray<Predicate>,
+  predicates: ReadonlyArray<RowPredicate>,
   row: unknown
 ): Option.Option<boolean> => {
   let unknown = false;
@@ -508,7 +518,10 @@ const evaluateAnd = (
 };
 
 /** Kleene `Or`: `Some(true)` if any operand is, else unknown if any is, else `Some(false)`. */
-const evaluateOr = (predicates: ReadonlyArray<Predicate>, row: unknown): Option.Option<boolean> => {
+const evaluateOr = (
+  predicates: ReadonlyArray<RowPredicate>,
+  row: unknown
+): Option.Option<boolean> => {
   let unknown = false;
   for (const inner of predicates) {
     const result = evaluate(inner, row);
@@ -552,15 +565,20 @@ export const evaluate = <Row>(predicate: Of<Row>, row: Row): Option.Option<boole
   dispatch(predicate._tag, predicate, row);
 
 /** A predicate node by its tag: the key the evaluator table is correlated over. */
-type NodeOf = { readonly [Tag in Predicate["_tag"]]: Extract<Predicate, { readonly _tag: Tag }> };
+type NodeOf = {
+  readonly [Tag in RowPredicate["_tag"]]: Extract<RowPredicate, { readonly _tag: Tag }>;
+};
 
 /** The evaluator table's contract: one handler per node tag, each given its own node. */
 type Evaluators = {
-  readonly [Tag in Predicate["_tag"]]: (node: NodeOf[Tag], row: unknown) => Option.Option<boolean>;
+  readonly [Tag in RowPredicate["_tag"]]: (
+    node: NodeOf[Tag],
+    row: unknown
+  ) => Option.Option<boolean>;
 };
 
 /** Runs the evaluator for `tag` on its node; the shared `Tag` keeps the lookup typed without an assertion. */
-const dispatch = <Tag extends Predicate["_tag"]>(
+const dispatch = <Tag extends RowPredicate["_tag"]>(
   tag: Tag,
   node: NodeOf[Tag],
   row: unknown
@@ -596,22 +614,28 @@ export const test = <Row>(predicate: Of<Row>, row: Row): boolean =>
 
 /** The equality conjuncts of a predicate (a bare `Compare`, or an `And` of them) against a non-null literal. */
 export const equalities = (
-  predicate: Predicate
+  predicate: RowPredicate
 ): ReadonlyArray<{ readonly field: string; readonly value: string | number | boolean }> => {
-  if (P.isTagged(predicate, "Compare") && predicate.op === "eq" && isLiteral(predicate.value)) {
+  if (
+    Predicate.isTagged(predicate, "Compare") &&
+    predicate.op === "eq" &&
+    isLiteral(predicate.value)
+  ) {
     return [{ field: predicate.field, value: predicate.value }];
   }
-  return P.isTagged(predicate, "And") ? predicate.predicates.flatMap(equalities) : [];
+  return Predicate.isTagged(predicate, "And") ? predicate.predicates.flatMap(equalities) : [];
 };
 
 /**
  * Whether no row can satisfy a predicate, as far as its own literals show: the fields its equality
  * conjuncts pin are tested against the rest of it. `false` means only that nothing was found.
  */
-export const admitsNone = (predicate: Predicate): boolean => {
-  const pinned = R.fromEntries(equalities(predicate).map(({ field, value }) => [field, value]));
+export const admitsNone = (predicate: RowPredicate): boolean => {
+  const pinned = Record.fromEntries(
+    equalities(predicate).map(({ field, value }) => [field, value])
+  );
   // Whether some row with the pinned values could satisfy `node`; `true` when it can't be told.
-  const maySatisfy = (node: Predicate): boolean =>
+  const maySatisfy = (node: RowPredicate): boolean =>
     Match.valueTags(node, {
       True: () => true,
       Exists: () => true,
@@ -619,12 +643,12 @@ export const admitsNone = (predicate: Predicate): boolean => {
       Not: () => true,
       And: ({ predicates }) => predicates.every(maySatisfy),
       Or: ({ predicates }) => predicates.some(maySatisfy),
-      Compare: (leaf) => !R.has(pinned, leaf.field) || test(leaf, pinned),
+      Compare: (leaf) => !Record.has(pinned, leaf.field) || test(leaf, pinned),
       In: (leaf) =>
-        Arr.isReadonlyArrayNonEmpty(leaf.values) &&
-        (!R.has(pinned, leaf.field) || test(leaf, pinned)),
-      NotIn: (leaf) => !R.has(pinned, leaf.field) || test(leaf, pinned),
-      IsNull: (leaf) => !R.has(pinned, leaf.field) || test(leaf, pinned),
+        Array.isReadonlyArrayNonEmpty(leaf.values) &&
+        (!Record.has(pinned, leaf.field) || test(leaf, pinned)),
+      NotIn: (leaf) => !Record.has(pinned, leaf.field) || test(leaf, pinned),
+      IsNull: (leaf) => !Record.has(pinned, leaf.field) || test(leaf, pinned),
     });
   return !maySatisfy(predicate);
 };
@@ -640,9 +664,9 @@ export const admitsNone = (predicate: Predicate): boolean => {
  * every level reads its own collection through the backend (ADR-0028 §3).
  */
 export const resolveExists = <E, R>(
-  predicate: Predicate,
+  predicate: RowPredicate,
   resolve: (node: ExistsNode) => Effect.Effect<ReadonlyArray<Literal>, E, R>
-): Effect.Effect<Predicate, E, R> =>
+): Effect.Effect<RowPredicate, E, R> =>
   Match.value(predicate).pipe(
     Match.tag("Exists", (node) =>
       resolveExists(node.where, resolve).pipe(
@@ -651,18 +675,18 @@ export const resolveExists = <E, R>(
       )
     ),
     Match.tag("And", (node) =>
-      Effect.forEach(node.predicates, (p) => resolveExists(p, resolve), {
+      Effect.forEach(node.predicates, (rowPredicate) => resolveExists(rowPredicate, resolve), {
         concurrency: 1,
       }).pipe(Effect.map((predicates) => and(...predicates)))
     ),
     Match.tag("Or", (node) =>
-      Effect.forEach(node.predicates, (p) => resolveExists(p, resolve), {
+      Effect.forEach(node.predicates, (rowPredicate) => resolveExists(rowPredicate, resolve), {
         concurrency: 1,
       }).pipe(Effect.map((predicates) => or(...predicates)))
     ),
     Match.tag("Not", (node) => resolveExists(node.predicate, resolve).pipe(Effect.map(not))),
     Match.tag("True", "Compare", "In", "NotIn", "IsNull", "InSet", (node) =>
-      Effect.succeed<Predicate>(node)
+      Effect.succeed<RowPredicate>(node)
     ),
     Match.exhaustive
   );
@@ -684,7 +708,7 @@ export const existsValues = (node: ExistsNode, rows: Iterable<unknown>): Readonl
   return [...values];
 };
 
-const hasExistsNode = Match.type<Predicate>().pipe(
+const hasExistsNode = Match.type<RowPredicate>().pipe(
   Match.tag("Exists", () => true),
   Match.tag("And", "Or", (node) => node.predicates.some(hasExists)),
   Match.tag("Not", (node) => hasExists(node.predicate)),
@@ -693,14 +717,14 @@ const hasExistsNode = Match.type<Predicate>().pipe(
 );
 
 /** Whether a predicate contains any (unresolved) `Exists` node. */
-export const hasExists = (predicate: Predicate): boolean => hasExistsNode(predicate);
+export const hasExists = (predicate: RowPredicate): boolean => hasExistsNode(predicate);
 
 /**
  * Every `Exists` node of a predicate, nested ones included (an `Exists`
  * inside another's `where` follows its parent), with repeats. Each names the
  * foreign rows its test reads: `collection` where `where` holds.
  */
-export const existsNodes = (predicate: Predicate): ReadonlyArray<ExistsNode> =>
+export const existsNodes = (predicate: RowPredicate): ReadonlyArray<ExistsNode> =>
   Match.valueTags(predicate, {
     Exists: (node): ReadonlyArray<ExistsNode> => [node, ...existsNodes(node.where)],
     And: (node) => node.predicates.flatMap(existsNodes),
@@ -714,9 +738,21 @@ export const existsNodes = (predicate: Predicate): ReadonlyArray<ExistsNode> =>
     InSet: () => [],
   });
 
-const never: Predicate = not(always);
-const isNever = (node: Predicate): boolean => P.isTagged(node, "Not") && isAlways(node.predicate);
-const isAlways = (node: Predicate): boolean => P.isTagged(node, "True");
+const never: RowPredicate = not(always);
+const isNever = (node: RowPredicate): boolean =>
+  Predicate.isTagged(node, "Not") && isAlways(node.predicate);
+const isAlways = (node: RowPredicate): boolean => Predicate.isTagged(node, "True");
+
+const itself = (leaf: RowPredicate): RowPredicate => leaf;
+
+// The members a rewrite of a filter's sets and semi-joins leaves alone.
+const leaves = {
+  True: itself,
+  Compare: itself,
+  In: itself,
+  NotIn: itself,
+  IsNull: itself,
+};
 
 /**
  * The predicate with every `Exists` replaced by the constant that admits more
@@ -725,36 +761,32 @@ const isAlways = (node: Predicate): boolean => P.isTagged(node, "True");
  * are, so a reader that cannot send an `Exists` asks for these rows and tests
  * the original over them.
  */
-export const widenExists = (predicate: Predicate): Predicate => {
-  const widen = (node: Predicate, negated: boolean): Predicate =>
+export const widenExists = (predicate: RowPredicate): RowPredicate => {
+  const widen = (node: RowPredicate, negated: boolean): RowPredicate =>
     Match.valueTags(node, {
-      Exists: (): Predicate => (negated ? never : always),
-      And: ({ predicates }): Predicate => {
-        const parts = Arr.filter(
-          Arr.map(predicates, (inner) => widen(inner, negated)),
+      Exists: (): RowPredicate => (negated ? never : always),
+      And: ({ predicates }): RowPredicate => {
+        const parts = Array.filter(
+          Array.map(predicates, (inner) => widen(inner, negated)),
           (inner) => !isAlways(inner)
         );
-        if (Arr.isReadonlyArrayEmpty(parts)) return always;
-        return Arr.some(parts, isNever) ? never : and(...parts);
+        if (Array.isReadonlyArrayEmpty(parts)) return always;
+        return Array.some(parts, isNever) ? never : and(...parts);
       },
-      Or: ({ predicates }): Predicate => {
-        const parts = Arr.filter(
-          Arr.map(predicates, (inner) => widen(inner, negated)),
+      Or: ({ predicates }): RowPredicate => {
+        const parts = Array.filter(
+          Array.map(predicates, (inner) => widen(inner, negated)),
           (inner) => !isNever(inner)
         );
-        if (Arr.isReadonlyArrayEmpty(parts)) return never;
-        return Arr.some(parts, isAlways) ? always : or(...parts);
+        if (Array.isReadonlyArrayEmpty(parts)) return never;
+        return Array.some(parts, isAlways) ? always : or(...parts);
       },
-      Not: ({ predicate: inner }): Predicate => {
+      Not: ({ predicate: inner }): RowPredicate => {
         const widened = widen(inner, !negated);
         return isNever(widened) ? always : not(widened);
       },
-      True: (leaf): Predicate => leaf,
-      Compare: (leaf): Predicate => leaf,
-      In: (leaf): Predicate => leaf,
-      NotIn: (leaf): Predicate => leaf,
-      IsNull: (leaf): Predicate => leaf,
-      InSet: (leaf): Predicate => leaf,
+      ...leaves,
+      InSet: (leaf): RowPredicate => leaf,
     });
   return hasExists(predicate) ? widen(predicate, false) : predicate;
 };
@@ -762,7 +794,7 @@ export const widenExists = (predicate: Predicate): Predicate => {
 // ─── Named sets ───────────────────────────────────────────────────────
 
 /** The sets a predicate's `InSet` nodes refer to, by name, with repeats. */
-const setsIn = (node: Predicate): ReadonlyArray<string> =>
+const setsIn = (node: RowPredicate): ReadonlyArray<string> =>
   Match.valueTags(node, {
     InSet: (branch): ReadonlyArray<string> => [branch.set],
     And: (branch) => branch.predicates.flatMap(setsIn),
@@ -777,8 +809,8 @@ const setsIn = (node: Predicate): ReadonlyArray<string> =>
   });
 
 /** The names of the sets a predicate's `InSet` nodes refer to, each once. */
-export const setNames = (predicate: Predicate): ReadonlyArray<string> =>
-  Arr.dedupe(setsIn(predicate));
+export const setNames = (predicate: RowPredicate): ReadonlyArray<string> =>
+  Array.dedupe(setsIn(predicate));
 
 /**
  * Bind every `InSet` node to its resolved values: `InSet(field, name)`
@@ -790,31 +822,27 @@ export const setNames = (predicate: Predicate): ReadonlyArray<string> =>
  * still apply.
  */
 export const bindSets = (
-  predicate: Predicate,
+  predicate: RowPredicate,
   bindings: HashMap.HashMap<string, ReadonlyArray<Literal>>
-): Predicate => {
-  const bind = (node: Predicate, negated: boolean): Predicate =>
+): RowPredicate => {
+  const bind = (node: RowPredicate, negated: boolean): RowPredicate =>
     Match.valueTags(node, {
-      InSet: (branch): Predicate =>
+      InSet: (branch): RowPredicate =>
         Option.match(HashMap.get(bindings, branch.set), {
           onSome: (values) => isIn(branch.field, values),
           onNone: () => (negated ? always : isIn(branch.field, [])),
         }),
-      And: (branch): Predicate => ({
+      And: (branch): RowPredicate => ({
         _tag: "And",
         predicates: branch.predicates.map((inner) => bind(inner, negated)),
       }),
-      Or: (branch): Predicate => ({
+      Or: (branch): RowPredicate => ({
         _tag: "Or",
         predicates: branch.predicates.map((inner) => bind(inner, negated)),
       }),
-      Not: (branch): Predicate => not(bind(branch.predicate, !negated)),
-      Exists: (branch): Predicate => ({ ...branch, where: bind(branch.where, negated) }),
-      True: (leaf): Predicate => leaf,
-      Compare: (leaf): Predicate => leaf,
-      In: (leaf): Predicate => leaf,
-      NotIn: (leaf): Predicate => leaf,
-      IsNull: (leaf): Predicate => leaf,
+      Not: (branch): RowPredicate => not(bind(branch.predicate, !negated)),
+      Exists: (branch): RowPredicate => ({ ...branch, where: bind(branch.where, negated) }),
+      ...leaves,
     });
-  return Arr.isReadonlyArrayEmpty(setNames(predicate)) ? predicate : bind(predicate, false);
+  return Array.isReadonlyArrayEmpty(setNames(predicate)) ? predicate : bind(predicate, false);
 };

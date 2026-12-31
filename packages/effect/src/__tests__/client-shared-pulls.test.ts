@@ -5,7 +5,7 @@
  * back to the session.
  */
 import { describe, expect, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as Order from "effect/Order";
@@ -41,8 +41,11 @@ let servers = 0;
 const server = Effect.fn("server")(function* () {
   const backend = yield* MemoryBackend.make(
     MemoryBackend.validatedHandlers([
-      MemoryBackend.handler(put, (args, w) =>
-        w.put("posts", RowId.make(args.id), { id: args.id, published: args.isPublished })
+      MemoryBackend.handler(put, (args, backendWriter) =>
+        backendWriter.put("posts", RowId.make(args.id), {
+          id: args.id,
+          published: args.isPublished,
+        })
       ),
     ])
   );
@@ -73,8 +76,9 @@ const server = Effect.fn("server")(function* () {
     Effect.provideServiceEffect(InvalidationBus.InvalidationBus, InvalidationBus.makeInProcess)
   );
   const nextId = yield* Ref.make(0);
+
   const write = (id: string, isPublished: boolean) =>
-    Ref.updateAndGet(nextId, (n) => n + 1).pipe(
+    Ref.updateAndGet(nextId, (count) => count + 1).pipe(
       Effect.flatMap((mutationId) =>
         handler.handlePush({
           clientGroupId: ClientGroupId.make("writer"),
@@ -100,16 +104,16 @@ const engineFor = Effect.fn("engineFor")(function* (
 ) {
   const store = options.store ?? (yield* ClientStore.makeMemory);
   const loopback = yield* Transport.makeInMemory(handler, ClientGroupId.make("reader"));
-  const sessionSubsets = yield* Ref.make(Arr.empty<number>());
+  const sessionSubsets = yield* Ref.make(Array.empty<number>());
   const sharedCalls = yield* Ref.make(0);
   const transport: Transport.ClientTransport = {
     ...loopback,
     pull: (request) =>
-      Ref.update(sessionSubsets, Arr.append(request.subscriptions.length)).pipe(
+      Ref.update(sessionSubsets, Array.append(request.subscriptions.length)).pipe(
         Effect.andThen(loopback.pull(request))
       ),
     sharedPull: (request) =>
-      Ref.update(sharedCalls, (n) => n + 1).pipe(
+      Ref.update(sharedCalls, (count) => count + 1).pipe(
         Effect.andThen(defined(loopback.sharedPull)(request))
       ),
   };
@@ -122,9 +126,10 @@ const engineFor = Effect.fn("engineFor")(function* (
     Effect.provideService(ClientStore.ClientStore, store),
     Effect.provideService(Transport.ClientTransport, transport)
   );
+
   const ids = Effect.map(store.listRows("posts"), (rows) =>
-    Arr.sort(
-      Arr.map(rows, (row) => row.id),
+    Array.sort(
+      Array.map(rows, (row) => row.id),
       Order.String
     )
   );

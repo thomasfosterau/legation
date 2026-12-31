@@ -1,8 +1,8 @@
 /** Small helpers the tests share. */
 import { assert } from "@effect/vitest";
-import * as Arr from "effect/Array";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Array from "effect/Array";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Principal } from "@thomasfosterau/legation-auth";
@@ -27,10 +27,10 @@ export const asPrincipal = (identity: unknown): Principal.Principal =>
 
 /** Whether `needle` occurs in any string anywhere inside `value` (records and arrays, deeply). */
 export const mentions = (value: unknown, needle: string): boolean =>
-  P.isString(value)
+  Predicate.isString(value)
     ? value.includes(needle)
-    : Array.isArray(value)
-      ? Arr.some(value, (inner) => mentions(inner, needle))
-      : P.isObject(value)
-        ? Arr.some(R.values(value), (inner) => mentions(inner, needle))
+    : globalThis.Array.isArray(value)
+      ? Array.some(value, (inner) => mentions(inner, needle))
+      : Predicate.isObject(value)
+        ? Array.some(Record.values(value), (inner) => mentions(inner, needle))
         : false;

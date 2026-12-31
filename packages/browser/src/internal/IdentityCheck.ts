@@ -9,7 +9,7 @@
 import { type StoreError, TransportError } from "@thomasfosterau/legation";
 import type { ClientEngine } from "@thomasfosterau/legation/internal";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type * as Scope from "effect/Scope";
 import type { IdentitySource } from "../BackgroundSync.js";
 
@@ -22,10 +22,11 @@ export const matches = (
   engine: ClientEngine.ClientEngine,
   identity: IdentitySource
 ): Effect.Effect<boolean, StoreError> =>
-  P.isSymbol(identity)
+  Predicate.isSymbol(identity)
     ? Effect.succeed(true)
     : Effect.gen(function* () {
         const current = yield* identity;
+
         return current !== undefined && (yield* engine.identity) === current;
       });
 
@@ -34,7 +35,7 @@ export const guard = (
   engine: ClientEngine.ClientEngine,
   identity: IdentitySource
 ): Effect.Effect<void, never, Scope.Scope> =>
-  P.isSymbol(identity)
+  Predicate.isSymbol(identity)
     ? Effect.void
     : engine.guardRequests(
         matches(engine, identity).pipe(

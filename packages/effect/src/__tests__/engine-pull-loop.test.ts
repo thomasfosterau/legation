@@ -44,6 +44,7 @@ const makePullLoop = Effect.fn("makePullLoop")(function* () {
         if (yield* Ref.getAndSet(failNext, false)) {
           return yield* new TransportError({ message: "offline" });
         }
+
         return response(`c${sent.length}`);
       }),
     pokes: Stream.empty,
@@ -74,6 +75,7 @@ const makePullLoop = Effect.fn("makePullLoop")(function* () {
     emitEngineEventSeq: events.emitEngineEventSeq,
     withVersionLatch: (effect) => effect,
   });
+
   return { loop, store, requests, gate, failNext };
 });
 

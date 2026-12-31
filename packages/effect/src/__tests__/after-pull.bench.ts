@@ -21,6 +21,7 @@ const timings = Effect.fnUntraced(function* (send: (patch: ReadonlyArray<PatchOp
   const pullOneRow = Effect.sync(() => send(puts(1, ++version))).pipe(Effect.andThen(engine.pull));
   const query = yield* medianMillis(SAMPLES, pullOneRow, engine.query(top));
   const mutate = yield* medianMillis(SAMPLES, pullOneRow, burst(engine, 1));
+
   return { "query after pull (ms)": query, "mutate after pull (ms)": mutate };
 });
 
@@ -30,6 +31,7 @@ const measure = Effect.fnUntraced(function* (rows: number) {
   const times = yield* timings((patch) => {
     next = patch;
   }).pipe(Effect.provideContext(transport));
+
   return { rows, ...times };
 }, Effect.scoped);
 

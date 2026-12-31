@@ -119,7 +119,7 @@ const seed = (engine: ClientEngineModule.ClientEngine) =>
     yield* engine.push;
   });
 
-const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((r) => r.id);
+const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id);
 
 describe("named queries", () => {
   it.effect("the server narrows beyond the client's local query", () =>

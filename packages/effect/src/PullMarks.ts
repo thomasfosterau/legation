@@ -25,7 +25,7 @@
  * pulls of a running engine. Any other window waits for a pull, as above.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Option from "effect/Option";
@@ -89,15 +89,15 @@ const summarize = (state: State, key: string, applied: number): Coverage.Pulled 
   if (Option.isNone(found)) return Coverage.NOT_PULLED;
   const owner = found.value;
   const ownPulled = (window: Window): boolean => window.restored || applied > window.since;
-  const pulledSubsets = Arr.fromIterable(HashMap.values(state.windows))
+  const pulledSubsets = Array.fromIterable(HashMap.values(state.windows))
     .filter(ownPulled)
     .map((window) => window.subset);
   const pulled = (window: Window): boolean =>
     ownPulled(window) || pulledSubsets.some((subset) => Coverage.covers(subset, window.subset));
   // Every window the registration holds, root included, with its own mark: a read
   // is judged only by the windows its rows link to (`Coverage.pulledFor`).
-  const windows = Arr.sort(HashMap.keys(owner.members), Order.String).flatMap((member) =>
-    Arr.fromOption(
+  const windows = Array.sort(HashMap.keys(owner.members), Order.String).flatMap((member) =>
+    Array.fromOption(
       Option.map(HashMap.get(state.windows, member), (window) => ({
         subset: window.subset,
         pulled: pulled(window),
@@ -134,11 +134,14 @@ export const make = (engine: ClientEngine): PullMarks => {
           const window = HashMap.get(current.windows, hash);
           const next = HashMap.set(current.windows, hash, {
             subset,
-            holds: Option.match(window, { onNone: () => 0, onSome: (w) => w.holds }) + 1,
-            since: Option.match(window, { onNone: () => started, onSome: (w) => w.since }),
+            holds: Option.match(window, { onNone: () => 0, onSome: (writer) => writer.holds }) + 1,
+            since: Option.match(window, {
+              onNone: () => started,
+              onSome: (writer) => writer.since,
+            }),
             restored: Option.match(window, {
               onNone: () => restored.has(hash),
-              onSome: (w) => w.restored,
+              onSome: (writer) => writer.restored,
             }),
           });
           const members = HashMap.set(
@@ -214,7 +217,7 @@ export const make = (engine: ClientEngine): PullMarks => {
       { concurrency: 1 }
     ).pipe(
       Effect.map(({ current, counts }) =>
-        Arr.sort(HashMap.keys(current.owners), Order.String).map((key) => ({
+        Array.sort(HashMap.keys(current.owners), Order.String).map((key) => ({
           key,
           pulled: summarize(current, key, counts.applied),
         }))

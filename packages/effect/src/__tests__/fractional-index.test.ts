@@ -4,7 +4,7 @@
  * degenerate-looking cases (adjacent digits, no bound on one side) that
  * trip up naive lexicographic-string implementations (module doc).
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import { identity } from "effect/Function";
 import * as Result from "effect/Result";
 import { describe, expect, it } from "vite-plus/test";
@@ -49,16 +49,24 @@ describe("FractionalIndex", () => {
   });
 
   it("rejects a lower bound that does not sort before the upper bound", () => {
-    const a = between();
-    expect(refusal(FractionalIndex.generateBetween(a, a))).toMatch(/must sort before/);
-    const before = between(undefined, a);
-    expect(refusal(FractionalIndex.generateBetween(a, before))).toMatch(/must sort before/);
+    const betweenText = between();
+    expect(refusal(FractionalIndex.generateBetween(betweenText, betweenText))).toMatch(
+      /must sort before/
+    );
+    const before = between(undefined, betweenText);
+    expect(refusal(FractionalIndex.generateBetween(betweenText, before))).toMatch(
+      /must sort before/
+    );
   });
 
   it("generateNBetween refuses unordered bounds, whatever the count", () => {
-    const a = between();
-    expect(refusal(FractionalIndex.generateNBetween(a, a, 3))).toMatch(/generateNBetween/);
-    expect(refusal(FractionalIndex.generateNBetween(a, a, 0))).toMatch(/must sort before/);
+    const betweenText = between();
+    expect(refusal(FractionalIndex.generateNBetween(betweenText, betweenText, 3))).toMatch(
+      /generateNBetween/
+    );
+    expect(refusal(FractionalIndex.generateNBetween(betweenText, betweenText, 0))).toMatch(
+      /must sort before/
+    );
   });
 
   it("handles the adjacent-digit case that traps naive lexicographic schemes", () => {
@@ -72,9 +80,9 @@ describe("FractionalIndex", () => {
   });
 
   it("repeated insertion at the same boundary keeps splitting correctly", () => {
-    const keys = Arr.scan(Arr.range(1, 50), between(), (hi) => between(undefined, hi));
+    const keys = Array.scan(Array.range(1, 50), between(), (hi) => between(undefined, hi));
     // Strictly decreasing (each new key is the tightest lower neighbor so far).
-    Arr.forEach(Arr.zip(keys, Arr.drop(keys, 1)), ([previous, key]) => {
+    Array.forEach(Array.zip(keys, Array.drop(keys, 1)), ([previous, key]) => {
       expect(FractionalIndex.compare(key, previous)).toBeLessThan(0);
     });
   });
@@ -85,7 +93,7 @@ describe("FractionalIndex", () => {
     const keys = nBetween(25, lo, hi);
     expect(keys.length).toBe(25);
     let previous = lo;
-    Arr.forEach(keys, (key) => {
+    Array.forEach(keys, (key) => {
       expect(FractionalIndex.compare(previous, key)).toBeLessThan(0);
       previous = key;
     });
@@ -95,7 +103,7 @@ describe("FractionalIndex", () => {
   it("generateNBetween with no bounds still produces N increasing keys", () => {
     const keys = nBetween(10, undefined, undefined);
     expect(keys.length).toBe(10);
-    Arr.forEach(Arr.zip(keys, Arr.drop(keys, 1)), ([previous, key]) => {
+    Array.forEach(Array.zip(keys, Array.drop(keys, 1)), ([previous, key]) => {
       expect(FractionalIndex.compare(previous, key)).toBeLessThan(0);
     });
   });
@@ -120,14 +128,14 @@ describe("FractionalIndex", () => {
       state ^= state << 5;
       return (state >>> 0) / 0xffffffff;
     };
-    const keys = Arr.reduce(Arr.range(0, 299), [between()], (current) => {
+    const keys = Array.reduce(Array.range(0, 299), [between()], (current) => {
       const index = Math.floor(next() * current.length);
       const lo = index > 0 ? current[index - 1] : undefined;
       const hi = current[index];
       const inserted = between(lo, hi);
       return [...current.slice(0, index), inserted, ...current.slice(index)];
     });
-    Arr.forEach(Arr.zip(keys, Arr.drop(keys, 1)), ([previous, key]) => {
+    Array.forEach(Array.zip(keys, Array.drop(keys, 1)), ([previous, key]) => {
       expect(FractionalIndex.compare(previous, key)).toBeLessThan(0);
     });
   });

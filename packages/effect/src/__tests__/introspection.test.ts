@@ -81,6 +81,7 @@ const makeClient = (handler: ServerHandler, name: string) =>
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store };
   });
 
@@ -94,10 +95,12 @@ describe("EngineIntrospection", () => {
       const intro = Introspection.make(engine, store);
 
       yield* engine.subscribe(allTodos);
-      expect((yield* intro.subscriptions).map((s) => s.collection)).toEqual(["todos"]);
+      expect((yield* intro.subscriptions).map((subscription) => subscription.collection)).toEqual([
+        "todos",
+      ]);
 
       yield* engine.mutate("todo/set", { id: "1", title: "write tests", done: false });
-      expect((yield* intro.journal).map((m) => m.mutationId)).toEqual([1]);
+      expect((yield* intro.journal).map((match) => match.mutationId)).toEqual([1]);
       expect(yield* intro.cookie).toBeUndefined();
 
       yield* engine.push;
@@ -174,9 +177,9 @@ describe("ServerIntrospection", () => {
       yield* engine.pull;
 
       const groups = yield* introspection.groups;
-      const group = groups.find((g) => g.clientGroupId === "group-a");
+      const group = groups.find((serverGroup) => serverGroup.clientGroupId === "group-a");
       expect(group).toBeDefined();
-      expect(group?.subsets.map((s) => s.collection)).toEqual(["todos"]);
+      expect(group?.subsets.map((subset) => subset.collection)).toEqual(["todos"]);
       expect(group?.cvrSize).toBe(1);
       expect(yield* introspection.pokesPublished).toBeGreaterThanOrEqual(0);
     })

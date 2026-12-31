@@ -26,8 +26,8 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import {
   ApiKeyService,
   SessionResolution,
@@ -70,9 +70,9 @@ type FailureKind = "rejected" | "fault" | "defect";
 
 /** Whether a failure is effect-auth's typed answer for a credential that does not verify, not a fault. */
 const isRejection = (error: unknown): boolean =>
-  P.isTagged(error, "SessionNotFoundError") ||
-  P.isTagged(error, "SessionExpiredError") ||
-  P.isTagged(error, "UserNotFoundError");
+  Predicate.isTagged(error, "SessionNotFoundError") ||
+  Predicate.isTagged(error, "SessionExpiredError") ||
+  Predicate.isTagged(error, "UserNotFoundError");
 
 const failureKind = (cause: Cause.Cause<unknown>): FailureKind =>
   Cause.hasDies(cause)
@@ -156,7 +156,7 @@ const sourceOf = (
   apiKeyHeaders: ReadonlyArray<string>
 ): SessionResolution.CredentialSource =>
   SessionResolution.fromHeaders(
-    R.fromEntries(
+    Record.fromEntries(
       ["cookie", "authorization", ...apiKeyHeaders].flatMap((name) =>
         Option.toArray(credentials.header(name)).map((value) => [name, value] as const)
       )
@@ -228,6 +228,7 @@ export const layer = (
     Effect.gen(function* () {
       const sessions = yield* SessionService;
       const apiKeys = yield* ApiKeyService;
+
       return make({ sessions: Option.some(sessions), apiKeys: Option.some(apiKeys) }, options);
     })
   );
@@ -243,6 +244,7 @@ export const layerSessions = (
     Authorization.IdentityResolver,
     Effect.gen(function* () {
       const sessions = yield* SessionService;
+
       return make({ sessions: Option.some(sessions), apiKeys: Option.none() }, options);
     })
   );

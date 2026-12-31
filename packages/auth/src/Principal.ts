@@ -17,7 +17,7 @@
 
 import * as Data from "effect/Data";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type { Session as AuthSession, User } from "@thomasfosterau/effect-auth";
 import type { Backend } from "@thomasfosterau/legation";
 
@@ -78,9 +78,13 @@ export const userId: (principal: Principal) => Option.Option<string> = Principal
 
 /** Whether a value is a principal this package's resolver produced. */
 export const isPrincipal = (value: unknown): value is Principal =>
-  P.isTagged(value, "Anonymous") ||
-  (P.isTagged(value, "Session") && P.hasProperty(value, "userId") && P.isString(value.userId)) ||
-  (P.isTagged(value, "ApiKey") && P.hasProperty(value, "userId") && P.isString(value.userId));
+  Predicate.isTagged(value, "Anonymous") ||
+  (Predicate.isTagged(value, "Session") &&
+    Predicate.hasProperty(value, "userId") &&
+    Predicate.isString(value.userId)) ||
+  (Predicate.isTagged(value, "ApiKey") &&
+    Predicate.hasProperty(value, "userId") &&
+    Predicate.isString(value.userId));
 
 /**
  * The principal on a request's `SyncContext`. Anything that is not a principal

@@ -5,17 +5,17 @@
  * read for a client, or a subset for a named query the server resolves.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import { identity } from "effect/Function";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Query from "@thomasfosterau/effect-ext/Query";
 import * as Collection from "./Collection.js";
 import * as FilterPolicy from "./FilterPolicy.js";
 import type * as Node from "./Node.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as Filter from "./QueryFilter.js";
 import type * as Subset from "./Subset.js";
 
@@ -29,12 +29,12 @@ export const fields = <N extends Node.AnyNode>(_node: N): Query.Fields<Node.Stor
   Query.fields<Node.StoredOf<N>>();
 
 /** Whether a value is a literal a field of each kind stores. */
-const holds: Record<FilterPolicy.LiteralKind, (value: unknown) => value is Predicate.Literal> = {
-  text: P.isString,
-  instant: P.isString,
-  integer: (value): value is number => P.isNumber(value) && Number.isSafeInteger(value),
-  double: (value): value is number => P.isNumber(value) && Number.isFinite(value),
-  boolean: P.isBoolean,
+const holds: Record<FilterPolicy.LiteralKind, (value: unknown) => value is RowPredicate.Literal> = {
+  text: Predicate.isString,
+  instant: Predicate.isString,
+  integer: (value): value is number => Predicate.isNumber(value) && Number.isSafeInteger(value),
+  double: (value): value is number => Predicate.isNumber(value) && Number.isFinite(value),
+  boolean: Predicate.isBoolean,
 };
 
 const cannotHold = (kind: FilterPolicy.LiteralKind, value: unknown): string =>
@@ -48,7 +48,7 @@ const fieldOf = (node: Node.AnyNode, name: string): Result.Result<Filter.Field, 
   if (kind === undefined) return Result.fail(`${name} is not stored as a scalar`);
   const encoded = SchemaAST.toEncoded(schema.ast);
   const admits = (tag: "Null" | "Undefined") =>
-    P.isTagged(encoded, "Union") && Arr.some(encoded.types, P.isTagged(tag));
+    Predicate.isTagged(encoded, "Union") && Array.some(encoded.types, Predicate.isTagged(tag));
   const nullable = admits("Null");
   return Result.succeed({
     optional: SchemaAST.isOptional(encoded) || admits("Undefined"),
@@ -62,9 +62,9 @@ const fieldOf = (node: Node.AnyNode, name: string): Result.Result<Filter.Field, 
 
 /** `rest` with the condition an edge declares of its own, if any. */
 const narrowed = (
-  own: Option.Option<Predicate.Predicate>,
-  rest: Predicate.Predicate
-): Predicate.Predicate => Predicate.and(...Arr.getSomes([own, Option.some(rest)]));
+  own: Option.Option<RowPredicate.Predicate>,
+  rest: RowPredicate.Predicate
+): RowPredicate.Predicate => RowPredicate.and(...Array.getSomes([own, Option.some(rest)]));
 
 /** An edge as a relation: a correlated `Exists` over its foreign key, through its join node if any. */
 const relationOf = (
@@ -72,7 +72,7 @@ const relationOf = (
   node: Node.AnyNode,
   name: string
 ): Result.Result<Filter.Relation, string> => {
-  const edge = Arr.findFirst(
+  const edge = Array.findFirst(
     nodes.collections.get(node.type)?.relationships ?? [],
     (relationship) => relationship.name === name
   );
@@ -91,19 +91,19 @@ const relationOf = (
     target: sourceOf(nodes, target),
     join: (condition) =>
       through === undefined
-        ? Predicate.exists({
+        ? RowPredicate.exists({
             collection,
             localField,
             foreignField,
             where: narrowed(Option.fromUndefinedOr(where), condition),
           })
-        : Predicate.exists({
+        : RowPredicate.exists({
             collection: through.collection,
             localField,
             foreignField: through.parentField,
             where: narrowed(
               Option.fromUndefinedOr(through.where),
-              Predicate.exists({
+              RowPredicate.exists({
                 collection,
                 localField: through.targetField,
                 foreignField,
@@ -134,7 +134,7 @@ const clientSource = (node: Node.AnyNode): Filter.Source => ({
 /** The read a query over the node `Type` translates to, for `Client.query` and `Client.observe`. */
 export interface Translated<Type extends string> {
   readonly collection: Type;
-  readonly where: Predicate.Predicate;
+  readonly where: RowPredicate.Predicate;
   readonly order: ReadonlyArray<string>;
   readonly first?: number;
 }
@@ -163,10 +163,13 @@ export const readResult = <N extends Node.AnyNode>(
     const source = clientSource(node);
     const where = yield* Filter.predicateResult(source, query.filter);
     const order = yield* Filter.orderResult(source, query.sort);
+
     return {
       collection: node.type,
       where,
-      order: Arr.map(order, ({ direction, field }) => (direction === "asc" ? field : `-${field}`)),
+      order: Array.map(order, ({ direction, field }) =>
+        direction === "asc" ? field : `-${field}`
+      ),
       ...Option.match(query.limit, { onNone: () => ({}), onSome: (first) => ({ first }) }),
     };
   });
@@ -224,6 +227,7 @@ export const subsetResult = <N extends Node.AnyNode>(
     const source = sourceOf(nodes, node);
     const where = yield* Filter.predicateResult(source, query.filter);
     const orderBy = yield* Filter.orderResult(source, query.sort);
+
     return {
       collection: node.type,
       where,

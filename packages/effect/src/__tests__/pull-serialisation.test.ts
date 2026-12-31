@@ -10,7 +10,7 @@
  * long it runs, and on trunk a second pull reaches it within a few yields.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -54,7 +54,7 @@ const fixedClock: Clock.Clock = {
 
 const allTodos = Subset.make({ collection: "todos" });
 
-const settle = Effect.forEach(Array.from({ length: 300 }), () => Effect.yieldNow, {
+const settle = Effect.forEach(globalThis.Array.from({ length: 300 }), () => Effect.yieldNow, {
   concurrency: 1,
   discard: true,
 });
@@ -93,20 +93,21 @@ interface GatedTransport {
 const makeGatedTransport = Effect.fn("makeGatedTransport")(
   function* (): Effect.fn.Return<GatedTransport> {
     const issued = yield* Effect.all(
-      Array.from({ length: PULLS }, () => Deferred.make<PullRequest>()),
+      globalThis.Array.from({ length: PULLS }, () => Deferred.make<PullRequest>()),
       { concurrency: 1 }
     );
     const answers = yield* Effect.all(
-      Array.from({ length: PULLS }, () => Deferred.make<PullResponse, TransportError>()),
+      globalThis.Array.from({ length: PULLS }, () => Deferred.make<PullResponse, TransportError>()),
       { concurrency: 1 }
     );
     const pokes = yield* Queue.unbounded<Poke>();
     const calls = yield* Ref.make(0);
     const clockSeen = yield* Ref.make<ReadonlyArray<number>>([]);
     const interrupted = yield* Ref.make(0);
+
     const pull = (request: PullRequest) =>
       Effect.gen(function* () {
-        const index = yield* Ref.getAndUpdate(calls, (n) => n + 1);
+        const index = yield* Ref.getAndUpdate(calls, (count) => count + 1);
         const now = yield* Clock.currentTimeMillis;
         yield* Ref.update(clockSeen, (seen) => [...seen, now]);
         const signal = issued[index];
@@ -119,7 +120,7 @@ const makeGatedTransport = Effect.fn("makeGatedTransport")(
       }).pipe(
         // Installed before the call signals its arrival, so a caller that interrupts as soon as it
         // sees the arrival still finds the hook in place.
-        Effect.onInterrupt(() => Ref.update(interrupted, (n) => n + 1))
+        Effect.onInterrupt(() => Ref.update(interrupted, (count) => count + 1))
       );
     const transport: ClientTransport = {
       push: () => Effect.die(new TestFailure({ message: "push is not part of this test" })),
@@ -161,6 +162,7 @@ const makeClient = Effect.fn("makeClient")(function* (): Effect.fn.Return<
     Effect.provideService(ClientStore, store),
     Effect.provideService(ClientTransport, gated.transport)
   );
+
   return { engine, store, gated };
 });
 
@@ -169,6 +171,7 @@ const snapshot = (client: Client) =>
   Effect.gen(function* () {
     const cookie = yield* client.store.getCookie;
     const rows = yield* client.engine.query(allTodos);
+
     return { cookie, titles: rows.map((row) => titleOf(row.value)) };
   });
 
@@ -364,7 +367,7 @@ describe("pull serialisation", () => {
       // The burst arrives while the pull hangs. The poke stream buffers it in one slot, so the
       // burst adds no pull and no fibre per poke; the offers all complete regardless.
       yield* Effect.forEach(
-        Arr.range(0, BURST - 1),
+        Array.range(0, BURST - 1),
         (index) => Queue.offer(pokes, { reason: `burst-${index}` }),
         { concurrency: 1, discard: true }
       );

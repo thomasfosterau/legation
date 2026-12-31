@@ -62,6 +62,7 @@ const makeWorld = Effect.fn("makeWorld")(function* () {
     discard: true,
   });
   yield* SqlOutbox.createTable().pipe(Effect.provideService(SqlClient, sql));
+
   const backend = SqlBackend.make({
     executor: executorOf(sql),
     tables: { Work: { table: "Work" }, Note: { table: "Note" } },

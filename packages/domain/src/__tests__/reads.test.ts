@@ -4,13 +4,13 @@
  * filter translation agrees with `Query`'s two-valued semantics row by row.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
-import { Predicate } from "@thomasfosterau/legation";
+import { Predicate as RowPredicate } from "@thomasfosterau/legation";
 import { Subset } from "@thomasfosterau/legation/internal";
 import { Read, Type } from "@thomasfosterau/effect-domain";
 import * as Query from "@thomasfosterau/effect-ext/Query";
@@ -42,18 +42,18 @@ const published = ["n-1", "n-3"];
 const instances: ReadonlyArray<Read.Stored> = [
   { id: "p-1", instance: Type.of(Person, { name: "Ada", email: "ada@example.com" }) },
   { id: "p-2", instance: Type.of(Person, { name: "Bo", email: "bo@example.com" }) },
-  ...Arr.map(notes, ({ id, ...fields }) => ({
+  ...Array.map(notes, ({ id, ...fields }) => ({
     id,
     instance: Type.of(Note, {
       ...fields,
-      status: Arr.contains(published, id) ? ("published" as const) : ("draft" as const),
+      status: Array.contains(published, id) ? ("published" as const) : ("draft" as const),
     }),
   })),
 ];
 
 const ids = (rows: ReadonlyArray<unknown>) =>
-  Arr.sort(
-    Arr.map(rows, (row) => (P.hasProperty(row, "id") ? String(row.id) : "")),
+  Array.sort(
+    Array.map(rows, (row) => (Predicate.hasProperty(row, "id") ? String(row.id) : "")),
     Order.String
   );
 
@@ -80,8 +80,8 @@ describe("a named read synced to a client", () => {
         [
           people.issue("p-1", new Join({ name: "Ada", email: "ada@example.com" })),
           people.issue("p-2", new Join({ name: "Bo", email: "bo@example.com" })),
-          ...Arr.map(notes, ({ id, ...note }) => works.issue(id, new DraftNote(note))),
-          ...Arr.map(published, (id) => works.issue(id, new Publish())),
+          ...Array.map(notes, ({ id, ...note }) => works.issue(id, new DraftNote(note))),
+          ...Array.map(published, (id) => works.issue(id, new Publish())),
         ],
         (mutation) => writer.mutate(mutation.name, mutation.args),
         { concurrency: 1, discard: true }
@@ -97,12 +97,13 @@ describe("a named read synced to a client", () => {
           yield* reader.pull;
           const synced = yield* reader.query(Subset.make({ collection: read.type.name }));
           const answered = ids(yield* reader.queryNamed(read.name, params));
+
           return { read: read.name, params, synced: ids(synced), answered };
         }),
         { concurrency: 1 }
       );
       expect(outcomes).toEqual(
-        Arr.map(cases, ({ params, read }) => {
+        Array.map(cases, ({ params, read }) => {
           const expected = ids(Read.evaluate(read, instances, params, Query.make()));
           return { read: read.name, params, synced: expected, answered: expected };
         })
@@ -135,8 +136,8 @@ describe("the filter translation", () => {
 
   it.effect("admits exactly the rows Query admits, an absent value included", () =>
     Effect.gen(function* () {
-      const rows = Arr.filter(
-        Arr.flatten(
+      const rows = Array.filter(
+        Array.flatten(
           yield* Effect.forEach(instances, ({ id, instance }) => collections.rowsOf(id, instance), {
             concurrency: 1,
           })
@@ -148,12 +149,12 @@ describe("the filter translation", () => {
         (filter) =>
           Effect.map(
             Effect.fromResult(Reads.predicateResult(collections, "test", Note, filter)),
-            (predicate) => ids(Arr.filter(rows, (row) => Predicate.test(predicate, row.value)))
+            (predicate) => ids(Array.filter(rows, (row) => RowPredicate.test(predicate, row.value)))
           ),
         { concurrency: 1 }
       );
       expect(translated).toEqual(
-        Arr.map(filters, (filter) =>
+        Array.map(filters, (filter) =>
           ids(Read.evaluate(AllNotes, instances, {}, Query.where(Query.make(), filter)))
         )
       );
@@ -168,9 +169,9 @@ describe("the filter translation", () => {
       [Work, Query.exists("nowhere", Query.all)],
     ];
     expect(
-      Arr.map(refused, ([type, filter]) =>
+      Array.map(refused, ([type, filter]) =>
         Result.isFailure(Reads.predicateResult(collections, "test", type, filter))
       )
-    ).toEqual(Arr.map(refused, () => true));
+    ).toEqual(Array.map(refused, () => true));
   });
 });

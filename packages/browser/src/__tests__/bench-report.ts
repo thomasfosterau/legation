@@ -1,20 +1,20 @@
-import * as Arr from "effect/Array";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Array from "effect/Array";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 
 /** A benchmark's result row: a column per key. */
 export type Row = Readonly<Record<string, string | number | boolean>>;
 
-const line = (cells: ReadonlyArray<string>) => `| ${Arr.join(cells, " | ")} |`;
+const line = (cells: ReadonlyArray<string>) => `| ${Array.join(cells, " | ")} |`;
 
 /** The rows as a Markdown table, with a column for every key any row has. */
 export const markdown = (rows: ReadonlyArray<Row>): string => {
-  const columns = Arr.dedupe(Arr.flatMap(rows, (row) => R.keys(row)));
-  return Arr.join(
+  const columns = Array.dedupe(Array.flatMap(rows, (row) => Record.keys(row)));
+  return Array.join(
     [
       line(columns),
-      line(Arr.map(columns, () => "---")),
-      ...Arr.map(rows, (row) => line(Arr.map(columns, (column) => String(row[column] ?? "")))),
+      line(Array.map(columns, () => "---")),
+      ...Array.map(rows, (row) => line(Array.map(columns, (column) => String(row[column] ?? "")))),
     ],
     "\n"
   );
@@ -25,5 +25,5 @@ export const markdown = (rows: ReadonlyArray<Row>): string => {
  * writes to stdout itself.
  */
 export const report = (title: string, body: string | ReadonlyArray<Row>): void => {
-  process.stdout.write(`\n${title}\n${P.isString(body) ? body : markdown(body)}\n`);
+  process.stdout.write(`\n${title}\n${Predicate.isString(body) ? body : markdown(body)}\n`);
 };

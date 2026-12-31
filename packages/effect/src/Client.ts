@@ -46,7 +46,7 @@
  */
 
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -57,8 +57,8 @@ import * as HashMap from "effect/HashMap";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as MutableHashSet from "effect/MutableHashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -783,7 +783,7 @@ const oneFewerRoot = (
  * plain root, and each entry is what coverage compares against.
  */
 const keyOf = (registration: Coverage.Registration): string =>
-  Arr.isReadonlyArrayEmpty(registration.edges)
+  Array.isReadonlyArrayEmpty(registration.edges)
     ? Subset.hash(registration.root)
     : MirrorProtocol.relatedKey(
         registration.root.collection,
@@ -861,7 +861,7 @@ const ledgerEntriesOf = (
       windows: entry.pulled.windows,
       isPulled: Coverage.pulledFor(entry, requested),
       coveredBy: Option.map(
-        Arr.findFirst(
+        Array.findFirst(
           scanned,
           ([, candidate]) =>
             Coverage.pulledFor(candidate, requested) &&
@@ -954,8 +954,8 @@ const build = <Graph extends Node.NodeRegistry>(
     Effect.asVoid
   );
   const modifyLedger = <B>(
-    f: (map: Map<string, Interest>) => readonly [B, Map<string, Interest>]
-  ): Effect.Effect<B> => Ref.modify(ledger, f).pipe(Effect.tap(() => signalMoved));
+    transform: (map: Map<string, Interest>) => readonly [B, Map<string, Interest>]
+  ): Effect.Effect<B> => Ref.modify(ledger, transform).pipe(Effect.tap(() => signalMoved));
   const roots = Ref.makeUnsafe(HashMap.empty<string, number>());
   const edgeScopes = MutableHashMap.empty<string, Scope.Closeable>();
   // The ledger update and the view registration it decides are one
@@ -1027,7 +1027,7 @@ const build = <Graph extends Node.NodeRegistry>(
   ): Effect.Effect<void, ClientView.ClientViewError> =>
     holdRoot(registration.root).pipe(
       Effect.andThen(
-        Arr.isReadonlyArrayEmpty(registration.edges) ? Effect.void : openEdges(key, registration)
+        Array.isReadonlyArrayEmpty(registration.edges) ? Effect.void : openEdges(key, registration)
       )
     );
 
@@ -1221,6 +1221,7 @@ const build = <Graph extends Node.NodeRegistry>(
       : Effect.gen(function* () {
           const read = yield* urls.parse(url);
           const plan = yield* Query.tryPlan(nodes, read);
+
           return {
             registration: Coverage.ofPlan(plan),
             url: Option.some(yield* urls.canonical(read)),
@@ -1235,11 +1236,12 @@ const build = <Graph extends Node.NodeRegistry>(
     const plan = yield* Query.tryPlan(nodes, read);
     const url =
       urls === undefined ? Option.none<string>() : yield* Effect.option(urls.canonical(read));
+
     return { registration: Coverage.ofPlan(plan), url };
   });
 
   const targetOf = (input: QueryModule.Read | string): Effect.Effect<Target, QueryError> =>
-    P.isString(input) ? targetOfUrl(input) : targetOfRead(input);
+    Predicate.isString(input) ? targetOfUrl(input) : targetOfRead(input);
 
   // ─── The ledger, for devtools ────────────────────────────────────────────
 
@@ -1342,7 +1344,7 @@ const build = <Graph extends Node.NodeRegistry>(
                   Effect.option,
                   Effect.flatMap((requested) =>
                     Option.exists(requested, (request) =>
-                      P.isTagged(Coverage.verdictOf(entries, request), "Covered")
+                      Predicate.isTagged(Coverage.verdictOf(entries, request), "Covered")
                     )
                       ? Effect.option(answerOf(rows))
                       : Effect.succeedNone
@@ -1467,7 +1469,7 @@ const build = <Graph extends Node.NodeRegistry>(
       covered: Effect.Effect<Option.Option<ReadonlyArray<Related.RelatedRow>>>
     ) => Stream.Stream<A, ClientView.ClientViewError>
   ): Stream.Stream<A, ClientView.ClientViewError> => {
-    if (Arr.isReadonlyArrayEmpty(compiled.edges)) {
+    if (Array.isReadonlyArrayEmpty(compiled.edges)) {
       const registration = Coverage.ofPlan(compiled);
       return Stream.unwrap(
         Effect.acquireRelease(
@@ -1580,7 +1582,7 @@ const build = <Graph extends Node.NodeRegistry>(
             wait(
               handle.acknowledged.pipe(
                 Effect.flatMap((outcome) =>
-                  P.isTagged(outcome, "applied") ? refetched : Effect.void
+                  Predicate.isTagged(outcome, "applied") ? refetched : Effect.void
                 )
               )
             )
@@ -1733,7 +1735,7 @@ const registryOf = <M extends Mutations>(
 
 /** Whether {@link Mutations} are a registry rather than classes. */
 const isRegistry = (mutations: Mutations): mutations is Mutator.MutatorRegistry =>
-  P.hasProperty(mutations, "mutators");
+  Predicate.hasProperty(mutations, "mutators");
 
 /** Options for a Client that owns its engine ({@link make}). */
 export interface MakeOptions<
@@ -1851,14 +1853,14 @@ const viewOptions = (options: ViewOptions): ViewOptions =>
 const localCollectionsOption = (nodes: Node.NodeRegistry) => {
   const names = localCollectionsOf(nodes);
   return Defined.fields({
-    localCollections: Arr.isReadonlyArrayNonEmpty(names) ? names : undefined,
+    localCollections: Array.isReadonlyArrayNonEmpty(names) ? names : undefined,
   });
 };
 
 /** The names of `nodes`' local-only collections (ADR-0038). */
 const localCollectionsOf = (nodes: Node.NodeRegistry): ReadonlyArray<string> =>
-  Arr.map(
-    Arr.filter(Arr.fromIterable(nodes.collections), ([, collection]) =>
+  Array.map(
+    Array.filter(Array.fromIterable(nodes.collections), ([, collection]) =>
       Collection.isLocal(collection)
     ),
     ([name]) => name
@@ -1867,8 +1869,8 @@ const localCollectionsOf = (nodes: Node.NodeRegistry): ReadonlyArray<string> =>
 /** The `indexes` declared on each of `nodes`' collections, by collection name. */
 const declaredIndexes = (nodes: Node.NodeRegistry) => {
   const indexes: Record<string, ReadonlyArray<string>> = {};
-  Arr.forEach(nodes.collections, ([name, collection]) => {
-    if (collection.indexes !== undefined && Arr.isReadonlyArrayNonEmpty(collection.indexes)) {
+  Array.forEach(nodes.collections, ([name, collection]) => {
+    if (collection.indexes !== undefined && Array.isReadonlyArrayNonEmpty(collection.indexes)) {
       indexes[name] = collection.indexes;
     }
   });
@@ -1927,7 +1929,7 @@ const keptBeside = (
     "attachments" | "identityScoped" | "keepAnonymous"
   >
 ): ReadonlyArray<ClientEngine.IdentityScoped> => [
-  ...Arr.ensure(options.identityScoped ?? []),
+  ...Array.ensure(options.identityScoped ?? []),
   ...(options.attachments === undefined
     ? []
     : [
@@ -1947,7 +1949,7 @@ const withPublicCollections = (
     onNone: () => store,
     onSome: ({ collections }) => ({
       ...store,
-      listCollections: Effect.map(store.listCollections, Arr.union(collections)),
+      listCollections: Effect.map(store.listCollections, Array.union(collections)),
     }),
   });
 
@@ -1994,7 +1996,7 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     mutators,
     ...localCollectionsOption(options.nodes),
     ...Defined.fields({ queries: options.queries, syncLoop: options.syncLoop }),
-    ...Defined.fields({ indexes: !R.isEmptyReadonlyRecord(indexes) ? indexes : undefined }),
+    ...Defined.fields({ indexes: !Record.isEmptyReadonlyRecord(indexes) ? indexes : undefined }),
     ...Defined.fields({
       autoIndex: options.autoIndex,
       checkReplayable: options.checkReplayable,
@@ -2033,6 +2035,7 @@ export const make: <Graph extends Node.NodeRegistry, const M extends Mutations>(
     presence: { transport, clientGroupId: activeGroup(clientGroupId, options.accounts) },
   });
   yield* attach(client, options.accounts);
+
   return { client, engine, store };
 });
 

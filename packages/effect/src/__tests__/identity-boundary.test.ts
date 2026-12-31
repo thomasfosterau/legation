@@ -83,6 +83,7 @@ const recordingTransport = Effect.fn("recordingTransport")(function* () {
   const handler = yield* makeHandler();
   const inner = yield* Transport.makeInMemory(handler, ClientGroupId.make("group-shared"));
   const pushes = yield* Ref.make<ReadonlyArray<PushRequest>>([]);
+
   const transport: Transport.ClientTransport = {
     ...inner,
     push: (request) =>
@@ -377,7 +378,7 @@ describe("switching identities on a shared device", () => {
           yield* bob.push;
 
           const sent = (yield* Ref.get(pushes)).flatMap((request) => request.mutations);
-          expect(sent.map((m) => bodyOf(m.args))).toEqual(["bob's own write"]);
+          expect(sent.map((match) => bodyOf(match.args))).toEqual(["bob's own write"]);
 
           // Not discarded either: parked under A's fingerprint, intact.
           expect(yield* bobStore.quarantines).toEqual([ALICE]);
@@ -412,7 +413,7 @@ describe("switching identities on a shared device", () => {
 
           yield* alice.push;
           const sent = (yield* Ref.get(pushes)).flatMap((request) => request.mutations);
-          expect(sent.map((m) => bodyOf(m.args))).toEqual(["alice's unsent write"]);
+          expect(sent.map((match) => bodyOf(match.args))).toEqual(["alice's unsent write"]);
         })
       )
     );

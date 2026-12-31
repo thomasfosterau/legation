@@ -6,7 +6,7 @@
  * and the write still succeeds.
  */
 import { describeWrapped, expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -41,7 +41,7 @@ class Warnings extends Context.Service<Warnings, Array<string>>()(
         Logger.layer([
           Logger.make((options) => {
             // The first part of a log call is its message; the rest is detail.
-            const [message] = Arr.ensure(options.message);
+            const [message] = Array.ensure(options.message);
             lines.push(String(message));
           }),
         ])
@@ -258,7 +258,7 @@ describeWrapped("InvalidationSink.run over a server's bus", (it) => {
       expect(result).toBeDefined();
       // The sink runs on its own fibre, after the push has returned.
       yield* Effect.yieldNow.pipe(
-        Effect.repeat({ until: () => Arr.isReadonlyArrayNonEmpty(deleted), times: 1000 })
+        Effect.repeat({ until: () => Array.isReadonlyArrayNonEmpty(deleted), times: 1000 })
       );
       expect(deleted).toEqual(["posts:p1"]);
     })

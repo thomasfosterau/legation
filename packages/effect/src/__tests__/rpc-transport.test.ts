@@ -5,7 +5,7 @@
  */
 import { expect, layer, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "../Defined.js";
 import { TestFailure } from "./test-failure.js";
 import * as Deferred from "effect/Deferred";
@@ -125,6 +125,7 @@ const makeEngine = (name: string, schemaVersion?: string) =>
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, store, transport };
   });
 
@@ -174,21 +175,21 @@ describe("RpcTransport", () => {
   layer(serverLayer)((scoped) => {
     scoped.effect("streams pokes to subscribed client groups after a push", () =>
       Effect.gen(function* () {
-        const a = yield* makeEngine("a");
-        const b = yield* makeEngine("b");
-        yield* b.engine.subscribe(allTodos);
+        const firstEngine = yield* makeEngine("a");
+        const secondEngine = yield* makeEngine("b");
+        yield* secondEngine.engine.subscribe(allTodos);
         // Registering the subscription server-side happens on pull.
-        yield* b.engine.pull;
+        yield* secondEngine.engine.pull;
 
-        const firstPoke = yield* Stream.runHead(Stream.take(b.transport.pokes, 1)).pipe(
+        const firstPoke = yield* Stream.runHead(Stream.take(secondEngine.transport.pokes, 1)).pipe(
           Effect.forkChild
         );
-        yield* a.engine.mutate("todo/set", { id: "1", title: "poke me", isDone: false });
-        yield* a.engine.push;
+        yield* firstEngine.engine.mutate("todo/set", { id: "1", title: "poke me", isDone: false });
+        yield* firstEngine.engine.push;
 
         expect((yield* Fiber.join(firstPoke))._tag).toBe("Some");
-        yield* b.engine.pull;
-        const seen = yield* b.engine.query(allTodos);
+        yield* secondEngine.engine.pull;
+        const seen = yield* secondEngine.engine.query(allTodos);
         expect(seen.map((row) => titleOf(row.value))).toEqual(["poke me"]);
       })
     );
@@ -473,7 +474,7 @@ describe("RpcTransport", () => {
         Effect.gen(function* () {
           const updates = yield* Ref.make(0);
           const fallbackCalls = yield* Ref.make(0);
-          const fallbackCall = Ref.update(fallbackCalls, (n) => n + 1).pipe(
+          const fallbackCall = Ref.update(fallbackCalls, (count) => count + 1).pipe(
             Effect.andThen(Effect.fail(new TransportError({ message: "fallback reached" })))
           );
           const client = yield* RpcTest.makeClient(RpcTransport.SyncRpcs);
@@ -487,13 +488,13 @@ describe("RpcTransport", () => {
             clientGroupId: ClientGroupId.make("group-old"),
             mutators,
             schemaVersion: "v1",
-            onUpdateNeeded: () => Ref.update(updates, (n) => n + 1),
+            onUpdateNeeded: () => Ref.update(updates, (count) => count + 1),
           }).pipe(
             Effect.provideService(ClientStore, store),
             Effect.provideService(ClientTransport, transport)
           );
           const updateNeeded = yield* Stream.runHead(
-            Stream.filter(engine.engineEvents, (event) => P.isTagged(event, "UpdateNeeded"))
+            Stream.filter(engine.engineEvents, (event) => Predicate.isTagged(event, "UpdateNeeded"))
           ).pipe(Effect.forkChild);
           yield* Effect.yieldNow;
           yield* engine.subscribe(allTodos);

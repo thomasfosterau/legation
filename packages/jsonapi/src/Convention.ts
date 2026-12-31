@@ -34,7 +34,7 @@ import * as Iterable from "effect/Iterable";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import type * as SchemaAST from "effect/SchemaAST";
-import * as Str from "effect/String";
+import * as String from "effect/String";
 import * as HttpApi from "effect/http-api/HttpApi";
 import type * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import type * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -76,7 +76,7 @@ export type ResourceMap = ReadonlyMap<string, ResourceEndpoints>;
 
 /** A route template's segments, empty ones dropped (`/todos/:id` is `["todos", ":id"]`). */
 export const segmentsOf = (path: string): ReadonlyArray<string> =>
-  path.split("/").filter((segment) => Str.isNonEmpty(segment));
+  path.split("/").filter((segment) => String.isNonEmpty(segment));
 
 /** Whether a template segment is a path parameter (`:id`). */
 export const isParam = (segment: string): boolean => segment.startsWith(":");

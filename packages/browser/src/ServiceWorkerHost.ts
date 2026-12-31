@@ -60,13 +60,13 @@ import {
   HostRequest,
   Mirror,
 } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -202,7 +202,7 @@ const serveAccounts = Effect.fnUntraced(function* (options: {
   const joining = yield* Semaphore.make(1);
 
   const active = Effect.map(accounts.list, (all) =>
-    Arr.findFirst(all, ({ state }) => state === "active").pipe(
+    Array.findFirst(all, ({ state }) => state === "active").pipe(
       Option.match({ onNone: () => Identity.anonymous, onSome: (account) => account.identity })
     )
   );
@@ -234,7 +234,7 @@ const serveAccounts = Effect.fnUntraced(function* (options: {
       readonly identity: Identity.Fingerprint;
       readonly last?: Accounts.Last;
     }): Effect.fn.Return<TabAccounts.Joined, ClientView.ClientViewError> {
-      const signedIn = P.isSymbol(identity) ? asked.identity : yield* identity;
+      const signedIn = Predicate.isSymbol(identity) ? asked.identity : yield* identity;
       if (signedIn !== asked.identity) return { _tag: "IdentityChanged" };
       const now = yield* active;
       const isMoving = now !== signedIn;
@@ -255,6 +255,7 @@ const serveAccounts = Effect.fnUntraced(function* (options: {
         }
       }
       yield* serveActive;
+
       return { _tag: "Joined" };
     },
     // A tab that closes or gives up waiting does not cut a move short.
@@ -365,6 +366,7 @@ export const start: (
     yield* backgroundSync.serve(engine, Defined.fields({ attachments: options.attachments, open }));
   }
   if (pushPoke !== undefined) yield* pushPoke.serve(engine, Defined.fields({ open }));
+
   return { engine, registrations };
 });
 
@@ -456,6 +458,7 @@ export const connect: <Graph extends Node.NodeRegistry>(
     changed: Problems.report(new TabAccounts.IdentityChanged()),
     begin,
   });
+
   return {
     client: Client.fromView(
       options.nodes,

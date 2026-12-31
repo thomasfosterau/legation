@@ -9,7 +9,7 @@
  * serves and assert that no `journal/*` body is read by a sample.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Metric from "effect/Metric";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -57,7 +57,9 @@ const countingKv = () => {
   return { store, data, reads, bodyReads };
 };
 
-const journalDepth = Metric.value(Telemetry.journalDepth).pipe(Effect.map((s) => s.value));
+const journalDepth = Metric.value(Telemetry.journalDepth).pipe(
+  Effect.map((gaugeState) => gaugeState.value)
+);
 
 /** An engine over a key-value `ClientStore` whose KVS counts its reads. */
 const harness = Effect.fn("harness")(function* () {
@@ -98,6 +100,7 @@ const harness = Effect.fn("harness")(function* () {
     Effect.provideService(ClientStore, store),
     Effect.provideService(ClientTransport, transport)
   );
+
   return { engine, store, kv };
 });
 
@@ -105,10 +108,14 @@ describe("journal-depth sampling reads no journal bodies", () => {
   it.effect("a mutate against a long journal reads no pending body", () =>
     Effect.gen(function* () {
       const { engine, store, kv } = yield* harness();
-      yield* Effect.forEach(Arr.range(1, 50), (n) => engine.mutate("todo/set", { id: `t${n}` }), {
-        concurrency: 1,
-        discard: true,
-      });
+      yield* Effect.forEach(
+        Array.range(1, 50),
+        (count) => engine.mutate("todo/set", { id: `t${count}` }),
+        {
+          concurrency: 1,
+          discard: true,
+        }
+      );
       // The overlay cache is warm: the mutate path tracks onto it, so neither
       // the gauge sample nor the tracked-write fallback needs the journal.
       yield* engine.query(allTodos);
@@ -124,10 +131,14 @@ describe("journal-depth sampling reads no journal bodies", () => {
   it.effect("a paced compaction of the tail reads no pending body", () =>
     Effect.gen(function* () {
       const { engine, store, kv } = yield* harness();
-      yield* Effect.forEach(Arr.range(1, 50), (n) => engine.mutate("todo/set", { id: `t${n}` }), {
-        concurrency: 1,
-        discard: true,
-      });
+      yield* Effect.forEach(
+        Array.range(1, 50),
+        (count) => engine.mutate("todo/set", { id: `t${count}` }),
+        {
+          concurrency: 1,
+          discard: true,
+        }
+      );
 
       // The usual paced shape: the superseded entry is the newest one, so the
       // compaction moves nothing and the sample after it counts.
@@ -157,7 +168,7 @@ describe("ClientStore.pendingCount", () => {
         Effect.provideService(KeyValueStore.KeyValueStore, kv.store)
       );
       expect(yield* store.pendingCount).toBe(0);
-      yield* Effect.forEach(Arr.range(1, 20), (n) => store.appendMutation(entry(n)), {
+      yield* Effect.forEach(Array.range(1, 20), (count) => store.appendMutation(entry(count)), {
         concurrency: 1,
         discard: true,
       });

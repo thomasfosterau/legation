@@ -55,6 +55,7 @@ export const makeLoopbackPair: Effect.Effect<
   const makeHub = Effect.acquireRelease(PubSub.unbounded<unknown>(), (hub) => PubSub.shutdown(hub));
   const toHost = yield* makeHub;
   const toMirror = yield* makeHub;
+
   const side = (outbound: typeof toHost, inbound: typeof toMirror): MirrorChannel => ({
     post: (message) => Effect.asVoid(PubSub.publish(outbound, message)),
     subscribe: Effect.map(PubSub.subscribe(inbound), Stream.fromSubscription),

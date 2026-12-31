@@ -3,11 +3,11 @@
  * sink streams a session to a devtools server as Wire frames.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as TestClock from "effect/testing/TestClock";
@@ -80,7 +80,7 @@ const ofTag = <T extends ActivityLog.Entry["_tag"]>(
   entries: ReadonlyArray<ActivityLog.Entry>,
   tag: T
 ): ReadonlyArray<Extract<ActivityLog.Entry, { readonly _tag: T }>> =>
-  Arr.filter(
+  Array.filter(
     entries,
     (entry): entry is Extract<ActivityLog.Entry, { readonly _tag: T }> => entry._tag === tag
   );
@@ -108,7 +108,7 @@ describe("ActivityLog server entries", () => {
         });
         expect(ofTag(client, "PushStarted")[0]?.clientId).toBe("client-a");
         expect(
-          Arr.filter(client, (entry) => entry._tag.startsWith("Push") && "clientGroupId" in entry)
+          Array.filter(client, (entry) => entry._tag.startsWith("Push") && "clientGroupId" in entry)
         ).toEqual([]);
 
         const server = yield* serverLog.entries;
@@ -173,7 +173,7 @@ class FakeWebSocket implements Socket.WebSocketLike {
     this.listeners.get(type)?.delete(listener);
   }
   send(data: string | Uint8Array) {
-    if (P.isString(data)) this.sent.push(data);
+    if (Predicate.isString(data)) this.sent.push(data);
   }
   close() {
     this.drop();
@@ -192,10 +192,10 @@ class FakeWebSocket implements Socket.WebSocketLike {
 const settle = Effect.replicateEffect(TestClock.adjust(0), 10, { discard: true });
 
 const tagsOf = (socket: FakeWebSocket | undefined) =>
-  Arr.map(socket?.sent ?? [], (text) =>
+  Array.map(socket?.sent ?? [], (text) =>
     Option.match(ActivityLog.decodeWire(text), {
       onNone: () => "invalid",
-      onSome: (wire) => (P.isTagged(wire, "Hello") ? "Hello" : wire.entry._tag),
+      onSome: (wire) => (Predicate.isTagged(wire, "Hello") ? "Hello" : wire.entry._tag),
     })
   );
 

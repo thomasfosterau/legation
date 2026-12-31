@@ -43,7 +43,7 @@ import type { HttpServerError } from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import { Hash, RequestOrigin } from "@thomasfosterau/legation/internal";
 import { bodyTooLarge, declaresOver, limitOf } from "./internal/BodyLimit.js";
@@ -159,7 +159,7 @@ export const shardByClientGroup = (
   const cookie = options.cookie ?? "legation-client-group";
   return (request) =>
     Effect.succeed(
-      Option.map(R.get(request.cookies, cookie), (group) =>
+      Option.map(Record.get(request.cookies, cookie), (group) =>
         String(Hash.fnv1a(Hash.canonicalJson(group)) % shards)
       )
     );
@@ -222,6 +222,7 @@ const sharedPull = <R>(
       try: () => cache.put(key, web.clone()),
       catch: (cause) => new SharedCacheFailed({ cause }),
     }).pipe(Effect.catch(cacheFailed("store failed")));
+
     return HttpServerResponse.fromWeb(web);
   });
 };

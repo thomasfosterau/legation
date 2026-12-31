@@ -54,7 +54,7 @@
  * sync that edge, so nothing may be credited for it.
  */
 
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "./Defined.js";
 import type { UrlReads } from "./Client.js";
 import * as ClientEngine from "./ClientEngine.js";
@@ -73,11 +73,11 @@ import * as Query from "./Query.js";
 import * as Related from "./Related.js";
 import * as Subscriptions from "./Subscriptions.js";
 import * as Subset from "./Subset.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Eq from "effect/Equal";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
@@ -209,7 +209,7 @@ const undeclaredEdge = (
   edges: ReadonlyArray<Related.EdgeSelect>
 ): Option.Option<Related.EdgeSelect> => {
   const declared = Collection.relationshipsOf(registry, collection);
-  return Arr.findFirst(edges, (edge) => !declared.has(edge.name));
+  return Array.findFirst(edges, (edge) => !declared.has(edge.name));
 };
 
 /** The subscription an entry reports: its registration, with the URL while a party holds it by URL. */
@@ -257,12 +257,13 @@ const requestRegistryOf = Effect.fnUntraced(function* (
           ),
         ];
   const handlers = [...served, ...(options.requests ?? [])];
-  const kinds = Arr.map(handlers, (handler) => handler.kind);
+  const kinds = Array.map(handlers, (handler) => handler.kind);
   yield* Effect.forEach(
-    Arr.dedupe(Arr.filter(kinds, (kind, index) => kinds.indexOf(kind) !== index)),
+    Array.dedupe(Array.filter(kinds, (kind, index) => kinds.indexOf(kind) !== index)),
     (name) => Problems.report(new Problems.DuplicateName({ kind: "host request", name })),
     { concurrency: 1, discard: true }
   );
+
   return HostRequest.registry(handlers);
 });
 
@@ -284,6 +285,7 @@ const answering = Effect.fnUntraced(function* (
   requests: HostRequest.Registry
 ): Effect.fn.Return<Answering, never, Scope.Scope> {
   const running = yield* FiberMap.make<string, void>();
+
   return {
     // Decoded against its kind's handler, or refused as an unknown kind, with every outcome posted
     // to the asking mirror. A second request under a key still in flight replaces the first.
@@ -302,8 +304,8 @@ const answering = Effect.fnUntraced(function* (
     },
     cancel: (select) =>
       Effect.forEach(
-        Arr.filter(
-          Arr.map(Arr.fromIterable(running), ([key]) => key),
+        Array.filter(
+          Array.map(Array.fromIterable(running), ([key]) => key),
           select
         ),
         (key) => FiberMap.remove(running, key),
@@ -416,7 +418,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
         const entries = yield* Ref.get(active);
         const registrations = (yield* marks.registrations).filter(({ key }) => entries.has(key));
         const previous = yield* Ref.get(announced);
-        if (Option.exists(previous, (sent) => Eq.equals(registrations, sent))) return;
+        if (Option.exists(previous, (sent) => Equal.equals(registrations, sent))) return;
         const sent = Option.getOrElse(previous, () => []);
         yield* Effect.forEach(
           registrations,
@@ -424,7 +426,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
             const entry = entries.get(key);
             const before = sent.find((announcement) => announcement.key === key);
             return entry !== undefined &&
-              !Eq.equals(before?.pulled, pulled) &&
+              !Equal.equals(before?.pulled, pulled) &&
               pulled.windows.some((window) => window.pulled)
               ? restart(entry)
               : Effect.void;
@@ -587,6 +589,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
           // a covered read needs arrive on a pull that starts after this one. Forked,
           // so the message loop does not wait on the network.
           yield* syncRegistrations;
+
           return {
             // `observe` emits the current rows first, hydrating the subscriber.
             loop: Stream.runForEach(engine.observe(subset), (rows) => broadcast(key, rows)).pipe(
@@ -616,6 +619,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
           // Sync the registration promptly; a failed pull only delays rows
           // (the engine's own sync loop recovers).
           yield* engine.pull.pipe(Effect.ignore);
+
           return {
             loop: Stream.runForEach(engine.observeNamed(name, args), (rows) =>
               broadcast(key, rows)
@@ -675,6 +679,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
             Scope.provide(scope),
             Effect.tapError(() => marks.close(key))
           );
+
           return {
             loop: Stream.runForEach(stream, (rows) => broadcastRelated(key, rows)),
             teardown: Scope.close(scope, Exit.void).pipe(Effect.andThen(marks.close(key))),
@@ -730,6 +735,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
         : Effect.gen(function* () {
             const read = yield* urls.parse(url);
             const plan = yield* Query.tryPlan(nodes, read);
+
             // The canonical URL is the registration's identity (ADR-0029
             // section 2); a URL the parser accepted always has one.
             return { ...Coverage.ofPlan(plan), url: yield* urls.canonical(read) };
@@ -743,7 +749,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
           Effect.logWarning(`EngineHost: SubscribeUrl "${url}" rejected: ${error.message}`)
         ),
         Effect.flatMap(({ root, edges, url: canonical }) =>
-          Arr.isReadonlyArrayEmpty(edges)
+          Array.isReadonlyArrayEmpty(edges)
             ? handleSubscribe(mirrorId, root, canonical)
             : handleSubscribe(mirrorId, root).pipe(
                 Effect.andThen(
@@ -758,7 +764,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
         Effect.flatMap(({ root, edges }) =>
           release(mirrorId, Subset.hash(root)).pipe(
             Effect.andThen(
-              Arr.isReadonlyArrayEmpty(edges)
+              Array.isReadonlyArrayEmpty(edges)
                 ? Effect.void
                 : release(mirrorId, MirrorProtocol.relatedKey(root.collection, root, edges))
             )
@@ -916,7 +922,9 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
         _tag: "MutateSettled",
         ...replyTo(request),
         outcome: outcome._tag,
-        ...Defined.fields({ reason: P.isTagged(outcome, "rejected") ? outcome.reason : undefined }),
+        ...Defined.fields({
+          reason: Predicate.isTagged(outcome, "rejected") ? outcome.reason : undefined,
+        }),
       });
 
     // A `Mutate` naming the reserved form mutator is an enhanced form submit's
@@ -1041,7 +1049,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
     const sweep = Effect.fnUntraced(function* () {
       const now = yield* Clock.currentTimeMillis;
       const cutoff = now - Duration.toMillis(mirrorTimeout);
-      const stale = Arr.fromIterable(yield* Ref.get(lastSeen))
+      const stale = Array.fromIterable(yield* Ref.get(lastSeen))
         .filter(([, seen]) => seen < cutoff)
         .map(([mirrorId]) => mirrorId);
       yield* Effect.forEach(stale, (mirrorId) => handleDisconnect(mirrorId), {
@@ -1064,7 +1072,7 @@ export const run: (options: EngineHostOptions) => Effect.Effect<Host, never, Sco
           Effect.flatMap((events) =>
             Effect.forEach(
               events,
-              (event) => (P.isTagged(event, "PullCompleted") ? announce : Effect.void),
+              (event) => (Predicate.isTagged(event, "PullCompleted") ? announce : Effect.void),
               { concurrency: 1, discard: true }
             )
           )

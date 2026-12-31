@@ -8,9 +8,9 @@
  * worker, bespoke) implement the same interfaces.
  */
 
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -68,7 +68,7 @@ const rejectionMessages = {
  * `TransportError`.
  */
 export const publicMessage = (error: TransportError | SyncRejectedError): string =>
-  P.isTagged(error, "SyncRejectedError")
+  Predicate.isTagged(error, "SyncRejectedError")
     ? rejectionMessages[error.reason]
     : "the sync server could not reach an upstream service";
 
@@ -285,13 +285,14 @@ export const makeInMemory: (
   const status = yield* SubscriptionRef.make<ConnectionStatus>("connected");
   const offline = yield* Ref.make(false);
   const renewals = yield* SubscriptionRef.make(0);
+
   const given = options?.credentials ?? Option.none();
   const credentials = Effect.isEffect(given) ? given : Effect.succeed(given);
   const gate = failWhileOffline(Ref.get(offline), "in-memory transport offline");
   const call = <A>(
-    f: (handle: HandleOptions) => Effect.Effect<A, CallError>
+    transform: (handle: HandleOptions) => Effect.Effect<A, CallError>
   ): Effect.Effect<A, CallError> =>
-    gate(Effect.flatMap(credentials, (current) => f({ credentials: current })));
+    gate(Effect.flatMap(credentials, (current) => transform({ credentials: current })));
   const handleSharedPull = handler.handleSharedPull;
   const handlePresence = handler.handlePresence;
   const presenceFrames = handler.presenceFrames;
@@ -300,6 +301,7 @@ export const makeInMemory: (
     Stream.unwrap(
       Effect.gen(function* () {
         const seen = yield* SubscriptionRef.get(renewals);
+
         const renewed = SubscriptionRef.changes(renewals).pipe(
           Stream.filter((count) => count !== seen),
           Stream.take(1),
@@ -330,7 +332,7 @@ export const makeInMemory: (
           : asCurrent((handle) => presenceFrames(clientGroupId, handle)),
     }),
     pokes: asCurrent((handle) => handler.pokes(clientGroupId, handle)),
-    renew: SubscriptionRef.update(renewals, (n) => n + 1),
+    renew: SubscriptionRef.update(renewals, (count) => count + 1),
     status: SubscriptionRef.get(status),
     statusChanges: SubscriptionRef.changes(status),
     setStatus: (next) => SubscriptionRef.set(status, next),
@@ -360,10 +362,10 @@ const presenceOf = (
 
 /** A renewal of every one of `transports` that has one; none when no carrier does. */
 const renewOf = (...transports: ReadonlyArray<ClientTransport>): Pick<ClientTransport, "renew"> => {
-  const renewals = Arr.getSomes(
+  const renewals = Array.getSomes(
     transports.map((transport) => Option.fromUndefinedOr(transport.renew))
   );
-  return Arr.isReadonlyArrayEmpty(renewals)
+  return Array.isReadonlyArrayEmpty(renewals)
     ? {}
     : { renew: Effect.all(renewals, { concurrency: 1, discard: true }) };
 };
@@ -395,6 +397,7 @@ export const renewable: <R>(
   const connect = Effect.fnUntraced(function* () {
     const scope = yield* Scope.fork(parent);
     const transport = yield* build.pipe(Scope.provide(scope), Effect.provideContext(context));
+
     return {
       transport,
       scope,
@@ -403,14 +406,17 @@ export const renewable: <R>(
   });
   const first = yield* connect();
   const current = yield* SubscriptionRef.make<Connection>(first);
-  const call = <A>(f: (transport: ClientTransport) => Effect.Effect<A, CallError>) =>
+
+  const call = <A>(transform: (transport: ClientTransport) => Effect.Effect<A, CallError>) =>
     Effect.flatMap(SubscriptionRef.get(current), ({ transport, replaced }) =>
-      Effect.raceFirst(f(transport), Deferred.await(replaced))
+      Effect.raceFirst(transform(transport), Deferred.await(replaced))
     );
-  const subscribe = <A>(f: (transport: ClientTransport) => Stream.Stream<A, TransportError>) =>
+  const subscribe = <A>(
+    transform: (transport: ClientTransport) => Stream.Stream<A, TransportError>
+  ) =>
     Stream.unwrap(
       Effect.map(SubscriptionRef.get(current), ({ transport, replaced }) =>
-        Stream.interruptWhen(f(transport), Deferred.await(replaced))
+        Stream.interruptWhen(transform(transport), Deferred.await(replaced))
       )
     );
   const { read, sharedPull, presence, presenceFrames } = first.transport;
@@ -495,7 +501,7 @@ export const layerInMemory = (
   );
 
 /** Only a TransportError signals carrier trouble; the server's refusals pass through. */
-const isTransportError = (error: CallError): boolean => P.isTagged(error, "TransportError");
+const isTransportError = (error: CallError): boolean => Predicate.isTagged(error, "TransportError");
 
 /** A transport wrapped by {@link simulateOffline}, plus the toggle driving it. */
 export interface SimulatedOffline {
@@ -539,7 +545,7 @@ export const simulateOffline: (
     SubscriptionRef.changes(offlineRef),
     transport.statusChanges,
     (isOffline, real): ConnectionStatus => (isOffline ? "disconnected" : real)
-  ).pipe(Stream.changesWith((a, b) => a === b));
+  ).pipe(Stream.changesWith((left, right) => left === right));
 
   const read = transport.read;
   const sharedPull = transport.sharedPull;
@@ -582,6 +588,7 @@ export const withInferredStatus: (
   "legation/Transport.withInferredStatus"
 )(function* (transport) {
   const status = yield* SubscriptionRef.make<ConnectionStatus>("connecting");
+
   const observe = <A>(effect: Effect.Effect<A, CallError>): Effect.Effect<A, CallError> =>
     effect.pipe(
       Effect.tap(() => SubscriptionRef.set(status, "connected")),
@@ -605,7 +612,9 @@ export const withInferredStatus: (
     status: SubscriptionRef.get(status),
     // Dedup consecutive repeats so a burst of successful calls doesn't spam
     // the engine's reconnect trigger with "connected" re-emissions.
-    statusChanges: SubscriptionRef.changes(status).pipe(Stream.changesWith((a, b) => a === b)),
+    statusChanges: SubscriptionRef.changes(status).pipe(
+      Stream.changesWith((left, right) => left === right)
+    ),
   };
   // The fallthrough read (ADR-0025) is optional: forwarded, and observed
   // like push and pull, only when the wrapped carrier has one.
@@ -656,6 +665,7 @@ const fallbackPokes = (
   Stream.unwrap(
     Effect.gen(function* () {
       const subscribed = yield* SubscriptionRef.make(true);
+
       const primaryLeg = Stream.fromEffectDrain(SubscriptionRef.set(subscribed, true)).pipe(
         Stream.concat(primary),
         Stream.tap(() => SubscriptionRef.set(primarySuspect, false)),
@@ -675,7 +685,7 @@ const fallbackPokes = (
         SubscriptionRef.changes(primarySuspect),
         (isSubscribed, suspect) => !isSubscribed || suspect
       ).pipe(
-        Stream.changesWith((a, b) => a === b),
+        Stream.changesWith((left, right) => left === right),
         Stream.switchMap((primaryDown) =>
           primaryDown ? resubscribing(fallback, schedule, Effect.void) : Stream.empty
         )
@@ -776,11 +786,11 @@ export const withFallback: (
         });
 
   const call = Effect.fnUntraced(function* <A>(
-    f: (transport: ClientTransport) => Effect.Effect<A, CallError>
+    transform: (transport: ClientTransport) => Effect.Effect<A, CallError>
   ): Effect.fn.Return<A, CallError> {
     const now = yield* Clock.currentTimeMillis;
     if ((yield* Ref.get(sidelinedUntil)) <= now) {
-      const first = yield* Effect.result(budgeted(f(primary)));
+      const first = yield* Effect.result(budgeted(transform(primary)));
       if (Result.isSuccess(first)) {
         yield* SubscriptionRef.set(status, "connected");
         yield* SubscriptionRef.set(primarySuspect, false);
@@ -790,7 +800,7 @@ export const withFallback: (
       yield* Ref.set(sidelinedUntil, now + restoreAfterMillis);
       yield* SubscriptionRef.set(primarySuspect, true);
     }
-    const second = yield* Effect.result(f(fallback));
+    const second = yield* Effect.result(transform(fallback));
     if (Result.isSuccess(second)) {
       yield* SubscriptionRef.set(status, "connected");
       return second.success;
@@ -818,7 +828,9 @@ export const withFallback: (
     ...renewOf(primary, fallback),
     pokes: fallbackPokes(primary.pokes, fallback.pokes, primarySuspect, pokeRetry),
     status: SubscriptionRef.get(status),
-    statusChanges: SubscriptionRef.changes(status).pipe(Stream.changesWith((a, b) => a === b)),
+    statusChanges: SubscriptionRef.changes(status).pipe(
+      Stream.changesWith((left, right) => left === right)
+    ),
   };
   return read === undefined ? combined : { ...combined, read };
 });

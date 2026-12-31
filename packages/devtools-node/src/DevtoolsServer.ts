@@ -6,7 +6,7 @@
  */
 import * as McpProtocol from "effect/ai/McpProtocol";
 import * as McpServer from "effect/ai/McpServer";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -83,6 +83,7 @@ const upgrade = <E>(serve: (socket: Socket.Socket) => Effect.Effect<void, E, Sco
     }
     const socket = yield* request.upgrade;
     yield* Effect.ignore(serve(socket));
+
     return HttpServerResponse.empty();
   }).pipe(Effect.scoped);
 
@@ -113,7 +114,7 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
   const pages = new Set<Page>();
   const pageRevision = yield* SubscriptionRef.make(0);
   const timeout = Duration.fromInputUnsafe(options?.timeout ?? Duration.seconds(10));
-  const pagesChanged = SubscriptionRef.update(pageRevision, (n) => n + 1);
+  const pagesChanged = SubscriptionRef.update(pageRevision, (count) => count + 1);
 
   const log = HttpRouter.add(
     "GET",
@@ -124,7 +125,7 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
         const pull = yield* Socket.readerString(socket);
         return yield* Effect.forever(
           Effect.map(pull, (chunks) =>
-            Arr.forEach(chunks, (chunk) =>
+            Array.forEach(chunks, (chunk) =>
               Option.match(ActivityLog.decodeWire(chunk), {
                 onNone: () => undefined,
                 onSome: (wire) => {
@@ -219,11 +220,11 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
 
   const pageOf = (session: string) =>
     Effect.map(sessions.list, (list) => {
-      const clientId = Arr.findFirst(list, (info) => info.session === session).pipe(
+      const clientId = Array.findFirst(list, (info) => info.session === session).pipe(
         Option.flatMap((info) => Option.fromNullishOr(info.clientId))
       );
-      return Arr.findLast(
-        Arr.fromIterable(pages),
+      return Array.findLast(
+        Array.fromIterable(pages),
         (page) =>
           page.sessions.includes(session) ||
           Option.exists(clientId, (id) => page.clientIds.includes(id))
@@ -233,7 +234,7 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
   const revision = Effect.zipWith(
     sessions.revision,
     SubscriptionRef.get(pageRevision),
-    (a, b) => a + b
+    (left, right) => left + right
   );
 
   const backend: Tools.Backend = {
@@ -245,14 +246,14 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
         Effect.all([sessions.handledBy(session, seq), sessions.pushOf(session, seq)], {
           concurrency: 1,
         }),
-        Arr.flatten
+        Array.flatten
       ),
     page: pageOf,
     revision,
     changedSince: (after) =>
       Stream.merge(sessions.changes, SubscriptionRef.changes(pageRevision)).pipe(
         Stream.mapEffect(() => revision),
-        Stream.filter((n) => n > after),
+        Stream.filter((count) => count > after),
         Stream.runHead,
         Effect.asVoid
       ),
@@ -283,14 +284,15 @@ export const make = Effect.fnUntraced(function* (options?: Options) {
         return HttpServerResponse.empty({ status: 403 });
       }
       const list = yield* sessions.list;
+
       return HttpServerResponse.text(
         [
           "Legation devtools server.",
           "MCP (Streamable HTTP): /mcp",
-          `Sessions: ${Arr.match(list, {
+          `Sessions: ${Array.match(list, {
             onEmpty: () => "none yet",
             onNonEmpty: (held) =>
-              Arr.map(
+              Array.map(
                 held,
                 (info) =>
                   `${info.session} (${info.host ?? "unknown"}${info.connected ? "" : ", closed"})`

@@ -11,7 +11,7 @@
  * write. A `GET` or `DELETE` has no yield point, so it runs whole without it.
  */
 import { expect, layer, describe } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import { awaitPromise } from "./await-promise.js";
 import * as Exit from "effect/Exit";
@@ -153,6 +153,7 @@ const answerPatch = (
     const read = Number(row.attributes.n ?? 0);
     const gate = yield* Schema.decodeUnknownEffect(Schema.String)(increment).pipe(Effect.orDie);
     yield* gates.park(gate);
+
     const updated: Stored = { ...row, attributes: { ...row.attributes, n: read + 1 } };
     MutableHashMap.set(table, row.id, updated);
     return respond(200, documentOf(updated));
@@ -183,6 +184,7 @@ const makeInProcessClient = (store: Store) =>
     const lock = yield* Semaphore.make(1);
     // The server's count-up probe parks at the gates the contract opens.
     const gates = yield* BackendContract.ParkGates;
+
     const requests: Array<{
       readonly method: string;
       readonly path: string;
@@ -207,6 +209,7 @@ const makeInProcessClient = (store: Store) =>
           request.method === "GET" || request.method === "DELETE"
             ? yield* served
             : yield* served.pipe(Semaphore.withPermits(lock, 1));
+
         return HttpClientResponse.fromWeb(request, response);
       })
     );
@@ -237,20 +240,20 @@ const expressions: ReadonlyArray<readonly [string, (args: unknown) => JsonApiBac
   [
     BackendContract.putRow.name,
     (args) => {
-      const a = decodePutRow(args);
+      const putRow = decodePutRow(args);
       return {
         operation: "create",
-        type: a.collection,
-        id: a.id,
-        attributes: decodeAttributes(a.value),
+        type: putRow.collection,
+        id: putRow.id,
+        attributes: decodeAttributes(putRow.value),
       };
     },
   ],
   [
     BackendContract.delRow.name,
     (args) => {
-      const a = decodeRowRef(args);
-      return { operation: "delete", type: a.collection, id: a.id };
+      const rowRef = decodeRowRef(args);
+      return { operation: "delete", type: rowRef.collection, id: rowRef.id };
     },
   ],
   [
@@ -265,11 +268,11 @@ const expressions: ReadonlyArray<readonly [string, (args: unknown) => JsonApiBac
   [
     BackendContract.rejectAlways.name,
     (args) => {
-      const a = decodeRowRef(args);
+      const rowRef = decodeRowRef(args);
       return {
         operation: "create",
-        type: a.collection,
-        id: a.id,
+        type: rowRef.collection,
+        id: rowRef.id,
         attributes: { [POISON]: true },
       };
     },
@@ -277,25 +280,25 @@ const expressions: ReadonlyArray<readonly [string, (args: unknown) => JsonApiBac
   [
     BackendContract.countUp.name,
     (args) => {
-      const a = decodeCountUp(args);
+      const countUp = decodeCountUp(args);
       return {
         operation: "update",
-        type: a.collection,
-        id: a.id,
-        attributes: { increment: a.gate },
+        type: countUp.collection,
+        id: countUp.id,
+        attributes: { increment: countUp.gate },
       };
     },
   ],
   [
     BackendContract.writeThenFail.name,
     (args) => {
-      const a = decodeRowRef(args);
+      const rowRef = decodeRowRef(args);
       // The server stores nothing for a request it answers with 500, so the
       // write is discarded with the request.
       return {
         operation: "create",
-        type: a.collection,
-        id: a.id,
+        type: rowRef.collection,
+        id: rowRef.id,
         attributes: { n: 99, [CRASH]: true },
       };
     },
@@ -325,6 +328,7 @@ const makeBackend = (
       query: { encode: () => Effect.succeedSome("") },
       ...Defined.fields({ ledger: options.ledger }),
     }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
     return { backend, requests };
   });
 
@@ -343,7 +347,7 @@ layer(BackendContract.layerParkGates)("JsonApiBackend in per-resource mode", (it
       expect(writeRequests.some((request) => request.path === "/operations")).toBe(false);
       // A request document carries the JSON:API media type; a bodiless request names none.
       const contentTypes = (sent: typeof requests) =>
-        Arr.dedupe(sent.map((request) => request.contentType));
+        Array.dedupe(sent.map((request) => request.contentType));
       expect(contentTypes(requests.filter(hasBody))).toEqual([
         Option.some("application/vnd.api+json"),
       ]);
@@ -431,9 +435,9 @@ describe("JsonApiBackend ledger store failures, per-resource mode", () => {
           const ledger: Ledger.LedgerStore = {
             read: durable.read,
             write: (clientGroupId, group) =>
-              Ref.updateAndGet(ledgerWrites, (n) => n + 1).pipe(
-                Effect.flatMap((n) =>
-                  n === 2
+              Ref.updateAndGet(ledgerWrites, (count) => count + 1).pipe(
+                Effect.flatMap((count) =>
+                  count === 2
                     ? Effect.fail(new BackendError({ message: "Ledger write failed" }))
                     : durable.write(clientGroupId, group)
                 )
@@ -562,6 +566,7 @@ const restartInSameGroup = (restartWith: (ledger: Ledger.LedgerStore) => Ledger.
         restoredPeerLedger: peerAcknowledged[CONTRACT_CLIENT] ?? 0,
       })
     );
+
     return { acknowledged, rejected, restartedLedger, restartedRejected, outcome };
   });
 

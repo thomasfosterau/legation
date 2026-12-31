@@ -3,7 +3,7 @@
  * change stream — an optimistic mutate drives the Atom to a new Success.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
@@ -72,6 +72,7 @@ const makeEngine = Effect.fn("makeEngine")(function* () {
     Effect.provideService(ClientStore, store),
     Effect.provideService(ClientTransport, transport)
   );
+
   return { engine };
 });
 
@@ -107,7 +108,7 @@ describe("LiveQuery", () => {
       };
 
       // Initial emission: empty collection.
-      yield* await1((current) => Arr.isReadonlyArrayEmpty(current));
+      yield* await1((current) => Array.isReadonlyArrayEmpty(current));
 
       // Optimistic mutate re-emits with the new row.
       yield* engine.mutate("todo/set", { id: "1", title: "reactive" });
@@ -120,9 +121,9 @@ describe("LiveQuery", () => {
     Effect.gen(function* () {
       const { engine } = yield* makeEngine();
       const live = LiveQuery.make(engine);
-      const a = live.atom(allTodos);
-      const b = live.atom(Subset.make({ collection: "todos" }));
-      expect(a).toBe(b);
+      const firstAtom = live.atom(allTodos);
+      const secondAtom = live.atom(Subset.make({ collection: "todos" }));
+      expect(firstAtom).toBe(secondAtom);
     })
   );
 });

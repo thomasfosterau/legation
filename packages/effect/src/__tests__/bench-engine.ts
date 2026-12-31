@@ -1,4 +1,4 @@
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
@@ -30,7 +30,7 @@ export const top = Subset.make({
 
 /** `count` patch puts, ranked by position. */
 export const puts = (count: number, version = 1): ReadonlyArray<PatchOp> =>
-  Arr.makeBy(count, (rank) => ({
+  Array.makeBy(count, (rank) => ({
     _tag: "Put" as const,
     collection: "todos",
     id: RowId.make(`r${rank}`),
@@ -71,7 +71,7 @@ export const emptyEngine = Effect.fnUntraced(function* () {
 /** Set the first `count` rows, one mutation each. */
 export const burst = (engine: ClientEngineModule.ClientEngine, count: number) =>
   Effect.forEach(
-    Arr.makeBy(count, (rank) => ({ id: `r${rank}`, rank })),
+    Array.makeBy(count, (rank) => ({ id: `r${rank}`, rank })),
     (row) => engine.mutate("todo/set", row),
     { concurrency: 1, discard: true }
   );
@@ -89,6 +89,7 @@ export const seededEngine = Effect.fnUntraced(function* (rows: number, observers
     observers,
     { concurrency: 1, discard: true }
   );
+
   return engine;
 });
 
@@ -103,11 +104,13 @@ export const medianMillis = Effect.fnUntraced(function* <A, E, R, B, E2, R2>(
       yield* before;
       const start = performance.now();
       yield* effect;
+
       return performance.now() - start;
     }),
     samples,
     { concurrency: 1 }
   );
-  const middle = Arr.get(Arr.sort(times, Order.Number), Math.floor(samples / 2));
+
+  const middle = Array.get(Array.sort(times, Order.Number), Math.floor(samples / 2));
   return Number(Option.getOrElse(middle, () => Number.NaN).toFixed(2));
 });

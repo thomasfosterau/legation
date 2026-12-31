@@ -11,12 +11,12 @@
  * differs is rebased onto the server's rows on its next pull.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
@@ -116,14 +116,14 @@ const tagOf = (aggregate: string, schema: Schema.Top): string => {
   const encoded = SchemaAST.toEncoded(schema.ast);
   const tag =
     SchemaAST.isObjects(encoded) &&
-    Arr.findFirst(encoded.propertySignatures, (signature) => signature.name === "_tag").pipe(
+    Array.findFirst(encoded.propertySignatures, (signature) => signature.name === "_tag").pipe(
       Option.map((signature) => signature.type),
       Option.filter(SchemaAST.isLiteral),
       Option.map((literal) => literal.literal),
-      Option.filter(P.isString),
+      Option.filter(Predicate.isString),
       Option.getOrUndefined
     );
-  if (!P.isString(tag)) {
+  if (!Predicate.isString(tag)) {
     throw new globalThis.Error(`legation-domain: a command of ${aggregate} has no _tag literal`);
   }
   return tag;
@@ -134,11 +134,11 @@ const nameOf = (aggregate: string, tag: string): string => `${aggregate}/${tag}`
 
 /** Failures a server handler retries: the push is aborted and the client pushes it again. */
 const transient = (error: unknown): boolean =>
-  P.isTagged(error, "VersionConflict") || P.isTagged(error, "TransientFailure");
+  Predicate.isTagged(error, "VersionConflict") || Predicate.isTagged(error, "TransientFailure");
 
 /** Whether `type` has a field no row holds, so a replica's instance of it is incomplete. */
 const hasSensitive = (type: Type.Any): boolean =>
-  Arr.isReadonlyArrayNonEmpty(FieldRole.fieldsWith(type, "sensitive"));
+  Array.isReadonlyArrayNonEmpty(FieldRole.fieldsWith(type, "sensitive"));
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -147,25 +147,26 @@ const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
  * takes it: JSON text for an object or array, the dialect's boolean for a boolean.
  */
 const upsert = Effect.fnUntraced(function* (dialect: Sql.Dialect, table: string, row: Row) {
-  const fields = R.toEntries(row.value);
+  const fields = Record.toEntries(row.value);
   const params = yield* Effect.forEach(
     fields,
     ([, field]) =>
-      P.isBoolean(field)
+      Predicate.isBoolean(field)
         ? Effect.succeed<unknown>(dialect.boolean(field))
-        : P.isObject(field)
+        : Predicate.isObject(field)
           ? Effect.orDie(encodeJson(field))
           : Effect.succeed<unknown>(field),
     { concurrency: 1 }
   );
-  const columns = Arr.map(fields, ([name]) => dialect.quote(name));
-  const updates = Arr.filterMap(fields, ([name]) =>
+
+  const columns = Array.map(fields, ([name]) => dialect.quote(name));
+  const updates = Array.filterMap(fields, ([name]) =>
     name === "id"
       ? Result.failVoid
       : Result.succeed(`${dialect.quote(name)} = excluded.${dialect.quote(name)}`)
   );
-  const placeholders = Arr.map(fields, (_, index) => dialect.placeholder(index + 1));
-  const conflict = Arr.isReadonlyArrayNonEmpty(updates)
+  const placeholders = Array.map(fields, (_, index) => dialect.placeholder(index + 1));
+  const conflict = Array.isReadonlyArrayNonEmpty(updates)
     ? `DO UPDATE SET ${updates.join(", ")}`
     : "DO NOTHING";
   return {
@@ -212,7 +213,7 @@ export const make = <
   const { collections } = options;
   const commit = options.commit ?? Aggregate.currentCommit;
   const id: Schema.Codec<Id, string> = aggregate.id;
-  const entries = Arr.map(aggregate.commands, (schema) => {
+  const entries = Array.map(aggregate.commands, (schema) => {
     const name = nameOf(aggregate.name, tagOf(aggregate.name, schema));
     const args = JsonCodec.typed<Args<Command>>(
       Schema.Struct({ id: Schema.String, command: schema })
@@ -227,7 +228,7 @@ export const make = <
   const ownRow = (writer: Mutation.LocalWriter, encodedId: string) =>
     Effect.findFirstFilter(members, (type) =>
       Effect.map(writer.get(collections.collectionOf(type), encodedId), (row) =>
-        P.hasProperty(row, "type") && row.type === type.name
+        Predicate.hasProperty(row, "type") && row.type === type.name
           ? Result.succeed([type, row] as const)
           : Result.failVoid
       )
@@ -297,7 +298,9 @@ export const make = <
               })
             : new MutationRejected({
                 reason:
-                  P.hasProperty(error, "_tag") && P.isString(error._tag) ? error._tag : "Rejected",
+                  Predicate.hasProperty(error, "_tag") && Predicate.isString(error._tag)
+                    ? error._tag
+                    : "Rejected",
                 cause: error,
               })
         )
@@ -330,7 +333,8 @@ export const make = <
             ),
           { concurrency: 1, discard: true }
         );
-        return Arr.map(rows, (row): Backend.ChangeHint => ({
+
+        return Array.map(rows, (row): Backend.ChangeHint => ({
           collection: row.collection,
           ids: [Collection.RowId.make(row.id)],
           values: [{ id: Collection.RowId.make(row.id), value: row.value }],
@@ -339,9 +343,9 @@ export const make = <
 
   return {
     name: aggregate.name,
-    mutators: Arr.map(entries, (entry) => entry.service.definition),
+    mutators: Array.map(entries, (entry) => entry.service.definition),
     issue: (instance, command) => {
-      const entry = Arr.findFirst(
+      const entry = Array.findFirst(
         entries,
         (candidate) => candidate.name === nameOf(aggregate.name, command._tag)
       );
@@ -353,11 +357,11 @@ export const make = <
       return entry.value.service.make({ id: Schema.encodeSync(id)(instance), command });
     },
     registry: Mutation.registry(
-      Arr.map(entries, (entry) => ({ mutator: entry.service.definition, local }))
+      Array.map(entries, (entry) => ({ mutator: entry.service.definition, local }))
     ),
     handlers: (services) =>
-      R.fromEntries(
-        Arr.map(entries, (entry) => [
+      Record.fromEntries(
+        Array.map(entries, (entry) => [
           entry.name,
           ((args, writer, context) =>
             Schema.decodeUnknownEffect(entry.args)(args).pipe(
@@ -367,8 +371,8 @@ export const make = <
         ])
       ),
     sqlHandlers: (services, rowOptions) =>
-      R.fromEntries(
-        Arr.map(entries, (entry) => [
+      Record.fromEntries(
+        Array.map(entries, (entry) => [
           entry.name,
           ((args, tx, context) =>
             Schema.decodeUnknownEffect(entry.args)(args).pipe(

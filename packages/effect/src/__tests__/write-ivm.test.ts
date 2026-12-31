@@ -43,11 +43,13 @@ const backendHandlers = {
 const mutators = Mutator.registry([
   {
     mutator: Mutator.make("todo/set", Schema.Unknown),
-    local: (a: { id: string }, w) => w.put("todos", RowId.make(a.id), a),
+    local: (value: { id: string }, localWriter) =>
+      localWriter.put("todos", RowId.make(value.id), value),
   },
   {
     mutator: Mutator.make("user/set", Schema.Unknown),
-    local: (a: { id: string }, w) => w.put("users", RowId.make(a.id), a),
+    local: (value: { id: string }, localWriter) =>
+      localWriter.put("users", RowId.make(value.id), value),
   },
 ]);
 
@@ -78,7 +80,9 @@ const makeClient = (handler: ServerHandler, group: string) =>
     const store: ClientStore = {
       ...base,
       listRows: (collection) =>
-        Ref.update(listRowsCount, (n) => n + 1).pipe(Effect.andThen(base.listRows(collection))),
+        Ref.update(listRowsCount, (count) => count + 1).pipe(
+          Effect.andThen(base.listRows(collection))
+        ),
     };
     const transport = yield* makeInMemory(handler, ClientGroupId.make(group));
     const engine = yield* ClientEngineModule.make({
@@ -89,6 +93,7 @@ const makeClient = (handler: ServerHandler, group: string) =>
       Effect.provideService(ClientStore, store),
       Effect.provideService(ClientTransport, transport)
     );
+
     return { engine, listRowsCount };
   });
 
@@ -193,7 +198,7 @@ describe("write-path selective re-evaluation", () => {
 
 const row = (id: string, rank: number): LiveView.Row => ({ id: RowId.make(id), value: { rank } });
 
-const ids = (rows: ReadonlyArray<LiveView.Row>) => rows.map((r) => r.id);
+const ids = (rows: ReadonlyArray<LiveView.Row>) => rows.map((result) => result.id);
 
 describe("LiveView id index", () => {
   const ranked = Subset.make({

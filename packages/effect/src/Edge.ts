@@ -26,12 +26,12 @@
  * `inverse = parent AND where` over the target's rows.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import type * as Collection from "./Collection.js";
 import * as Defined from "./Defined.js";
-import type * as Predicate from "./Predicate.js";
+import type * as RowPredicate from "./Predicate.js";
 import { fieldValue } from "./internal/EncodedField.js";
 
 /** A reference to a single foreign node, held as a foreign-key field. */
@@ -95,7 +95,7 @@ export interface Many<Target extends string = string> {
   /** The name of the `one` or `oneOf` edge on the target that holds the key. */
   readonly inverse: string;
   /** The condition the target's rows meet, ANDed into the edge's window. */
-  readonly where?: Predicate.Predicate;
+  readonly where?: RowPredicate.Predicate;
   /** The client-local selection over each parent's rows (see {@link Select}). */
   readonly select?: Select;
 }
@@ -114,7 +114,7 @@ export interface Paginated<Target extends string = string> {
   readonly inverse: string;
   readonly order: ReadonlyArray<string>;
   /** The condition the target's rows meet, ANDed into the edge's window. */
-  readonly where?: Predicate.Predicate;
+  readonly where?: RowPredicate.Predicate;
 }
 
 /**
@@ -135,7 +135,7 @@ export interface Through<Target extends string = string, Join extends string = s
   /** The name of the `one` or `oneOf` edge on the join node pointing at the target. */
   readonly to: string;
   /** The condition the join rows meet, ANDed into the join window. */
-  readonly where?: Predicate.Predicate;
+  readonly where?: RowPredicate.Predicate;
   /** The client-local selection over each parent's join rows (see {@link Select}). */
   readonly select?: Select;
 }
@@ -158,10 +158,10 @@ export type Select = Collection.Select;
  * normal ones, otherwise none.
  */
 export const preferring =
-  (field: string, values: ReadonlyArray<Predicate.Literal>): Select =>
+  (field: string, values: ReadonlyArray<RowPredicate.Literal>): Select =>
   (rows) =>
     Option.match(
-      Arr.findFirst(values, (value) => rows.some((row) => fieldValue(row, field) === value)),
+      Array.findFirst(values, (value) => rows.some((row) => fieldValue(row, field) === value)),
       {
         onNone: () => [],
         onSome: (best) => rows.filter((row) => fieldValue(row, field) === best),
@@ -182,7 +182,7 @@ export const targetsOf = (edge: Edge): ReadonlyArray<string> =>
 
 /** The fields an edge adds to its own node's rows: none unless the row holds the reference. */
 export const fieldsOf = (edge: Edge): ReadonlyArray<string> => {
-  if (P.isTagged(edge, "oneOf")) return [edge.via, edge.type];
+  if (Predicate.isTagged(edge, "oneOf")) return [edge.via, edge.type];
   return "via" in edge ? [edge.via] : [];
 };
 
@@ -263,7 +263,7 @@ export const many = <const Target extends string>(
   target: Target,
   options: {
     readonly inverse: string;
-    readonly where?: Predicate.Predicate;
+    readonly where?: RowPredicate.Predicate;
     readonly select?: Select;
   }
 ): Many<Target> => ({
@@ -279,7 +279,7 @@ export const paginated = <const Target extends string>(
   options: {
     readonly inverse: string;
     readonly order: ReadonlyArray<string>;
-    readonly where?: Predicate.Predicate;
+    readonly where?: RowPredicate.Predicate;
   }
 ): Paginated<Target> => ({
   _tag: "paginated",
@@ -304,7 +304,7 @@ export const through = <const Target extends string, const Join extends string>(
     readonly join: Join;
     readonly from: string;
     readonly to: string;
-    readonly where?: Predicate.Predicate;
+    readonly where?: RowPredicate.Predicate;
     readonly select?: Select;
   }
 ): Through<Target, Join> => ({

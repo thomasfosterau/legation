@@ -4,7 +4,7 @@
  * stops one of them alone.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import { Accounts, Attachment, Client, type Identity, Problems, TransportError } from "../index.js";
@@ -43,6 +43,7 @@ const start = Effect.fnUntraced(function* (
   });
   yield* client.subscribe(notes);
   yield* engine.pull;
+
   return {
     accounts,
     client,
@@ -93,16 +94,17 @@ const bothOpen = Effect.fnUntraced(function* (server: Server, options?: Partial<
   yield* app.switchTo(BOB, "keep");
   yield* app.write("b1", BOB);
   yield* settled;
+
   return app;
 });
 
 const syncOf = (accounts: Accounts.Accounts, identity: Identity.Fingerprint) =>
   Effect.map(accounts.list, (all) =>
-    Arr.flatMap(all, (account) => (account.identity === identity ? [account.sync] : []))
+    Array.flatMap(all, (account) => (account.identity === identity ? [account.sync] : []))
   );
 
 const groupsOf = (seen: ReadonlyArray<Seen>, by: string) =>
-  Arr.dedupe(Arr.flatMap(seen, (entry) => (entry.by === by ? [entry.group] : [])));
+  Array.dedupe(Array.flatMap(seen, (entry) => (entry.by === by ? [entry.group] : [])));
 
 const offline = () => Effect.fail(new TransportError({ message: "offline" }));
 
@@ -120,7 +122,7 @@ describe("open accounts that sync", () => {
       expect(yield* arrived("from-afar")).toContain("from-afar");
       expect(yield* app.held).toEqual(["b1", "b2"]);
       const seen = yield* server.seen;
-      expect(Arr.intersection(groupsOf(seen, ALICE), groupsOf(seen, BOB))).toEqual([]);
+      expect(Array.intersection(groupsOf(seen, ALICE), groupsOf(seen, BOB))).toEqual([]);
       expect((yield* app.accounts.switchTo(ALICE, { last: "keep" })).transition).toBe("Reset");
       expect(yield* app.held).toEqual(["a1", "from-afar"]);
     }).pipe(Effect.scoped, onDevice)
@@ -136,8 +138,8 @@ describe("open accounts that sync", () => {
             push: () => Effect.fail(new TransportError({ message: "offline" })),
           })),
       });
-      const pushed = Arr.filter(yield* server.seen, ({ kind }) => kind === "push");
-      expect(Arr.map(pushed, ({ by, notes: sent }) => [by, sent])).toEqual([[ALICE, ["a1"]]]);
+      const pushed = Array.filter(yield* server.seen, ({ kind }) => kind === "push");
+      expect(Array.map(pushed, ({ by, notes: sent }) => [by, sent])).toEqual([[ALICE, ["a1"]]]);
       expect((yield* app.accounts.switchTo(ALICE, { last: "keep" })).transition).toBe("Reset");
       expect(yield* app.pending).toBe(0);
     }).pipe(Effect.scoped, onDevice)
@@ -156,8 +158,8 @@ describe("open accounts that sync", () => {
       yield* app.write("a3", ALICE);
       yield* app.switchTo(BOB, "keep");
       yield* settled;
-      const pushed = Arr.filter(yield* server.seen, ({ kind }) => kind === "push");
-      expect(Arr.flatMap(pushed, ({ notes: sent = [] }) => sent)).toEqual(["a1"]);
+      const pushed = Array.filter(yield* server.seen, ({ kind }) => kind === "push");
+      expect(Array.flatMap(pushed, ({ notes: sent = [] }) => sent)).toEqual(["a1"]);
     }).pipe(Effect.scoped, onDevice)
   );
 

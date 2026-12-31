@@ -4,7 +4,7 @@
  *
  * This module is private.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Identity from "../Identity.js";
@@ -86,16 +86,16 @@ export const isOf = (identity: Identity.Fingerprint) => (kept: Kept) => kept.ide
 
 /** The accounts of `book` but `identity`'s. */
 export const without = (book: Book, identity: Identity.Fingerprint) =>
-  Arr.filter(all(book), (kept) => kept.identity !== identity);
+  Array.filter(all(book), (kept) => kept.identity !== identity);
 
 /** `book` with `kept` among the ones that are not active, in place of its identity's. */
 export const withOther = (book: Book, kept: Kept): Book => ({
   active: book.active,
-  others: [...Arr.filter(book.others, (other) => other.identity !== kept.identity), kept],
+  others: [...Array.filter(book.others, (other) => other.identity !== kept.identity), kept],
 });
 
 /** `book` with `kept` in place of the record of the same identity. */
 export const replacing = (book: Book, kept: Kept): Book => {
   const swap = (held: Kept) => (held.identity === kept.identity ? kept : held);
-  return { active: swap(book.active), others: Arr.map(book.others, swap) };
+  return { active: swap(book.active), others: Array.map(book.others, swap) };
 };

@@ -62,9 +62,9 @@
  * `changeLog`: a write is reported since every position taken before it.
  */
 
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Defined from "./Defined.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -89,7 +89,7 @@ import { BackendError, MutationRejected } from "./Errors.js";
 import * as FilterCorpus from "./FilterCorpus.js";
 import * as MemoryBackend from "./MemoryBackend.js";
 import * as Mutator from "./Mutator.js";
-import * as Predicate from "./Predicate.js";
+import * as RowPredicate from "./Predicate.js";
 import * as Ids from "./internal/Ids.js";
 import { ClientGroupId, type Mutation, RowId } from "./Protocol.js";
 import * as Subset from "./Subset.js";
@@ -163,6 +163,7 @@ export const makeParkGates: Effect.Effect<ParkGates> = Effect.sync(() => {
             entered: yield* Deferred.make<void>(),
             release: yield* Deferred.make<void>(),
           };
+
           MutableHashMap.set(gates, name, gate);
           return { name, gate };
         }),
@@ -581,15 +582,15 @@ const rule2IdempotentSkip: Rule = Effect.fn("legation/BackendContract.rule2Idemp
       result.lastMutationIds[clientId] === start + 2,
       `Replaying mutation ${start + 2} must keep lastMutationId at ${start + 2}, got ${result.lastMutationIds[clientId]}`
     );
-    const [b] = yield* expectOk(rule, backend.getRows(context, rows, rowIds("b")));
+    const [other] = yield* expectOk(rule, backend.getRows(context, rows, rowIds("b")));
     // Field-level check, not exact value equality: how a backend encodes a
     // row (extra columns, an id echoed into the value) is its own business
     // (ADR-0014 keeps values opaque); the contract only demands the replay
     // did not re-execute.
     yield* check(
       rule,
-      counterOf(decodeCounter(b?.value)) === 2,
-      `Replaying mutation 2 must not re-execute its effects (row "b" became ${Json.show(b?.value)})`
+      counterOf(decodeCounter(other?.value)) === 2,
+      `Replaying mutation 2 must not re-execute its effects (row "b" became ${Json.show(other?.value)})`
     );
   }
 );
@@ -618,7 +619,7 @@ const rule3GapRejection: Rule = Effect.fn("legation/BackendContract.rule3GapReje
     "A rejected gap must not bump lastMutationId"
   );
   const fetched = yield* expectOk(rule, backend.getRows(context, rows, rowIds("c")));
-  yield* check(rule, Arr.isReadonlyArrayEmpty(fetched), "A rejected gap must not apply effects");
+  yield* check(rule, Array.isReadonlyArrayEmpty(fetched), "A rejected gap must not apply effects");
 });
 
 /** 4. Atomicity: a failed mutator bumps nothing. */
@@ -683,6 +684,7 @@ const expectEvaluation = Effect.fnUntraced(function* (
     (entry) => entry.id
   );
   yield* check(rule, Json.show(evaluated) === Json.show(expected), describe(expected, evaluated));
+
   return expected;
 });
 
@@ -730,7 +732,7 @@ const corpusSubsets = (
       collection: h.evalRows,
       where,
       ...Defined.fields({
-        orderBy: Option.getOrUndefined(Arr.get(corpus.orderBys, index % corpus.orderBys.length)),
+        orderBy: Option.getOrUndefined(Array.get(corpus.orderBys, index % corpus.orderBys.length)),
         limit: index % 3 === 0 ? 1 + (index % 7) : undefined,
       }),
     })
@@ -799,7 +801,7 @@ const rule6ReferenceSemantics: Rule = Effect.fn("legation/BackendContract.rule6R
 
     const limited = Subset.make({
       collection: h.evalRows,
-      where: Predicate.eq("tag", "keep"),
+      where: RowPredicate.eq("tag", "keep"),
       orderBy: [{ field: "rank", direction: "desc" }],
       limit: 2,
     });
@@ -814,10 +816,10 @@ const rule6ReferenceSemantics: Rule = Effect.fn("legation/BackendContract.rule6R
 
     const paged = Subset.make({
       collection: h.evalRows,
-      where: Predicate.eq("tag", "keep"),
+      where: RowPredicate.eq("tag", "keep"),
       orderBy: [{ field: "rank", direction: "desc" }],
       limit: 2,
-      ...Defined.fields({ cursor: Option.getOrUndefined(Arr.last(expectedLimited)) }),
+      ...Defined.fields({ cursor: Option.getOrUndefined(Array.last(expectedLimited)) }),
     });
     yield* expectEvaluation(
       h,
@@ -830,7 +832,7 @@ const rule6ReferenceSemantics: Rule = Effect.fn("legation/BackendContract.rule6R
 
     const keyed = Subset.make({
       collection: h.evalRows,
-      where: Predicate.eq("tag", "keep"),
+      where: RowPredicate.eq("tag", "keep"),
       orderBy: [{ field: "rank", direction: "desc" }],
       limit: 2,
       after: { id: "e2", values: [40] },
@@ -923,7 +925,7 @@ const rule9PermanentRejection: Rule = Effect.fn("legation/BackendContract.rule9P
     const poison = yield* expectOk(rule, backend.getRows(context, rows, rowIds("poison")));
     yield* check(
       rule,
-      Arr.isReadonlyArrayEmpty(poison),
+      Array.isReadonlyArrayEmpty(poison),
       "A rejected mutation must leave no effects (its staged write must roll back)"
     );
     const behind = yield* expectOk(rule, backend.getRows(context, rows, rowIds("behind")));
@@ -967,7 +969,7 @@ const rule10WriteThenFail: Rule = Effect.fn("legation/BackendContract.rule10Writ
 
     yield* Effect.exit(attempt("ghost"));
     const ghost = yield* expectOk(rule, backend.getRows(context, rows, rowIds("ghost")));
-    yield* check(rule, Arr.isReadonlyArrayEmpty(ghost), "A failed write must not create a row");
+    yield* check(rule, Array.isReadonlyArrayEmpty(ghost), "A failed write must not create a row");
 
     yield* check(
       rule,
@@ -997,7 +999,10 @@ const NO_GATE = "";
 
 const retryTransient = <A>(effect: Effect.Effect<A, BackendError>) =>
   effect.pipe(
-    Effect.retry({ times: TRANSIENT_RETRIES, while: (error) => P.isTagged(error, "BackendError") })
+    Effect.retry({
+      times: TRANSIENT_RETRIES,
+      while: (error) => Predicate.isTagged(error, "BackendError"),
+    })
   );
 
 /** Runs the scheduler until `peerSettled` reads true, or `PEER_TURNS` turns have passed. */
@@ -1091,7 +1096,7 @@ const rule11CrossGroupLostUpdate: Rule = Effect.fn(
     yield* parked.release;
     const firstExit = yield* Effect.exit(Fiber.join(first));
     const peerExit = yield* Effect.exit(Fiber.join(second));
-    const failed = Arr.findFirst(
+    const failed = Array.findFirst(
       [
         ["first", firstExit],
         ["peer", peerExit],
@@ -1171,7 +1176,7 @@ const rule12OwnWritesReachGetRows: Rule = Effect.fn(
   const removed = yield* expectOk(rule, backend.getRows(context, collection, rowIds(gone)));
   yield* check(
     rule,
-    Arr.isReadonlyArrayEmpty(removed),
+    Array.isReadonlyArrayEmpty(removed),
     `A delete must make getRows omit the row without a re-list: row "${gone}" still reads ${Json.show(removed[0]?.value)}`
   );
 });
@@ -1228,7 +1233,7 @@ const rule13ListsRejections: Rule = Effect.fn("legation/BackendContract.rule13Li
 
 // Rejections in a fixed order, to compare two listings.
 const sortedRejections = (rejections: ReadonlyArray<RejectedMutation>) =>
-  Arr.sort(
+  Array.sort(
     rejections,
     Order.combine(
       Order.mapInput(Order.String, (entry: RejectedMutation) => entry.clientId),
@@ -1266,7 +1271,7 @@ const describeEntries = (entries: ReadonlyArray<SubsetEntry>): string =>
  */
 const batchSubsets = (h: Harness): Effect.Effect<ReadonlyArray<Subset.Subset>> =>
   Effect.map(contractCorpus, (corpus) => {
-    const keep = Predicate.eq("tag", "keep");
+    const keep = RowPredicate.eq("tag", "keep");
     const byRank = [{ field: "rank", direction: "desc" as const }];
     return [
       Subset.make({ collection: h.evalRows }),
@@ -1308,7 +1313,7 @@ const checkNoneForNone = (
   Effect.flatMap(h.expectOk(rule, asked), (none) =>
     h.check(
       rule,
-      Arr.isReadonlyArrayEmpty(none),
+      Array.isReadonlyArrayEmpty(none),
       `Asked for no subsets, ${method} gave ${none.length} answers`
     )
   );
@@ -1440,22 +1445,22 @@ const rule16NestedExists: Rule = Effect.fn("legation/BackendContract.rule16Neste
       )
     );
     // Active orgs' keys: {101}; the keyless active org is left out, not NULL.
-    const activeOrg = Predicate.exists({
+    const activeOrg = RowPredicate.exists({
       collection: h.evalRows,
       localField: "n",
       foreignField: "rank",
-      where: Predicate.and(Predicate.eq("tag", "nx-org"), Predicate.eq("n", 1)),
+      where: RowPredicate.and(RowPredicate.eq("tag", "nx-org"), RowPredicate.eq("n", 1)),
     });
-    const todosOf = (projectWhere: Predicate.Predicate) =>
+    const todosOf = (projectWhere: RowPredicate.Predicate) =>
       Subset.make({
         collection: h.evalRows,
-        where: Predicate.and(
-          Predicate.eq("tag", "nx-todo"),
-          Predicate.exists({
+        where: RowPredicate.and(
+          RowPredicate.eq("tag", "nx-todo"),
+          RowPredicate.exists({
             collection: h.rows,
             localField: "rank",
             foreignField: "rank",
-            where: Predicate.and(Predicate.eq("tag", "nx-proj"), projectWhere),
+            where: RowPredicate.and(RowPredicate.eq("tag", "nx-proj"), projectWhere),
           })
         ),
         orderBy: [{ field: "rank", direction: "asc" }],
@@ -1465,20 +1470,20 @@ const rule16NestedExists: Rule = Effect.fn("legation/BackendContract.rule16Neste
       ["todos of an active org", todosOf(activeOrg), ["nx-t1"]],
       // p2 and p3 are definitely not in {101}; p4's NULL org is unknown. A NULL
       // kept in the inner allow-set would make every project unknown here.
-      ["todos of no active org", todosOf(Predicate.not(activeOrg)), ["nx-t2", "nx-t3"]],
+      ["todos of no active org", todosOf(RowPredicate.not(activeOrg)), ["nx-t2", "nx-t3"]],
       // Negated at the outer level: t5's NULL project is unknown.
       [
         "todos outside the active orgs' projects",
         Subset.make({
           collection: h.evalRows,
-          where: Predicate.and(
-            Predicate.eq("tag", "nx-todo"),
-            Predicate.not(
-              Predicate.exists({
+          where: RowPredicate.and(
+            RowPredicate.eq("tag", "nx-todo"),
+            RowPredicate.not(
+              RowPredicate.exists({
                 collection: h.rows,
                 localField: "rank",
                 foreignField: "rank",
-                where: Predicate.and(Predicate.eq("tag", "nx-proj"), activeOrg),
+                where: RowPredicate.and(RowPredicate.eq("tag", "nx-proj"), activeOrg),
               })
             )
           ),
@@ -1590,7 +1595,7 @@ const rule18ChangeLogReportsWrites: Rule = Effect.fn(
     rule,
     Option.exists(written, HashSet.has(collection)),
     `A write to "${collection}" after position "${before}" must be reported, got ${Json.show(
-      Option.map(written, (set) => Arr.fromIterable(set))
+      Option.map(written, (set) => Array.fromIterable(set))
     )}`
   );
 });

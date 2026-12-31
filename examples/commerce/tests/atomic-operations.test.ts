@@ -97,6 +97,7 @@ const makeWorld = Effect.fnUntraced(function* () {
       });
       const web = yield* HttpClientRequest.toWeb(request).pipe(Effect.orDie);
       const response = yield* Effect.promise(() => handler(web));
+
       return HttpClientResponse.fromWeb(request, response);
     })
   );

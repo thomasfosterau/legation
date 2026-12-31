@@ -2,8 +2,8 @@
  * CollectionLoader tests: mapping JSON:API resources/documents into
  * collection rows, and loading them over a mocked HttpClient.
  */
-import * as Arr from "effect/Array";
-import * as P from "effect/Predicate";
+import * as Array from "effect/Array";
+import * as Predicate from "effect/Predicate";
 import { assert, describe, expect, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -64,8 +64,8 @@ describe("documentToRows", () => {
       data: { type: "users", id: "1", attributes: { name: "A" } },
       included: [{ type: "teams", id: "t", attributes: { name: "Core" } }],
     });
-    expect(single.rows.map((r) => r.id)).toEqual(["1"]);
-    expect(single.included.map((r) => r.collection)).toEqual(["teams"]);
+    expect(single.rows.map((row) => row.id)).toEqual(["1"]);
+    expect(single.included.map((collectionRow) => collectionRow.collection)).toEqual(["teams"]);
 
     const collection = CollectionLoader.documentToRows({
       data: [
@@ -73,7 +73,7 @@ describe("documentToRows", () => {
         { type: "users", id: "2" },
       ],
     });
-    expect(collection.rows.map((r) => r.id)).toEqual(["1", "2"]);
+    expect(collection.rows.map((row) => row.id)).toEqual(["1", "2"]);
 
     expect(CollectionLoader.documentToRows({ data: null }).rows).toEqual([]);
   });
@@ -131,7 +131,7 @@ describe("load / loadOne", () => {
     scoped.effect("loads a collection into rows", () =>
       Effect.gen(function* () {
         const loaded = yield* CollectionLoader.load("todos");
-        expect(loaded.rows.map((r) => decodeTitled(r.value.attributes).title)).toEqual([
+        expect(loaded.rows.map((row) => decodeTitled(row.value.attributes).title)).toEqual([
           "one",
           "two",
         ]);
@@ -157,7 +157,7 @@ describe("load / loadOne", () => {
       Effect.gen(function* () {
         const failure = yield* Effect.flip(CollectionLoader.load("todos"));
         expect(failure._tag).toBe("ApiError");
-        assert(P.isTagged(failure, "ApiError"));
+        assert(Predicate.isTagged(failure, "ApiError"));
         expect(failure.errors[0]?.title).toBe("Forbidden");
       })
     );
@@ -207,7 +207,7 @@ describe("loadOne request", () => {
         Effect.provideService(HttpClient.HttpClient, client),
         Effect.provideService(CollectionLoader.JsonApiSource, { baseUrl: "https://api.test" })
       );
-      expect(Arr.getSomes(rows)).toEqual([]);
+      expect(Array.getSomes(rows)).toEqual([]);
       // Escaped once more, `%2e%2e` is an ordinary id.
       expect(sent).toEqual(["https://api.test/todos/%252e%252e"]);
     })

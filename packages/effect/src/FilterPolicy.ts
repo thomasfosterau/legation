@@ -21,17 +21,17 @@
  * an older client may still send.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as HashSet from "effect/HashSet";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as R from "effect/Record";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as SchemaAST from "effect/SchemaAST";
 import { AuthorizationError, FilterDeclarationError } from "./Errors.js";
 import * as Defined from "./Defined.js";
 import * as Json from "./internal/Json.js";
-import { hasExists, setNames, type Literal, type Predicate } from "./Predicate.js";
+import { hasExists, setNames, type Literal, type Predicate as RowPredicate } from "./Predicate.js";
 import type { OrderBy } from "./Subset.js";
 
 // ─── Vocabulary ──────────────────────────────────────────────────────────────
@@ -138,7 +138,7 @@ const INT_CHECK_ID = "effect/schema/isInt";
 const hasIntCheck = (checks: Option.Option<SchemaAST.Checks>): boolean =>
   Option.exists(checks, (present) =>
     present.some((check) =>
-      P.isTagged(check, "FilterGroup")
+      Predicate.isTagged(check, "FilterGroup")
         ? hasIntCheck(Option.some(check.checks))
         : check.annotations?.representation?.id === INT_CHECK_ID
     )
@@ -159,12 +159,15 @@ const kindOfUnion = (members: ReadonlyArray<SchemaAST.AST>): Option.Option<Liter
   Option.flatMap(
     Option.all(
       members
-        .filter((member) => !P.isTagged(member, "Null") && !P.isTagged(member, "Undefined"))
+        .filter(
+          (member) =>
+            !Predicate.isTagged(member, "Null") && !Predicate.isTagged(member, "Undefined")
+        )
         .map(kindOfAst)
     ),
     (kinds) => {
-      const distinct = Arr.dedupe(kinds);
-      return distinct.length === 1 ? Arr.head(distinct) : Option.none();
+      const distinct = Array.dedupe(kinds);
+      return distinct.length === 1 ? Array.head(distinct) : Option.none();
     }
   );
 
@@ -225,13 +228,13 @@ export interface ResolveOptions {
  * runtime failure.
  */
 export const resolve = (options: ResolveOptions): FilterDeclaration => {
-  const known = HashSet.fromIterable([...options.keyFields, ...R.keys(options.attributes)]);
+  const known = HashSet.fromIterable([...options.keyFields, ...Record.keys(options.attributes)]);
   const filterable: Record<string, FilterableField> = {};
-  Arr.forEach(R.toEntries(options.filterable ?? {}), ([field, input]) => {
+  Array.forEach(Record.toEntries(options.filterable ?? {}), ([field, input]) => {
     assertRowField(options, known, field, "filterable");
     filterable[field] = resolveField(options, field, normaliseInput(input));
   });
-  Arr.forEach(options.sortable ?? [], (field) => {
+  Array.forEach(options.sortable ?? [], (field) => {
     assertRowField(options, known, field, "sortable");
   });
   return withKeyDefaults(
@@ -244,7 +247,7 @@ export const resolve = (options: ResolveOptions): FilterDeclaration => {
 
 /** The operators-only shorthand (`Array.isArray` does not narrow a `ReadonlyArray`). */
 const isOperatorList = (input: FilterableInput): input is ReadonlyArray<FilterOperator> =>
-  Array.isArray(input);
+  globalThis.Array.isArray(input);
 
 /** One field's declaration with the operators-only shorthand expanded. */
 type DeclaredField = {
@@ -287,8 +290,8 @@ const resolveField = (
       message: `Collection "${options.collection}" cannot derive a literal kind for filterable field "${field}"; declare its kind explicitly (text, integer, double, boolean or instant)`,
     });
   }
-  const text = Arr.dedupe(declared.text ?? []);
-  if (Arr.isReadonlyArrayNonEmpty(text) && kind !== "text") {
+  const text = Array.dedupe(declared.text ?? []);
+  if (Array.isReadonlyArrayNonEmpty(text) && kind !== "text") {
     throw new FilterDeclarationError({
       collection: options.collection,
       field,
@@ -297,8 +300,8 @@ const resolveField = (
   }
   return {
     kind,
-    operators: Arr.dedupe(declared.operators),
-    ...Defined.fields({ text: Arr.isReadonlyArrayNonEmpty(text) ? text : undefined }),
+    operators: Array.dedupe(declared.operators),
+    ...Defined.fields({ text: Array.isReadonlyArrayNonEmpty(text) ? text : undefined }),
   };
 };
 
@@ -322,20 +325,20 @@ export const withKeyDefaults = (
   identity: string = "id"
 ): FilterDeclaration => {
   const merged: Record<string, FilterableField> = {};
-  Arr.forEach(keyFields, (field) => {
+  Array.forEach(keyFields, (field) => {
     merged[field] = keyDefaults;
   });
-  Arr.forEach(R.toEntries(filterable), ([field, declared]) => {
+  Array.forEach(Record.toEntries(filterable), ([field, declared]) => {
     const base = merged[field];
     merged[field] =
       base === undefined
         ? declared
         : {
             ...declared,
-            operators: Arr.dedupe([...base.operators, ...declared.operators]),
+            operators: Array.dedupe([...base.operators, ...declared.operators]),
           };
   });
-  return { filterable: merged, sortable: Arr.dedupe([identity, ...sortable]) };
+  return { filterable: merged, sortable: Array.dedupe([identity, ...sortable]) };
 };
 
 // ─── Enforcement (request time) ──────────────────────────────────────────────
@@ -350,15 +353,18 @@ export const matchesKind = (kind: LiteralKind, value: Literal): boolean => kindH
 
 const kindHolds = Match.fn((kind: LiteralKind, _value: Literal) => kind).pipe(
   Match.withReturnType<boolean>(),
-  Match.when("text", (_kind, _, value) => P.isString(value)),
-  Match.when("instant", (_kind, _, value) => P.isString(value) && INSTANT.test(value)),
-  Match.when("double", (_kind, _, value) => P.isNumber(value) && Number.isFinite(value)),
+  Match.when("text", (_kind, _, value) => Predicate.isString(value)),
+  Match.when("instant", (_kind, _, value) => Predicate.isString(value) && INSTANT.test(value)),
+  Match.when("double", (_kind, _, value) => Predicate.isNumber(value) && Number.isFinite(value)),
   Match.when(
     "integer",
     (_kind, _, value) =>
-      P.isNumber(value) && Number.isSafeInteger(value) && value >= INT4_MIN && value <= INT4_MAX
+      Predicate.isNumber(value) &&
+      Number.isSafeInteger(value) &&
+      value >= INT4_MIN &&
+      value <= INT4_MAX
   ),
-  Match.when("boolean", (_kind, _, value) => P.isBoolean(value)),
+  Match.when("boolean", (_kind, _, value) => Predicate.isBoolean(value)),
   Match.exhaustive
 );
 
@@ -380,7 +386,7 @@ const fieldCheck = (
     return Option.some(
       deny(
         collection,
-        `field "${field}" is not filterable (filterable: ${R.keys(declaration.filterable).join(", ")})`
+        `field "${field}" is not filterable (filterable: ${Record.keys(declaration.filterable).join(", ")})`
       )
     );
   }
@@ -422,7 +428,7 @@ const inCheck = (
 ): Option.Option<AuthorizationError> => {
   const failed = fieldCheck(collection, declaration, node.field, operator);
   if (Option.isSome(failed)) return failed;
-  return Arr.findFirst(node.values, (value) =>
+  return Array.findFirst(node.values, (value) =>
     literalCheck(collection, declaration, node.field, operator, value)
   );
 };
@@ -447,14 +453,14 @@ const isNullTest = (node: { readonly op: string; readonly value: Literal }): boo
 export const checkWhere = (
   collection: string,
   declaration: FilterDeclaration,
-  where: Predicate
+  where: RowPredicate
 ): AuthorizationError | undefined =>
   Option.getOrUndefined(checkNode(where, collection, declaration));
 
 // The connective cases reach `checkNode` (through `connectiveCheck` /
 // `notCheck`) only when called.
 const checkNode = Match.fn(
-  (where: Predicate, _collection: string, _declaration: FilterDeclaration) => where
+  (where: RowPredicate, _collection: string, _declaration: FilterDeclaration) => where
 ).pipe(
   Match.withReturnType<Option.Option<AuthorizationError>>(),
   Match.tag("True", () => Option.none()),
@@ -492,15 +498,15 @@ const checkNode = Match.fn(
  */
 export const checkReach = (
   collection: string,
-  where: Predicate
+  where: RowPredicate
 ): AuthorizationError | undefined => {
   if (hasExists(where)) return deny(collection, `"Exists" is not allowed in a client predicate`);
-  return Arr.isReadonlyArrayEmpty(setNames(where))
+  return Array.isReadonlyArrayEmpty(setNames(where))
     ? undefined
     : deny(collection, `predicate node "InSet" is not allowed in a client predicate`);
 };
 
-type CompareNode = Extract<Predicate, { readonly _tag: "Compare" }>;
+type CompareNode = Extract<RowPredicate, { readonly _tag: "Compare" }>;
 
 /** A `Compare`: its operator on its field, or `isnull` for the null-literal wire form. */
 const compareCheck = (
@@ -528,18 +534,18 @@ const compareCheck = (
 const connectiveCheck = (
   collection: string,
   declaration: FilterDeclaration,
-  predicates: ReadonlyArray<Predicate>
+  predicates: ReadonlyArray<RowPredicate>
 ): Option.Option<AuthorizationError> =>
-  Arr.findFirst(predicates, (predicate) => checkNode(predicate, collection, declaration));
+  Array.findFirst(predicates, (predicate) => checkNode(predicate, collection, declaration));
 
 /** `Not`: `Not(In)` is `nin`, a negated null test is `isnull`, anything else recurses. */
 const notCheck = (
   collection: string,
   declaration: FilterDeclaration,
-  inner: Predicate
+  inner: RowPredicate
 ): Option.Option<AuthorizationError> => {
-  if (P.isTagged(inner, "In")) return inCheck(collection, declaration, inner, "nin");
-  if (P.isTagged(inner, "Compare") && isNullTest(inner)) {
+  if (Predicate.isTagged(inner, "In")) return inCheck(collection, declaration, inner, "nin");
+  if (Predicate.isTagged(inner, "Compare") && isNullTest(inner)) {
     return fieldCheck(collection, declaration, inner.field, "isnull");
   }
   return checkNode(inner, collection, declaration);
@@ -564,7 +570,7 @@ export const checkOrderBy = (
 export const check = (
   collection: string,
   declaration: FilterDeclaration,
-  subset: { readonly where: Predicate; readonly orderBy: ReadonlyArray<OrderBy> }
+  subset: { readonly where: RowPredicate; readonly orderBy: ReadonlyArray<OrderBy> }
 ): AuthorizationError | undefined =>
   checkWhere(collection, declaration, subset.where) ??
   checkOrderBy(collection, declaration, subset.orderBy);

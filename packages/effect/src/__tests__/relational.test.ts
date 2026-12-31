@@ -48,7 +48,7 @@ const visibleToUser = (userId: string) =>
   });
 
 const ids = (entries: ReadonlyArray<{ readonly id: string }>) =>
-  entries.map((e) => e.id).toSorted();
+  entries.map((entry) => entry.id).toSorted();
 
 describe("Exists predicate (MemoryBackend)", () => {
   it.effect("resolves a correlated join to relationship-scoped visibility", () =>

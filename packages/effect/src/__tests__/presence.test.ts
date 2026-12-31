@@ -5,7 +5,7 @@
  * says so.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
@@ -95,6 +95,7 @@ const makeServer = Effect.fn("makeServer")(function* () {
       },
     ],
   });
+
   return { handler, hideAll };
 });
 
@@ -112,8 +113,9 @@ const watch = <A>(handle: Presence.Handle<A>) =>
       Effect.exit,
       Effect.forkScoped
     );
+
     return {
-      states: Effect.map(Ref.get(latest), (peers) => Arr.fromIterable(HashMap.values(peers))),
+      states: Effect.map(Ref.get(latest), (peers) => Array.fromIterable(HashMap.values(peers))),
       fiber,
     };
   });
@@ -185,7 +187,7 @@ describe("Presence", () => {
         );
       const heard = yield* Ref.make(0);
       yield* Stream.runForEach(defined(handler.presenceFrames)(group, signedInAs("banned")), () =>
-        Ref.update(heard, (n) => n + 1)
+        Ref.update(heard, (count) => count + 1)
       ).pipe(Effect.forkScoped({ startImmediately: true }));
       yield* send({ _tag: "Set", state: { name: "Ada", at: 1 } }, 1, "ada");
 
@@ -239,8 +241,8 @@ describe("Presence", () => {
         refused
       );
       const outcomes = yield* Effect.forEach(
-        Arr.range(1, 100),
-        (n) => Effect.exit(set(String(n), { name: "Ada", at: n })),
+        Array.range(1, 100),
+        (count) => Effect.exit(set(String(count), { name: "Ada", at: count })),
         { concurrency: 1 }
       );
       expect(outcomes.filter(Exit.isSuccess)).toHaveLength(63);

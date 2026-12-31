@@ -7,12 +7,12 @@
  * hold and never widens what syncs (ADR-0027).
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as MutableHashMap from "effect/MutableHashMap";
 import * as Option from "effect/Option";
 import type * as Order from "effect/Order";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Stream from "effect/Stream";
 import * as Dataflow from "@thomasfosterau/effect-ext/Dataflow";
 
@@ -49,10 +49,10 @@ const pageChanges = (
   before: Known,
   after: Known
 ): ReadonlyArray<Dataflow.Change> => [
-  ...Arr.flatMap(Arr.fromIterable(before), ([id, value]) =>
+  ...Array.flatMap(Array.fromIterable(before), ([id, value]) =>
     after.has(id) && after.get(id) === value ? [] : [Dataflow.remove(input, value)]
   ),
-  ...Arr.flatMap(Arr.fromIterable(after), ([id, value]) =>
+  ...Array.flatMap(Array.fromIterable(after), ([id, value]) =>
     before.has(id) && before.get(id) === value ? [] : [Dataflow.insert(input, value)]
   ),
 ];
@@ -71,13 +71,14 @@ const run = (
 ): Stream.Stream<ReadonlyArray<Dataflow.Update<any>>, any, any> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const inputs = R.map(sources, () => Dataflow.input<unknown>());
+      const inputs = Record.map(sources, () => Dataflow.input<unknown>());
       const flow = yield* Dataflow.make({ out: build(inputs) });
-      const count = R.size(sources);
-      const pages = Arr.map(R.toEntries(sources), ([name, source]) =>
+
+      const count = Record.size(sources);
+      const pages = Array.map(Record.toEntries(sources), ([name, source]) =>
         Stream.map(source, (page) => ({
           name,
-          page: new Map(Arr.map(page, (row) => [row.id, row.value] as const)),
+          page: new Map(Array.map(page, (row) => [row.id, row.value] as const)),
         }))
       );
       return Stream.mergeAll(pages, { concurrency: "unbounded" }).pipe(
@@ -94,10 +95,11 @@ const run = (
               const held = [...state.held, ...stepped];
               if (next.size < count) return [{ pages: next, held }, []] as const;
               const { out } = yield* Dataflow.step(flow, held);
+
               const loaded = state.pages.size === count;
               return [
                 { pages: next, held: [] },
-                loaded && Arr.isReadonlyArrayEmpty(out) ? [] : [out],
+                loaded && Array.isReadonlyArrayEmpty(out) ? [] : [out],
               ] as const;
             })
         )
@@ -139,22 +141,22 @@ const applyBatch = <A>(
   order: Option.Option<Order.Order<A>>
 ): ReadonlyArray<A> => {
   const retracted = MutableHashMap.fromIterable(
-    Arr.flatMap(batch, ([record, diff]) => (diff < 0 ? [[record, -diff] as const] : []))
+    Array.flatMap(batch, ([record, diff]) => (diff < 0 ? [[record, -diff] as const] : []))
   );
   const kept = MutableHashMap.isEmpty(retracted)
     ? [...page]
-    : Arr.filter(page, (record) => {
+    : Array.filter(page, (record) => {
         const copies = Option.getOrElse(MutableHashMap.get(retracted, record), () => 0);
         if (copies > 0) MutableHashMap.set(retracted, record, copies - 1);
         return copies === 0;
       });
-  Arr.forEach(batch, ([record, diff]) => {
+  Array.forEach(batch, ([record, diff]) => {
     if (diff <= 0) return;
     const at = Option.match(order, {
       onNone: () => kept.length,
       onSome: (by) => upperBound(kept, by, record),
     });
-    kept.splice(at, 0, ...Arr.makeBy(diff, () => record));
+    kept.splice(at, 0, ...Array.makeBy(diff, () => record));
   });
   return kept;
 };

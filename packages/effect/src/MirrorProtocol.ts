@@ -36,11 +36,11 @@ import type * as MutationState from "./MutationState.js";
 import type * as Related from "./Related.js";
 import * as Subset from "./Subset.js";
 import * as WireFlags from "./internal/WireFlags.js";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import * as Order from "effect/Order";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 /** Wire codec for one selected edge of a `related` registration. */
@@ -90,9 +90,9 @@ export const relatedKey = (
   edges: ReadonlyArray<string | Related.EdgeSelect>
 ): string => {
   const parts = edges
-    .map((input) => (P.isString(input) ? { name: input } : input))
+    .map((input) => (Predicate.isString(input) ? { name: input } : input))
     .map((select) => (select.first === undefined ? select.name : `${select.name}#${select.first}`));
-  return `related:${collection}:${Subset.hash(subset)}:${Arr.sort(parts, Order.String).join("+")}`;
+  return `related:${collection}:${Subset.hash(subset)}:${Array.sort(parts, Order.String).join("+")}`;
 };
 
 // ─── Enhanced form submits ─────────────────────────────────────────────

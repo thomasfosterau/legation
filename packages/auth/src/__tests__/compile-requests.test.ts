@@ -97,6 +97,7 @@ const derived = () =>
 /** A resolver that records every batch of refs it is asked for. */
 const recording = Effect.fn("recording")(function* (entities: ReadonlyArray<Entity.Entity>) {
   const asked = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
+
   const inner = memoryEntityResolver(entities);
   const resolver: typeof EntityResolver.Service = {
     resolve: (refs) =>

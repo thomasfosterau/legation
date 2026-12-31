@@ -10,9 +10,9 @@
  * the api advertises the extension.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as R from "effect/Record";
+import * as Record from "effect/Record";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as MutableHashMap from "effect/MutableHashMap";
@@ -133,7 +133,7 @@ const makeServer = (
       const status = readStatuses.shift();
       if (status !== undefined)
         return respond(status, { errors: [{ title: "Refused" }] }, jsonHeaders);
-      if (Arr.isReadonlyArrayNonEmpty(readDocuments))
+      if (Array.isReadonlyArrayNonEmpty(readDocuments))
         return respond(200, readDocuments.shift(), jsonHeaders);
       const row = rows[id];
       return row === undefined ? empty(404) : rowResponse(id, row);
@@ -187,7 +187,7 @@ const storeRow = (rows: Record<string, StoredRow>, data: any, merge: boolean): v
 /** Apply the operations of one accepted atomic request to `rows`. */
 const storeAtomic = (rows: Record<string, StoredRow>, request: Recorded): void => {
   const operations: ReadonlyArray<any> = request.body["atomic:operations"];
-  Arr.forEach(operations, (operation) => {
+  Array.forEach(operations, (operation) => {
     if (operation.op === "remove") delete rows[operation.ref.id];
     else storeRow(rows, operation.data, operation.op === "update");
   });
@@ -298,7 +298,7 @@ describe("Convention.reflectAtomic", () => {
   it("does not derive a phantom `operations` resource", () => {
     const inspected = JsonApiSync.inspect(api);
     expect([...inspected.resources.keys()]).toEqual(["todos"]);
-    expect(inspected.collections.map((c) => c.name)).toEqual(["todos"]);
+    expect(inspected.collections.map((collection) => collection.name)).toEqual(["todos"]);
     expect([...inspected.registry.mutators.keys()].toSorted()).toEqual([
       "todos/create",
       "todos/delete",
@@ -487,17 +487,17 @@ describe("JsonApiBackend in atomic mode", () => {
         return index === -1 ? respond(200, resultsFor(sent)) : rejectionAt(index, "Refused");
       });
       const backend = yield* makeBackend(server);
-      const push = Arr.makeBy(100, (n) =>
-        mutation(n + 1, "todos/create", {
+      const push = Array.makeBy(100, (index) =>
+        mutation(index + 1, "todos/create", {
           type: "todos",
-          id: String(n + 1),
-          attributes: { title: n % 2 === 0 ? "refused" : "kept" },
+          id: String(index + 1),
+          attributes: { title: index % 2 === 0 ? "refused" : "kept" },
         })
       );
       const result = yield* backend.applyMutations(context, push);
       expect(result.lastMutationIds).toEqual({ "client-1": 100 });
       expect(result.rejected?.map((rejection) => rejection.mutationId)).toEqual(
-        push.filter((_, n) => n % 2 === 0).map((sent) => sent.mutationId)
+        push.filter((_, index) => index % 2 === 0).map((sent) => sent.mutationId)
       );
       // Sent whole each round, 50 refusals of 100 creates would be about 3,800 operations.
       const operationsSent = writesOf(server).reduce(
@@ -615,7 +615,7 @@ const makeModeBackend = (mode: HintMode, server: ReturnType<typeof makeServer>) 
     ...Defined.fields({ atomic: mode === "atomic" ? { path: "/operations" } : undefined }),
   }).pipe(withLayer(server.layer));
 
-Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
+Array.forEach(["atomic", "per-resource"] as const, (mode) => {
   describe(`JsonApiBackend change hints across mutations, ${mode} path`, () => {
     it.effect("a create then a later delete of the same row in one push carries no value", () =>
       Effect.gen(function* () {
@@ -797,7 +797,7 @@ const bareWrites = (mode: HintMode) => (request: Recorded) =>
     ? respond(200, Atomic.results(request.body["atomic:operations"].map(() => Atomic.emptyResult)))
     : empty(204);
 
-Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
+Array.forEach(["atomic", "per-resource"] as const, (mode) => {
   describe(`JsonApiBackend change hints carry the pre-push row, ${mode} path`, () => {
     it.effect("an update of an existing row emits its pre-push value as oldValues", () =>
       Effect.gen(function* () {
@@ -1041,7 +1041,7 @@ Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
     );
 
     // Another user may have deleted the row, or taken it out of this caller's reach.
-    Arr.forEach(
+    Array.forEach(
       [
         ["HTTP 403", { rows: { "1": before }, readStatuses: [403] }],
         ["HTTP 404", { rows: { "1": before }, readStatuses: [404] }],
@@ -1148,7 +1148,7 @@ describe("JsonApiBackend atomic batch after a refused create", () => {
     })
   );
 
-  Arr.forEach([503, 429], (status) => {
+  Array.forEach([503, 429], (status) => {
     it.effect(
       `a read of the refused create's row failing with HTTP ${status} fails the push, sends no resend, and a retry applies it`,
       () =>
@@ -1246,7 +1246,7 @@ describe("JsonApiBackend checks getOne for the whole push before its first write
       )
     );
 
-  Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
+  Array.forEach(["atomic", "per-resource"] as const, (mode) => {
     it.effect(
       `a write no getOne route can read sends nothing, even after an earlier write, ${mode} path`,
       () =>
@@ -1289,7 +1289,7 @@ describe("JsonApiBackend without a getOne route for updated or deleted resources
       .add(HttpApiEndpoint.make("DELETE")("remove", "/todos/:id", idParam))
   );
 
-  Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
+  Array.forEach(["atomic", "per-resource"] as const, (mode) => {
     it.effect(`an update or delete fails its push before any write, ${mode} path`, () =>
       Effect.gen(function* () {
         const inspected = JsonApiSync.inspect(writeOnly);
@@ -1386,7 +1386,7 @@ describe("JsonApiBackend and a mutation whose args do not decode", () => {
  * mutation while the skipped one was never applied.
  */
 describe("JsonApiBackend refuses a mutation-id gap before any write", () => {
-  Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
+  Array.forEach(["atomic", "per-resource"] as const, (mode) => {
     it.effect(`a push that skips an id is refused and sends nothing, ${mode} path`, () =>
       Effect.gen(function* () {
         const server = modeServer(mode);
@@ -1431,7 +1431,7 @@ const makeStatefulServer = () => {
     }
     if (request.method === "POST" && request.path === "/operations") {
       const ops: ReadonlyArray<any> = request.body["atomic:operations"];
-      Arr.forEach(ops, (op) => {
+      Array.forEach(ops, (op) => {
         if (op.op === "add")
           MutableHashMap.set(store, op.data.id, {
             type: "todos",
@@ -1458,6 +1458,7 @@ describe("JsonApiSync.layer atomic detection", () => {
     });
     yield* engine.push;
     yield* engine.pull;
+
     return (yield* engine.query(all)).map((row) => decodeTitled(row.value).title);
   });
 
@@ -1552,7 +1553,7 @@ const createFour = mutation(4, "todos/create", {
   attributes: { title: "fourth" },
 });
 
-Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
+Array.forEach(["atomic", "per-resource"] as const, (mode) => {
   describe(`JsonApiBackend rejection memory, ${mode} path`, () => {
     it.effect(
       "a replayed push reports the committed rejections and their reasons, sending nothing",
@@ -1629,7 +1630,7 @@ const listingServer = (mode: HintMode) =>
  * updates or deletes is not served at its pre-push value afterwards.
  */
 describe("JsonApiBackend getRows after its own writes", () => {
-  Arr.forEach(["atomic", "per-resource"] as const, (mode) => {
+  Array.forEach(["atomic", "per-resource"] as const, (mode) => {
     it.effect(`getRows returns a row's post-update value without a re-list, ${mode} path`, () =>
       Effect.gen(function* () {
         const server = listingServer(mode);
@@ -1696,7 +1697,7 @@ const twoUpdates = [updateRowOne, updateRowTwo];
 
 /** The title `getRows` serves for each row, by id. */
 const titlesOf = (rows: ReadonlyArray<{ readonly id: string; readonly value: unknown }>) =>
-  R.fromEntries(rows.map((row) => [row.id, decodeMaybeTitled(row.value).title]));
+  Record.fromEntries(rows.map((row) => [row.id, decodeMaybeTitled(row.value).title]));
 
 /**
  * The cache is updated only by writes the server applied: a rejected or

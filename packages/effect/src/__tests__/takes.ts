@@ -1,4 +1,4 @@
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -12,5 +12,6 @@ export const takes = <A, R>(
 ): Effect.Effect<{ readonly take: Effect.Effect<A> }, never, R | Scope.Scope> =>
   Effect.gen(function* () {
     const pull = yield* Stream.toPull(Stream.rechunk(yield* subscribe, 1));
-    return { take: pull.pipe(Effect.map(Arr.headNonEmpty), Effect.orDie) };
+
+    return { take: pull.pipe(Effect.map(Array.headNonEmpty), Effect.orDie) };
   });

@@ -8,7 +8,7 @@
  * `engineEvents` mid-burst).
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -129,12 +129,13 @@ const setup = Effect.fn("setup")(function* () {
   const { wrapped: store, counter } = counting(inner);
   const engine = yield* makeEngine(transport, store);
   yield* engine.subscribe(allTodos);
+
   return { engine, store, transport, counter };
 });
 
 const todo = (id: string, title: string): Todo => ({ id, title, done: false });
 const idsOf = (mutations: ReadonlyArray<{ readonly mutationId: number }>) =>
-  mutations.map((m) => m.mutationId);
+  mutations.map((mutation) => mutation.mutationId);
 
 /**
  * A real `MemoryBackend` (it enforces the contiguous-id rule) whose handler
@@ -165,10 +166,12 @@ const makeLoggingServer = Effect.fn("makeLoggingServer")(function* () {
     Effect.provideService(Cvr.CvrStore, cvrStore),
     Effect.provideService(InvalidationBus.InvalidationBus, bus)
   );
+
   return { handler, applied, backend };
 });
 
-const titlesOf = (mutations: ReadonlyArray<Mutation>) => mutations.map((m) => titleOf(m.args));
+const titlesOf = (mutations: ReadonlyArray<Mutation>) =>
+  mutations.map((mutation) => titleOf(mutation.args));
 
 /** Fail after the server has applied the push: the response is lost in transit. */
 const lossyAfterApply = (base: CT, mode: Ref.Ref<"ok" | "response-lost" | "request-lost">): CT => ({
@@ -197,6 +200,7 @@ const setupLossy = Effect.fn("setupLossy")(function* () {
   const store = yield* ClientStoreModule.makeMemory;
   const engine = yield* makeEngine(transport, store);
   yield* engine.subscribe(allTodos);
+
   return { engine, store, applied, backend, mode };
 });
 
@@ -206,18 +210,22 @@ describe("Paced", () => {
       const { engine, store, counter } = yield* setup();
       const paced = yield* Paced.coalesce(engine, "todo/set");
 
-      yield* Effect.forEach(Arr.range(0, 9), (i) => paced.call("t1", todo("t1", `v${i}`)), {
-        concurrency: 1,
-        discard: true,
-      });
+      yield* Effect.forEach(
+        Array.range(0, 9),
+        (index) => paced.call("t1", todo("t1", `v${index}`)),
+        {
+          concurrency: 1,
+          discard: true,
+        }
+      );
       yield* paced.call("t2", todo("t2", "other"));
 
       const pending = yield* store.pendingMutations;
       // Ten calls for t1 collapse to its newest entry; t2 is untouched by that
       // compaction — two keys, two surviving entries.
       expect(pending).toHaveLength(2);
-      const t1 = defined(pending.find((m) => idOf(m.args) === "t1"));
-      const t2 = defined(pending.find((m) => idOf(m.args) === "t2"));
+      const t1 = defined(pending.find((match) => idOf(match.args) === "t1"));
+      const t2 = defined(pending.find((match) => idOf(match.args) === "t2"));
       expect(titleOf(t1.args)).toBe("v9");
       expect(titleOf(t2.args)).toBe("other");
       // Every call journaled (fully durable): eleven appends, nine of them
@@ -237,8 +245,8 @@ describe("Paced", () => {
         const paced = yield* Paced.debounce(engine, "todo/set", Duration.millis(200));
 
         yield* Effect.forEach(
-          Arr.range(0, 49),
-          (i) => paced.call("t1", todo("t1", `keystroke-${i}`)),
+          Array.range(0, 49),
+          (index) => paced.call("t1", todo("t1", `keystroke-${index}`)),
           { concurrency: 1, discard: true }
         );
 
@@ -389,7 +397,7 @@ describe("Paced", () => {
         };
 
         yield* Effect.forEach(
-          Arr.range(0, 299),
+          Array.range(0, 299),
           (round) =>
             Effect.gen(function* () {
               const strategy = defined(strategies[Math.floor(next() * strategies.length)]);
@@ -398,13 +406,13 @@ describe("Paced", () => {
               if (next() < 0.25) yield* TestClock.adjust(Duration.millis(10));
 
               const pending = yield* store.pendingMutations;
-              const ids = idsOf(pending.filter((m) => m.clientId === "client-a"));
+              const ids = idsOf(pending.filter((match) => match.clientId === "client-a"));
               // Nothing has been pushed, so the journal is the contiguous run
               // 1..n in journal (array) order: compaction removes entries and
               // renumbers the survivors but never reorders them, and never
               // leaves a gap the backend would reject — even under adversarial
               // interleaving of all three strategies.
-              expect(ids).toEqual(ids.map((_, i) => i + 1));
+              expect(ids).toEqual(ids.map((_, index) => index + 1));
             }),
           { concurrency: 1, discard: true }
         );
@@ -412,8 +420,8 @@ describe("Paced", () => {
         // Let every outstanding trailing/periodic timer settle.
         yield* TestClock.adjust(Duration.seconds(1));
         const final = yield* store.pendingMutations;
-        const finalIds = idsOf(final.filter((m) => m.clientId === "client-a"));
-        expect(finalIds).toEqual(finalIds.map((_, i) => i + 1));
+        const finalIds = idsOf(final.filter((match) => match.clientId === "client-a"));
+        expect(finalIds).toEqual(finalIds.map((_, index) => index + 1));
       }).pipe(Effect.scoped)
   );
 });
@@ -423,7 +431,7 @@ describe("paced compaction renumbers the journal", () => {
     Effect.gen(function* () {
       const { engine, store, applied, backend } = yield* setupLossy();
       const paced = yield* Paced.coalesce(engine, "todo/set");
-      yield* Effect.forEach(Arr.range(1, 3), (n) => paced.call("1", todo("1", `e${n}`)), {
+      yield* Effect.forEach(Array.range(1, 3), (count) => paced.call("1", todo("1", `e${count}`)), {
         concurrency: 1,
         discard: true,
       });
@@ -451,22 +459,22 @@ describe("paced compaction renumbers the journal", () => {
       const debounced = yield* Paced.debounce(engine, "todo/set", Duration.millis(50));
       const throttled = yield* Paced.throttle(engine, "todo/set", Duration.millis(50));
       yield* Effect.forEach(
-        Arr.range(1, 5),
-        (n) =>
+        Array.range(1, 5),
+        (count) =>
           Effect.gen(function* () {
-            yield* debounced.call("d", todo("d", `d${n}`));
-            yield* throttled.call("t", todo("t", `t${n}`));
+            yield* debounced.call("d", todo("d", `d${count}`));
+            yield* throttled.call("t", todo("t", `t${count}`));
           }),
         { concurrency: 1, discard: true }
       );
       yield* TestClock.adjust(Duration.millis(500));
 
       const pending = yield* store.pendingMutations;
-      expect(idsOf(pending)).toEqual(pending.map((_, i) => i + 1));
+      expect(idsOf(pending)).toEqual(pending.map((_, index) => index + 1));
       yield* engine.push;
       expect(yield* store.pendingMutations).toEqual([]);
-      expect(applied.findLast((t) => t.startsWith("d"))).toBe("d5");
-      expect(applied.findLast((t) => t.startsWith("t"))).toBe("t5");
+      expect(applied.findLast((text) => text.startsWith("d"))).toBe("d5");
+      expect(applied.findLast((text) => text.startsWith("t"))).toBe("t5");
     }).pipe(Effect.scoped)
   );
 
@@ -628,12 +636,16 @@ describe("paced compaction renumbers the journal", () => {
   it.effect("mutateWithAck handles and mutation states follow a renumbering", () =>
     Effect.gen(function* () {
       const { engine, store } = yield* setupLossy();
-      const a = yield* engine.mutateWithAck("todo/set", todo("a", "a1"));
-      const b = yield* engine.mutateWithAck("todo/set", todo("b", "b1"));
-      const c = yield* engine.mutateWithAck("todo/set", todo("c", "c1"));
-      expect([a.mutationId, b.mutationId, c.mutationId]).toEqual([1, 2, 3]);
+      const firstMutationHandle = yield* engine.mutateWithAck("todo/set", todo("a", "a1"));
+      const secondMutationHandle = yield* engine.mutateWithAck("todo/set", todo("b", "b1"));
+      const thirdMutationHandle = yield* engine.mutateWithAck("todo/set", todo("c", "c1"));
+      expect([
+        firstMutationHandle.mutationId,
+        secondMutationHandle.mutationId,
+        thirdMutationHandle.mutationId,
+      ]).toEqual([1, 2, 3]);
 
-      const aOutcome = yield* Effect.forkChild(Effect.exit(a.acknowledged));
+      const aOutcome = yield* Effect.forkChild(Effect.exit(firstMutationHandle.acknowledged));
       const result = yield* engine.dropIfPending([1]);
       expect(result).toEqual({
         dropped: [1],
@@ -658,24 +670,24 @@ describe("paced compaction renumbers the journal", () => {
       // b and c's handles, issued under the old ids 2 and 3, settle when the
       // backend acknowledges their new ids 1 and 2.
       yield* engine.push;
-      expect(yield* b.acknowledged).toEqual({ _tag: "applied" });
-      expect(yield* c.acknowledged).toEqual({ _tag: "applied" });
+      expect(yield* secondMutationHandle.acknowledged).toEqual({ _tag: "applied" });
+      expect(yield* thirdMutationHandle.acknowledged).toEqual({ _tag: "applied" });
     }).pipe(Effect.scoped)
   );
 
   it.effect("several paced instances on one engine keep each other's ids current", () =>
     Effect.gen(function* () {
       const { engine, store, applied } = yield* setupLossy();
-      const p = yield* Paced.coalesce(engine, "todo/set");
-      const q = yield* Paced.coalesce(engine, "todo/set");
+      const firstPacedMutation = yield* Paced.coalesce(engine, "todo/set");
+      const secondPacedMutation = yield* Paced.coalesce(engine, "todo/set");
 
-      yield* p.call("p", todo("p", "p1")); //          [p1]
-      yield* q.call("q", todo("q", "q1")); //          [p1, q1]
-      yield* q.call("q", todo("q", "q2")); //          [p1, q2]   (q2 renumbered 3 -> 2)
+      yield* firstPacedMutation.call("p", todo("p", "p1")); //          [p1]
+      yield* secondPacedMutation.call("q", todo("q", "q1")); //          [p1, q1]
+      yield* secondPacedMutation.call("q", todo("q", "q2")); //          [p1, q2]   (q2 renumbered 3 -> 2)
       // p supersedes entry 1, which moves q's entry from 2 to 1. If q kept
       // remembering 2, its next call would drop p's brand new entry instead.
-      yield* p.call("p", todo("p", "p2")); //          [q2, p2]
-      yield* q.call("q", todo("q", "q3")); //          [p2, q3]
+      yield* firstPacedMutation.call("p", todo("p", "p2")); //          [q2, p2]
+      yield* secondPacedMutation.call("q", todo("q", "q3")); //          [p2, q3]
 
       const pending = yield* store.pendingMutations;
       expect(titlesOf(pending)).toEqual(["p2", "q3"]);
@@ -705,7 +717,7 @@ describe("paced compaction renumbers the journal", () => {
         const gapFailures: Array<string> = [];
 
         yield* Effect.forEach(
-          Arr.range(0, 399),
+          Array.range(0, 399),
           (round) =>
             Effect.gen(function* () {
               const which = Math.floor(next() * strategies.length);
@@ -734,9 +746,11 @@ describe("paced compaction renumbers the journal", () => {
               // The invariant that makes the journal drainable: contiguous ids,
               // in journal order, at every step.
               const ids = idsOf(
-                (yield* store.pendingMutations).filter((m) => m.clientId === "client-a")
+                (yield* store.pendingMutations).filter(
+                  (pendingMutation) => pendingMutation.clientId === "client-a"
+                )
               );
-              Arr.forEach(Arr.zip(Arr.drop(ids, 1), ids), ([id, previous]) =>
+              Array.forEach(Array.zip(Array.drop(ids, 1), ids), ([id, previous]) =>
                 expect(id).toBe(previous + 1)
               );
             }),
@@ -750,10 +764,10 @@ describe("paced compaction renumbers the journal", () => {
         expect(yield* store.pendingMutations).toEqual([]);
         // Nothing lost: the last value called for every key is the last the
         // server applied for it, and nothing was applied twice in a row.
-        Arr.forEach(lastCall, ([key, title]) => {
-          expect(applied.findLast((t) => t.startsWith(`${key}-`))).toBe(title);
+        Array.forEach(lastCall, ([key, title]) => {
+          expect(applied.findLast((text) => text.startsWith(`${key}-`))).toBe(title);
         });
-        expect(Arr.dedupe(applied).length).toBe(applied.length);
+        expect(Array.dedupe(applied).length).toBe(applied.length);
       }).pipe(Effect.scoped),
     30_000
   );
@@ -809,6 +823,7 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
     const store = yield* ClientStoreModule.makeKeyValue().pipe(
       Effect.provideService(KeyValueStore.KeyValueStore, kvs)
     );
+
     return { store, fault };
   });
 
@@ -818,6 +833,7 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
     const { store, fault } = yield* faultyDurable();
     const engine = yield* makeEngine(transport, store);
     yield* engine.subscribe(allTodos);
+
     return { engine, store, fault, applied };
   });
 
@@ -851,12 +867,12 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
   it.effect("handles follow a renumbering the store had not finished applying", () =>
     Effect.gen(function* () {
       const { engine, store, fault, applied } = yield* durableSetup();
-      const a = yield* engine.mutateWithAck("todo/set", todo("a", "a1"));
-      const b = yield* engine.mutateWithAck("todo/set", todo("b", "b1"));
-      const aOutcome = yield* Effect.forkChild(Effect.exit(a.acknowledged));
+      const firstMutationHandle = yield* engine.mutateWithAck("todo/set", todo("a", "a1"));
+      const secondMutationHandle = yield* engine.mutateWithAck("todo/set", todo("b", "b1"));
+      const aOutcome = yield* Effect.forkChild(Effect.exit(firstMutationHandle.acknowledged));
 
       fault.failAfterIntent = true;
-      const result = yield* engine.dropIfPending([a.mutationId]);
+      const result = yield* engine.dropIfPending([firstMutationHandle.mutationId]);
       expect(result).toEqual({ dropped: [1], renumbered: [{ from: 2, to: 1 }] });
       fault.failAfterIntent = false;
       fault.failing = false;
@@ -866,7 +882,7 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
       expect(applied).toEqual(["b1"]);
       // The applied entry's handle settles as applied; the dropped one does not
       // masquerade as applied.
-      expect(yield* b.acknowledged).toEqual({ _tag: "applied" });
+      expect(yield* secondMutationHandle.acknowledged).toEqual({ _tag: "applied" });
       expect(Exit.isFailure(yield* Fiber.join(aOutcome))).toBe(true);
     }).pipe(Effect.scoped)
   );
@@ -876,8 +892,8 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
     () =>
       Effect.gen(function* () {
         const { engine, store, fault, applied } = yield* durableSetup();
-        const a = yield* engine.mutateWithAck("todo/set", todo("a", "a1"));
-        const b = yield* engine.mutateWithAck("todo/set", todo("b", "b1"));
+        const firstMutationHandle = yield* engine.mutateWithAck("todo/set", todo("a", "a1"));
+        const secondMutationHandle = yield* engine.mutateWithAck("todo/set", todo("b", "b1"));
 
         const durable = yield* Deferred.make<void>();
         const interrupted = yield* Deferred.make<void>();
@@ -885,7 +901,9 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
           Effect.andThen(Deferred.await(interrupted))
         );
         // Called directly, so no Paced wrapper can mask the engine's own window.
-        const caller = yield* Effect.forkChild(engine.dropIfPending([a.mutationId]));
+        const caller = yield* Effect.forkChild(
+          engine.dropIfPending([firstMutationHandle.mutationId])
+        );
         yield* Deferred.await(durable);
         yield* Effect.forkChild(Fiber.interrupt(caller));
         yield* Effect.yieldNow;
@@ -904,7 +922,7 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
         });
         yield* engine.push;
         expect(applied).toEqual(["b1"]);
-        expect(yield* b.acknowledged).toEqual({ _tag: "applied" });
+        expect(yield* secondMutationHandle.acknowledged).toEqual({ _tag: "applied" });
       }).pipe(Effect.scoped)
   );
 
@@ -912,7 +930,7 @@ describe("a committed compaction is never lost to a failure or an interrupt", ()
     Effect.gen(function* () {
       const store = yield* ClientStoreModule.makeMemory;
       yield* Effect.forEach(
-        Arr.range(1, 3),
+        Array.range(1, 3),
         () =>
           Effect.gen(function* () {
             const id = yield* store.nextMutationId("client-a");

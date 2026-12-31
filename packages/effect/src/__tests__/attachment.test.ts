@@ -3,14 +3,14 @@
  * through the engine's push gate, and a failed upload dropping its mutation.
  */
 import { expect, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as HashMap from "effect/HashMap";
 import * as HashSet from "effect/HashSet";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -29,8 +29,8 @@ import { ClientGroupId, type Mutation, MutationId, type PushRequest, RowId } fro
 import * as Transport from "../Transport.js";
 
 const Image = Attachment.make("images", { maxBytes: 16, mediaTypes: ["image/*"] });
-const png = (n: number): Attachment.Blob => ({
-  bytes: new Uint8Array(Arr.makeBy(n, (i) => i)),
+const png = (count: number): Attachment.Blob => ({
+  bytes: new Uint8Array(Array.makeBy(count, (index) => index)),
   mediaType: "image/png",
 });
 
@@ -46,6 +46,7 @@ const queueWith = (options?: Partial<Attachment.QueueOptions>) =>
       prefix: fresh(),
       ...options,
     });
+
     return { queue, remote };
   });
 
@@ -58,7 +59,7 @@ const mutation = (mutationId: number, args: Mutation["args"]): Mutation => ({
 });
 
 const stateOf = (queue: Attachment.Queue, id: Attachment.Id) =>
-  queue.record(id).pipe(Effect.map(Option.map((r) => r.state)));
+  queue.record(id).pipe(Effect.map(Option.map((result) => result.state)));
 
 /** An `httpRemote` whose every request fails with `reason`. */
 const failing = (reason: HttpClientError.HttpClientErrorReason) =>
@@ -93,10 +94,10 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
         mutation(2, { post: { cover: id } }),
         mutation(3, { title: "c" }),
       ];
-      expect(Arr.map(yield* queue.gate(pending), (m) => m.mutationId)).toEqual([1]);
+      expect(Array.map(yield* queue.gate(pending), (match) => match.mutationId)).toEqual([1]);
       yield* queue.sync;
       expect(yield* stateOf(queue, id)).toEqual(Option.some("synced"));
-      expect(Arr.map(yield* queue.gate(pending), (m) => m.mutationId)).toEqual([1, 2, 3]);
+      expect(Array.map(yield* queue.gate(pending), (match) => match.mutationId)).toEqual([1, 2, 3]);
     })
   );
 
@@ -107,7 +108,7 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
       const remote: Attachment.RemoteBlobStore = {
         ...memory,
         upload: () =>
-          Ref.update(attempts, (n) => n + 1).pipe(
+          Ref.update(attempts, (count) => count + 1).pipe(
             Effect.andThen(
               Effect.fail(new Attachment.RemoteBlobError({ transient: true, message: "503" }))
             )
@@ -223,7 +224,7 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
       yield* queue.reconcile(HashSet.make(id));
       expect(yield* stateOf(queue, id)).toEqual(Option.some("queuedDownload"));
       yield* queue.sync;
-      expect(Option.map(yield* queue.get(id), (b) => b.bytes.length)).toEqual(Option.some(3));
+      expect(Option.map(yield* queue.get(id), (blob) => blob.bytes.length)).toEqual(Option.some(3));
 
       yield* queue.reconcile(HashSet.empty());
       expect(yield* stateOf(queue, id)).toEqual(Option.some("archived"));
@@ -274,7 +275,7 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
       const sent = yield* Ref.make(0);
       const endless = Stream.fromEffectRepeat(
         Effect.as(
-          Ref.update(sent, (n) => n + 1),
+          Ref.update(sent, (count) => count + 1),
           new Uint8Array(8)
         )
       );
@@ -305,7 +306,7 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
           ...remote,
           download: (id) =>
             Effect.andThen(
-              Ref.update(downloads, (n) => n + 1),
+              Ref.update(downloads, (count) => count + 1),
               remote.download(id)
             ),
         },
@@ -313,7 +314,7 @@ layer(KeyValueStore.layerMemory)("Attachment.Queue", (it) => {
         Effect.provideService(KeyValueStore.KeyValueStore, {
           ...inner,
           set: (key, value) =>
-            P.isString(value)
+            Predicate.isString(value)
               ? inner.set(key, value)
               : Effect.fail(
                   new KeyValueStore.KeyValueStoreError({ message: "full", method: "set", key })
@@ -490,11 +491,13 @@ layer(KeyValueStore.layerMemory)("Attachment.round with the engine", (it) => {
       const transport: Transport.ClientTransport = {
         ...Transport.offline,
         push: (request) =>
-          Ref.update(pushed, Arr.append(request)).pipe(
+          Ref.update(pushed, Array.append(request)).pipe(
             Effect.as({
               lastMutationIds: {
                 c: MutationId.make(
-                  Arr.reduce(request.mutations, 0, (n, m) => Math.max(n, m.mutationId))
+                  Array.reduce(request.mutations, 0, (total, match) =>
+                    Math.max(total, match.mutationId)
+                  )
                 ),
               },
             })
@@ -516,8 +519,11 @@ layer(KeyValueStore.layerMemory)("Attachment.round with the engine", (it) => {
         Effect.provideService(ClientStore.ClientStore, store),
         Effect.provideService(Transport.ClientTransport, transport)
       );
+
       const sent = Ref.get(pushed).pipe(
-        Effect.map(Arr.flatMap((r) => Arr.map(r.mutations, (m) => m.mutationId)))
+        Effect.map(
+          Array.flatMap((result) => Array.map(result.mutations, (match) => match.mutationId))
+        )
       );
       const round = Attachment.round(queue, {
         store,

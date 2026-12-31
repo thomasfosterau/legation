@@ -57,12 +57,12 @@
  * the deprecated direct-handler wrapper.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as HashMap from "effect/HashMap";
 import type * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -90,7 +90,7 @@ import {
   Backend,
   BackendError,
   type Node,
-  Predicate,
+  Predicate as RowPredicate,
   Query,
   QueryError,
 } from "@thomasfosterau/legation";
@@ -213,10 +213,10 @@ export type DataDocumentOf<R extends Resource.Any> = Document.DataDocument<
 const isDocument = <R extends Resource.Any>(
   value: DocumentWriter.DataDocument | DataDocumentOf<R>
 ): value is DataDocumentOf<R> =>
-  P.hasProperty(value, "data") &&
+  Predicate.hasProperty(value, "data") &&
   value.data !== null &&
-  P.hasProperty(value.data, "type") &&
-  P.hasProperty(value.data, "id");
+  Predicate.hasProperty(value.data, "type") &&
+  Predicate.hasProperty(value.data, "id");
 
 /** Options of a derived `get`: the endpoint's own 404. */
 export interface GetOptions<E> {
@@ -485,7 +485,7 @@ const isLayerFactory = <
 >(
   value: Value | LayerFactory<ApiId, Groups, Id, E, Targets, NE, Return, Handler>
 ): value is Value & LayerFactory<ApiId, Groups, Id, E, Targets, NE, Return, Handler> =>
-  P.isFunction(value);
+  Predicate.isFunction(value);
 
 type HandlerEffect<Return> = Effect.Effect<
   Effect.Success<Return>,
@@ -583,6 +583,7 @@ const makeRuntime = (options: Options) => {
       plan,
       read
     );
+
     return { resolved, total: Option.getOrElse(yield* Ref.get(total), () => 0) };
   });
 
@@ -630,6 +631,7 @@ const makeRuntime = (options: Options) => {
         pageSize ?? options.pageSize ?? JsonApiQuery.defaultPageSize
       );
       const { resolved, total } = yield* runCounted(context, node, plan, read);
+
       const served: DocumentWriter.Input = {
         ...input(read, resolved, parsed.fields),
         self: parsed.read,
@@ -658,6 +660,7 @@ const makeRuntime = (options: Options) => {
         }
         return yield* Effect.fail(notFound(id));
       }
+
       const writerInput: DocumentWriter.Input = {
         ...input(read, resolved, fields),
         id,
@@ -672,17 +675,18 @@ const makeRuntime = (options: Options) => {
       ServiceError<E>,
       HttpServerRequest
     > {
-      if (Arr.isReadonlyArrayEmpty(ids)) return [];
+      if (Array.isReadonlyArrayEmpty(ids)) return [];
       const request = yield* CurrentRequest;
       const context = yield* contextOf(request);
       const read: Query.Read = {
         collection: node.type,
-        where: Predicate.isIn("id", ids),
+        where: RowPredicate.isIn("id", ids),
       };
       const resolved = yield* run(context, node, plan, read);
+
       const values = DocumentWriter.values(input(read, resolved, Option.none()));
       const byId = HashMap.fromIterable(values.map((value) => [value.id, value] as const));
-      return Arr.getSomes(Arr.map(ids, (id) => HashMap.get(byId, id)));
+      return Array.getSomes(Array.map(ids, (id) => HashMap.get(byId, id)));
     });
 
     return {

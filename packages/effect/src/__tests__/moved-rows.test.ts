@@ -5,7 +5,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Authorization from "../Authorization.js";
@@ -15,7 +15,7 @@ import * as Defined from "../Defined.js";
 import * as InvalidationBus from "../InvalidationBus.js";
 import * as MemoryBackend from "../MemoryBackend.js";
 import * as Mutator from "../Mutator.js";
-import * as Predicate from "../Predicate.js";
+import * as RowPredicate from "../Predicate.js";
 import { ClientGroupId, MutationId, type PatchOp, RowId } from "../Protocol.js";
 import * as Subset from "../Subset.js";
 import * as SyncServer from "../SyncServer.js";
@@ -36,7 +36,7 @@ const makeServer = Effect.fn("makeServer")(function* () {
   const lastId = yield* Ref.make(0);
   const write = (isPublished: boolean, body: string) =>
     Effect.gen(function* () {
-      const mutationId = MutationId.make(yield* Ref.updateAndGet(lastId, (n) => n + 1));
+      const mutationId = MutationId.make(yield* Ref.updateAndGet(lastId, (count) => count + 1));
       yield* inner.applyMutations({ clientGroupId: ClientGroupId.make("writer") }, [
         {
           clientId: "w",
@@ -61,7 +61,7 @@ const makeServer = Effect.fn("makeServer")(function* () {
       Layer.succeed(Backend)(backend),
       Layer.succeed(Authorization.AuthPolicy)(
         Authorization.policy(
-          { posts: () => Effect.succeed(Predicate.eq("isPublished", true)) },
+          { posts: () => Effect.succeed(RowPredicate.eq("isPublished", true)) },
           { collections: Authorization.filtersUnchecked }
         )
       ),
@@ -70,12 +70,13 @@ const makeServer = Effect.fn("makeServer")(function* () {
     )
   );
   const handler = yield* SyncServer.make.pipe(Effect.provideContext(services));
+
   return { handler, write, landing };
 });
 
 const bodies = (patch: ReadonlyArray<PatchOp>) =>
   patch.flatMap((op) =>
-    P.isTagged(op, "Put") ? [Schema.decodeUnknownSync(Post)(op.value).body] : []
+    Predicate.isTagged(op, "Put") ? [Schema.decodeUnknownSync(Post)(op.value).body] : []
   );
 /** More changes than a request makes attempts, each hiding the row and showing it again. */
 const restless = (write: (isPublished: boolean, body: string) => Effect.Effect<void>) =>

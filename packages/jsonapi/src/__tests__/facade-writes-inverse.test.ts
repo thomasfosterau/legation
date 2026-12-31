@@ -110,7 +110,10 @@ describe("FacadeWrites.writesOf", () => {
       Result.getOrUndefined(Result.flip(remove({ type: "categories", id: "c-1" })))
     ).toMatchObject({ _tag: "InvalidWriteArgs", message: expect.stringMatching(/writes "notes"/) });
     expect(
-      Result.map(create({ type: "notes", id: "n-1", attributes: { title: "T" } }), (w) => w.type)
+      Result.map(
+        create({ type: "notes", id: "n-1", attributes: { title: "T" } }),
+        (write) => write.type
+      )
     ).toEqual(Result.succeed("notes"));
   });
 

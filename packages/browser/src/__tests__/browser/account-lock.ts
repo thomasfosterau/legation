@@ -1,7 +1,7 @@
 /** How long locking and unlocking an account takes over IndexedDB, for `account-lock.bench.ts`. */
 import { Accounts, Client, Identity, Mutation, Node, Unlock } from "@thomasfosterau/legation";
 import { Protocol } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -14,12 +14,12 @@ const nodes = Node.registry([Node.make("items", { attributes: { name: Schema.Str
 const mutations = Mutation.registry([]);
 const ALICE = "alice";
 
-const seedRow = (n: number): Protocol.PatchOp => ({
+const seedRow = (count: number): Protocol.PatchOp => ({
   _tag: "Put",
   collection: "items",
-  id: Protocol.RowId.make(`item-${String(n).padStart(6, "0")}`),
+  id: Protocol.RowId.make(`item-${String(count).padStart(6, "0")}`),
   version: "1",
-  value: { name: `Item ${n}`, note: "x".repeat(200), updatedAt: 1_700_000_000_000 + n },
+  value: { name: `Item ${count}`, note: "x".repeat(200), updatedAt: 1_700_000_000_000 + count },
 });
 
 const now = Effect.sync(() => performance.now());
@@ -36,6 +36,7 @@ const timed = Effect.fnUntraced(function* <A, E, R>(self: Effect.Effect<A, E, R>
   const ticking = yield* Effect.forkChild(Effect.forever(tick));
   const [duration] = yield* Effect.timed(self);
   yield* Fiber.interrupt(ticking);
+
   return {
     took: Math.round(Duration.toMillis(duration)),
     longest: Math.round(yield* Ref.get(longest)),
@@ -51,7 +52,7 @@ const measureOne = (rows: number, lockedKeeps: "unsent" | "everything") =>
     });
     yield* Client.make({ nodes, mutations, accounts, sync: false });
     yield* Effect.forEach(
-      Arr.chunksOf(Arr.makeBy(rows, seedRow), 10_000),
+      Array.chunksOf(Array.makeBy(rows, seedRow), 10_000),
       (patch) => accounts.store.applyRowOps(patch),
       { concurrency: 1 }
     );
@@ -61,6 +62,7 @@ const measureOne = (rows: number, lockedKeeps: "unsent" | "everything") =>
     const lock = yield* timed(accounts.switchTo(Identity.anonymous, { last: "lock" }));
     yield* accounts.switchTo(ALICE, { last: "lock" });
     const unlock = yield* timed(accounts.unlock(Unlock.recoveryCode, code));
+
     return {
       keeps: lockedKeeps,
       rows,

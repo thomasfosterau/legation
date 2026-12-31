@@ -14,7 +14,7 @@
  * a heartbeat mid-test.
  */
 import { describe, expect, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -174,7 +174,7 @@ describe("FanoutTopics", () => {
       ],
       FanoutTopics.derivableSets(nodes)
     );
-    expect(Arr.fromIterable(topics)).toEqual([
+    expect(Array.fromIterable(topics)).toEqual([
       "reviews",
       "reviews/moderatorId=m-1",
       "reviews/productId=p-1",
@@ -205,6 +205,7 @@ const waitingPoke = (pokes: { readonly take: Effect.Effect<FanoutBroker.Poke> })
     yield* turns(50);
     const exit = taker.pollUnsafe();
     yield* Fiber.interrupt(taker);
+
     return exit !== undefined && Exit.isSuccess(exit) ? exit.value.topics : undefined;
   });
 
@@ -273,6 +274,7 @@ const busPair = (carryHints: NonNullable<FanoutBus.MakeOptions["carryHints"]> = 
       subsets: Effect.succeed([]),
       carryHints,
     });
+
     return { received: yield* takes(roomA.subscribe), roomB };
   });
 
@@ -371,6 +373,7 @@ const observedBroker = (broker: FanoutBroker.FanoutBroker) =>
   Effect.gen(function* () {
     const registered = yield* Ref.make(HashMap.empty<string, ReadonlySet<string>>());
     const published = yield* Ref.make<ReadonlyArray<HashSet.HashSet<string>>>([]);
+
     const observed: FanoutBroker.FanoutBroker = {
       register: (roomId, topics, ttl) =>
         broker
@@ -426,6 +429,7 @@ const makeRoom = (roomId: string, backend: Backend.Backend, broker: FanoutBroker
       subsetsRef,
       introspection.groups.pipe(Effect.map((groups) => groups.flatMap((group) => group.subsets)))
     );
+
     return handler;
   });
 
@@ -436,6 +440,7 @@ const makeRoom = (roomId: string, backend: Backend.Backend, broker: FanoutBroker
 const recordPushes = (handler: Transport.ServerHandler) =>
   Effect.gen(function* () {
     const pushes = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
+
     const recorded: Transport.ServerHandler = {
       ...handler,
       handlePush: (request) =>
@@ -467,6 +472,7 @@ const makeRoomClient = (handler: Transport.ServerHandler, group: string) =>
       Effect.provideService(Transport.ClientTransport, transport)
     );
     yield* Effect.forkScoped(engine.runSync.pipe(Effect.orDie));
+
     return { engine, client: Client.fromView(nodes, ClientView.fromEngine(engine)) };
   });
 
@@ -501,12 +507,14 @@ describe("two rooms over one broker", () => {
           Stream.runForEach(
             reader.client.observe({ collection: "reviews", where: { productId: "p-1" } }),
             (rows) =>
-              Ref.set(latest, rows).pipe(Effect.andThen(Ref.update(emissions, (n) => n + 1)))
+              Ref.set(latest, rows).pipe(
+                Effect.andThen(Ref.update(emissions, (count) => count + 1))
+              )
           ).pipe(Effect.ignore)
         );
         // The observer's first emission means its window is subscribed. A pull
         // then registers the window; a heartbeat leases its fine topic.
-        yield* advanceUntil(Ref.get(emissions), (n) => n > 0);
+        yield* advanceUntil(Ref.get(emissions), (count) => count > 0);
         yield* reader.engine.pull.pipe(Effect.orDie);
         yield* advanceUntil(Ref.get(registered), (rooms) =>
           Option.exists(HashMap.get(rooms, "room-a"), (topics) =>
@@ -530,7 +538,9 @@ describe("two rooms over one broker", () => {
           createdAt: "2026-01-01",
           productId: "p-1",
         });
-        yield* advanceUntil(Ref.get(roomB.pushes), (pushes) => Arr.isReadonlyArrayNonEmpty(pushes));
+        yield* advanceUntil(Ref.get(roomB.pushes), (pushes) =>
+          Array.isReadonlyArrayNonEmpty(pushes)
+        );
         const rows = yield* advanceUntil(Ref.get(latest), (current) => current.length === 1);
         expect(bodyOf(defined(rows[0]).value)).toBe("cross-room");
         expect(yield* Ref.get(roomAPokes)).toEqual([["reviews/productId=p-1"]]);

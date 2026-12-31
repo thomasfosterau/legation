@@ -9,7 +9,7 @@
  * This module is private.
  */
 
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Metric from "effect/Metric";
 import * as Ref from "effect/Ref";
@@ -69,7 +69,9 @@ export interface PushLoopDeps {
 /** The client every mutation belongs to, or `undefined` when there are none or several. */
 const soleClientId = (mutations: ReadonlyArray<Mutation>): string | undefined => {
   const clientId = mutations[0]?.clientId;
-  return Arr.every(mutations, (mutation) => mutation.clientId === clientId) ? clientId : undefined;
+  return Array.every(mutations, (mutation) => mutation.clientId === clientId)
+    ? clientId
+    : undefined;
 };
 
 /** Build the push loop. Its `push` is the engine's, before the version latch and span. */
@@ -89,15 +91,18 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
     Effect.gen(function* () {
       const pending = yield* deps.pushGate(yield* store.pendingMutations);
       yield* deps.adoptPending(pending);
-      if (Arr.isReadonlyArrayEmpty(pending)) return pending;
-      const highest = Arr.reduce(pending, new Map<string, number>(), (acc, m) =>
-        m.mutationId > (acc.get(m.clientId) ?? 0) ? acc.set(m.clientId, m.mutationId) : acc
+      if (Array.isReadonlyArrayEmpty(pending)) return pending;
+      const highest = Array.reduce(pending, new Map<string, number>(), (acc, match) =>
+        match.mutationId > (acc.get(match.clientId) ?? 0)
+          ? acc.set(match.clientId, match.mutationId)
+          : acc
       );
-      yield* Ref.update(inFlight, (n) => n + 1);
+      yield* Ref.update(inFlight, (count) => count + 1);
       yield* Effect.forEach(highest, ([clientId, upTo]) => store.markSent(clientId, upTo), {
         concurrency: 1,
         discard: true,
-      }).pipe(Effect.onError(() => Ref.update(inFlight, (n) => n - 1)));
+      }).pipe(Effect.onError(() => Ref.update(inFlight, (count) => count - 1)));
+
       return pending;
     })
   );
@@ -116,11 +121,12 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
         const tail = yield* overlay.tailLocked;
         const room = deps.unpulledLimit - tail.length - (yield* Ref.get(reservedRoom));
         const size = Math.max(0, Math.min(deps.pullAheadAt, room, remaining));
-        yield* Ref.update(reservedRoom, (n) => n + size);
+        yield* Ref.update(reservedRoom, (count) => count + size);
+
         return size;
       })
     );
-  const releaseChunk = (size: number) => Ref.update(reservedRoom, (n) => n - size);
+  const releaseChunk = (size: number) => Ref.update(reservedRoom, (count) => count - size);
 
   // Settle one chunk's answer.
   const settleChunk = Effect.fnUntraced(function* (response: PushResponse) {
@@ -134,7 +140,7 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
     const rejected = yield* overlay.acknowledgePushed(response);
     yield* deps.settleOwnApplied(response.lastMutationIds);
     yield* deps.sampleJournalDepth; // the trim changed journal depth
-    if (Arr.isReadonlyArrayNonEmpty(rejected)) {
+    if (Array.isReadonlyArrayNonEmpty(rejected)) {
       yield* events.publishChange(
         rebuildFor(yield* overlay.collectionsTouchedByMutations(rejected))
       );
@@ -176,6 +182,7 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
                   })
                 );
                 yield* deps.gate.settle(session, settleChunk(response));
+
                 return size;
               }),
         (size) => releaseChunk(size)
@@ -230,9 +237,11 @@ export const make = Effect.fnUntraced(function* (deps: PushLoopDeps) {
       Effect.acquireUseRelease(
         claimPending,
         (pending) =>
-          Arr.isReadonlyArrayEmpty(pending) ? Effect.void : pushClaimed(session, pending),
+          Array.isReadonlyArrayEmpty(pending) ? Effect.void : pushClaimed(session, pending),
         (pending) =>
-          Arr.isReadonlyArrayEmpty(pending) ? Effect.void : Ref.update(inFlight, (n) => n - 1)
+          Array.isReadonlyArrayEmpty(pending)
+            ? Effect.void
+            : Ref.update(inFlight, (count) => count - 1)
       )
     )
   );

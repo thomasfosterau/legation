@@ -8,15 +8,15 @@
  */
 import type { ReadWriteBucketClient } from "@alchemy.run/cloudflare/R2";
 import { RuntimeContext } from "alchemy/RuntimeContext";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as HashSet from "effect/HashSet";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
-import * as P from "effect/Predicate";
-import * as Str from "effect/String";
+import * as Predicate from "effect/Predicate";
+import * as String from "effect/String";
 import { Attachment } from "@thomasfosterau/legation";
 import { declaresOver, limitOf } from "./internal/BodyLimit.js";
 
@@ -112,7 +112,7 @@ const mediaTypePattern = new RegExp(
  * type: a browser reads `image/png;, text/html` as a list and takes its last entry.
  */
 const essenceOf = (mediaType: string): Option.Option<string> =>
-  Option.map(Option.fromNullishOr(mediaTypePattern.exec(mediaType)?.[1]), Str.toLowerCase);
+  Option.map(Option.fromNullishOr(mediaTypePattern.exec(mediaType)?.[1]), String.toLowerCase);
 
 /**
  * The headers a file goes out with. Its media type is its uploader's claim and the route is on
@@ -137,7 +137,7 @@ const unavailable = (method: string, id: string) => (cause: unknown) =>
 /** `path` without its trailing slashes (a loop, not a regex: a backtracking `/\/+$/` is quadratic). */
 const withoutTrailingSlashes = (path: string): string =>
   Option.match(
-    Arr.findLastIndex(Str.split(path, ""), (char) => char !== "/"),
+    Array.findLastIndex(String.split(path, ""), (char) => char !== "/"),
     { onNone: () => "", onSome: (last) => path.slice(0, last + 1) }
   );
 
@@ -154,14 +154,15 @@ export const make = <R = never>(
     const base = withoutTrailingSlashes(options.basePath ?? "/attachments");
     const prefix = options.keyPrefix ?? "attachments/";
     const defaultLimit = limitOf(options.maxBodySize);
-    const typeNamed = (name: string) => Arr.findFirst(options.types, (type) => type.name === name);
+    const typeNamed = (name: string) =>
+      Array.findFirst(options.types, (type) => type.name === name);
 
     const put = (request: HttpServerRequest.HttpServerRequest, id: Attachment.Id) =>
       Option.match(typeNamed(Attachment.typeOf(id)), {
         onNone: () => Effect.succeed(text("unknown attachment type", 404)),
         onSome: (type) => {
           const mediaType = Option.getOrElse(
-            Option.filter(Option.fromNullishOr(request.headers["content-type"]), Str.isNonEmpty),
+            Option.filter(Option.fromNullishOr(request.headers["content-type"]), String.isNonEmpty),
             () => unknownType
           );
           if (
@@ -177,7 +178,8 @@ export const make = <R = never>(
             Effect.matchEffect({
               onFailure: ({ reason }) =>
                 Effect.succeed(
-                  P.isTagged(reason, "RequestParseError") && reason.reason === "BodyTooLarge"
+                  Predicate.isTagged(reason, "RequestParseError") &&
+                    reason.reason === "BodyTooLarge"
                     ? text("too large", 413)
                     : text("unreadable body", 400)
                 ),

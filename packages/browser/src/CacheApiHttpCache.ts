@@ -17,7 +17,7 @@
 
 import { Identity, StoreError, TransportError } from "@thomasfosterau/legation";
 import { type ClientEngine, HttpCache } from "@thomasfosterau/legation/internal";
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -95,13 +95,13 @@ type Watching = MutableRef.MutableRef<ReadonlyArray<Watched>>;
 /** Marks the watched fetches a removal reaches. */
 const markRemoved = (watching: Watching, reaches: (watched: Watched) => boolean) =>
   Effect.sync(() => {
-    Arr.forEach(MutableRef.get(watching), (watched) => {
+    Array.forEach(MutableRef.get(watching), (watched) => {
       if (reaches(watched)) watched.removed = true;
     });
   });
 
 const intersects = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean =>
-  Arr.some(left, (tag) => Arr.contains(right, tag));
+  Array.some(left, (tag) => Array.contains(right, tag));
 
 /** ResponseCacheStore over one named Cache API cache. */
 export const make = (cache: CacheLike): HttpCache.ResponseCacheStore =>
@@ -136,7 +136,7 @@ const storeOver = (cache: CacheLike, watching: Watching): HttpCache.ResponseCach
     Effect.acquireRelease(
       Effect.sync(() => {
         const watched: Watched = { url: request.url, tags, removed: false };
-        MutableRef.update(watching, Arr.append(watched));
+        MutableRef.update(watching, Array.append(watched));
         return watched;
       }),
       (watched) =>
@@ -250,7 +250,7 @@ const directivesOf = (response: Response): ReadonlyArray<string> =>
   Option.match(Option.fromNullishOr(response.headers.get("cache-control")), {
     onNone: () => [],
     onSome: (header) =>
-      Arr.map(header.split(","), (directive) =>
+      Array.map(header.split(","), (directive) =>
         directive.replace(/=.*$/s, "").trim().toLowerCase()
       ),
   });
@@ -261,16 +261,16 @@ const directivesOf = (response: Response): ReadonlyArray<string> =>
  * `response.ok`, for routes cached only when the origin marks them public.
  */
 export const isPublic = (response: Response): boolean =>
-  Arr.contains(directivesOf(response), "public");
+  Array.contains(directivesOf(response), "public");
 
 /** The default for `HttpCachePolicy.cacheable`: nothing the response or request marks as one user's. */
 const defaultCacheable = (request: Request, response: Response): boolean => {
   const directives = directivesOf(response);
   return (
     response.ok &&
-    !Arr.contains(directives, "no-store") &&
-    !Arr.contains(directives, "private") &&
-    (!request.headers.has("authorization") || Arr.contains(directives, "public"))
+    !Array.contains(directives, "no-store") &&
+    !Array.contains(directives, "private") &&
+    (!request.headers.has("authorization") || Array.contains(directives, "public"))
   );
 };
 
@@ -311,6 +311,7 @@ export const fetchHandler = (options: FetchHandlerOptions): FetchHandler => {
     yield* options.store.put(request, response.clone(), meta);
     // A removal while it was being written listed the entries without it.
     if (yield* removed) yield* options.store.delete(request);
+
     return response;
   }, Effect.scoped);
 

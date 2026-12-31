@@ -10,9 +10,9 @@
  * Uses a deterministic xorshift32 PRNG (not `Math.random`) so a failure is
  * reproducible from its seed alone.
  */
-import * as Arr from "effect/Array";
+import * as Array from "effect/Array";
 import * as HashMap from "effect/HashMap";
-import * as P from "effect/Predicate";
+import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "vite-plus/test";
 import * as LiveView from "../LiveView.js";
 import * as Subset from "../Subset.js";
@@ -39,7 +39,7 @@ interface Delta {
 const ID_SPACE = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
 
 const randomDeltas = (next: () => number, count: number, rankRange: number): ReadonlyArray<Delta> =>
-  Array.from({ length: count }, () => {
+  globalThis.Array.from({ length: count }, () => {
     const id = defined(ID_SPACE[Math.floor(next() * ID_SPACE.length)]);
     if (next() < 0.15) return { _tag: "del" as const, id };
     return { _tag: "put" as const, id, rank: Math.floor(next() * rankRange) };
@@ -57,7 +57,7 @@ const step = (
   reference: HashMap.HashMap<string, LiveView.Row>,
   delta: Delta
 ): Stepped => {
-  if (P.isTagged(delta, "del")) {
+  if (Predicate.isTagged(delta, "del")) {
     return {
       view: LiveView.del(view, RowId.make(delta.id)),
       reference: HashMap.remove(reference, delta.id),
@@ -106,11 +106,11 @@ describe("LiveView property: maintained order ≡ Subset.apply after every delta
       const deltas = randomDeltas(next, 200, 5);
       let view = LiveView.make(subset, []);
       let reference = HashMap.empty<string, LiveView.Row>();
-      Arr.forEach(deltas, (delta, i) => {
+      Array.forEach(deltas, (delta, index) => {
         ({ view, reference } = step(view, reference, delta));
-        const maintained = LiveView.result(view).map((r) => r.id);
-        const expected = Subset.apply([...HashMap.values(reference)], subset).map((r) => r.id);
-        expect(maintained, `seed ${seed}, step ${i} (${Json.show(delta)})`).toEqual(expected);
+        const maintained = LiveView.result(view).map((positionedRow) => positionedRow.id);
+        const expected = Subset.apply([...HashMap.values(reference)], subset).map((row) => row.id);
+        expect(maintained, `seed ${seed}, step ${index} (${Json.show(delta)})`).toEqual(expected);
       });
     });
   });
