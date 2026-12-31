@@ -65,7 +65,7 @@ catalog:
   # legation-browser's OPFS/SQLite store (ADR-0042): PowerSync's maintained
   # wa-sqlite build; the npm `wa-sqlite` package stopped at 1.0.0 (2024).
   "@journeyapps/wa-sqlite": ^2.0.11
-  fallow: 3.48.0
+  fallow: 4.1.0
   jsdom: ^31.0.1
   # examples/react-todo, and the peers `@effect/atom-react` needs.
   react: ^19.3.1
@@ -146,9 +146,9 @@ overrides:
   # Transitive (of `eslint`, via `eslint-plugin-svelte`): 7.0.x has a critical
   # advisory (GHSA-ghv9-86vm-4v8m), and `pnpm audit` gates CI.
   cross-spawn: 7.1.2
-  # Transitive (of `miniflare`, which pins 8.21.0): below 8.23.0 has a high
-  # advisory (GHSA-37g9-w4hg-h9qr), and `pnpm audit` gates CI.
-  ws: 8.23.1
+  # Transitive (of `miniflare`, which pins 8.21.0): below 8.23.2 has high
+  # advisories (GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr), and `pnpm audit` gates CI.
+  ws: 8.23.4
   # Vite+'s managed overrides.
   vite@*: "catalog:"
   vitest@*: "catalog:"

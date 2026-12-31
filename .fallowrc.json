@@ -132,15 +132,23 @@
     "vitest"
   ],
   "rules": {
-    "duplicate-exports": "off",
+    "duplicate-export": "off",
     "boundary-violation": "error",
-    "circular-dependencies": "error",
-    "unresolved-imports": "error",
-    "unlisted-dependencies": "error",
-    "unused-dependencies": "error",
-    "unused-files": "error"
+    "circular-dependency": "error",
+    "unresolved-import": "error",
+    "unlisted-dependency": "error",
+    "unused-dependency": "error",
+    "unused-file": "error",
+    "boundary-coverage": "error",
+    "boundary-call-violation": "error",
+    // Fallow 4 only warns on these by default; here they fail the audit.
+    "unused-enum-member": "error",
+    "unused-class-member": "error",
+    "complexity": "error",
+    "unresolved-catalog-reference": "error",
+    "misconfigured-dependency-override": "error"
   },
-  "duplicates": {
+  "duplication": {
     "ignore": ["packages/*/src/__tests__/**"]
   },
   "boundaries": {
