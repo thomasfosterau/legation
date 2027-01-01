@@ -99,11 +99,11 @@ are Alchemy Durable Objects, their state, storage and sockets are the provider's
 
 ```sh
 npm install @thomasfosterau/legation-alchemy-cloudflare @thomasfosterau/legation @thomasfosterau/effect-ext effect \
-  alchemy@2.0.0-beta.87 @alchemy.run/cloudflare@2.0.0-beta.87
+  alchemy@2.0.0-beta.88 @alchemy.run/cloudflare@2.0.0-beta.88
 npm install --save-dev @cloudflare/workers-types
 ```
 
-`alchemy` and `@alchemy.run/cloudflare` are peers at exactly 2.0.0-beta.87 (each
+`alchemy` and `@alchemy.run/cloudflare` are peers at exactly 2.0.0-beta.88 (each
 `@alchemy.run/*` release pins `alchemy` exactly). `@cloudflare/workers-types` is
 not a peer of this package: the provider's own declarations import it, so a
 Worker project type-checks with it installed.
@@ -315,8 +315,8 @@ Details: [`docs/alchemy-postgres.md`](../../docs/alchemy-postgres.md).
 
 ## Effect version
 
-Peers `effect ^4.2.0`, the core's floor (Alchemy itself requires `^4.1.4`:
-`alchemy` and `@alchemy.run/cloudflare` 2.0.0-beta.87 peer `effect ^4.1.4`).
+Peers `effect ^4.2.0`, the core's floor (Alchemy itself requires `~4.2.0`:
+`alchemy` and `@alchemy.run/cloudflare` 2.0.0-beta.88 peer `effect ~4.2.0`).
 Tested against `4.2.0`, which is both the version CI pins and the floor; install one copy of `effect` in your app
 (ADR-0003).
 

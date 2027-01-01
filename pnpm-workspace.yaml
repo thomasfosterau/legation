@@ -8,12 +8,12 @@ catalogMode: strict
 
 catalog:
   "@effect/docgen": ^4.1.5
-  # One release train at exact versions. 2.0.0-beta.87 is the release the apps
-  # pin; it requires `effect ^4.1.4` (see `catalogs.alchemy-peers`).
-  alchemy: 2.0.0-beta.87
-  "@alchemy.run/cloudflare": 2.0.0-beta.87
+  # One release train at exact versions. 2.0.0-beta.88 is the release the apps
+  # pin; it requires `effect ~4.2.0` (see `catalogs.alchemy-peers`).
+  alchemy: 2.0.0-beta.88
+  "@alchemy.run/cloudflare": 2.0.0-beta.88
   # The repository's GitHub settings (`stacks/github.ts`).
-  "@alchemy.run/github": 2.0.0-beta.87
+  "@alchemy.run/github": 2.0.0-beta.88
   "@arethetypeswrong/cli": ^0.18.5
   "@changesets/cli": ^3.0.3
   # The workerd types `@alchemy.run/cloudflare`'s declarations import.
@@ -111,13 +111,13 @@ catalogs:
     "@effect/platform-node": ^4.2.0
     svelte: ">=5.40"
     "@sveltejs/kit": ^2.0.0 || ^3.0.0
-  # legation-alchemy-cloudflare: Alchemy beta.87 peers `effect ^4.1.4`, and
+  # legation-alchemy-cloudflare: Alchemy beta.88 peers `effect ~4.2.0`, and
   # each `@alchemy.run/*` release pins `alchemy` exactly. Its `effect` floor
-  # is the core's, 4.2.0, which is higher.
+  # is the core's, 4.2.0.
   alchemy-peers:
     effect: ^4.2.0
-    alchemy: 2.0.0-beta.87
-    "@alchemy.run/cloudflare": 2.0.0-beta.87
+    alchemy: 2.0.0-beta.88
+    "@alchemy.run/cloudflare": 2.0.0-beta.88
   # legation-auth: effect-auth 0.8.x peers `effect ^4.1.5`; the core's
   # floor, 4.2.0, is higher.
   auth-peers:
