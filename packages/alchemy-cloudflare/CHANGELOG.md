@@ -1,5 +1,11 @@
 # @thomasfosterau/legation-alchemy-cloudflare
 
+## 0.21.0
+
+### Patch Changes
+
+- @thomasfosterau/legation@0.21.0
+
 ## 0.20.0
 
 ### Patch Changes

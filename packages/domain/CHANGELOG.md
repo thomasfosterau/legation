@@ -1,5 +1,16 @@
 # @thomasfosterau/legation-domain
 
+## 0.21.0
+
+### Minor Changes
+
+- b080825: Send commands through an Alchemy Domain aggregate's client on the server: `Commands.make` takes the aggregate as `client`, so the views and policies of a model hosted by effect-domain's `DomainPlatform` run and commit with each mutation, and the rows written are those of the state they leave.
+
+### Patch Changes
+
+- fb0b075: Accept effect-domain 0.3 as well as 0.2.
+- @thomasfosterau/legation@0.21.0
+
 ## 0.20.0
 
 ### Patch Changes
