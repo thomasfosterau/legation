@@ -1,5 +1,15 @@
 # @thomasfosterau/legation-alchemy-cloudflare
 
+## 0.22.0
+
+### Minor Changes
+
+- 36fde47: Peer on `alchemy` and `@alchemy.run/cloudflare` 2.0.0-beta.88, which require `effect ~4.2.0`. Move both with this release: each Alchemy release pins the others exactly.
+
+### Patch Changes
+
+- @thomasfosterau/legation@0.22.0
+
 ## 0.21.0
 
 ### Patch Changes

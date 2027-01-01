@@ -1,5 +1,11 @@
 # @thomasfosterau/legation-svelte
 
+## 0.22.0
+
+### Patch Changes
+
+- @thomasfosterau/legation@0.22.0
+
 ## 0.21.0
 
 ### Patch Changes
